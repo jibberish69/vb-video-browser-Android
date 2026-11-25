@@ -47,6 +47,7 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
+        Secure.apply(this)
         library = LibraryPanel(this, pickMode = false, listener = this)
         setContentView(library)
         ViewCompat.setOnApplyWindowInsetsListener(library) { v, insets ->
@@ -67,6 +68,7 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
 
     override fun onRestart() {
         super.onRestart()
+        Secure.apply(this) // the setting may have changed
         // Back from the player: resume bars, views and clips may have changed; the phone may have new videos.
         library.reload()
     }

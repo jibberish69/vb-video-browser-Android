@@ -60,5 +60,11 @@ object Format {
         return SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(epochMs))
     }
 
+    /** "2×", "1.5×", "0.25×" */
+    fun speed(s: Float): String {
+        val r = Math.round(s * 100) / 100f
+        return (if (r == r.toInt().toFloat()) r.toInt().toString() else r.toString()) + "×"
+    }
+
     fun stars(n: Int): String = if (n <= 0) "" else "★".repeat(n.coerceAtMost(5))
 }

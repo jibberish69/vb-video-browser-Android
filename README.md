@@ -37,6 +37,14 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - One video plays sound at a time: tap the speaker on the one you want to hear.
 - ⇅ moves a video one place, ⛶ keeps only that one, ✕ closes it. Buttons that don't fit a small tile are in ⋯.
 
+**Gestures and controls**
+- Double-tap the left side to jump back and the right side to jump ahead (each amount set separately in ⚙ Settings, 3 s to 90 s or off); keep tapping to add up. The −/+ and ⏪ ⏩ buttons use the same amounts.
+- Swipe sideways to move back or ahead (across the whole width moves the whole of a short video, at most 2 minutes), up/down on the right half for volume, on the left half for brightness. Touch and hold plays fast (1.5× to 4×, or off) until you let go. Double-tap the middle: zoom, play/pause, or nothing. Pinch zoom up to 4×, 8× or 16×.
+- ⋯ in the player: speed (0.25× to 3×), ⏾ sleep timer, 📊 playback stats (decoder in use, hardware or software, picture size, frame rate, bit rate, dropped frames), 📺 show on a TV (Android's Cast screen, for a Chromecast or a TV with Google Cast / Android TV), ↗ share or save (the share sheet, e.g. Save to Drive).
+
+**⚙ Settings**
+- Gestures (above); playback: resume, start muted, start speed, repeat or stop at the end, precise or quick jumps, picture-in-picture when leaving the app, video decoding (automatic, hardware only, software first); screen: controls timeout, rotation (turns with the phone, follows the video, always sideways or upright), time left, grow and fill, 2×2; clips: Quick clip length, clip wall repeat; privacy: don't keep watch history, block screenshots everywhere, and the private area.
+
 **Clips (✂)**
 - Set A and B (or ⟦⟧ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), 🔁 Loop A–B to repeat that part until you stop it, then ★ Save clip with stars, a repeat count and the current zoom. Save as many as you like (A–B, C–D, ...): they're your bookmarks for that video, kept on the phone.
 - Each saved clip: ▶ play (its repeat count), 🔁 loop, ★ stars, and ⋯ (trim by loading A and B, turn off, use the current zoom, delete).

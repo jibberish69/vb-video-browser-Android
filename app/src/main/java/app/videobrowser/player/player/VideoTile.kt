@@ -22,6 +22,7 @@ import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -29,6 +30,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import app.videobrowser.player.R
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Prefs
@@ -46,6 +50,7 @@ import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.text
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * One video on screen, with its own player, zoom, controls and gestures.
@@ -75,6 +80,16 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun onMore(tile: VideoTile, anchor: View)
         /** Clip wall: the next clip for this tile. */
         fun nextClip(tile: VideoTile): ClipRef?
+        /** Screen brightness for this window, 0..1 (swipe on the left half). */
+        fun brightness(): Float = 0.5f
+        fun setBrightness(level: Float) {}
+        /** Media volume and its maximum (swipe on the right half). */
+        fun volume(): Pair<Int, Int> = 0 to 0
+        fun setVolume(level: Int) {}
+        /** The picture's shape is known (for "follow the video" rotation). */
+        fun onVideoAspect(tile: VideoTile, aspect: Float) {}
+        /** 📊 Playback stats are on for this screen. */
+        fun showStats(): Boolean = false
     }
 
     /** NORMAL: one video. WALL: the clip wall. CLIPS: a video's saved clips (and any queued after it) in a loop. */
@@ -154,6 +169,31 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val skipRun = SkipRun()
     private val hideBubble = Runnable { bubble.visibility = GONE }
 
+    /** A one-finger drag: moving a zoomed picture, or a swipe gesture (⚙ Settings → Gestures). */
+    private enum class Drag { NONE, PAN, SEEK, BRIGHTNESS, VOLUME }
+    private var drag = Drag.NONE
+    private var dragStartPos = 0L
+    private var dragTarget = -1L
+    private var dragStartLevel = 0f
+    private var dragStartVolume = 0
+
+    /** Touch and hold: plays fast until the finger lifts. */
+    private var holding = false
+    private var speedBeforeHold = 1f
+    private val startHold = Runnable {
+        if (released || moved || multi || Prefs.holdSpeed <= 0f || !player.playWhenReady) return@Runnable
+        holding = true
+        cancelPendingTap()
+        speedBeforeHold = player.playbackParameters.speed
+        player.setPlaybackSpeed(Prefs.holdSpeed)
+        showBubble("${Format.speed(Prefs.holdSpeed)} ▶▶", Gravity.CENTER, keep = true)
+    }
+
+    // 📊 Playback stats
+    private val stats: TextView
+    private var videoDecoder = ""
+    private var videoDecoderKind = ""
+
     // Bookkeeping
     private var playStartedAt = 0L
     private var lastPosSave = 0L
@@ -163,12 +203,27 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         setBackgroundColor(Color.BLACK)
         clipChildren = true
 
-        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        // ⚙ Video decoding: hardware first (Android's order), hardware only, or software first.
+        val decoders = MediaCodecSelector { mime, secure, tunneling ->
+            DecoderOrder.order(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling), Prefs.decoder, MimeTypes.isVideo(mime)) { it.softwareOnly }
+        }
+        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true).setMediaCodecSelector(decoders)
         player = ExoPlayer.Builder(context, renderers)
             .setHandleAudioBecomingNoisy(true)
             .build()
         player.setVideoTextureView(texture)
         player.addListener(PlayerEvents())
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                videoDecoder = decoderName
+                val mime = player.videoFormat?.sampleMimeType
+                videoDecoderKind = runCatching {
+                    MediaCodecUtil.getDecoderInfos(mime ?: "", false, false).firstOrNull { it.name == decoderName }
+                        ?.let { if (it.softwareOnly) "software" else if (it.hardwareAccelerated) "hardware" else "" } ?: ""
+                }.getOrDefault("")
+            }
+        })
+        zoom.maxK = Prefs.maxZoom
 
         viewport.clipChildren = true
         viewport.addView(texture, flp(MATCH, MATCH, Gravity.CENTER))
@@ -192,6 +247,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             visibility = GONE
         }
         addView(bubble, flp(WRAP, WRAP, Gravity.CENTER_VERTICAL or Gravity.START))
+
+        stats = context.text("", 11f, R.color.text).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            setBackgroundResource(R.drawable.badge_bg)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = GONE
+        }
+        addView(stats, flp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(8), dp(56), dp(8), 0) })
 
         // Top bar: back (first tile), title, zoom, favorite
         backButton = context.iconButton(R.drawable.ic_back, "Back") { host.onBack() }
@@ -226,9 +289,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         playButton = context.iconButton(R.drawable.ic_pause, "Play or pause") { togglePlay() }
         soundButton = context.iconButton(R.drawable.ic_volume, "Sound on this video") { host.toggleSound(this) }
         nextButton = context.iconButton(R.drawable.ic_next, "Next clip") { next() }.apply { visibility = GONE }
-        jumpBack = context.iconButton(R.drawable.ic_rewind, "Jump back") { seekBy(-jumpSecs() * 1000L) }.apply { visibility = GONE }
-        jumpAhead = context.iconButton(R.drawable.ic_forward, "Jump ahead") { seekBy(jumpSecs() * 1000L) }.apply { visibility = GONE }
-        time = context.text("0:00", 12f, R.color.text).apply { setShadowLayer(3f, 0f, 1f, Color.BLACK) }
+        jumpBack = context.iconButton(R.drawable.ic_rewind, "Jump back") { seekBy(-backSecs() * 1000L) }.apply { visibility = GONE }
+        jumpAhead = context.iconButton(R.drawable.ic_forward, "Jump ahead") { seekBy(fwdSecs() * 1000L) }.apply { visibility = GONE }
+        time = context.text("0:00", 12f, R.color.text).apply {
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
+            // Tap: the length, or the time left.
+            setOnClickListener { Prefs.showRemaining = !Prefs.showRemaining; tick() }
+            contentDescription = "Time; tap to show the time left"
+        }
         seek.max = SEEK_MAX
         seek.progressTintList = ColorStateList.valueOf(context.color(R.color.accent))
         seek.thumbTintList = ColorStateList.valueOf(context.color(R.color.accent))
@@ -278,7 +346,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         mode = Mode.NORMAL
         cancelDecoderRetry(); decoderRetries = 0
         clearClipsLoop()
-        player.repeatMode = Player.REPEAT_MODE_OFF
+        // ⚙ When a video ends: stop, or play it again.
+        player.repeatMode = if (Prefs.atEnd == "repeat") Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        startSettings()
         wallClip = null
         loop = loopSpec
         countedView = false
@@ -310,6 +380,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         wallItems.clear()
         // Each clip repeats until ⏭ (or, with that off, the wall moves on when it ends).
         player.repeatMode = if (Prefs.wallRepeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        startSettings()
         message.visibility = GONE
         player.setMediaItem(wallItem(first))
         player.prepare()
@@ -427,6 +498,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val items = videos.withIndex().flatMap { (i, v) -> partsOf(v, i) }.map { partItem(it) }
         val (index, offset) = ClipPlan.startAt(parts.map { it.seg }, fromMs)
         player.repeatMode = Player.REPEAT_MODE_ALL
+        startSettings()
         player.setMediaItems(items, index, offset)
         player.prepare()
         player.playWhenReady = true
@@ -476,6 +548,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             }
             Mode.NORMAL -> Unit
         }
+    }
+
+    /** Settings that apply whenever the tile is given something new: start speed and zoom limit. */
+    private fun startSettings() {
+        endHold()
+        player.setPlaybackSpeed(Prefs.defaultSpeed)
+        zoom.maxK = Prefs.maxZoom
     }
 
     private fun clearClipsLoop() {
@@ -621,9 +700,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             else -> Long.MAX_VALUE
         }
         val target = (player.currentPosition + ms).coerceIn(0L, max)
-        player.setSeekParameters(SeekParameters.EXACT)
+        player.setSeekParameters(jumpPrecision())
         player.seekTo(target)
     }
+
+    /** ⚙ Precise jumps: the exact frame, or the nearest key frame (quicker). */
+    private fun jumpPrecision() = if (Prefs.exactJumps) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC
 
     fun setSpeed(speed: Float) = player.setPlaybackSpeed(speed)
 
@@ -655,8 +737,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun controlsVisible() = controlsShown
 
-    /** Seconds the jump buttons and side double-taps move. */
-    fun jumpSecs() = Prefs.skipSecs.takeIf { it > 0 } ?: 10
+    /** Seconds the jump-back button and a left double-tap move (the buttons use 10 when double-taps are off). */
+    fun backSecs() = Prefs.skipBackSecs.takeIf { it > 0 } ?: 10
+
+    /** Seconds the jump-ahead button and a right double-tap move. */
+    fun fwdSecs() = Prefs.skipFwdSecs.takeIf { it > 0 } ?: 10
 
     /** While the controls are away the picture grows to fill the tile; it shrinks back when they return. */
     fun setIdle(value: Boolean) {
@@ -714,12 +799,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         jumpAhead.visibility = GONE
         time.visibility = VISIBLE
         buttonsRow.visibility = VISIBLE
-        val skip = Prefs.skipSecs.takeIf { it > 0 } ?: 10
+        val back = backSecs()
+        val ahead = fwdSecs()
         // Each button with its place on the bar and how much it matters; what doesn't fit is in ⋯.
         data class B(val place: Int, val rank: Int, val view: View)
         val all = buildList {
-            add(B(0, 6, c.barButton("−$skip", "Back $skip seconds") { seekBy(-skip * 1000L) }))
-            add(B(1, 7, c.barButton("+$skip", "Ahead $skip seconds") { seekBy(skip * 1000L) }))
+            add(B(0, 6, c.barButton("−$back", "Back $back seconds") { seekBy(-back * 1000L) }))
+            add(B(1, 7, c.barButton("+$ahead", "Ahead $ahead seconds") { seekBy(ahead * 1000L) }))
             add(B(2, 1, soundButton))
             if (mode == Mode.NORMAL) add(B(3, 2, c.iconButton(R.drawable.ic_cut, "Clips: mark A and B") { host.onClips(this@VideoTile) }))
             add(B(4, 5, c.iconButton(if (Prefs.fill) R.drawable.ic_fit else R.drawable.ic_fill, if (Prefs.fill) "Fit the whole picture" else "Fill the tile (crop the edges)") { host.onFill() }))
@@ -850,30 +936,140 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 downX = e.x; downY = e.y; downT = e.eventTime
                 lastX = e.x; lastY = e.y
                 moved = false; multi = false
+                drag = Drag.NONE
                 parent?.requestDisallowInterceptTouchEvent(true)
+                removeCallbacks(startHold)
+                postDelayed(startHold, HOLD_MS)
             }
-            MotionEvent.ACTION_POINTER_DOWN -> { multi = true; cancelPendingTap() }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                multi = true
+                cancelPendingTap()
+                removeCallbacks(startHold)
+                endHold()
+                endDrag(commit = false)
+            }
             MotionEvent.ACTION_MOVE -> {
                 if (!scale.isInProgress && e.pointerCount == 1) {
-                    if (!moved && hypot(e.x - downX, e.y - downY) > slop) moved = true
-                    if (moved && zoom.k > 1f) {
+                    if (!moved && hypot(e.x - downX, e.y - downY) > slop) {
+                        moved = true
+                        removeCallbacks(startHold)
+                        if (!holding && !multi) beginDrag(e.x - downX, e.y - downY)
+                    }
+                    if (moved && zoom.k > 1f && (drag == Drag.PAN || drag == Drag.NONE)) {
                         zoom.pan(e.x - lastX, e.y - lastY)
                         pendingZoom = null
                         applyZoom()
+                    } else {
+                        when (drag) {
+                            Drag.SEEK -> dragSeek(e.x - downX)
+                            Drag.BRIGHTNESS -> {
+                                val level = SwipeMath.level(dragStartLevel, e.y - downY, height)
+                                host.setBrightness(level)
+                                showBubble("☀ ${(level * 100).roundToInt()} %", Gravity.CENTER, keep = true)
+                            }
+                            Drag.VOLUME -> {
+                                val max = host.volume().second
+                                val v = SwipeMath.volume(dragStartVolume, max, e.y - downY, height)
+                                host.setVolume(v)
+                                showBubble((if (v == 0) "🔇" else "🔊") + " $v / $max", Gravity.CENTER, keep = true)
+                            }
+                            else -> Unit
+                        }
                     }
                 }
                 lastX = e.x; lastY = e.y
             }
             MotionEvent.ACTION_UP -> {
-                if (!moved && !multi && e.eventTime - downT < TAP_MAX_MS) onTap(e.x, e.y, e.eventTime)
+                removeCallbacks(startHold)
+                when {
+                    holding -> endHold()
+                    drag != Drag.NONE && drag != Drag.PAN -> endDrag(commit = true)
+                    !moved && !multi && e.eventTime - downT < TAP_MAX_MS -> onTap(e.x, e.y, e.eventTime)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(startHold)
+                endHold()
+                endDrag(commit = false)
             }
         }
         return true
     }
 
+    /** The first move of one finger decides: move a zoomed picture, or a swipe (⚙ Settings → Gestures). */
+    private fun beginDrag(dx: Float, dy: Float) {
+        drag = if (zoom.k > 1.01f) Drag.PAN else when (
+            SwipeMath.kind(dx, dy, downX, width, Prefs.swipeSeek && duration() > 0, Prefs.swipeBrightness, Prefs.swipeVolume)
+        ) {
+            SwipeMath.Kind.SEEK -> { dragStartPos = player.currentPosition; dragTarget = -1; Drag.SEEK }
+            SwipeMath.Kind.BRIGHTNESS -> { dragStartLevel = host.brightness(); Drag.BRIGHTNESS }
+            SwipeMath.Kind.VOLUME -> { dragStartVolume = host.volume().first; Drag.VOLUME }
+            SwipeMath.Kind.NONE -> Drag.NONE
+        }
+        if (drag != Drag.NONE && drag != Drag.PAN) cancelPendingTap()
+    }
+
+    private fun dragSeek(dx: Float) {
+        val d = duration()
+        val target = SwipeMath.seekTarget(dragStartPos, dx, width, d)
+        dragTarget = target
+        val delta = (target - dragStartPos) / 1000
+        showBubble("${if (delta >= 0) "+" else "−"}${Format.dur(kotlin.math.abs(delta) * 1000)}\n${Format.dur(shownTime(target))}", Gravity.CENTER, keep = true)
+        // Follow the finger with quick (key frame) seeks; the exact spot when it lifts.
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSeekAt > 150) {
+            lastSeekAt = now
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            player.seekTo(target)
+        }
+    }
+
+    private fun endDrag(commit: Boolean) {
+        if (drag == Drag.SEEK && commit && dragTarget >= 0) {
+            player.setSeekParameters(jumpPrecision())
+            player.seekTo(dragTarget)
+        }
+        if (drag == Drag.SEEK || drag == Drag.BRIGHTNESS || drag == Drag.VOLUME) hideBubbleSoon()
+        drag = Drag.NONE
+        dragTarget = -1
+    }
+
+    private fun endHold() {
+        if (!holding) return
+        holding = false
+        player.setPlaybackSpeed(speedBeforeHold)
+        hideBubbleSoon(0)
+    }
+
+    /** The bubble in the middle or at a side; [keep] leaves it up until [hideBubbleSoon]. */
+    private fun showBubble(text: String, gravity: Int, keep: Boolean = false) {
+        bubble.text = text
+        (bubble.layoutParams as LayoutParams).apply {
+            this.gravity = gravity
+            marginStart = dp(24); marginEnd = dp(24)
+            bubble.layoutParams = this
+        }
+        bubble.gravity = Gravity.CENTER
+        bubble.visibility = VISIBLE
+        removeCallbacks(hideBubble)
+        if (!keep) postDelayed(hideBubble, 800)
+    }
+
+    private fun hideBubbleSoon(ms: Long = 600) {
+        removeCallbacks(hideBubble)
+        postDelayed(hideBubble, ms)
+    }
+
+    /** Video time for a position in what's playing (a clip in a clips loop starts at its A). */
+    private fun shownTime(pos: Long): Long = (segment?.clip?.takeIf { mode == Mode.CLIPS }?.start ?: 0L) + pos
+
+    /** For tests: whether a touch-and-hold is playing fast. */
+    fun holdingFast() = holding
+
     private fun onTap(x: Float, y: Float, t: Long) {
         val side = TapMath.side(x, width)
-        val secs = Prefs.skipSecs
+        // ⚙ Seconds for a double-tap on this side (the left jumps back, the right ahead); 0 = off.
+        val secs = when (side) { -1 -> Prefs.skipBackSecs; 1 -> Prefs.skipFwdSecs; else -> 0 }
         // Further taps on the same side keep adding to the jump.
         if (secs > 0 && skipRun.continues(side, t)) {
             cancelPendingTap()
@@ -882,8 +1078,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         if (pendingTap != null && t - lastTapT < DOUBLE_TAP_MS && hypot(x - lastTapX, y - lastTapY) < dp(80)) {
             cancelPendingTap()
-            if (secs > 0 && side != 0) doSkip(side, secs, t)
-            else { zoom.toggleAt(x, y); pendingZoom = null; applyZoom() }
+            if (secs > 0) doSkip(side, secs, t)
+            else when (Prefs.middleDoubleTap) {
+                "play" -> togglePlay()
+                "none" -> Unit
+                else -> { zoom.toggleAt(x, y); pendingZoom = null; applyZoom() }
+            }
             return
         }
         lastTapT = t; lastTapX = x; lastTapY = y
@@ -906,15 +1106,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun doSkip(side: Int, secs: Int, t: Long) {
         val total = skipRun.add(side, secs, t)
         seekBy(side * secs * 1000L)
-        bubble.text = Format.jump(total)
-        (bubble.layoutParams as LayoutParams).apply {
-            gravity = Gravity.CENTER_VERTICAL or (if (side < 0) Gravity.START else Gravity.END)
-            marginStart = dp(24); marginEnd = dp(24)
-            bubble.layoutParams = this
-        }
-        bubble.visibility = VISIBLE
-        removeCallbacks(hideBubble)
-        postDelayed(hideBubble, 800)
+        showBubble(Format.jump(total), Gravity.CENTER_VERTICAL or (if (side < 0) Gravity.START else Gravity.END))
     }
 
     /* ---------- player events ---------- */
@@ -924,6 +1116,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             if (videoSize.width > 0 && videoSize.height > 0) {
                 aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
                 refit()
+                host.onVideoAspect(this@VideoTile, aspect)
             }
         }
 
@@ -1093,18 +1286,51 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             if (d > 0) seek.progress = ((pos * SEEK_MAX) / d).toInt()
             // A clip in a clips loop: the time in the video, and where the clip ends (the bar spans the clip).
             val clip = segment?.clip?.takeIf { mode == Mode.CLIPS }
+            val left = Prefs.showRemaining
             time.text = when {
-                clip != null -> if (compact) Format.dur(clip.start + pos) else "${Format.dur(clip.start + pos)} / ${Format.dur(clip.end)}"
-                compact || d <= 0 -> Format.dur(pos)
+                clip != null -> if (compact) Format.dur(clip.start + pos)
+                    else if (left) "${Format.dur(clip.start + pos)} / −${Format.dur((clip.end - clip.start - pos).coerceAtLeast(0))}"
+                    else "${Format.dur(clip.start + pos)} / ${Format.dur(clip.end)}"
+                d <= 0 -> Format.dur(pos)
+                compact -> if (left) "−${Format.dur((d - pos).coerceAtLeast(0))}" else Format.dur(pos)
+                left -> "${Format.dur(pos)} / −${Format.dur((d - pos).coerceAtLeast(0))}"
                 else -> "${Format.dur(pos)} / ${Format.dur(d)}"
             }
         }
+        paintStats()
         val now = SystemClock.elapsedRealtime()
         if (player.isPlaying && now - lastPosSave > 5000) {
             lastPosSave = now
             saveProgress()
         }
     }
+
+    /** 📊 What is playing and how: decoder, picture, frame rate, bit rate, dropped frames, speed. */
+    private fun paintStats() {
+        if (!host.showStats()) { stats.visibility = GONE; return }
+        val f = player.videoFormat
+        val dropped = player.videoDecoderCounters?.let { it.ensureUpdated(); it.droppedBufferCount } ?: 0
+        val lines = buildList {
+            add(if (videoDecoder.isEmpty()) "decoder: –" else "decoder: $videoDecoder" + (if (videoDecoderKind.isNotEmpty()) " ($videoDecoderKind)" else ""))
+            if (f != null) {
+                add(listOfNotNull(
+                    "${f.width}×${f.height}",
+                    f.frameRate.takeIf { it > 0 }?.let { String.format(java.util.Locale.US, "%.2f fps", it) },
+                    f.sampleMimeType?.substringAfter('/'),
+                    f.bitrate.takeIf { it > 0 }?.let { String.format(java.util.Locale.US, "%.1f Mb/s", it / 1_000_000.0) },
+                ).joinToString(" · "))
+            }
+            add("dropped frames $dropped · speed ${Format.speed(player.playbackParameters.speed)} · decoding: ${Prefs.decoder}")
+        }
+        stats.text = lines.joinToString("\n")
+        stats.visibility = VISIBLE
+    }
+
+    /** 📊 Turned on or off for the screen. */
+    fun refreshStats() = paintStats()
+
+    /** For tests: the stats text, when shown. */
+    fun statsText(): String? = if (stats.visibility == VISIBLE) stats.text.toString() else null
 
     private fun addPlayTime(now: Long) {
         if (playStartedAt > 0) {
@@ -1125,6 +1351,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun pause() {
         removeCallbacks(recoverWall)
         removeCallbacks(recoverClips)
+        removeCallbacks(startHold)
+        endHold()
         // Waiting to try a decoder again: stop waiting, and say why it isn't playing (Play tries again).
         retryingAfter?.let { showError(it) }
         cancelDecoderRetry()
@@ -1144,6 +1372,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         removeCallbacks(recoverClips)
         removeCallbacks(retryDecoder)
         removeCallbacks(hideBubble)
+        removeCallbacks(startHold)
         cancelPendingTap()
         player.release()
     }
@@ -1158,6 +1387,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         const val SEEK_MAX = 10_000
         const val DOUBLE_TAP_MS = 300L
         const val TAP_MAX_MS = 350L
+        /** Touch and hold this long to play fast. */
+        const val HOLD_MS = 450L
         const val IDLE_ENLARGE = 1.4f
     }
 }

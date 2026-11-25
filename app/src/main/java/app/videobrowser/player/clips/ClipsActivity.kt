@@ -63,7 +63,7 @@ class ClipsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
-        if (isPrivate) guard.create()
+        if (isPrivate) guard.create() else app.videobrowser.player.ui.Secure.apply(this)
 
         title = text("✂ My clips", 18f, R.color.text, bold = true)
         val top = LinearLayout(this).apply {

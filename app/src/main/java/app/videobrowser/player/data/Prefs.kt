@@ -11,6 +11,9 @@ object Prefs {
         sp = context.applicationContext.getSharedPreferences("prefs", Context.MODE_PRIVATE)
     }
 
+    /** Whether [init] has run (the saved-data code also runs in tests without settings). */
+    val ready: Boolean get() = ::sp.isInitialized
+
     val skipChoices = intArrayOf(0, 5, 10, 15, 30, 60)
     val hideChoices = intArrayOf(2000, 3000, 5000, 8000)
 
@@ -96,6 +99,116 @@ object Prefs {
     var wallRepeat: Boolean
         get() = sp.getBoolean("wallRepeat", true)
         set(v) = sp.edit().putBoolean("wallRepeat", v).apply()
+
+    /* ---------- gestures ---------- */
+
+    val jumpChoices = intArrayOf(0, 3, 5, 10, 15, 20, 30, 60, 90)
+
+    /** Seconds a double-tap on the left jumps back (and the jump-back buttons); 0 = off. */
+    var skipBackSecs: Int
+        get() = sp.getInt("skipBackSecs", sp.getInt("skipSecs", 10))
+        set(v) = sp.edit().putInt("skipBackSecs", v).apply()
+
+    /** Seconds a double-tap on the right jumps ahead (and the jump-ahead buttons); 0 = off. */
+    var skipFwdSecs: Int
+        get() = sp.getInt("skipFwdSecs", sp.getInt("skipSecs", 10))
+        set(v) = sp.edit().putInt("skipFwdSecs", v).apply()
+
+    /** Double-tap the middle of a video: "zoom" (in, or back out), "play" (play/pause) or "none". */
+    var middleDoubleTap: String
+        get() = sp.getString("middleDoubleTap", "zoom") ?: "zoom"
+        set(v) = sp.edit().putString("middleDoubleTap", v).apply()
+
+    val holdChoices = floatArrayOf(0f, 1.5f, 2f, 3f, 4f)
+
+    /** Touch and hold a video to play it this fast until you let go; 0 = off. */
+    var holdSpeed: Float
+        get() = sp.getFloat("holdSpeed", 2f)
+        set(v) = sp.edit().putFloat("holdSpeed", v).apply()
+
+    /** Swipe up/down on the left half of a video for brightness. */
+    var swipeBrightness: Boolean
+        get() = sp.getBoolean("swipeBrightness", true)
+        set(v) = sp.edit().putBoolean("swipeBrightness", v).apply()
+
+    /** Swipe up/down on the right half of a video for volume. */
+    var swipeVolume: Boolean
+        get() = sp.getBoolean("swipeVolume", true)
+        set(v) = sp.edit().putBoolean("swipeVolume", v).apply()
+
+    /** Swipe left/right across a video to move back or ahead. */
+    var swipeSeek: Boolean
+        get() = sp.getBoolean("swipeSeek", true)
+        set(v) = sp.edit().putBoolean("swipeSeek", v).apply()
+
+    val zoomChoices = floatArrayOf(4f, 8f, 16f)
+
+    /** How far pinching can zoom in. */
+    var maxZoom: Float
+        get() = sp.getFloat("maxZoom", 8f)
+        set(v) = sp.edit().putFloat("maxZoom", v).apply()
+
+    /* ---------- playback ---------- */
+
+    val speedChoices = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 3f)
+
+    /** Speed every video starts at. */
+    var defaultSpeed: Float
+        get() = sp.getFloat("defaultSpeed", 1f)
+        set(v) = sp.edit().putFloat("defaultSpeed", v).apply()
+
+    /** When a video ends: "stop" or "repeat" (play it again). */
+    var atEnd: String
+        get() = sp.getString("atEnd", "stop") ?: "stop"
+        set(v) = sp.edit().putString("atEnd", v).apply()
+
+    /** Jumps land on the exact frame (on) or the nearest key frame, which is quicker (off). */
+    var exactJumps: Boolean
+        get() = sp.getBoolean("exactJumps", true)
+        set(v) = sp.edit().putBoolean("exactJumps", v).apply()
+
+    /** Leaving the app while a video plays keeps it playing in a small window (not in the private area). */
+    var pipOnLeave: Boolean
+        get() = sp.getBoolean("pipOnLeave", false)
+        set(v) = sp.edit().putBoolean("pipOnLeave", v).apply()
+
+    /** Video decoding: "auto" (hardware first, software if needed), "hardware" or "software". */
+    var decoder: String
+        get() = sp.getString("decoder", "auto") ?: "auto"
+        set(v) = sp.edit().putString("decoder", v).apply()
+
+    /* ---------- display ---------- */
+
+    /** The time shows what's left (−3:20) instead of the length. */
+    var showRemaining: Boolean
+        get() = sp.getBoolean("showRemaining", false)
+        set(v) = sp.edit().putBoolean("showRemaining", v).apply()
+
+    /** The player's screen: "auto" (turns with the phone), "video" (follows one video's shape), "landscape" or "portrait". */
+    var orientation: String
+        get() = sp.getString("orientation", "auto") ?: "auto"
+        set(v) = sp.edit().putString("orientation", v).apply()
+
+    /* ---------- clips ---------- */
+
+    val quickChoices = intArrayOf(3, 5, 10, 15, 30, 60)
+
+    /** ⟦⟧ Quick: A now, B this many seconds later. */
+    var quickClipSecs: Int
+        get() = sp.getInt("quickClipSecs", 5)
+        set(v) = sp.edit().putInt("quickClipSecs", v).apply()
+
+    /* ---------- privacy ---------- */
+
+    /** Don't keep watch history: no resume points, views, play time or recently watched. */
+    var incognito: Boolean
+        get() = sp.getBoolean("incognito", false)
+        set(v) = sp.edit().putBoolean("incognito", v).apply()
+
+    /** Block screenshots and the recent-apps preview on every screen (always on in the private area). */
+    var secureEverywhere: Boolean
+        get() = sp.getBoolean("secureEverywhere", false)
+        set(v) = sp.edit().putBoolean("secureEverywhere", v).apply()
 
     var helpSeen: Boolean
         get() = sp.getBoolean("helpSeen", false)

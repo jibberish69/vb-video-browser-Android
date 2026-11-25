@@ -26,6 +26,23 @@ class StoreTest {
 
     @After fun tearDown() = Store.resetForTest()
 
+    @Test fun noWatchHistoryWhileIncognito() {
+        app.videobrowser.player.data.Prefs.init(ApplicationProvider.getApplicationContext())
+        app.videobrowser.player.data.Prefs.incognito = true
+        val r = VideoRef("content://y", "y.mp4", 456)
+        Store.savePosition(r, 30_000, 600_000)
+        Store.addView(r)
+        Store.addPlayTime(r, 12_000)
+        assertNull("nothing recorded", Store.get(r.key))
+        // Favorites and clips are still kept.
+        Store.setFavorite(r, true)
+        assertTrue(Store.isFavorite(r.key))
+        assertEquals(0L, Store.position(r.key))
+        app.videobrowser.player.data.Prefs.incognito = false
+        Store.savePosition(r, 30_000, 600_000)
+        assertEquals(30_000L, Store.position(r.key))
+    }
+
     @Test fun aVideoRemembersToLoopItsClips() {
         val r = app.videobrowser.player.data.VideoRef("content://x", "x.mp4", 123)
         Store.addClip(r, 1_000, 2_000, 1, 0, null)

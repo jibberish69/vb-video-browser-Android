@@ -237,6 +237,44 @@ class DeviceTest {
         log("double-tap left: now ${main { t.player.currentPosition }}")
     }
 
+    private fun swipe(x0: Float, y0: Float, x1: Float, y1: Float) {
+        val root = touchRoot!!
+        val t = SystemClock.uptimeMillis()
+        main { root.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x0, y0, 0)) }
+        for (i in 1..10) {
+            val f = i / 10f
+            main { root.dispatchTouchEvent(MotionEvent.obtain(t, t + i * 16L, MotionEvent.ACTION_MOVE, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 0)) }
+        }
+        main { root.dispatchTouchEvent(MotionEvent.obtain(t, t + 200, MotionEvent.ACTION_UP, x1, y1, 0)) }
+    }
+
+    @Test fun swipeSeeksAndHoldPlaysFast() {
+        val a = player(PlayerActivity.intent(ctx, listOf(video("yellow.mp4"))))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { playing(t) }
+        val start = main { t.player.currentPosition }
+        // Half the width of a 20-second video: about 10 seconds ahead.
+        val (x0, y) = point(t, 0.25f, 0.5f)
+        val (x1, _) = point(t, 0.75f, 0.5f)
+        swipe(x0, y, x1, y)
+        waitFor("swiped ahead about 10 s", 5_000) { t.player.currentPosition >= start + 8_000 }
+        log("swipe: $start -> ${main { t.player.currentPosition }}")
+        // Touch and hold: 2× until let go.
+        val (hx, hy) = point(t, 0.5f, 0.5f)
+        val root = touchRoot!!
+        val down = SystemClock.uptimeMillis()
+        main { root.dispatchTouchEvent(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, hx, hy, 0)) }
+        waitFor("playing fast", 3_000) { t.player.playbackParameters.speed == 2f }
+        val p0 = main { t.player.currentPosition }
+        Thread.sleep(1_000)
+        val p1 = main { t.player.currentPosition }
+        main { root.dispatchTouchEvent(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, hx, hy, 0)) }
+        log("hold: ${p1 - p0} ms of video in 1 s")
+        assertTrue("about 2 s of video per second, was ${p1 - p0}", p1 - p0 > 1_500)
+        waitFor("normal speed again", 2_000) { t.player.playbackParameters.speed == 1f }
+        assertTrue("still playing", main { t.player.playWhenReady })
+    }
+
     @Test fun abLoopStaysInside() {
         val ref = video("blue.mp4")
         val clip = Store.addClip(ref, 2_000, 3_500, 1, 3, null)

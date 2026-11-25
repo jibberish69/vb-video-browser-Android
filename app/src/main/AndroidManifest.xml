@@ -50,7 +50,8 @@
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:theme="@style/Theme.VBPlayer.Player"
-            android:resizeableActivity="true">
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true">
             <!-- "Open with" for a video file or a video link (Video Browser's ↗ button) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

@@ -215,6 +215,63 @@ class LogicTest {
         assertEquals(0 to 4_000L, app.videobrowser.player.player.ClipPlan.startAt(whole, 4_000))
     }
 
+    @Test fun swipesPickWhatTheyDo() {
+        val k = app.videobrowser.player.player.SwipeMath
+        val all = arrayOf(true, true, true)
+        // Sideways: seek. Up/down: brightness on the left half, volume on the right.
+        assertEquals(app.videobrowser.player.player.SwipeMath.Kind.SEEK, k.kind(80f, 10f, 500f, 1000, all[0], all[1], all[2]))
+        assertEquals(app.videobrowser.player.player.SwipeMath.Kind.BRIGHTNESS, k.kind(5f, -60f, 200f, 1000, all[0], all[1], all[2]))
+        assertEquals(app.videobrowser.player.player.SwipeMath.Kind.VOLUME, k.kind(5f, -60f, 800f, 1000, all[0], all[1], all[2]))
+        // Each can be turned off.
+        assertEquals(app.videobrowser.player.player.SwipeMath.Kind.NONE, k.kind(80f, 10f, 500f, 1000, false, true, true))
+        assertEquals(app.videobrowser.player.player.SwipeMath.Kind.NONE, k.kind(5f, -60f, 200f, 1000, true, false, true))
+        assertEquals(app.videobrowser.player.player.SwipeMath.Kind.NONE, k.kind(5f, -60f, 800f, 1000, true, true, false))
+        // Across the whole width: the whole of a short video, at most 2 minutes of a long one.
+        assertEquals("half the width of a 40 s video", 20_000L, k.seekTarget(0, 500f, 1000, 40_000))
+        assertEquals(60_000L, k.seekTarget(0, 500f, 1000, 3_600_000))
+        assertEquals("never past the end", 39_750L, k.seekTarget(30_000, 1000f, 1000, 40_000))
+        assertEquals("never before the start", 0L, k.seekTarget(5_000, -1000f, 1000, 3_600_000))
+        // Brightness: up the whole height adds all of it; volume steps likewise.
+        assertEquals(0.75f, k.level(0.5f, -250f, 1000), 0.001f)
+        assertEquals(0.01f, k.level(0.5f, 900f, 1000), 0.001f)
+        assertEquals(13, k.volume(5, 15, -500f, 1000))
+        assertEquals(0, k.volume(5, 15, 900f, 1000))
+    }
+
+    @Test fun decoderChoiceOrdersTheDecoders() {
+        data class D(val name: String, val software: Boolean)
+        val list = listOf(D("hw.avc", false), D("sw.avc", true), D("hw2.avc", false))
+        val o = app.videobrowser.player.player.DecoderOrder
+        assertEquals(list, o.order(list, o.AUTO, true) { it.software })
+        assertEquals(listOf("hw.avc", "hw2.avc"), o.order(list, o.HARDWARE, true) { it.software }.map { it.name })
+        assertEquals(listOf("sw.avc", "hw.avc", "hw2.avc"), o.order(list, o.SOFTWARE, true) { it.software }.map { it.name })
+        // Hardware only, with nothing but software: still plays.
+        val swOnly = listOf(D("sw.vp9", true))
+        assertEquals(swOnly, o.order(swOnly, o.HARDWARE, true) { it.software })
+        // Sound decoders are left alone.
+        assertEquals(list, o.order(list, o.SOFTWARE, false) { it.software })
+    }
+
+    @Test fun zoomStopsAtTheChosenMaximum() {
+        val z = ZoomState()
+        z.setSizes(1000f, 500f, 1000f, 500f)
+        z.maxK = 4f
+        repeat(10) { z.pinch(2f, 500f, 250f) }
+        assertEquals(4f, z.k, 0.001f)
+        z.maxK = 16f
+        repeat(10) { z.pinch(2f, 500f, 250f) }
+        assertEquals(16f, z.k, 0.001f)
+        // Lowering it brings the zoom down too.
+        z.maxK = 8f
+        assertEquals(8f, z.k, 0.001f)
+    }
+
+    @Test fun speedLabels() {
+        assertEquals("2×", Format.speed(2f))
+        assertEquals("1.5×", Format.speed(1.5f))
+        assertEquals("0.25×", Format.speed(0.25f))
+    }
+
     @Test fun formats() {
         assertEquals("0:05", Format.dur(5_400))
         assertEquals("1:02:03", Format.dur(3_723_000))

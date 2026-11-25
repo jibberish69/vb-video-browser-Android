@@ -14,8 +14,12 @@ object Help {
 <b>Playing</b><br>
 • Tap a tile to play it. It picks up where you left off.<br>
 • Tap the video to pause or play. The controls drop away after a few seconds and the videos grow to fill the screen; touch to bring the controls back.<br>
-• <b>Double-tap the right side</b> to jump ahead, the <b>left side</b> to jump back. Keep tapping to jump further. Change the amount in ⚙ Settings.<br>
-• <b>Pinch</b> to zoom into a video, drag to move around, double-tap the middle to zoom in or back out.<br><br>
+• <b>Double-tap the right side</b> to jump ahead, the <b>left side</b> to jump back. Keep tapping to jump further. Set each amount in ⚙ Settings.<br>
+• <b>Swipe left or right</b> to move back or ahead, <b>up or down on the right</b> for volume, <b>on the left</b> for brightness.<br>
+• <b>Touch and hold</b> to play fast (2×) until you let go.<br>
+• <b>Pinch</b> to zoom into a video, drag to move around, double-tap the middle to zoom in or back out.<br>
+• Tap the time to switch between the length and the time left. ⋯ has the speed, a ⏾ sleep timer, 📊 playback stats, 📺 show on a TV and ↗ share or save (Google Drive and other apps).<br>
+• ⚙ Settings has every option: gestures and amounts, start speed, repeat, precise jumps, picture-in-picture, hardware or software decoding, screen rotation, privacy.<br><br>
 
 <b>Up to four videos at once</b><br>
 • In the library, <b>long-press</b> a tile, tap up to three more, then press <b>▦ Play together</b>.<br>

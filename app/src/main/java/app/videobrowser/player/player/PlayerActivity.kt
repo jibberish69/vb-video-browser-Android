@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
@@ -55,6 +56,17 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private var rotationLocked = false
     /** ＋ Play next: the tile the picked video is queued on (else the picker adds or replaces a tile). */
     private var pickFor: VideoTile? = null
+    /** 📊 Playback stats on every tile. */
+    private var statsOn = false
+    /** Opening our own screens (share sheet, Cast settings) is no reason for picture-in-picture. */
+    private var leavingForOwnScreen = false
+    /** ⏾ Sleep timer: when it pauses everything (uptime ms), or 0. */
+    private var sleepAt = 0L
+    private val sleep = Runnable {
+        sleepAt = 0
+        grid.order.forEach { it.pause() }
+        Toast.makeText(this, "⏾ Sleep timer: paused", Toast.LENGTH_LONG).show()
+    }
 
     /** The add-a-video picker's "Allow access" button. */
     private val askAccess = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) {
@@ -80,7 +92,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
-        if (isPrivate) guard.create()
+        if (isPrivate) guard.create() else app.videobrowser.player.ui.Secure.apply(this)
+        applyOrientation()
 
         root = FrameLayout(this)
         grid = TileGrid(this) { onUserActivity() }
@@ -246,6 +259,42 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     override fun isFirst(tile: VideoTile) = grid.order.firstOrNull() === tile
     override fun isAudible(tile: VideoTile) = audible === tile
 
+    override fun brightness(): Float {
+        val b = window.attributes.screenBrightness
+        if (b >= 0f) return b
+        // Not set for this screen yet: start from the phone's own brightness.
+        return runCatching { android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f }
+            .getOrDefault(0.5f).coerceIn(0.01f, 1f)
+    }
+
+    override fun setBrightness(level: Float) {
+        window.attributes = window.attributes.apply { screenBrightness = level.coerceIn(0.01f, 1f) }
+    }
+
+    override fun volume(): Pair<Int, Int> =
+        audio.getStreamVolume(AudioManager.STREAM_MUSIC) to audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+
+    override fun setVolume(level: Int) {
+        runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0) }
+    }
+
+    override fun showStats() = statsOn
+
+    /** ⚙ Screen: "video" turns the screen to match a single video's shape. */
+    override fun onVideoAspect(tile: VideoTile, aspect: Float) {
+        if (Prefs.orientation != "video" || rotationLocked || grid.order.size != 1) return
+        val want = if (aspect >= 1f) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        if (requestedOrientation != want) requestedOrientation = want
+    }
+
+    private fun applyOrientation() {
+        requestedOrientation = when (Prefs.orientation) {
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     override fun toggleSound(tile: VideoTile) {
         audible = if (audible === tile) null else tile
         paintAllSound()
@@ -330,10 +379,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 m.add(0, 2, 2, "⏭ Next clip")
                 m.add(0, 21, 2, if (Prefs.wallRepeat) "✓ Repeat each clip until ⏭" else "🔁 Repeat each clip until ⏭")
             }
-            val secs = tile.jumpSecs()
-            m.add(0, 13, 2, "⏪ Jump back $secs s")
-            m.add(0, 14, 2, "⏩ Jump ahead $secs s")
-            m.add(0, 3, 3, "⏱ Speed (${fmtSpeed(speed)})")
+            val back = tile.backSecs()
+            val ahead = tile.fwdSecs()
+            m.add(0, 13, 2, "⏪ Jump back $back s")
+            m.add(0, 14, 2, "⏩ Jump ahead $ahead s")
+            m.add(0, 3, 3, "⏱ Speed (${app.videobrowser.player.util.Format.speed(speed)})")
             if (grid.order.size == TileMath.MAX_TILES && !isWide()) {
                 m.add(0, 15, 4, if (Prefs.gridUpright) "☰ Show as four rows" else "▦ Show as a 2×2 grid")
             }
@@ -347,6 +397,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 9, 9, "⏮ Start over")
             if (tile.mode == VideoTile.Mode.CLIPS) m.add(0, 9, 9, "⏮ Back to the first clip")
             m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
+            m.add(0, 23, 10, if (sleepAt > 0) "⏾ Sleep timer (${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left)" else "⏾ Sleep timer…")
+            m.add(0, 24, 10, "📺 Show on a TV (cast the screen)…")
+            if (tile.ref?.let { it.isRemote || it.uri.startsWith("content://") } == true) m.add(0, 25, 10, "↗ Share or save (Drive, …)")
+            m.add(0, 22, 10, if (statsOn) "✓ 📊 Playback stats" else "📊 Playback stats")
             m.add(0, 16, 10, "ⓘ Info")
             if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(0, 17, 11, "🗑 Delete from the phone…")
             if (many) m.add(0, 11, 11, "✕ Close this video")
@@ -366,8 +420,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     10 -> toggleRotationLock()
                     11 -> onClose(tile)
                     12 -> Help.show(this@PlayerActivity)
-                    13 -> tile.seekBy(-secs * 1000L)
-                    14 -> tile.seekBy(secs * 1000L)
+                    13 -> tile.seekBy(-back * 1000L)
+                    14 -> tile.seekBy(ahead * 1000L)
                     15 -> toggleGridLayout()
                     16 -> (tile.wallClip?.video ?: tile.ref)?.let { actions.showInfo(it) }
                     17 -> tile.ref?.let { r ->
@@ -377,6 +431,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     18 -> loopClipsOf(tile)
                     19 -> pickNext(tile)
                     20 -> tile.stopClips()
+                    22 -> toggleStats()
+                    23 -> chooseSleep()
+                    24 -> castScreen()
+                    25 -> tile.ref?.let { share(it) }
                     21 -> {
                         Prefs.wallRepeat = !Prefs.wallRepeat
                         grid.order.forEach { t -> t.setWallRepeat(Prefs.wallRepeat) }
@@ -397,21 +455,109 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         grid.changed()
     }
 
-    private fun fmtSpeed(s: Float) = if (s == s.toInt().toFloat()) "${s.toInt()}×" else "${s}×"
-
     private fun chooseSpeed(tile: VideoTile, anchor: View) {
-        val speeds = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        val speeds = Prefs.speedChoices
         val now = tile.player.playbackParameters.speed
         PopupMenu(this, anchor).apply {
-            speeds.forEachIndexed { i, s -> menu.add(0, i, i, (if (s == now) "✓ " else "") + fmtSpeed(s)) }
+            speeds.forEachIndexed { i, s -> menu.add(0, i, i, (if (s == now) "✓ " else "") + app.videobrowser.player.util.Format.speed(s)) }
             setOnMenuItemClickListener { tile.setSpeed(speeds[it.itemId]); true }
             show()
         }
     }
 
+    /** 📊 Decoder, picture, frame rate, bit rate and dropped frames on every tile. */
+    fun toggleStats() {
+        statsOn = !statsOn
+        grid.order.forEach { it.refreshStats() }
+    }
+
+    /** ⏾ Pauses everything after a while. */
+    private fun chooseSleep() {
+        val mins = intArrayOf(0, 5, 15, 30, 45, 60, 90, 120)
+        val labels = mins.map { if (it == 0) "Off" else "$it minutes" }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("⏾ Pause all videos after")
+            .setItems(labels) { _, i -> setSleep(mins[i]) }
+            .show()
+    }
+
+    /** For tests too: [minutes] 0 turns it off. */
+    fun setSleep(minutes: Int) {
+        root.removeCallbacks(sleep)
+        sleepAt = 0
+        if (minutes <= 0) { Toast.makeText(this, "Sleep timer off", Toast.LENGTH_SHORT).show(); return }
+        sleepAt = android.os.SystemClock.uptimeMillis() + minutes * 60_000L
+        root.postDelayed(sleep, minutes * 60_000L)
+        Toast.makeText(this, "⏾ Videos pause in $minutes minutes", Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 📺 Android's own Cast screen: shows the phone's screen on a Chromecast or a TV with Google
+     * Cast / Android TV built in. (Videos marked private show black there, like screenshots.)
+     */
+    private fun castScreen() {
+        val tries = listOf(
+            Intent(android.provider.Settings.ACTION_CAST_SETTINGS),
+            Intent("android.settings.WIFI_DISPLAY_SETTINGS"),
+        )
+        if (isPrivate) guard.expectReturn()
+        leavingForOwnScreen = true
+        if (tries.none { runCatching { startActivity(it) }.isSuccess }) {
+            leavingForOwnScreen = false
+            Toast.makeText(this, "This phone has no Cast screen. Use the Google Home app, or the TV's own app.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** ↗ The phone's share sheet: save to Google Drive, send to another app, and so on. */
+    private fun share(ref: VideoRef) {
+        val send = if (ref.isRemote) {
+            Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ref.uri)
+        } else {
+            Intent(Intent.ACTION_SEND).setType("video/*")
+                .putExtra(Intent.EXTRA_STREAM, Uri.parse(ref.uri))
+                .putExtra(Intent.EXTRA_TITLE, ref.name)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (isPrivate) guard.expectReturn()
+        leavingForOwnScreen = true
+        runCatching { startActivity(Intent.createChooser(send, "Share or save ${ref.name}")) }
+            .onFailure { leavingForOwnScreen = false; Toast.makeText(this, "No app on this phone can take it", Toast.LENGTH_SHORT).show() }
+    }
+
+    /* ---------- picture-in-picture: keep watching in a small window ---------- */
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // ⚙ Not for the private area (its videos stay out of sight), and only while something plays.
+        if (leavingForOwnScreen) { leavingForOwnScreen = false; return }
+        if (!Prefs.pipOnLeave || isPrivate || Build.VERSION.SDK_INT < 26) return
+        if (grid.order.none { it.isPlaying() }) return
+        runCatching { enterPictureInPictureMode(pipParams()) }
+    }
+
+    @androidx.annotation.RequiresApi(26)
+    private fun pipParams(): android.app.PictureInPictureParams {
+        val tile = grid.order.firstOrNull()
+        val w = (tile?.width ?: 16).coerceAtLeast(1)
+        val h = (tile?.height ?: 9).coerceAtLeast(1)
+        // Android allows shapes between 1:2.39 and 2.39:1.
+        val r = (w.toFloat() / h).coerceIn(1 / 2.39f + 0.01f, 2.39f - 0.01f)
+        return android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational((r * 1000).toInt(), 1000)).build()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // In the small window: just the pictures.
+        if (isInPictureInPictureMode) {
+            if (pickerBox.visibility == View.VISIBLE) hidePicker()
+            if (clipPanel.visibility == View.VISIBLE) hideClips()
+            setControls(false)
+        }
+    }
+
     private fun toggleRotationLock() {
         rotationLocked = !rotationLocked
-        requestedOrientation = if (rotationLocked) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (rotationLocked) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED else applyOrientation()
     }
 
     /* ---------- adding a video while others play ---------- */
@@ -562,6 +708,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onStart() {
         super.onStart()
+        leavingForOwnScreen = false
         if (isPrivate) guard.start()
     }
 
@@ -575,6 +722,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onDestroy() {
         root.removeCallbacks(hide)
+        root.removeCallbacks(sleep)
         grid.order.toList().forEach { it.release() }
         Store.flush()
         super.onDestroy()

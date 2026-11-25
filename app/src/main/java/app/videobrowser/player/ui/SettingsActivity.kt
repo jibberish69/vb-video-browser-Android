@@ -32,6 +32,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
+        Secure.apply(this)
         body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(32))
@@ -60,24 +61,75 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun build() {
         body.removeAllViews()
-        choice(
-            "Double-tap the sides of a video to jump",
-            Prefs.skipChoices.map { if (it == 0) "Off" else if (it == 60) "1 min" else "$it s" },
-            Prefs.skipChoices.indexOf(Prefs.skipSecs).coerceAtLeast(0),
-        ) { Prefs.skipSecs = Prefs.skipChoices[it] }
-        choice(
-            "Hide the controls after",
-            Prefs.hideChoices.map { "${it / 1000} s" },
-            Prefs.hideChoices.indexOf(Prefs.hideMs).coerceAtLeast(0),
-        ) { Prefs.hideMs = Prefs.hideChoices[it] }
-        toggle("Videos grow when the controls drop away", "Fills the tiles, cropping a little off the edges; they shrink back when you touch", Prefs.enlargeIdle) { Prefs.enlargeIdle = it }
-        toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu)", Prefs.gridUpright) { Prefs.gridUpright = it }
-        toggle("Fill the tiles", "Crops the edges so there are no black bars", Prefs.fill) { Prefs.fill = it }
+        fun secs(v: Int) = when { v == 0 -> "Off"; v % 60 == 0 -> "${v / 60} min"; v > 60 -> "${v / 60} min ${v % 60} s"; else -> "$v s" }
+        fun speeds(a: FloatArray) = a.map { if (it == 0f) "Off" else app.videobrowser.player.util.Format.speed(it) }
+
+        section("👆 Gestures")
+        choice("Double-tap the left side: jump back", Prefs.jumpChoices.map(::secs), Prefs.jumpChoices.indexOf(Prefs.skipBackSecs).coerceAtLeast(0)) {
+            Prefs.skipBackSecs = Prefs.jumpChoices[it]
+        }
+        choice("Double-tap the right side: jump ahead", Prefs.jumpChoices.map(::secs), Prefs.jumpChoices.indexOf(Prefs.skipFwdSecs).coerceAtLeast(0)) {
+            Prefs.skipFwdSecs = Prefs.jumpChoices[it]
+        }
+        note("Keep tapping to jump further. The −/+ and ⏪ ⏩ buttons use the same amounts.")
+        val middle = listOf("zoom" to "Zoom in / out", "play" to "Play / pause", "none" to "Nothing")
+        choice("Double-tap the middle", middle.map { it.second }, middle.indexOfFirst { it.first == Prefs.middleDoubleTap }.coerceAtLeast(0)) {
+            Prefs.middleDoubleTap = middle[it].first
+        }
+        choice("Touch and hold: play fast until you let go", speeds(Prefs.holdChoices), Prefs.holdChoices.indexOfFirst { it == Prefs.holdSpeed }.coerceAtLeast(0)) {
+            Prefs.holdSpeed = Prefs.holdChoices[it]
+        }
+        toggle("Swipe up/down on the left: brightness", "For the player only; the phone's own brightness stays as it is", Prefs.swipeBrightness) { Prefs.swipeBrightness = it }
+        toggle("Swipe up/down on the right: volume", null, Prefs.swipeVolume) { Prefs.swipeVolume = it }
+        toggle("Swipe left/right: move back or ahead", "Across the whole video moves up to 2 minutes; it lands where you let go", Prefs.swipeSeek) { Prefs.swipeSeek = it }
+        note("When a video is zoomed in, swiping moves the picture instead.")
+        choice("Pinch zoom goes up to", Prefs.zoomChoices.map { "${it.toInt()}×" }, Prefs.zoomChoices.indexOfFirst { it == Prefs.maxZoom }.coerceAtLeast(1)) {
+            Prefs.maxZoom = Prefs.zoomChoices[it]
+        }
+
+        section("▶ Playback")
         toggle("Pick up where you left off", "Videos start where you stopped them", Prefs.resume) { Prefs.resume = it }
         toggle("Start videos muted", null, Prefs.startMuted) { Prefs.startMuted = it }
+        choice("Start at speed", speeds(Prefs.speedChoices), Prefs.speedChoices.indexOfFirst { it == Prefs.defaultSpeed }.coerceAtLeast(3)) {
+            Prefs.defaultSpeed = Prefs.speedChoices[it]
+        }
+        val ends = listOf("stop" to "Stop", "repeat" to "Play it again")
+        choice("When a video ends", ends.map { it.second }, ends.indexOfFirst { it.first == Prefs.atEnd }.coerceAtLeast(0)) { Prefs.atEnd = ends[it].first }
+        toggle("Precise jumps", "On: jumps land on the exact frame. Off: on the nearest key frame, which is quicker on long or large files", Prefs.exactJumps) { Prefs.exactJumps = it }
+        toggle("Keep playing in a small window when you leave", "Picture-in-picture, when you go home or switch apps (never for the private area)", Prefs.pipOnLeave) { Prefs.pipOnLeave = it }
+        val dec = listOf(
+            app.videobrowser.player.player.DecoderOrder.AUTO to "Automatic",
+            app.videobrowser.player.player.DecoderOrder.HARDWARE to "Hardware",
+            app.videobrowser.player.player.DecoderOrder.SOFTWARE to "Software",
+        )
+        choice("Video decoding", dec.map { it.second }, dec.indexOfFirst { it.first == Prefs.decoder }.coerceAtLeast(0)) { Prefs.decoder = dec[it].first }
+        note("Automatic: the phone's video chip first, software if it can't. Hardware: the chip only (fastest and coolest; a few files may not play). Software: the processor first (can play some files the chip can't; uses more battery, and very large videos may stutter). Applies to videos opened after the change. ⋯ → 📊 Playback stats shows which decoder is playing.")
+
+        section("📱 Screen")
+        choice("Hide the controls after", Prefs.hideChoices.map { "${it / 1000} s" }, Prefs.hideChoices.indexOf(Prefs.hideMs).coerceAtLeast(0)) {
+            Prefs.hideMs = Prefs.hideChoices[it]
+        }
+        val turns = listOf("auto" to "Turns with the phone", "video" to "Follows the video", "landscape" to "Always sideways", "portrait" to "Always upright")
+        choice("The player's screen", turns.map { it.second }, turns.indexOfFirst { it.first == Prefs.orientation }.coerceAtLeast(0)) { Prefs.orientation = turns[it].first }
+        toggle("Show the time left", "Instead of the length (or tap the time in the player)", Prefs.showRemaining) { Prefs.showRemaining = it }
+        toggle("Videos grow when the controls drop away", "Fills the tiles, cropping a little off the edges; they shrink back when you touch", Prefs.enlargeIdle) { Prefs.enlargeIdle = it }
+        toggle("Fill the tiles", "Crops the edges so there are no black bars", Prefs.fill) { Prefs.fill = it }
+        toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu)", Prefs.gridUpright) { Prefs.gridUpright = it }
+
+        section("✂ Clips")
+        choice("⟦⟧ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
+            Prefs.quickClipSecs = Prefs.quickChoices[it]
+        }
         toggle("Clip wall: repeat each clip until ⏭", "Off: each tile moves on by itself when its clip ends", Prefs.wallRepeat) { Prefs.wallRepeat = it }
 
-        body.addView(text("🔒 Private area", 13f, R.color.muted).apply { setPadding(0, dp(24), 0, dp(6)) })
+        section("🛡 Privacy")
+        toggle("Don't keep watch history", "No resume points, views, play time or Recently watched while this is on. Favorites and clips are still kept.", Prefs.incognito) { Prefs.incognito = it }
+        toggle("Block screenshots everywhere", "Also hides VB Player in the recent-apps view. Always on in the private area.", Prefs.secureEverywhere) {
+            Prefs.secureEverywhere = it
+            Secure.apply(this)
+        }
+
+        body.addView(text("🔒 Private area", 15f, R.color.text, bold = true).apply { setPadding(0, dp(18), 0, dp(6)) })
         body.addView(text(
             if (app.videobrowser.player.data.Privacy.hasPin())
                 "Type your PIN in the library's search box to open it. It shows videos other apps have hidden, and videos you hide here (long-press in the library, then the lock)."
@@ -99,7 +151,7 @@ class SettingsActivity : AppCompatActivity() {
             body.addView(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
         }
 
-        body.addView(text("History", 13f, R.color.muted).apply { setPadding(0, dp(24), 0, dp(6)) })
+        section("🕘 History")
         body.addView(pill("Clear watch history") {
             AlertDialog.Builder(this)
                 .setMessage("Forget where you stopped, views and play time? Favorites and clips stay.")
@@ -124,6 +176,14 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             Unlock.fingerprint(this, "Turn on fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
         }
+    }
+
+    private fun section(title: String) {
+        body.addView(text(title, 16f, R.color.accent, bold = true).apply { setPadding(0, dp(26), 0, dp(2)) })
+    }
+
+    private fun note(t: String) {
+        body.addView(text(t, 12f, R.color.muted).apply { setPadding(0, dp(4), 0, 0) })
     }
 
     private fun choice(label: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {

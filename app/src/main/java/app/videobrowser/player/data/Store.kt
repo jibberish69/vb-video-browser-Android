@@ -108,7 +108,11 @@ object Store {
 
     fun position(key: String): Long = get(key)?.pos ?: 0
 
+    /** ⚙ Privacy → Don't keep watch history: no resume points, views or play time. */
+    private fun keepHistory() = !(Prefs.ready && Prefs.incognito)
+
     fun savePosition(ref: VideoRef, pos: Long, durationMs: Long) {
+        if (!keepHistory()) return
         val r = touch(ref)
         // Near the end counts as finished, so the next play starts at the beginning.
         r.pos = if (durationMs > 0 && pos > durationMs - 10_000) 0 else pos
@@ -117,6 +121,7 @@ object Store {
     }
 
     fun addView(ref: VideoRef) {
+        if (!keepHistory()) return
         val r = touch(ref)
         r.views++
         r.last = System.currentTimeMillis()
@@ -124,7 +129,7 @@ object Store {
     }
 
     fun addPlayTime(ref: VideoRef, ms: Long) {
-        if (ms <= 0) return
+        if (ms <= 0 || !keepHistory()) return
         touch(ref).playMs += ms
         changed()
     }

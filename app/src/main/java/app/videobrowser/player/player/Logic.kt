@@ -2,6 +2,7 @@ package app.videobrowser.player.player
 
 import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.VideoRef
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -123,6 +124,10 @@ class ZoomState {
     /** Viewport (tile) and fitted picture sizes, in pixels. */
     var vw = 1f; var vh = 1f; var cw = 1f; var ch = 1f
 
+    /** How far pinching can zoom in (⚙ Settings). */
+    var maxK = MAX
+        set(v) { field = v.coerceAtLeast(1f); if (k > field) { k = field; clamp() } }
+
     fun setSizes(viewW: Float, viewH: Float, contentW: Float, contentH: Float) {
         vw = max(1f, viewW); vh = max(1f, viewH); cw = max(1f, contentW); ch = max(1f, contentH)
         clamp()
@@ -132,7 +137,7 @@ class ZoomState {
 
     /** Pinch: scale by [factor] around the focal point (fx, fy) given relative to the tile's top-left. */
     fun pinch(factor: Float, fx: Float, fy: Float) {
-        val nk = (k * factor).coerceIn(1f, MAX)
+        val nk = (k * factor).coerceIn(1f, maxK)
         val px = fx - vw / 2; val py = fy - vh / 2
         // Keep the picture point under the fingers where it is.
         tx = px - (px - tx) * (nk / k)
@@ -164,7 +169,7 @@ class ZoomState {
     }
 
     fun applyNormalized(s: Float, x: Float, y: Float) {
-        k = s.coerceIn(1f, MAX)
+        k = s.coerceIn(1f, maxK)
         tx = -(x - 0.5f) * cw * k
         ty = -(y - 0.5f) * ch * k
         clamp()
@@ -277,5 +282,58 @@ object ClipPlan {
             if (c.end > posMs) return i to (posMs - c.start).coerceAtLeast(0)
         }
         return 0 to 0L
+    }
+}
+
+/** One-finger swipes on a video that isn't zoomed in (zoomed in, a swipe moves the picture). */
+object SwipeMath {
+    enum class Kind { NONE, SEEK, BRIGHTNESS, VOLUME }
+
+    /** Sideways: move back or ahead. Up/down: brightness on the left half, volume on the right. */
+    fun kind(dx: Float, dy: Float, startX: Float, width: Int, seek: Boolean, brightness: Boolean, volume: Boolean): Kind {
+        if (abs(dx) > abs(dy)) return if (seek) Kind.SEEK else Kind.NONE
+        val left = startX < width / 2f
+        return when {
+            left && brightness -> Kind.BRIGHTNESS
+            !left && volume -> Kind.VOLUME
+            else -> Kind.NONE
+        }
+    }
+
+    /** How far a swipe across the whole width moves: the whole video when it's short, at most 2 minutes. */
+    fun seekSpan(durationMs: Long): Long = durationMs.coerceIn(0, 120_000)
+
+    fun seekTarget(startMs: Long, dx: Float, width: Int, durationMs: Long): Long {
+        if (width <= 0 || durationMs <= 0) return startMs
+        val delta = (dx / width * seekSpan(durationMs)).toLong()
+        return (startMs + delta).coerceIn(0, max(0, durationMs - 250))
+    }
+
+    /** Brightness (0..1): a swipe up the whole height adds all of it. */
+    fun level(start: Float, dy: Float, height: Int): Float =
+        if (height <= 0) start else (start - dy / height).coerceIn(0.01f, 1f)
+
+    /** Volume steps: a swipe up the whole height goes from silent to full. */
+    fun volume(start: Int, max: Int, dy: Float, height: Int): Int =
+        if (height <= 0 || max <= 0) start else (start - dy / height * max).roundToInt().coerceIn(0, max)
+}
+
+/** The ⚙ "Video decoding" choice, applied to the decoders Android offers for a video format. */
+object DecoderOrder {
+    const val AUTO = "auto"
+    const val HARDWARE = "hardware"
+    const val SOFTWARE = "software"
+
+    /**
+     * AUTO keeps Android's order (hardware first); HARDWARE leaves out software decoders (unless
+     * there's nothing else); SOFTWARE puts software decoders first. Sound is left as it is.
+     */
+    fun <T> order(decoders: List<T>, mode: String, isVideo: Boolean, softwareOnly: (T) -> Boolean): List<T> {
+        if (!isVideo) return decoders
+        return when (mode) {
+            HARDWARE -> decoders.filterNot(softwareOnly).ifEmpty { decoders }
+            SOFTWARE -> decoders.sortedBy { if (softwareOnly(it)) 0 else 1 }
+            else -> decoders
+        }
     }
 }

@@ -175,7 +175,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         a = t.position()
         val d = t.duration()
-        b = if (d > 0) minOf(a + 5000, d) else a + 5000
+        val len = app.videobrowser.player.data.Prefs.quickClipSecs * 1000L
+        b = if (d > 0) minOf(a + len, d) else a + len
         target = 'B'
         paint()
     }

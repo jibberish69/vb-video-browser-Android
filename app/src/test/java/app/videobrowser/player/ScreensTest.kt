@@ -349,7 +349,7 @@ class ScreensTest {
     }
 
     @Test fun sideDoubleTapJumps() {
-        Prefs.skipSecs = 10
+        Prefs.skipBackSecs = 10; Prefs.skipFwdSecs = 10
         val a = player(0)
         val tile = a.tiles[0]
         val viewport = tile.getChildAt(0)
@@ -375,6 +375,115 @@ class ScreensTest {
         tap(mid, t0 + 6000)
         tap(mid, t0 + 6150)
         assertEquals(2.5f, tile.zoom.k, 0.01f)
+        a.finish()
+    }
+
+    @Test fun eachSideJumpsItsOwnAmount() {
+        Prefs.skipBackSecs = 5; Prefs.skipFwdSecs = 30
+        val a = player(0)
+        val tile = a.tiles[0]
+        val viewport = tile.getChildAt(0)
+        fun tap(x: Float, at: Long) {
+            val y = viewport.height / 2f
+            viewport.dispatchTouchEvent(MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, x, y, 0))
+            viewport.dispatchTouchEvent(MotionEvent.obtain(at, at + 40, MotionEvent.ACTION_UP, x, y, 0))
+        }
+        val t0 = SystemClock.uptimeMillis()
+        tap(viewport.width * 0.9f, t0); tap(viewport.width * 0.9f, t0 + 150)
+        assertEquals("+30 s", tile.bubbleText())
+        tap(viewport.width * 0.1f, t0 + 3000); tap(viewport.width * 0.1f, t0 + 3150)
+        assertEquals("−5 s", tile.bubbleText())
+        // The buttons use the same amounts.
+        assertTrue(findAll(tile).any { it is android.widget.TextView && it.text.toString() == "−5" })
+        assertTrue(findAll(tile).any { it is android.widget.TextView && it.text.toString() == "+30" })
+        // Middle double-tap set to play/pause.
+        Prefs.middleDoubleTap = "play"
+        assertTrue(tile.player.playWhenReady)
+        tap(viewport.width / 2f, t0 + 6000); tap(viewport.width / 2f, t0 + 6150)
+        assertTrue("paused by the double-tap", !tile.player.playWhenReady)
+        assertEquals("no zoom", 1f, tile.zoom.k, 0.01f)
+        a.finish()
+    }
+
+    @Test fun touchAndHoldPlaysFastUntilLetGo() {
+        Prefs.holdSpeed = 2f
+        val a = player(0)
+        val tile = a.tiles[0]
+        val viewport = tile.getChildAt(0)
+        val x = viewport.width / 2f; val y = viewport.height / 2f
+        val t0 = SystemClock.uptimeMillis()
+        viewport.dispatchTouchEvent(MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, x, y, 0))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+        assertTrue(tile.holdingFast())
+        assertEquals(2f, tile.player.playbackParameters.speed, 0.001f)
+        assertEquals("2× ▶▶", tile.bubbleText())
+        viewport.dispatchTouchEvent(MotionEvent.obtain(t0, t0 + 900, MotionEvent.ACTION_UP, x, y, 0))
+        assertTrue(!tile.holdingFast())
+        assertEquals("back to normal", 1f, tile.player.playbackParameters.speed, 0.001f)
+        assertTrue("letting go isn't a tap (still playing)", tile.player.playWhenReady)
+        a.finish()
+    }
+
+    @Test fun swipesSeekAndSetVolumeAndBrightness() {
+        // A video the stand-in media can't open, so its length is the 3 minutes it was saved with
+        // (the stand-in files are only a few milliseconds long): a swipe across the whole width moves 2 minutes.
+        val long = VideoRef(android.net.Uri.fromFile(File(app.cacheDir, "missing-long.mp4")).toString(), "long.mp4", 1, durationMs = 180_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(long))))
+        idle()
+        val tile = a.tiles[0]
+        val viewport = tile.getChildAt(0)
+        val w = viewport.width.toFloat(); val h = viewport.height.toFloat()
+        fun swipe(x0: Float, y0: Float, x1: Float, y1: Float) {
+            val t = SystemClock.uptimeMillis()
+            viewport.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x0, y0, 0))
+            for (i in 1..10) {
+                val f = i / 10f
+                viewport.dispatchTouchEvent(MotionEvent.obtain(t, t + i * 16L, MotionEvent.ACTION_MOVE, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 0))
+            }
+            viewport.dispatchTouchEvent(MotionEvent.obtain(t, t + 200, MotionEvent.ACTION_UP, x1, y1, 0))
+        }
+        // Left to right across 60 % of the width: 72 seconds ahead.
+        val before = tile.player.currentPosition
+        swipe(w * 0.2f, h / 2, w * 0.8f, h / 2)
+        assertEquals((before + 72_000).toDouble(), tile.player.currentPosition.toDouble(), 1_500.0)
+        assertTrue("+1:12 shown", tile.bubbleText()!!.startsWith("+1:12"))
+        assertTrue("a swipe isn't a tap", tile.player.playWhenReady)
+        // Up on the right half: louder.
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 2, 0)
+        swipe(w * 0.8f, h * 0.8f, w * 0.8f, h * 0.3f)
+        assertTrue("volume up", am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) > 2)
+        // Up a quarter of the height on the left half: 25 % brighter.
+        a.setBrightness(0.5f)
+        swipe(w * 0.2f, h * 0.7f, w * 0.2f, h * 0.45f)
+        assertEquals(0.75f, a.window.attributes.screenBrightness, 0.03f)
+        // Turned off: nothing happens.
+        Prefs.swipeSeek = false
+        val pos = tile.player.currentPosition
+        swipe(w * 0.2f, h / 2, w * 0.8f, h / 2)
+        assertEquals(pos, tile.player.currentPosition)
+        a.finish()
+    }
+
+    @Test fun playbackSettingsApplyWhenAVideoOpens() {
+        Prefs.defaultSpeed = 1.5f
+        Prefs.atEnd = "repeat"
+        Prefs.maxZoom = 4f
+        val a = player(0)
+        val tile = a.tiles[0]
+        assertEquals(1.5f, tile.player.playbackParameters.speed, 0.001f)
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_ONE, tile.player.repeatMode)
+        assertEquals(4f, tile.zoom.maxK, 0.001f)
+        // 📊 Playback stats.
+        a.toggleStats()
+        idle()
+        assertTrue(tile.statsText()!!, tile.statsText()!!.contains("speed 1.5×"))
+        a.toggleStats()
+        assertEquals(null, tile.statsText())
+        // ⏾ Sleep timer pauses everything.
+        a.setSleep(15)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(15).plusSeconds(1))
+        assertTrue(a.tiles.none { it.player.playWhenReady })
         a.finish()
     }
 
