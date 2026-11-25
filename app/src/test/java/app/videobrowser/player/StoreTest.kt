@@ -1,6 +1,8 @@
 package app.videobrowser.player
 
 import androidx.test.core.app.ApplicationProvider
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
@@ -158,5 +160,71 @@ class StoreTest {
     @Test fun badFileIsIgnored() {
         assertTrue(runCatching { Store.Codec.decode("not json") }.isFailure)
         assertTrue(Store.Codec.decode("{}").isEmpty())
+    }
+
+    private val other = VideoRef(uri = "content://media/external/video/media/9", name = "Lake.mov", size = 777, durationMs = 90_000)
+
+    private fun anEdit(vararg parts: EditPart, name: String = "Beach Day (edit)") =
+        Edit(Store.newEditId(), name, parts.toList())
+
+    @Test fun editsAreKeptInTheSavedFile() {
+        val z = Zoom(2f, 0.25f, 0.75f)
+        val e = Store.saveEdit(anEdit(EditPart(ref, 1_000, 9_000), EditPart(other, 0, 30_000, speed = 1.5f, zoom = z)).copy(loop = false))
+        val text = Store.Codec.encode(emptyMap(), emptySet(), listOf(e))
+        val back = Store.Codec.decodeEdits(text).single()
+        assertEquals(e.id, back.id)
+        assertEquals(e.name, back.name)
+        assertEquals(false, back.loop)
+        assertEquals(e.created, back.created)
+        assertEquals(e.updated, back.updated)
+        assertEquals(listOf(EditPart(ref, 1_000, 9_000), EditPart(other, 0, 30_000, speed = 1.5f, zoom = z)), back.parts)
+        // A file from before edits existed has none.
+        assertTrue(Store.Codec.decodeEdits("""{"version":1,"videos":{},"private":[]}""").isEmpty())
+    }
+
+    @Test fun anEditWithAPrivateVideoIsPrivate() {
+        val normal = Store.saveEdit(anEdit(EditPart(ref, 0, 5_000)))
+        val mixed = Store.saveEdit(anEdit(EditPart(ref, 0, 5_000), EditPart(other, 0, 5_000), name = "Mixed"))
+        assertEquals(setOf(normal.id, mixed.id), Store.edits().map { it.id }.toSet())
+        Store.setPrivate(listOf(other), true)
+        assertEquals(listOf(normal.id), Store.edits().map { it.id })
+        assertEquals(listOf(mixed.id), Store.edits(private = true).map { it.id })
+        assertTrue(Store.isPrivateEdit(mixed))
+        Store.setPrivate(listOf(other), false)
+        assertEquals(2, Store.edits().size)
+    }
+
+    @Test fun editsListLastChangedFirstAndAnEmptyOneIsDeleted() {
+        val a = Store.saveEdit(anEdit(EditPart(ref, 0, 5_000), name = "A"))
+        val b = Store.saveEdit(anEdit(EditPart(ref, 5_000, 9_000), name = "B"))
+        assertEquals(listOf("B", "A"), Store.edits().map { it.name })
+        Store.saveEdit(a.copy(name = "A2"))
+        assertEquals(listOf("A2", "B"), Store.edits().map { it.name })
+        Store.saveEdit(b.copy(parts = emptyList()))
+        assertNull(Store.edit(b.id))
+        Store.deleteEdit(a.id)
+        assertTrue(Store.edits().isEmpty())
+    }
+
+    @Test fun deletingAVideoTakesItsPartsOutOfEdits() {
+        val both = Store.saveEdit(anEdit(EditPart(ref, 0, 5_000), EditPart(other, 1_000, 4_000), EditPart(ref, 8_000, 9_000), name = "Both"))
+        val onlyOther = Store.saveEdit(anEdit(EditPart(other, 0, 5_000), name = "Other"))
+        Store.forget(listOf(other))
+        assertEquals(listOf(EditPart(ref, 0, 5_000), EditPart(ref, 8_000, 9_000)), Store.edit(both.id)?.parts)
+        assertNull("nothing left in it", Store.edit(onlyOther.id))
+    }
+
+    @Test fun editsFollowAMovedVideo() {
+        val e = Store.saveEdit(anEdit(EditPart(ref, 0, 5_000)))
+        val moved = ref.copy(uri = "content://media/external/video/media/70", folder = "Moved", mediaId = 70)
+        Store.syncWithLibrary(listOf(moved))
+        assertEquals(moved.uri, Store.edit(e.id)?.parts?.single()?.video?.uri)
+        assertEquals("Moved", Store.edit(e.id)?.parts?.single()?.video?.folder)
+    }
+
+    @Test fun clearingTheHistoryKeepsEdits() {
+        val e = Store.saveEdit(anEdit(EditPart(ref, 0, 5_000)))
+        Store.clearHistory()
+        assertEquals(e, Store.edit(e.id))
     }
 }

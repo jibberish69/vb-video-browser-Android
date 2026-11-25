@@ -47,6 +47,35 @@ data class Clip(
 
 data class ClipRef(val video: VideoRef, val clip: Clip)
 
+/**
+ * One part of an edit: a stretch of a video (times in the video, in milliseconds), played at
+ * [speed] and framed by [zoom] (the whole picture when null).
+ */
+data class EditPart(
+    val video: VideoRef,
+    val start: Long,
+    val end: Long,
+    val speed: Float = 1f,
+    val zoom: Zoom? = null,
+) {
+    val length: Long get() = end - start
+}
+
+/**
+ * 🎬 An edit: parts of one or more videos played one after another as one video, with the
+ * boring stretches left out. Nothing is copied: it plays from the videos themselves, and it
+ * can be exported as a new video file. It is private when any of its videos is.
+ */
+data class Edit(
+    val id: String,
+    val name: String,
+    val parts: List<EditPart>,
+    /** Starts again at the first part after the last (off: stops at the end). */
+    val loop: Boolean = true,
+    val created: Long = System.currentTimeMillis(),
+    val updated: Long = created,
+)
+
 /** Everything remembered about one video. */
 class VideoRecord(
     var ref: VideoRef,

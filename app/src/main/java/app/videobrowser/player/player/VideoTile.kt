@@ -35,6 +35,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import app.videobrowser.player.R
 import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
@@ -76,6 +78,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun onMove(tile: VideoTile)
         fun onSolo(tile: VideoTile)
         fun onClips(tile: VideoTile)
+        /** 🎬 The edit tools for a tile playing an edit. */
+        fun onEdit(tile: VideoTile) {}
+        /** The tile was given something new to play (a video, clips loop, wall clip or edit). */
+        fun onModeChanged(tile: VideoTile) {}
         fun onFill()
         fun onMore(tile: VideoTile, anchor: View)
         /** Clip wall: the next clip for this tile. */
@@ -93,7 +99,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     /** NORMAL: one video. WALL: the clip wall. CLIPS: a video's saved clips (and any queued after it) in a loop. */
-    enum class Mode { NORMAL, WALL, CLIPS }
+    enum class Mode { NORMAL, WALL, CLIPS, EDIT }
 
     /** An A–B loop over the whole video; [remaining] < 0 repeats until stopped. */
     data class Loop(val start: Long, val end: Long, var remaining: Int, val label: String)
@@ -128,6 +134,21 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val parts = mutableListOf<Part>()
     private val partItems = HashMap<String, Part>()
     private var clipFailures = 0
+
+    /** 🎬 Edit mode: the edit playing, one player item per part, in order. */
+    var edit: Edit? = null
+        private set
+    /** The edit was just made from the video playing and isn't saved yet (it is at the first change). */
+    var editDraft = false
+        private set
+    val editParts: List<EditPart> get() = edit?.parts ?: emptyList()
+    /** Videos of the edit counted as viewed since it was opened (each once). */
+    private val viewedKeys = HashSet<String>()
+    /** Earlier versions of the edit playing, for ↶ Undo (the newest last). */
+    private val editHistory = ArrayDeque<Edit>()
+
+    /** Clips loop: the parts in the order they play (what "Save this loop as an edit" keeps). */
+    val loopSegments: List<Segment> get() = parts.map { it.seg }
 
     private val viewport = FrameLayout(context)
     private val texture = TextureView(context)
@@ -371,6 +392,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         pendingZoom = null
         zoom.reset(); applyZoom()
         paintLoop(); paintFav(); paintSound(); buildButtons()
+        host.onModeChanged(this)
     }
 
     /** Clip wall: plays clips one after another, asking the host for each next one. */
@@ -393,6 +415,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         showWallClip(first)
         paintLoop(); paintFav(); paintSound(); buildButtons()
         queueNextSoon()
+        host.onModeChanged(this)
     }
 
     /**
@@ -509,6 +532,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         player.playWhenReady = true
         showPart(parts[index])
         paintFav(); paintSound(); buildButtons()
+        host.onModeChanged(this)
     }
 
     /** Queues [next] after what this tile plays (its clips, or the whole video); a plain video becomes a loop of both. */
@@ -524,7 +548,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 val cur = ref
                 if (cur == null) open(next) else openClips(listOf(cur, next), fromMs = player.currentPosition)
             }
-            Mode.WALL -> Unit
+            Mode.WALL, Mode.EDIT -> Unit
         }
     }
 
@@ -535,6 +559,185 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val at = (segment?.clip?.start ?: 0L) + player.currentPosition
         Store.setLoopClips(r, false)
         open(r, startMs = at)
+    }
+
+    /* ---------- 🎬 edits ---------- */
+
+    /**
+     * Plays an edit: its parts one after another as one video, each at its speed and with its
+     * framing, from [atMs] into the edit, and round again after the last if the edit loops.
+     * A [draft] is an edit just made from the video playing, saved at its first change.
+     */
+    fun openEdit(e: Edit, atMs: Long = 0, draft: Boolean = false) {
+        if (e.parts.isEmpty()) return
+        opens++
+        saveProgress()
+        addPlayTime(SystemClock.elapsedRealtime())
+        mode = Mode.EDIT
+        cancelDecoderRetry(); decoderRetries = 0
+        loop = null
+        wallClip = null
+        wallItems.clear()
+        countedView = false
+        message.visibility = GONE
+        clearClipsLoop()
+        startSettings()
+        editDraft = draft
+        loadEdit(e, atMs, play = true)
+        paintSound(); buildButtons()
+        host.onModeChanged(this)
+    }
+
+    /** (Re)builds the player's list from [e], at [atMs] into it. */
+    private fun loadEdit(e: Edit, atMs: Long, play: Boolean) {
+        removeCallbacks(recoverClips)
+        clipFailures = 0
+        edit = e
+        partItems.clear()
+        val items = e.parts.map { editItem(it) }
+        val (index, offset) = EditPlan.locate(e.parts, atMs)
+        player.repeatMode = if (e.loop) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        player.setMediaItems(items, index, offset)
+        player.prepare()
+        player.playWhenReady = play
+        showEditPart(index)
+    }
+
+    /**
+     * The edit was changed (a cut, a part moved, a speed…): saves it and plays on from [atMs]
+     * into the changed edit, playing or paused as before.
+     */
+    fun changeEdit(e: Edit, atMs: Long) {
+        if (mode != Mode.EDIT || e.parts.isEmpty()) return
+        edit?.let { before ->
+            editHistory.addLast(before)
+            while (editHistory.size > 50) editHistory.removeFirst()
+        }
+        val saved = Store.saveEdit(e)
+        editDraft = false
+        loadEdit(saved, atMs, play = player.playWhenReady)
+    }
+
+    fun canUndoEdit() = mode == Mode.EDIT && editHistory.isNotEmpty()
+
+    /** ↶ Takes back the last change to the edit (saved again as it was), staying about where it was. */
+    fun undoEdit() {
+        if (!canUndoEdit()) return
+        val before = Store.saveEdit(editHistory.removeLast())
+        loadEdit(before, editPosition().coerceAtMost(EditPlan.totalMs(before.parts)), play = player.playWhenReady)
+    }
+
+    /** Renames the edit (saving it, if it was a draft). */
+    fun renameEdit(name: String) {
+        val e = edit ?: return
+        edit = Store.saveEdit(e.copy(name = name))
+        editDraft = false
+        paintLoop()
+    }
+
+    /** ⏱ The speed of the part playing now, kept in the edit. */
+    fun setPartSpeed(speed: Float) {
+        val e = edit ?: return
+        val m = editMark()
+        val parts = e.parts.toMutableList()
+        parts[m.index] = parts[m.index].copy(speed = speed)
+        changeEdit(e.copy(parts = parts), EditPlan.timeAt(parts, m.index, m.at - parts[m.index].start))
+    }
+
+    /** The saved edit was changed elsewhere (a video in it deleted, renamed…): plays the saved one, or false if it's gone. */
+    fun reloadEdit(): Boolean {
+        val e = edit ?: return false
+        if (editDraft) return true
+        val now = Store.edit(e.id) ?: return false
+        if (now == e) return true
+        loadEdit(now, editPosition().coerceAtMost(EditPlan.totalMs(now.parts)), play = player.playWhenReady)
+        return true
+    }
+
+    private fun editItem(p: EditPart): MediaItem {
+        val id = "e${wallSerial++}"
+        return MediaItem.Builder().setUri(Uri.parse(p.video.uri)).setMediaId(id)
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(p.start)
+                    .setEndPositionMs(maxOf(p.end, p.start + EditPlan.MIN_PART_MS))
+                    .build(),
+            )
+            .build()
+    }
+
+    /** The part playing now: its speed and framing, its video's name, sound and ♥. */
+    private fun showEditPart(i: Int) {
+        val p = editParts.getOrNull(i) ?: return
+        val now = SystemClock.elapsedRealtime()
+        addPlayTime(now)
+        if (player.isPlaying) playStartedAt = now
+        ref = p.video
+        if (player.playWhenReady) countView()
+        title.text = p.video.name
+        // Touch and hold keeps playing fast; letting go goes back to this part's speed.
+        if (holding) speedBeforeHold = p.speed else player.setPlaybackSpeed(p.speed)
+        pendingZoom = p.zoom ?: Zoom(1f, 0.5f, 0.5f)
+        applyPendingZoom()
+        paintFav()
+        paintLoop()
+    }
+
+    /** The part playing now (an index into [editParts]). */
+    fun editIndex(): Int = player.currentMediaItemIndex.coerceIn(0, (editParts.size - 1).coerceAtLeast(0))
+
+    /** Where the edit is: the part, and the time in that part's video. */
+    fun editMark(): EditPlan.Mark {
+        val i = editIndex()
+        val p = editParts.getOrNull(i) ?: return EditPlan.Mark(0, 0)
+        return EditPlan.Mark(i, (p.start + player.currentPosition).coerceIn(p.start, p.end))
+    }
+
+    /** How far into the whole edit it is (its own time: parts at their speeds). */
+    fun editPosition(): Long = EditPlan.timeAt(editParts, editIndex(), player.currentPosition)
+
+    /** Goes to [m] in the edit, paused there to show the exact frame ([exact]) or playing on. */
+    fun seekEdit(m: EditPlan.Mark, exact: Boolean = false) {
+        val parts = editParts
+        if (parts.isEmpty()) return
+        val c = EditPlan.clamp(parts, m)
+        if (exact) {
+            player.pause()
+            player.setSeekParameters(SeekParameters.EXACT)
+        }
+        player.seekTo(c.index, c.at - parts[c.index].start)
+    }
+
+    /** Leaves the edit: plays the video now showing, whole, from where it is. */
+    fun stopEdit() {
+        if (mode != Mode.EDIT) return
+        val m = editMark()
+        val p = editParts.getOrNull(m.index) ?: return
+        open(p.video, startMs = m.at)
+    }
+
+    /** Turns the edit's looping on or off (saved, unless it's a draft). */
+    fun setEditLoop(on: Boolean) {
+        val e = edit ?: return
+        val changed = e.copy(loop = on)
+        edit = if (editDraft) changed else Store.saveEdit(changed)
+        player.repeatMode = if (on) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+    }
+
+    /* ---------- seek bar and jumps: the video's time, or the whole edit's ---------- */
+
+    /** The position the seek bar, swipes and jumps use: in the video, or (an edit) in the whole edit. */
+    private fun barPosition(): Long = if (mode == Mode.EDIT) editPosition() else player.currentPosition
+
+    private fun barDuration(): Long = if (mode == Mode.EDIT) EditPlan.totalMs(editParts) else duration()
+
+    private fun seekOnBar(t: Long) {
+        if (mode == Mode.EDIT) {
+            val (i, o) = EditPlan.locate(editParts, t)
+            player.seekTo(i, o)
+        } else {
+            player.seekTo(t)
+        }
     }
 
     /** ⏭: the next clip on the wall, or the next different part of the clips loop. */
@@ -551,6 +754,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                     if (p == null || p.entry != here?.entry || p.seg.clip?.id != here.seg.clip?.id) { player.seekTo(j, 0); return }
                 }
                 player.seekTo(cur, 0)
+            }
+            Mode.EDIT -> {
+                val i = editIndex()
+                when {
+                    i + 1 < player.mediaItemCount -> player.seekTo(i + 1, 0)
+                    edit?.loop == true -> player.seekTo(0, 0)
+                }
             }
             Mode.NORMAL -> Unit
         }
@@ -570,6 +780,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         partItems.clear()
         segment = null
         entry = 0
+        edit = null
+        editDraft = false
+        viewedKeys.clear()
+        editHistory.clear()
     }
 
     private fun partsOf(e: Entry): List<Part> =
@@ -577,6 +791,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** Deleted videos leave the clips loop; false when nothing is left to play. */
     fun dropFromPlaylist(keys: Set<String>): Boolean {
+        if (mode == Mode.EDIT) {
+            val e = edit ?: return false
+            if (e.parts.none { it.video.key in keys }) return true
+            if (editDraft) return false
+            // The saved edit has already lost those parts (or is gone, with nothing left).
+            return reloadEdit()
+        }
         if (mode != Mode.CLIPS) return ref?.key !in keys
         for (i in player.mediaItemCount - 1 downTo 0) {
             val id = player.getMediaItemAt(i).mediaId
@@ -598,6 +819,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         when (mode) {
             Mode.WALL -> Unit
             Mode.CLIPS -> if (viewedEntries.add(entry)) ref?.let { Store.addView(it) }
+            Mode.EDIT -> ref?.let { if (viewedKeys.add(it.key)) Store.addView(it) }
             Mode.NORMAL -> if (!countedView) { ref?.let { Store.addView(it) }; countedView = true }
         }
     }
@@ -625,12 +847,38 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             putInt("index", player.currentMediaItemIndex)
             putLong("pos", player.currentPosition)
         }
+        Mode.EDIT -> {
+            val m = editMark()
+            val v = editParts.getOrNull(m.index)?.video
+            when {
+                v == null -> null
+                // An unsaved edit is still just the video: it comes back playing it from here.
+                editDraft -> android.os.Bundle().apply {
+                    putString("mode", "normal")
+                    putParcelableArrayList("videos", arrayListOf(v))
+                    putLong("pos", m.at)
+                }
+                else -> android.os.Bundle().apply {
+                    putString("mode", "edit")
+                    putString("edit", edit?.id)
+                    putParcelableArrayList("videos", arrayListOf(v))
+                    putInt("index", m.index)
+                    putLong("pos", m.at)
+                }
+            }
+        }
     }
 
     fun restoreState(b: android.os.Bundle) {
         val videos = androidx.core.os.BundleCompat.getParcelableArrayList(b, "videos", VideoRef::class.java) ?: return
         if (videos.isEmpty()) return
         val pos = b.getLong("pos")
+        val e = b.getString("edit")?.let { Store.edit(it) }
+        if (b.getString("mode") == "edit" && e != null) {
+            openEdit(e)
+            seekEdit(EditPlan.Mark(b.getInt("index"), pos))
+            return
+        }
         if (b.getString("mode") == "clips") {
             openClips(videos)
             val i = b.getInt("index").coerceIn(0, player.mediaItemCount - 1)
@@ -697,7 +945,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** A part that can't play is skipped a moment later (not while paused); gives up once every part has failed. */
     private val recoverClips = Runnable {
-        if (!released && mode == Mode.CLIPS && player.playWhenReady) {
+        if (!released && (mode == Mode.CLIPS || mode == Mode.EDIT) && player.playWhenReady) {
             next()
             player.prepare()
         }
@@ -715,11 +963,22 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun stopLoop() {
         if (mode == Mode.CLIPS) { stopClips(); return }
+        if (mode == Mode.EDIT) { stopEdit(); return }
         loop = null
         paintLoop()
     }
 
     private fun paintLoop() {
+        if (mode == Mode.EDIT) {
+            val e = edit
+            loopChip.visibility = if (e != null) VISIBLE else GONE
+            if (e != null) {
+                val n = e.parts.size
+                loopChip.text = "🎬 ${e.name}" + (if (n > 1) " · part ${editIndex() + 1}/$n" else "") + "   ✕"
+            }
+            loopChip.contentDescription = "Leave the edit and play this video normally"
+            return
+        }
         if (mode == Mode.CLIPS) {
             loopChip.visibility = VISIBLE
             loopChip.text = "🔁 ${clipsLabel()}   ✕"
@@ -737,7 +996,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun togglePlay() {
         if (player.playbackState == Player.STATE_ENDED) {
             // Finished: Play starts again (the player still holds "play" from before, so don't just flip it).
-            player.seekTo(if (mode == Mode.WALL) 0L else loop?.start ?: 0L)
+            if (mode == Mode.EDIT) player.seekTo(0, 0) else player.seekTo(if (mode == Mode.WALL) 0L else loop?.start ?: 0L)
             player.play()
             return
         }
@@ -777,16 +1036,16 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun duration(): Long = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: (ref?.durationMs ?: 0)
 
     fun seekBy(ms: Long) {
-        val d = duration()
+        val d = barDuration()
         // Stop just short of the end so the video doesn't finish; very short videos have no room for that.
         val max = when {
             d > 1000 -> d - 250
             d > 0 -> d
             else -> Long.MAX_VALUE
         }
-        val target = (player.currentPosition + ms).coerceIn(0L, max)
+        val target = (barPosition() + ms).coerceIn(0L, max)
         player.setSeekParameters(jumpPrecision())
-        player.seekTo(target)
+        seekOnBar(target)
     }
 
     /** ⚙ Precise jumps: the exact frame, or the nearest key frame (quicker). */
@@ -893,6 +1152,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             add(B(1, 7, c.barButton("+$ahead", "Ahead $ahead seconds") { seekBy(ahead * 1000L) }))
             add(B(2, 1, soundButton))
             if (mode == Mode.NORMAL) add(B(3, 2, c.iconButton(R.drawable.ic_cut, "Clips: mark A and B") { host.onClips(this@VideoTile) }))
+            if (mode == Mode.EDIT) add(B(3, 2, c.iconButton(R.drawable.ic_cut, "Edit tools: cut out parts") { host.onEdit(this@VideoTile) }))
             add(B(4, 5, c.iconButton(if (Prefs.fill) R.drawable.ic_fit else R.drawable.ic_fill, if (Prefs.fill) "Fit the whole picture" else "Fill the tile (crop the edges)") { host.onFill() }))
             if (many) {
                 add(B(5, 9, c.iconButton(R.drawable.ic_swap, "Move this video one place") { host.onMove(this@VideoTile) }))
@@ -1084,9 +1344,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** The first move of one finger decides: move a zoomed picture, or a swipe (⚙ Settings → Gestures). */
     private fun beginDrag(dx: Float, dy: Float) {
         drag = if (zoom.k > 1.01f) Drag.PAN else when (
-            SwipeMath.kind(dx, dy, downX, width, Prefs.swipeSeek && duration() > 0, Prefs.swipeBrightness, Prefs.swipeVolume)
+            SwipeMath.kind(dx, dy, downX, width, Prefs.swipeSeek && barDuration() > 0, Prefs.swipeBrightness, Prefs.swipeVolume)
         ) {
-            SwipeMath.Kind.SEEK -> { dragStartPos = player.currentPosition; dragTarget = -1; Drag.SEEK }
+            SwipeMath.Kind.SEEK -> { dragStartPos = barPosition(); dragTarget = -1; Drag.SEEK }
             SwipeMath.Kind.BRIGHTNESS -> { dragStartLevel = host.brightness(); Drag.BRIGHTNESS }
             SwipeMath.Kind.VOLUME -> { dragStartVolume = host.volume().first; Drag.VOLUME }
             SwipeMath.Kind.NONE -> Drag.NONE
@@ -1095,7 +1355,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     private fun dragSeek(dx: Float) {
-        val d = duration()
+        val d = barDuration()
         val target = SwipeMath.seekTarget(dragStartPos, dx, width, d)
         dragTarget = target
         val delta = (target - dragStartPos) / 1000
@@ -1105,14 +1365,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (now - lastSeekAt > 150) {
             lastSeekAt = now
             player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-            player.seekTo(target)
+            seekOnBar(target)
         }
     }
 
     private fun endDrag(commit: Boolean) {
         if (drag == Drag.SEEK && commit && dragTarget >= 0) {
             player.setSeekParameters(jumpPrecision())
-            player.seekTo(dragTarget)
+            seekOnBar(dragTarget)
         }
         if (drag == Drag.SEEK || drag == Drag.BRIGHTNESS || drag == Drag.VOLUME) hideBubbleSoon()
         drag = Drag.NONE
@@ -1236,6 +1496,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mode == Mode.EDIT && mediaItem != null) {
+                showEditPart(player.currentMediaItemIndex)
+                host.onPlayingChanged()
+                return
+            }
             if (mode == Mode.CLIPS && mediaItem != null) {
                 partItems[mediaItem.mediaId]?.let { showPart(it) }
                 host.onPlayingChanged()
@@ -1274,7 +1539,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             postDelayed(recoverWall, 1500)
         }
         // A clips loop skips a part that can't play, the same way.
-        if (mode == Mode.CLIPS && player.playWhenReady && player.mediaItemCount > 1 && ++clipFailures < player.mediaItemCount) {
+        if ((mode == Mode.CLIPS || mode == Mode.EDIT) && player.playWhenReady && player.mediaItemCount > 1 && ++clipFailures < player.mediaItemCount) {
             removeCallbacks(recoverClips)
             postDelayed(recoverClips, 1500)
         }
@@ -1318,7 +1583,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
             if (!fromUser) return
             host.onUserActivity()
-            val d = duration()
+            val d = barDuration()
             if (d <= 0) return
             val target = d * progress / SEEK_MAX
             time.text = Format.dur(target)
@@ -1326,7 +1591,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             if (now - lastSeekAt > 120) {
                 lastSeekAt = now
                 player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                player.seekTo(target)
+                seekOnBar(target)
             }
         }
 
@@ -1334,10 +1599,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
         override fun onStopTrackingTouch(sb: SeekBar) {
             seeking = false
-            val d = duration()
+            val d = barDuration()
             if (d > 0) {
                 player.setSeekParameters(SeekParameters.EXACT)
-                player.seekTo(d * sb.progress / SEEK_MAX)
+                seekOnBar(d * sb.progress / SEEK_MAX)
             }
         }
     }
@@ -1366,7 +1631,18 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val pos = player.currentPosition
         val l = loop
         if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) loopAround(l)
-        if (!seeking && controlsShown) {
+        if (!seeking && controlsShown && mode == Mode.EDIT) {
+            // An edit: the whole edit's time (its parts at their speeds), the bar spanning all of it.
+            val t = editPosition()
+            val d = barDuration()
+            if (d > 0) seek.progress = ((t * SEEK_MAX) / d).toInt()
+            val left = Prefs.showRemaining
+            time.text = when {
+                compact -> if (left) "−${Format.dur((d - t).coerceAtLeast(0))}" else Format.dur(t)
+                left -> "${Format.dur(t)} / −${Format.dur((d - t).coerceAtLeast(0))}"
+                else -> "${Format.dur(t)} / ${Format.dur(d)}"
+            }
+        } else if (!seeking && controlsShown) {
             val d = duration()
             if (d > 0) seek.progress = ((pos * SEEK_MAX) / d).toInt()
             // A clip in a clips loop: the time in the video, and where the clip ends (the bar spans the clip).

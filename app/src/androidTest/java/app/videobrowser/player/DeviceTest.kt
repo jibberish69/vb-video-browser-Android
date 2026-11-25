@@ -23,6 +23,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.PlayerActivity
@@ -327,6 +329,42 @@ class DeviceTest {
         assertEquals(listOf(1_000L, 6_000L, 1_000L), seen.take(3))
         assertTrue(main { t.player.isPlaying })
         assertTrue(near(centreColour(t), colors.getValue("red.mp4")))
+    }
+
+    @Test fun anEditPlaysItsPartsInOrderAtTheirSpeeds() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(
+            EditPart(red, 0, 3_000),
+            EditPart(green, 5_000, 7_000, speed = 2f),
+            EditPart(red, 10_000, 12_000),
+        )))
+        val a = player(PlayerActivity.editIntent(ctx, e.id))
+        val t = main { a.tiles.single() }
+        waitFor("edit playing") { t.player.isPlaying }
+        // Which part plays, when each one starts, and the picture and speed during the middle one.
+        val order = mutableListOf<Int>()
+        val startedAt = mutableListOf<Long>()
+        var greenSeen = false
+        var speedInGreen = 0f
+        val end = SystemClock.uptimeMillis() + 25_000
+        while (SystemClock.uptimeMillis() < end && order.size < 4) {
+            val i = main { t.editIndex() }
+            if (order.lastOrNull() != i) { order += i; startedAt += SystemClock.uptimeMillis() }
+            if (i == 1 && main { t.player.isPlaying && t.player.currentPosition > 300 }) {
+                if (near(centreColour(t), colors.getValue("green.mp4"))) greenSeen = true
+                speedInGreen = main { t.player.playbackParameters.speed }
+            }
+            Thread.sleep(50)
+        }
+        val gaps = startedAt.zipWithNext { x, y -> y - x }
+        log("edit: parts $order, part lengths $gaps ms, green=$greenSeen, speed=$speedInGreen")
+        assertEquals("in order, then round again", listOf(0, 1, 2, 0), order.take(4))
+        assertTrue("the middle part shows the green video", greenSeen)
+        assertEquals(2f, speedInGreen, 0.01f)
+        // The middle part (2 s of video at 2×) takes about a second; the last about 2 s.
+        assertTrue("middle part at 2×: ${gaps[1]} ms", gaps[1] in 600..2_200)
+        assertTrue("last part: ${gaps[2]} ms", gaps[2] in 1_400..3_500)
     }
 
     @Test fun clipWallMovesOnToOtherClips() {

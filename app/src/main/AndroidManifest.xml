@@ -75,6 +75,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".edits.EditsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.SettingsActivity"
             android:exported="false" />
 

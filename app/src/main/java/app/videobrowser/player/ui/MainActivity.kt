@@ -129,6 +129,7 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onMenu(anchor: View) {
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 1, "✂ My clips")
+            menu.add(0, 7, 1, "🎬 My edits")
             menu.add(0, 2, 2, "📂 Open a file…")
             menu.add(0, 3, 3, "🔗 Open a link…")
             menu.add(0, 4, 4, "🖥 Video Browser on your PC")
@@ -137,6 +138,7 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> onClips()
+                    7 -> startActivity(app.videobrowser.player.edits.EditsActivity.intent(this@MainActivity))
                     2 -> openFile.launch(arrayOf("video/*"))
                     3 -> askLink()
                     4 -> openVideoBrowser()

@@ -1,0 +1,250 @@
+package app.videobrowser.player.edits
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import app.videobrowser.player.R
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Privacy
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.player.EditPlan
+import app.videobrowser.player.player.PlayerActivity
+import app.videobrowser.player.ui.AspectFrame
+import app.videobrowser.player.ui.ThumbLoader
+import app.videobrowser.player.util.Format
+import app.videobrowser.player.util.MATCH
+import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.color
+import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.flp
+import app.videobrowser.player.util.iconButton
+import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.text
+
+/** 🎬 My edits: every saved edit. Tap one to play it; ⋯ to rename, copy, loop or delete it. */
+class EditsActivity : AppCompatActivity() {
+    /** Opened from the private area: only edits with private videos, and the same lock. */
+    private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
+    private val guard = Privacy.Guard(this)
+
+    private fun Intent.keepPrivate(): Intent = if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
+
+    private var shown: List<Edit> = emptyList()
+    private lateinit var title: TextView
+    private lateinit var empty: TextView
+    private lateinit var grid: RecyclerView
+    private val adapter = EditAdapter()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Prefs.init(this)
+        Store.init(this)
+        if (isPrivate) guard.create() else app.videobrowser.player.ui.Secure.apply(this)
+
+        title = text("🎬 My edits", 18f, R.color.text, bold = true)
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(6), dp(8), dp(2))
+            addView(iconButton(R.drawable.ic_back, "Back") { finish() })
+            addView(title, lp(0, WRAP, 1f))
+            addView(iconButton(R.drawable.ic_help, "How edits work") { app.videobrowser.player.ui.Help.show(this@EditsActivity) })
+        }
+        empty = text("", 15f, R.color.muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(40), dp(24), dp(24))
+            visibility = View.GONE
+        }
+        grid = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@EditsActivity, columns())
+            adapter = this@EditsActivity.adapter
+            clipToPadding = false
+            setPadding(dp(6), dp(4), dp(6), dp(24))
+        }
+        val body = android.widget.FrameLayout(this).apply {
+            addView(grid, flp(MATCH, MATCH))
+            addView(empty, flp(MATCH, WRAP))
+        }
+        val rootView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(R.color.bg))
+            addView(top, lp(MATCH, WRAP))
+            addView(body, lp(MATCH, 0, 1f))
+        }
+        setContentView(rootView)
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (isPrivate && !guard.start()) return
+        refresh()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isPrivate) guard.stop()
+        Store.flush()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        (grid.layoutManager as GridLayoutManager).spanCount = columns()
+    }
+
+    private fun columns(): Int {
+        val c = resources.configuration
+        return if (c.screenWidthDp > c.screenHeightDp) 3 else 2
+    }
+
+    private fun refresh() {
+        shown = Store.edits(private = isPrivate)
+        title.text = (if (isPrivate) "🔒 Private edits" else "🎬 My edits") + " (${shown.size})"
+        empty.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
+        empty.text = "No edits yet.\n\nAn edit plays parts of your videos as one video, without the boring bits. " +
+            "In the player: ⋯ → 🎬 Cut out boring parts. Or loop a video's clips and ⋯ → 🎬 Save this loop as an edit."
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun play(e: Edit) = startActivity(PlayerActivity.editIntent(this, e.id).keepPrivate())
+
+    private fun menuFor(e: Edit, anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(0, 1, 1, "▶ Play")
+            menu.add(0, 2, 2, if (e.loop) "✓ 🔁 Starts again after the last part" else "🔁 Start again after the last part")
+            menu.add(0, 3, 3, "✏ Rename")
+            menu.add(0, 4, 4, "⧉ Make a copy")
+            menu.add(0, 5, 5, "🗑 Delete")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> play(e)
+                    2 -> { Store.saveEdit(e.copy(loop = !e.loop)); refresh() }
+                    3 -> rename(e)
+                    4 -> {
+                        val names = (Store.edits(false) + Store.edits(true)).map { x -> x.name.lowercase() }.toSet()
+                        var n = 2
+                        while ("${e.name} ($n)".lowercase() in names) n++
+                        val now = System.currentTimeMillis()
+                        Store.saveEdit(e.copy(id = Store.newEditId(), name = "${e.name} ($n)", created = now, updated = now))
+                        refresh()
+                    }
+                    5 -> AlertDialog.Builder(this@EditsActivity)
+                        .setMessage("Delete the edit “${e.name}”? The videos themselves stay as they are.")
+                        .setPositiveButton("Delete") { _, _ -> Store.deleteEdit(e.id); refresh() }
+                        .setNegativeButton("Keep", null)
+                        .show()
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun rename(e: Edit) {
+        val input = EditText(this).apply {
+            setText(e.name)
+            setSingleLine()
+            selectAll()
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Name of the edit")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) { Store.saveEdit(e.copy(name = name)); refresh() }
+                else Toast.makeText(this, "The name can't be empty", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private inner class EditAdapter : RecyclerView.Adapter<Holder>() {
+        override fun getItemCount() = shown.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(EditTile(parent.context))
+        override fun onBindViewHolder(h: Holder, position: Int) {
+            val e = shown[position]
+            val first = e.parts.first()
+            h.tile.title.text = e.name
+            val videos = e.parts.map { it.video.key }.distinct().size
+            h.tile.info.text = listOf(
+                if (e.parts.size == 1) "1 part" else "${e.parts.size} parts",
+                Format.dur(EditPlan.totalMs(e.parts)),
+                if (videos > 1) "$videos videos" else "",
+                if (e.loop) "🔁" else "",
+            ).filter { it.isNotEmpty() }.joinToString(" · ")
+            ThumbLoader.load(h.tile.image, first.video, first.start)
+            h.tile.setOnClickListener { play(e) }
+            h.tile.setOnLongClickListener { menuFor(e, h.tile); true }
+            h.tile.more.setOnClickListener { menuFor(e, it) }
+        }
+    }
+
+    private class Holder(val tile: EditTile) : RecyclerView.ViewHolder(tile)
+
+    @SuppressLint("ViewConstructor")
+    private class EditTile(context: Context) : LinearLayout(context) {
+        val image = ImageView(context)
+        val title: TextView
+        val info: TextView
+        val more: ImageView
+
+        init {
+            orientation = VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(8))
+            val out = android.util.TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+            setBackgroundResource(out.resourceId)
+            val frame = AspectFrame(context, 16f / 9f)
+            image.scaleType = ImageView.ScaleType.CENTER_CROP
+            image.setBackgroundColor(context.color(R.color.surface))
+            frame.addView(image, flp(MATCH, MATCH))
+            frame.addView(context.text("🎬", 18f, R.color.text).apply {
+                setBackgroundResource(R.drawable.bubble_bg)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+            }, flp(WRAP, WRAP, Gravity.CENTER))
+            addView(frame, lp(MATCH, WRAP))
+            title = context.text("", 13f, R.color.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+            info = context.text("", 11f, R.color.muted).apply { maxLines = 1 }
+            more = context.iconButton(R.drawable.ic_more, "More") {}
+            val textCol = LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(2), dp(4), 0, 0)
+                addView(title, lp(MATCH, WRAP))
+                addView(info, lp(MATCH, WRAP))
+            }
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(textCol, lp(0, WRAP, 1f))
+                addView(more)
+            }, lp(MATCH, WRAP))
+        }
+    }
+
+    companion object {
+        fun intent(context: Context, private: Boolean = false): Intent =
+            Intent(context, EditsActivity::class.java).apply { if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) }
+    }
+}

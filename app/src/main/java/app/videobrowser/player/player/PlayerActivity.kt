@@ -25,12 +25,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.ui.Help
 import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.util.MATCH
@@ -45,6 +48,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private lateinit var root: FrameLayout
     private lateinit var grid: TileGrid
     private lateinit var clipPanel: ClipPanel
+    private lateinit var editPanel: EditPanel
     private lateinit var pickerBox: FrameLayout
     private var picker: LibraryPanel? = null
 
@@ -91,7 +95,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val keys = gone.map { it.key }.toSet()
         grid.order.toList().forEach { t ->
             when (t.mode) {
-                VideoTile.Mode.CLIPS -> if (!t.dropFromPlaylist(keys)) onClose(t)
+                VideoTile.Mode.CLIPS, VideoTile.Mode.EDIT -> if (!t.dropFromPlaylist(keys)) onClose(t)
                 VideoTile.Mode.NORMAL -> if (t.ref?.key in keys) onClose(t)
                 VideoTile.Mode.WALL -> Unit
             }
@@ -108,10 +112,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         root = FrameLayout(this)
         grid = TileGrid(this) { onUserActivity() }
         clipPanel = ClipPanel(this, this).apply { visibility = View.GONE }
+        editPanel = EditPanel(this, this).apply { visibility = View.GONE }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(grid, lp(MATCH, 0, 1f))
             addView(clipPanel, lp(MATCH, WRAP))
+            addView(editPanel, lp(MATCH, WRAP))
         }
         root.addView(column, flp(MATCH, MATCH))
         pickerBox = FrameLayout(this).apply { visibility = View.GONE }
@@ -136,6 +142,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 when {
                     pickerBox.visibility == View.VISIBLE -> hidePicker()
                     clipPanel.visibility == View.VISIBLE -> hideClips()
+                    editPanel.visibility == View.VISIBLE -> hideEdit()
                     else -> finish()
                 }
             }
@@ -183,6 +190,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             i.getStringExtra(EXTRA_MODE) == MODE_WALL -> {
                 return startWall(i.getIntExtra(EXTRA_MIN_STARS, 0), i.getStringExtra(EXTRA_QUERY) ?: "", i.getBooleanExtra(EXTRA_IN_ORDER, false))
             }
+        }
+        i.getStringExtra(EXTRA_EDIT)?.let { id ->
+            val e = Store.edit(id) ?: return false
+            // A private edit only plays from the private area.
+            if (Store.isPrivateEdit(e) && !isPrivate) return false
+            addTile().openEdit(e)
+            paintAllSound()
+            return true
         }
         val refs = IntentCompat.getParcelableArrayListExtra(i, EXTRA_REFS, VideoRef::class.java) ?: return false
         if (refs.isEmpty()) return false
@@ -245,6 +260,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             return
         }
         if (clipPanel.tile === tile) hideClips()
+        if (editPanel.tile === tile) hideEdit()
         Store.setLoopClips(r, true)
         tile.openClips(listOf(r))
         Toast.makeText(this, "Looping ${if (n == 1) "its clip" else "its $n clips"}. It opens this way next time too; tap ✕ on the loop to play it normally.", Toast.LENGTH_LONG).show()
@@ -354,6 +370,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onClose(tile: VideoTile) {
         if (clipPanel.tile === tile) hideClips()
+        if (editPanel.tile === tile) hideEdit()
         tile.release()
         grid.remove(tile)
         if (audible === tile) audible = grid.order.firstOrNull()
@@ -377,6 +394,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onClips(tile: VideoTile) {
         if (tile.mode != VideoTile.Mode.NORMAL) return
+        if (editPanel.visibility == View.VISIBLE) hideEdit()
         clipPanel.bind(tile)
         clipPanel.visibility = View.VISIBLE
         setControls(true)
@@ -386,6 +404,86 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         clipPanel.unbind()
         clipPanel.visibility = View.GONE
         scheduleHide()
+    }
+
+    /* ---------- 🎬 edits ---------- */
+
+    override fun onModeChanged(tile: VideoTile) {
+        // The tool panels follow their tile: they close when it stops being a whole video (clips) or an edit.
+        if (::clipPanel.isInitialized) clipPanel.onTileChanged()
+        if (::editPanel.isInitialized) editPanel.onTileChanged()
+    }
+
+    override fun onEdit(tile: VideoTile) {
+        if (tile.mode != VideoTile.Mode.EDIT) return
+        if (clipPanel.visibility == View.VISIBLE) hideClips()
+        editPanel.bind(tile)
+        editPanel.visibility = View.VISIBLE
+        setControls(true)
+    }
+
+    fun hideEdit() {
+        editPanel.unbind()
+        editPanel.visibility = View.GONE
+        scheduleHide()
+    }
+
+    /** A video's length: as the library knows it, or as learned while playing it. */
+    private fun lengthOf(v: VideoRef): Long = v.durationMs.takeIf { it > 0 } ?: Store.get(v.key)?.ref?.durationMs ?: 0
+
+    private fun takenEditNames() = (Store.edits(false) + Store.edits(true)).map { it.name }
+
+    /**
+     * 🎬 Cut out boring parts: the video playing becomes an edit of itself (saved at the first cut),
+     * with the edit tools open.
+     */
+    fun makeEdit(tile: VideoTile) {
+        val r = tile.ref ?: return
+        val d = tile.duration()
+        if (d < EditPlan.MIN_PART_MS) {
+            Toast.makeText(this, "Wait until the video has loaded", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (clipPanel.tile === tile) hideClips()
+        val e = Edit(Store.newEditId(), EditPlan.defaultName(r, takenEditNames()), listOf(EditPart(r, 0, d)))
+        tile.openEdit(e, atMs = tile.position(), draft = true)
+        onEdit(tile)
+        Toast.makeText(this, "Set A where a boring part starts and B where it ends, then ✂ Cut", Toast.LENGTH_LONG).show()
+    }
+
+    /** 🎬 Keeps what a clips loop plays (each video's clips, in order) as an edit, and plays on as that. */
+    fun saveLoopAsEdit(tile: VideoTile) {
+        val segs = tile.loopSegments
+        val parts = EditPlan.fromSegments(segs) { lengthOf(it) }
+        if (parts.isEmpty()) {
+            Toast.makeText(this, "Nothing to keep yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // Carry on from the same place: the parts kept before the one playing, and how far into it.
+        val kept = EditPlan.fromSegments(segs.take(tile.player.currentMediaItemIndex)) { lengthOf(it) }.size
+        val at = EditPlan.startOf(parts, kept) + tile.position()
+        val e = Store.saveEdit(Edit(Store.newEditId(), EditPlan.defaultName(parts.first().video, takenEditNames()), parts))
+        tile.openEdit(e, atMs = at)
+        val missing = segs.size - parts.size
+        Toast.makeText(
+            this,
+            "Saved as “${e.name}” in 🎬 My edits" + if (missing > 0) ". Left out: videos whose length isn't known yet (play them once)." else "",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    /** ⏬ Adds a video at the end of the edit a tile plays: its clips if it has any, else all of it. */
+    fun addToEdit(tile: VideoTile, ref: VideoRef) {
+        val e = tile.edit ?: return
+        val added = EditPlan.fromSegments(ClipPlan.segments(listOf(ref)) { Store.clips(it.key) }) { lengthOf(it) }
+        if (added.isEmpty()) {
+            Toast.makeText(this, "VB Player doesn't know how long that video is yet. Play it once, then add it.", Toast.LENGTH_LONG).show()
+            return
+        }
+        tile.changeEdit(e.copy(parts = e.parts + added), tile.editPosition())
+        val clips = added.size > 1 || added[0].start > 0 || added[0].end < lengthOf(ref)
+        Toast.makeText(this, "Added to the edit: ${ref.name}" + if (clips) " (its clips)" else "", Toast.LENGTH_SHORT).show()
+        if (editPanel.tile === tile) editPanel.paint(force = true)
     }
 
     override fun onFill() {
@@ -400,13 +498,22 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         PopupMenu(this, anchor).apply {
             val m = menu
             if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 1, 1, "✂ Clips: mark A and B")
+            if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 29, 1, "🎬 Cut out boring parts (make an edit)")
             val hasClips = tile.ref?.let { r -> Store.loopableClips(r.key).isNotEmpty() } == true
             if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(0, 18, 1, "🔁 Loop this video's clips")
             if (tile.mode == VideoTile.Mode.CLIPS) {
                 m.add(0, 2, 1, "⏭ Next clip")
                 m.add(0, 20, 1, "▶ Play normally (stop the clips loop)")
+                m.add(0, 30, 1, "🎬 Save this loop as an edit")
             }
-            if (tile.mode != VideoTile.Mode.WALL) m.add(0, 19, 1, "⏬ Play next (after this one)…")
+            val inEdit = tile.mode == VideoTile.Mode.EDIT
+            if (inEdit) {
+                m.add(0, 26, 1, "✂ Edit tools: cut out parts")
+                if (tile.editParts.size > 1) m.add(0, 2, 1, "⏭ Next part")
+                m.add(0, 27, 1, if (tile.edit?.loop == true) "✓ 🔁 Loop the edit" else "🔁 Loop the edit")
+                m.add(0, 28, 1, "▶ Play this video normally (leave the edit)")
+            }
+            if (tile.mode != VideoTile.Mode.WALL) m.add(0, 19, 1, if (inEdit) "⏬ Add a video to this edit…" else "⏬ Play next (after this one)…")
             if (tile.mode == VideoTile.Mode.WALL) {
                 m.add(0, 2, 2, "⏭ Next clip")
                 m.add(0, 21, 2, if (Prefs.wallRepeat) "✓ Repeat each clip until ⏭" else "🔁 Repeat each clip until ⏭")
@@ -415,7 +522,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             val ahead = tile.fwdSecs()
             m.add(0, 13, 2, "⏪ Jump back $back s")
             m.add(0, 14, 2, "⏩ Jump ahead $ahead s")
-            m.add(0, 3, 3, "⏱ Speed (${app.videobrowser.player.util.Format.speed(speed)})")
+            m.add(0, 3, 3, (if (inEdit) "⏱ This part's speed (" else "⏱ Speed (") + "${app.videobrowser.player.util.Format.speed(speed)})")
             if (grid.order.size == TileMath.MAX_TILES && !isWide()) {
                 m.add(0, 15, 4, if (Prefs.gridUpright) "☰ Show as four rows" else "▦ Show as a 2×2 grid")
             }
@@ -428,6 +535,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             }
             if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 9, 9, "⏮ Start over")
             if (tile.mode == VideoTile.Mode.CLIPS) m.add(0, 9, 9, "⏮ Back to the first clip")
+            if (inEdit) m.add(0, 9, 9, "⏮ Back to the start of the edit")
             m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
             m.add(0, 23, 10, if (sleepAt > 0) "⏾ Sleep timer (${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left)" else "⏾ Sleep timer…")
             m.add(0, 24, 10, "📺 Show on a TV (cast the screen)…")
@@ -447,7 +555,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     6 -> onAdd(tile)
                     7 -> onMove(tile)
                     8 -> onSolo(tile)
-                    9 -> if (tile.mode == VideoTile.Mode.CLIPS) { tile.player.seekTo(0, 0); tile.player.play() }
+                    9 -> if (tile.mode == VideoTile.Mode.CLIPS || tile.mode == VideoTile.Mode.EDIT) { tile.player.seekTo(0, 0); tile.player.play() }
                         else { tile.stopLoop(); tile.player.seekTo(0); tile.player.play() }
                     10 -> toggleRotationLock()
                     11 -> onClose(tile)
@@ -464,6 +572,15 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     19 -> pickNext(tile)
                     20 -> tile.stopClips()
                     22 -> toggleStats()
+                    26 -> onEdit(tile)
+                    27 -> {
+                        val on = tile.edit?.loop != true
+                        tile.setEditLoop(on)
+                        Toast.makeText(this@PlayerActivity, if (on) "The edit starts again after its last part" else "The edit stops after its last part", Toast.LENGTH_SHORT).show()
+                    }
+                    28 -> tile.stopEdit()
+                    29 -> makeEdit(tile)
+                    30 -> saveLoopAsEdit(tile)
                     23 -> chooseSleep()
                     24 -> castScreen()
                     25 -> tile.ref?.let { share(it) }
@@ -492,7 +609,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val now = tile.player.playbackParameters.speed
         PopupMenu(this, anchor).apply {
             speeds.forEachIndexed { i, s -> menu.add(0, i, i, (if (s == now) "✓ " else "") + app.videobrowser.player.util.Format.speed(s)) }
-            setOnMenuItemClickListener { tile.setSpeed(speeds[it.itemId]); true }
+            setOnMenuItemClickListener {
+                // In an edit, the speed belongs to the part playing (and is kept in the edit).
+                if (tile.mode == VideoTile.Mode.EDIT) tile.setPartSpeed(speeds[it.itemId]) else tile.setSpeed(speeds[it.itemId])
+                true
+            }
             show()
         }
     }
@@ -583,6 +704,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (isInPictureInPictureMode) {
             if (pickerBox.visibility == View.VISIBLE) hidePicker()
             if (clipPanel.visibility == View.VISIBLE) hideClips()
+            if (editPanel.visibility == View.VISIBLE) hideEdit()
             setControls(false)
         }
     }
@@ -605,7 +727,13 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             pickerBox.addView(it, flp(MATCH, MATCH))
             it.reload()
         }
-        p.setPickHint(if (pickFor != null) "Pick a video to play next" else "Pick a video to add")
+        p.setPickHint(
+            when {
+                pickFor?.mode == VideoTile.Mode.EDIT -> "Pick a video to add to the edit"
+                pickFor != null -> "Pick a video to play next"
+                else -> "Pick a video to add"
+            },
+        )
         p.refresh(keepScroll = true)
         pickerBox.visibility = View.VISIBLE
         removeCallbacksHide()
@@ -623,7 +751,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         hidePicker()
         // The clip tools mark times in a whole video; the tile is about to become a clips loop.
         if (queueOn != null && clipPanel.tile === queueOn) hideClips()
-        if (queueOn != null) {
+        if (queueOn != null && queueOn.mode == VideoTile.Mode.EDIT) {
+            addToEdit(queueOn, ref)
+        } else if (queueOn != null) {
             queueOn.playNext(ref)
             Toast.makeText(this, "Plays next: ${ref.name}", Toast.LENGTH_SHORT).show()
         } else if (grid.order.size >= TileMath.MAX_TILES) {
@@ -675,7 +805,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     private fun scheduleHide() {
         root.removeCallbacks(hide)
-        val busy = pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE
+        val busy = pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE
         if (!busy && grid.order.any { it.isPlaying() }) root.postDelayed(hide, Prefs.hideMs.toLong())
     }
 
@@ -689,6 +819,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         }
         if (controlsShown) scheduleHide()
         clipPanel.onTileChanged()
+        editPanel.onTileChanged()
     }
 
     /* ---------- audio focus: other apps' sound pauses us, and ours pauses theirs ---------- */
@@ -779,6 +910,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         const val EXTRA_ZOOM_Y = "zoomY"
         const val EXTRA_LOOP_CLIPS = "loopClips"
         const val EXTRA_WHOLE = "whole"
+        const val EXTRA_EDIT = "edit"
         private const val STATE_TILES = "vbplayer.tiles"
         private const val STATE_AUDIBLE = "vbplayer.audible"
 
@@ -795,6 +927,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 .apply {
                     c.clip.zoom?.let { z -> putExtra(EXTRA_ZOOM_S, z.s).putExtra(EXTRA_ZOOM_X, z.x).putExtra(EXTRA_ZOOM_Y, z.y) }
                 }
+
+        /** 🎬 Plays a saved edit. */
+        fun editIntent(context: Context, editId: String): Intent =
+            Intent(context, PlayerActivity::class.java).putExtra(EXTRA_EDIT, editId)
 
         /** One tile looping each video's clips (or the whole video, if it has none), one after another. */
         fun loopIntent(context: Context, refs: List<VideoRef>): Intent = intent(context, refs).putExtra(EXTRA_LOOP_CLIPS, true)

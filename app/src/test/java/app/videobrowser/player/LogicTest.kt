@@ -1,6 +1,13 @@
 package app.videobrowser.player
 
+import app.videobrowser.player.data.Clip
+import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.player.Box
+import app.videobrowser.player.player.ClipPlan
+import app.videobrowser.player.player.EditPlan
+import app.videobrowser.player.player.EditPlan.Mark
 import app.videobrowser.player.player.SkipRun
 import app.videobrowser.player.player.TapMath
 import app.videobrowser.player.player.TileMath
@@ -285,5 +292,104 @@ class LogicTest {
         assertEquals("1080p", Format.res(1080, 1920))
         assertEquals("1.5 GB", Format.size(1610612736))
         assertNotEquals("", Format.date(1_700_000_000_000))
+    }
+
+    private val va = VideoRef("content://media/1", "Beach Day.mp4", 1000, durationMs = 60_000)
+    private val vb = VideoRef("content://media/2", "Lake.mov", 2000, durationMs = 30_000)
+
+    @Test fun anEditsTimelineRunsThroughItsPartsAtTheirSpeeds() {
+        val parts = listOf(
+            EditPart(va, 10_000, 20_000),             // plays 10 s
+            EditPart(vb, 0, 8_000, speed = 2f),       // plays 4 s
+            EditPart(va, 40_000, 46_000, speed = 0.5f), // plays 12 s
+        )
+        assertEquals(26_000L, EditPlan.totalMs(parts))
+        assertEquals(10_000L, EditPlan.startOf(parts, 1))
+        assertEquals(14_000L, EditPlan.startOf(parts, 2))
+        // The player's position in a part is in the video's time; at 2× it covers ground twice as fast.
+        assertEquals(12_000L, EditPlan.timeAt(parts, 1, 4_000))
+        assertEquals(10_000L + 2_000, EditPlan.locate(parts, 12_000).let { (i, o) -> EditPlan.timeAt(parts, i, o) })
+        assertEquals(1 to 4_000L, EditPlan.locate(parts, 12_000))
+        assertEquals(0 to 0L, EditPlan.locate(parts, -5))
+        assertEquals(2 to 1_000L, EditPlan.locate(parts, 16_000))
+        assertEquals("past the end: the end of the last part", 2 to 6_000L, EditPlan.locate(parts, 99_000))
+        // Round trips at many points.
+        for (t in 0L until 26_000L step 250) {
+            val (i, o) = EditPlan.locate(parts, t)
+            assertEquals(t.toDouble(), EditPlan.timeAt(parts, i, o).toDouble(), 2.0)
+        }
+    }
+
+    @Test fun cuttingWithinAPartSplitsIt() {
+        val parts = listOf(EditPart(va, 0, 60_000))
+        val (out, next) = EditPlan.cut(parts, Mark(0, 20_000), Mark(0, 35_000))
+        assertEquals(listOf(EditPart(va, 0, 20_000), EditPart(va, 35_000, 60_000)), out)
+        assertEquals("plays on from the part after the cut", 1, next)
+        // Marks in either order.
+        assertEquals(out, EditPlan.cut(parts, Mark(0, 35_000), Mark(0, 20_000)).first)
+        // A cut from the very start leaves no stub before it.
+        val (fromStart, n2) = EditPlan.cut(parts, Mark(0, 0), Mark(0, 5_000))
+        assertEquals(listOf(EditPart(va, 5_000, 60_000)), fromStart)
+        assertEquals(0, n2)
+        // Nor a sliver shorter than a part can be.
+        assertEquals(listOf(EditPart(va, 5_000, 60_000)), EditPlan.cut(parts, Mark(0, 100), Mark(0, 5_000)).first)
+        // To the very end: nothing comes after it.
+        val (toEnd, n3) = EditPlan.cut(parts, Mark(0, 50_000), Mark(0, 60_000))
+        assertEquals(listOf(EditPart(va, 0, 50_000)), toEnd)
+        assertEquals(1, n3)
+    }
+
+    @Test fun cuttingAcrossPartsTrimsTheEndsAndDropsWhatIsBetween() {
+        val z = Zoom(2f, 0.3f, 0.4f)
+        val parts = listOf(
+            EditPart(va, 0, 10_000),
+            EditPart(vb, 0, 30_000, speed = 2f),
+            EditPart(va, 30_000, 40_000, zoom = z),
+            EditPart(vb, 5_000, 9_000),
+        )
+        val (out, next) = EditPlan.cut(parts, Mark(0, 6_000), Mark(2, 32_000))
+        assertEquals(
+            listOf(EditPart(va, 0, 6_000), EditPart(va, 32_000, 40_000, zoom = z), EditPart(vb, 5_000, 9_000)),
+            out,
+        )
+        assertEquals(1, next)
+        // Marks outside their part are kept inside it.
+        assertEquals(parts.size, EditPlan.cut(parts, Mark(1, -50), Mark(1, -10)).first.size)
+    }
+
+    @Test fun partsCanBeTrimmedAtEitherEndAndMoved() {
+        val parts = listOf(EditPart(va, 10_000, 20_000), EditPart(vb, 0, 5_000))
+        assertEquals(EditPart(va, 14_000, 20_000), EditPlan.startAt(parts, 0, 14_000)?.get(0))
+        assertEquals(EditPart(va, 10_000, 14_000), EditPlan.endAt(parts, 0, 14_000)?.get(0))
+        assertEquals("nothing would be left", null, EditPlan.startAt(parts, 0, 19_950))
+        assertEquals(null, EditPlan.endAt(parts, 0, 10_050))
+        assertEquals(null, EditPlan.endAt(parts, 5, 1_000))
+        assertEquals(listOf(parts[1], parts[0]), EditPlan.move(parts, 0, 1))
+        assertEquals(listOf(parts[1], parts[0]), EditPlan.move(parts, 1, -1))
+        assertEquals("already first", parts, EditPlan.move(parts, 0, -1))
+    }
+
+    @Test fun aClipsLoopBecomesTheSamePartsAsAnEdit() {
+        val z = Zoom(1.5f, 0.5f, 0.5f)
+        val clips = listOf(Clip("a", 40_000, 44_000, repeat = 2), Clip("b", 12_000, 17_500, zoom = z))
+        val segments = ClipPlan.segments(listOf(va, vb)) { if (it == va) clips else emptyList() }
+        val parts = EditPlan.fromSegments(segments) { it.durationMs }
+        assertEquals(
+            listOf(
+                EditPart(va, 12_000, 17_500, zoom = z),
+                EditPart(va, 40_000, 44_000), EditPart(va, 40_000, 44_000),
+                EditPart(vb, 0, 30_000),
+            ),
+            parts,
+        )
+        // A whole video whose length isn't known yet is left out.
+        val link = VideoRef("http://pc:8787/play/1", "Talk.mp4")
+        assertEquals(emptyList<EditPart>(), EditPlan.fromSegments(ClipPlan.segments(listOf(link)) { emptyList() }) { it.durationMs })
+    }
+
+    @Test fun newEditsGetAFreeName() {
+        assertEquals("Beach Day (edit)", EditPlan.defaultName(va, emptyList()))
+        assertEquals("Beach Day (edit 2)", EditPlan.defaultName(va, listOf("beach day (edit)")))
+        assertEquals("Beach Day (edit 3)", EditPlan.defaultName(va, listOf("Beach Day (edit)", "Beach Day (edit 2)")))
     }
 }

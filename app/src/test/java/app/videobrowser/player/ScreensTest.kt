@@ -26,6 +26,8 @@ import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
@@ -35,6 +37,9 @@ import app.videobrowser.player.ui.VideoActions
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.edits.EditPanel
+import app.videobrowser.player.edits.EditsActivity
+import app.videobrowser.player.player.EditPlan.Mark
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
@@ -689,6 +694,184 @@ class ScreensTest {
         assertEquals(17_500L, t.loop?.end)
         assertEquals("until stopped", -1, t.loop?.remaining)
         assertEquals("with its framing", 2f, t.zoom.k, 0.05f)
+    }
+
+    /** A video the stand-in media can't open, so its length is the one it was saved with (the stand-in files are a few milliseconds long). */
+    private fun longRef(name: String, ms: Long = 180_000) =
+        VideoRef(android.net.Uri.fromFile(File(app.cacheDir, "missing-$name")).toString(), name, ms / 1000, durationMs = ms)
+
+    private fun click(root: View, label: String) {
+        val v = findAll(root).filterIsInstance<android.widget.TextView>().firstOrNull { it.text.toString() == label }
+            ?: throw AssertionError("no “$label” in: ${treeText(root)}")
+        v.performClick()
+        idle(5)
+    }
+
+    @Test fun cuttingOutABoringPartMakesAnEditThatSkipsIt() {
+        val v = longRef("Beach walk.mp4")
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        t.player.seekTo(30_000); idle()
+        a.makeEdit(t); idle()
+        assertEquals(VideoTile.Mode.EDIT, t.mode)
+        assertTrue("not saved until the first change", t.editDraft && Store.edits().isEmpty())
+        assertEquals("carries on where it was", 30_000L, t.editPosition())
+        val panel = findView(a.window.decorView, EditPanel::class.java)!!
+        assertEquals(View.VISIBLE, panel.visibility)
+        // A where the boring part starts, B where it ends, ✂ Cut.
+        t.seekEdit(Mark(0, 40_000)); idle()
+        click(panel, "Set A")
+        t.seekEdit(Mark(0, 70_000)); idle()
+        click(panel, "Set B")
+        shot(a, "30-edit-tools")
+        click(panel, "✂ Cut A–B")
+        val e = Store.edits().single()
+        assertEquals("Beach walk (edit)", e.name)
+        assertEquals(listOf(EditPart(v, 0, 40_000), EditPart(v, 70_000, 180_000)), e.parts)
+        assertTrue(!t.editDraft)
+        assertEquals("plays on right after the cut", 1, t.editIndex())
+        assertEquals(40_000L, t.editPosition())
+        assertEquals(2, t.player.mediaItemCount)
+        assertEquals(70_000L, t.player.getMediaItemAt(1).clippingConfiguration.startPositionMs)
+        assertTrue("one seek bar over the whole edit: 2:30 long", treeText(t).contains("/ 2:30"))
+        // ⟦ Start part here: the second part now starts 10 s later.
+        t.seekEdit(Mark(1, 80_000)); idle()
+        click(panel, "⟦ Start here")
+        assertEquals(EditPart(v, 80_000, 180_000), Store.edit(e.id)?.parts?.get(1))
+        // ↶ Undo, twice: back to the whole video.
+        click(panel, "↶ Undo")
+        click(panel, "↶ Undo")
+        assertEquals(listOf(EditPart(v, 0, 180_000)), Store.edit(e.id)?.parts)
+        // ✕ on the chip leaves the edit: the video plays whole from where it was.
+        t.stopLoop(); idle()
+        assertEquals(VideoTile.Mode.NORMAL, t.mode)
+        assertEquals(View.GONE, panel.visibility)
+        a.finish()
+    }
+
+    @Test fun anEditPlaysItsPartsAsOneVideo() {
+        val one = longRef("One.mp4")
+        val two = longRef("Two.mp4", 60_000)
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Best bits", listOf(
+            EditPart(one, 10_000, 20_000),
+            EditPart(two, 0, 8_000, speed = 2f, zoom = Zoom(2f, 0.5f, 0.5f)),
+        )))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, e.id)))
+        idle()
+        val t = a.tiles.single()
+        assertEquals(VideoTile.Mode.EDIT, t.mode)
+        assertEquals(2, t.player.mediaItemCount)
+        assertEquals(10_000L, t.player.getMediaItemAt(0).clippingConfiguration.startPositionMs)
+        assertEquals(20_000L, t.player.getMediaItemAt(0).clippingConfiguration.endPositionMs)
+        assertEquals("round and round", androidx.media3.common.Player.REPEAT_MODE_ALL, t.player.repeatMode)
+        assertTrue(treeText(t), treeText(t).contains("🎬 Best bits · part 1/2"))
+        assertTrue("14 s long: 10 s, then 8 s at 2×", treeText(t).contains("/ 0:14"))
+        // ⏭: the second part, at its speed and with its framing.
+        t.next(); idle()
+        assertEquals(1, t.editIndex())
+        assertEquals(2f, t.player.playbackParameters.speed, 0.001f)
+        assertEquals(2f, t.zoom.k, 0.05f)
+        assertEquals(two.name, t.ref?.name)
+        // Jumps move along the whole edit: 3 s back from the start of part 2 is 7 s into part 1.
+        t.seekBy(-3_000); idle()
+        assertEquals(0, t.player.currentMediaItemIndex)
+        assertEquals(7_000L, t.player.currentPosition)
+        assertEquals(1f, t.player.playbackParameters.speed, 0.001f)
+        // ⋯ → This part's speed, and → Loop the edit, are kept in the edit.
+        t.setPartSpeed(1.5f); idle()
+        assertEquals(1.5f, Store.edit(e.id)!!.parts[0].speed, 0.001f)
+        t.setEditLoop(false)
+        assertEquals(false, Store.edit(e.id)?.loop)
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_OFF, t.player.repeatMode)
+        // Adding a video puts it at the end: its clips, or all of it.
+        a.addToEdit(t, longRef("Three.mp4", 30_000)); idle()
+        assertEquals(EditPart(longRef("Three.mp4", 30_000), 0, 30_000), Store.edit(e.id)!!.parts.last())
+        assertEquals(3, t.player.mediaItemCount)
+        a.finish()
+    }
+
+    @Test fun savingAClipsLoopAsAnEditKeepsWhatItPlays() {
+        seedHistory() // ref(0): 12–17.5 s at 2× zoom, and 40–44 s that plays twice
+        val a = player(0)
+        val t = a.tiles[0]
+        a.loopClipsOf(t); idle()
+        a.saveLoopAsEdit(t); idle()
+        assertEquals(VideoTile.Mode.EDIT, t.mode)
+        val e = Store.edits().single()
+        assertEquals(listOf(12_000L to 17_500L, 40_000L to 44_000L, 40_000L to 44_000L), e.parts.map { it.start to it.end })
+        assertEquals(Zoom(2f, 0.4f, 0.5f), e.parts[0].zoom)
+        assertEquals(e.id, t.edit?.id)
+        a.finish()
+    }
+
+    @Test fun aClipCanBeAddedToAnEditFromMyClips() {
+        seedHistory()
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle(30)
+        val c = Store.allClips().first { it.video.key == ref(1).key }
+        clips.javaClass.getDeclaredMethod("addToEdit", ClipRef::class.java).apply { isAccessible = true }.invoke(clips, c)
+        idle()
+        val dialog = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        dialog.listView.performItemClick(dialog.listView, 0, 0) // ＋ New edit
+        idle()
+        val e = Store.edits().single()
+        assertEquals(listOf(EditPart(ref(1), 5_000, 9_000)), e.parts)
+        assertEquals("Concert - Front Row (edit)", e.name)
+    }
+
+    @Test fun myEditsListsEditsAndKeepsPrivateOnesApart() {
+        Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000), EditPart(ref(2), 3_000, 9_000))))
+        val secret = Store.saveEdit(Edit(Store.newEditId(), "Secret", listOf(EditPart(ref(1), 0, 5_000))))
+        Store.setPrivate(listOf(ref(1)), true)
+        val list = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app)))
+        idle(60)
+        val text = treeText(list.window.decorView)
+        assertTrue(text, text.contains("Holiday") && text.contains("2 parts") && text.contains("2 videos"))
+        assertTrue(!text.contains("Secret"))
+        shot(list, "31-my-edits")
+        // A private edit doesn't play outside the private area.
+        val outside = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, secret.id)))
+        idle()
+        assertTrue(outside.isFinishing)
+        // The private area's list has it.
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app, private = true)))
+        idle(60)
+        assertTrue(treeText(priv.window.decorView).contains("Secret"))
+        assertTrue(priv.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+    }
+
+    @Test fun aDeletedVideoLeavesThePlayingEdit() {
+        val one = longRef("One.mp4")
+        val two = longRef("Two.mp4", 60_000)
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(EditPart(one, 0, 5_000), EditPart(two, 0, 5_000), EditPart(one, 9_000, 12_000))))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, e.id)))
+        idle()
+        val t = a.tiles.single()
+        Store.forget(listOf(two)) // what deleting it does first
+        a.onVideosDeleted(listOf(two)); idle()
+        assertEquals(1, a.tiles.size)
+        assertEquals(2, t.player.mediaItemCount)
+        assertTrue(t.editParts.none { it.video.key == two.key })
+        Store.forget(listOf(one))
+        a.onVideosDeleted(listOf(one))
+        assertTrue("nothing left to play", a.isFinishing)
+    }
+
+    @Test fun anEditComesBackWhenAndroidRecreatesThePlayer() {
+        val one = longRef("One.mp4")
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Keep", listOf(EditPart(one, 0, 5_000), EditPart(one, 9_000, 12_000))))
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, e.id))
+        controllers += c
+        c.setup(); idle()
+        c.get().tiles[0].seekEdit(Mark(1, 10_000)); idle()
+        c.recreate(); idle()
+        val t = c.get().tiles.single()
+        assertEquals(VideoTile.Mode.EDIT, t.mode)
+        assertEquals(e.id, t.edit?.id)
+        assertEquals(1, t.editIndex())
+        assertEquals(1_000L, t.player.currentPosition)
     }
 
     @Test fun libraryLoopsThePickedVideosClips() {

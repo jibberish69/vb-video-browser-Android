@@ -10,7 +10,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Per-video memory: resume point, views, favorites, play time and clips.
+ * Per-video memory: resume point, views, favorites, play time and clips, and the 🎬 edits.
  * Kept in one JSON file in the app's private storage. Call from the main thread;
  * writes happen in the background, shortly after the last change.
  */
@@ -19,6 +19,10 @@ object Store {
     private val records = LinkedHashMap<String, VideoRecord>()
     /** Videos that belong to the private area: hidden everywhere else. */
     private val privateKeys = LinkedHashSet<String>()
+    /** 🎬 Edits, by id. */
+    private val edits = LinkedHashMap<String, Edit>()
+    /** The last time stamp given to a saved edit (each save gets a later one, even within a millisecond). */
+    private var lastEditStamp = 0L
     private var file: File? = null
     private val writer = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -34,6 +38,7 @@ object Store {
             val text = runCatching { f.readText() }.getOrNull() ?: return
             runCatching { Codec.decode(text) }.getOrNull()?.let { records.putAll(it) }
             runCatching { Codec.decodePrivate(text) }.getOrNull()?.let { privateKeys.addAll(it) }
+            runCatching { Codec.decodeEdits(text) }.getOrNull()?.forEach { edits[it.id] = it }
         }
     }
 
@@ -54,7 +59,7 @@ object Store {
 
     private fun writeNow() {
         val target = file ?: return
-        val text = synchronized(this) { Codec.encode(records, privateKeys) }
+        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList()) }
         writer.execute {
             runCatching {
                 val tmp = File(target.parentFile, "$FILE.tmp")
@@ -101,6 +106,16 @@ object Store {
                     r.ref = r.ref.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified)
                     any = true
                 }
+            }
+            // Edits keep their own copy of each video's address: point those at the new one too.
+            for ((id, e) in edits.entries.toList()) {
+                var moved = false
+                val parts = e.parts.map { p ->
+                    val now = byKey[p.video.key]
+                    if (now == null || p.video.isRemote || now.uri == p.video.uri) p
+                    else { moved = true; p.copy(video = p.video.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified)) }
+                }
+                if (moved) { edits[id] = e.copy(parts = parts); any = true }
             }
         }
         if (any) changed()
@@ -177,12 +192,19 @@ object Store {
         changed()
     }
 
-    /** Forgets deleted videos completely: history, favorites, clips, private mark. */
+    /** Forgets deleted videos completely: history, favorites, clips, private mark, and their parts of edits. */
     fun forget(refs: Collection<VideoRef>) {
         synchronized(this) {
-            for (r in refs) {
-                records.remove(r.key)
-                privateKeys.remove(r.key)
+            val gone = refs.mapTo(HashSet()) { it.key }
+            for (k in gone) {
+                records.remove(k)
+                privateKeys.remove(k)
+            }
+            for ((id, e) in edits.entries.toList()) {
+                if (e.parts.none { it.video.key in gone }) continue
+                val left = e.parts.filter { it.video.key !in gone }
+                // An edit with nothing left goes too.
+                if (left.isEmpty()) edits.remove(id) else edits[id] = e.copy(parts = left)
             }
         }
         changed()
@@ -190,6 +212,41 @@ object Store {
 
     fun deleteClip(key: String, id: String) {
         synchronized(this) { records[key]?.clips?.removeAll { it.id == id } }
+        changed()
+    }
+
+    /* ---------- 🎬 edits ---------- */
+
+    /** An edit is private when any of its videos is: it then shows only in the private area. */
+    @Synchronized
+    fun isPrivateEdit(e: Edit): Boolean = e.parts.any { it.video.key in privateKeys }
+
+    /** Edits of normal videos, or (private = true) the ones with a private video; last changed first. */
+    @Synchronized
+    fun edits(private: Boolean = false): List<Edit> =
+        edits.values.filter { isPrivateEdit(it) == private }.sortedWith(compareByDescending<Edit> { it.updated }.thenByDescending { it.created })
+
+    @Synchronized
+    fun edit(id: String): Edit? = edits[id]
+
+    fun newEditId(): String = UUID.randomUUID().toString().substring(0, 8)
+
+    /** Saves a new or changed edit, and returns it as saved. One with no parts left is deleted. */
+    fun saveEdit(e: Edit): Edit {
+        val saved: Edit
+        synchronized(this) {
+            // Later than any change before, even within the same millisecond, so "last changed first" holds.
+            val stamp = maxOf(System.currentTimeMillis(), lastEditStamp + 1, (edits.values.maxOfOrNull { it.updated } ?: 0) + 1)
+            lastEditStamp = stamp
+            saved = e.copy(updated = stamp)
+            if (saved.parts.isEmpty()) edits.remove(e.id) else edits[e.id] = saved
+        }
+        changed()
+        return saved
+    }
+
+    fun deleteEdit(id: String) {
+        synchronized(this) { edits.remove(id) }
         changed()
     }
 
@@ -237,24 +294,47 @@ object Store {
     fun resetForTest() {
         records.clear()
         privateKeys.clear()
+        edits.clear()
         file = null
     }
 
     /** JSON in and out, kept apart so it can be tested on its own. */
     object Codec {
-        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet()): String {
+        private fun putRef(o: JSONObject, ref: VideoRef): JSONObject {
+            o.put("uri", ref.uri)
+            o.put("name", ref.name)
+            o.put("size", ref.size)
+            o.put("dur", ref.durationMs)
+            o.put("w", ref.width)
+            o.put("h", ref.height)
+            o.put("folder", ref.folder)
+            o.put("modified", ref.modified)
+            o.put("mediaId", ref.mediaId)
+            return o
+        }
+
+        private fun refOf(o: JSONObject) = VideoRef(
+            uri = o.optString("uri"),
+            name = o.optString("name"),
+            size = o.optLong("size", -1),
+            durationMs = o.optLong("dur"),
+            width = o.optInt("w"),
+            height = o.optInt("h"),
+            folder = o.optString("folder"),
+            modified = o.optLong("modified"),
+            mediaId = o.optLong("mediaId", -1),
+        )
+
+        private fun zoomJson(z: Zoom) = JSONObject().put("s", z.s.toDouble()).put("x", z.x.toDouble()).put("y", z.y.toDouble())
+
+        private fun zoomOf(o: JSONObject?) = o?.let {
+            Zoom(it.optDouble("s", 1.0).toFloat(), it.optDouble("x", 0.5).toFloat(), it.optDouble("y", 0.5).toFloat())
+        }
+
+        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList()): String {
             val vids = JSONObject()
             for ((key, r) in records) {
-                val o = JSONObject()
-                o.put("uri", r.ref.uri)
-                o.put("name", r.ref.name)
-                o.put("size", r.ref.size)
-                o.put("dur", r.ref.durationMs)
-                o.put("w", r.ref.width)
-                o.put("h", r.ref.height)
-                o.put("folder", r.ref.folder)
-                o.put("modified", r.ref.modified)
-                o.put("mediaId", r.ref.mediaId)
+                val o = putRef(JSONObject(), r.ref)
                 o.put("pos", r.pos)
                 o.put("last", r.last)
                 o.put("views", r.views)
@@ -271,13 +351,58 @@ object Store {
                     co.put("rating", c.rating)
                     co.put("on", c.on)
                     co.put("created", c.created)
-                    c.zoom?.let { z -> co.put("zoom", JSONObject().put("s", z.s.toDouble()).put("x", z.x.toDouble()).put("y", z.y.toDouble())) }
+                    c.zoom?.let { z -> co.put("zoom", zoomJson(z)) }
                     clips.put(co)
                 }
                 o.put("clips", clips)
                 vids.put(key, o)
             }
-            return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList())).toString()
+            val ed = JSONArray()
+            for (e in edits) {
+                val parts = JSONArray()
+                for (p in e.parts) {
+                    val po = JSONObject().put("v", putRef(JSONObject(), p.video)).put("start", p.start).put("end", p.end)
+                    if (p.speed != 1f) po.put("speed", p.speed.toDouble())
+                    p.zoom?.let { po.put("zoom", zoomJson(it)) }
+                    parts.put(po)
+                }
+                ed.put(
+                    JSONObject().put("id", e.id).put("name", e.name).put("loop", e.loop)
+                        .put("created", e.created).put("updated", e.updated).put("parts", parts),
+                )
+            }
+            return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
+                .put("edits", ed).toString()
+        }
+
+        fun decodeEdits(text: String): List<Edit> {
+            val arr = JSONObject(text).optJSONArray("edits") ?: return emptyList()
+            val out = ArrayList<Edit>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val pa = o.optJSONArray("parts") ?: JSONArray()
+                val parts = (0 until pa.length()).mapNotNull { j ->
+                    val p = pa.getJSONObject(j)
+                    val v = p.optJSONObject("v") ?: return@mapNotNull null
+                    EditPart(
+                        video = refOf(v),
+                        start = p.optLong("start"),
+                        end = p.optLong("end"),
+                        speed = p.optDouble("speed", 1.0).toFloat(),
+                        zoom = zoomOf(p.optJSONObject("zoom")),
+                    )
+                }
+                if (parts.isEmpty()) continue
+                out += Edit(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    parts = parts,
+                    loop = o.optBoolean("loop", true),
+                    created = o.optLong("created"),
+                    updated = o.optLong("updated"),
+                )
+            }
+            return out
         }
 
         fun decodePrivate(text: String): Set<String> {
@@ -290,24 +415,12 @@ object Store {
             val vids = JSONObject(text).optJSONObject("videos") ?: return out
             for (key in vids.keys()) {
                 val o = vids.getJSONObject(key)
-                val ref = VideoRef(
-                    uri = o.optString("uri"),
-                    name = o.optString("name"),
-                    size = o.optLong("size", -1),
-                    durationMs = o.optLong("dur"),
-                    width = o.optInt("w"),
-                    height = o.optInt("h"),
-                    folder = o.optString("folder"),
-                    modified = o.optLong("modified"),
-                    mediaId = o.optLong("mediaId", -1),
-                )
+                val ref = refOf(o)
                 val clips = mutableListOf<Clip>()
                 val arr = o.optJSONArray("clips") ?: JSONArray()
                 for (i in 0 until arr.length()) {
                     val c = arr.getJSONObject(i)
-                    val z = c.optJSONObject("zoom")?.let {
-                        Zoom(it.optDouble("s", 1.0).toFloat(), it.optDouble("x", 0.5).toFloat(), it.optDouble("y", 0.5).toFloat())
-                    }
+                    val z = zoomOf(c.optJSONObject("zoom"))
                     clips += Clip(
                         id = c.optString("id"),
                         start = c.optLong("start"),

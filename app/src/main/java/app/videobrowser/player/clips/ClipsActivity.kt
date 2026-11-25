@@ -23,9 +23,13 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.videobrowser.player.R
 import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.edits.EditsActivity
+import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.AspectFrame
 import app.videobrowser.player.ui.ThumbLoader
@@ -110,7 +114,8 @@ class ClipsActivity : AppCompatActivity() {
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(pill("▶ Play these in order") {
                 startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true).keepPrivate())
-            })
+            }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            addView(pill("🎬 Edits") { startActivity(EditsActivity.intent(this@ClipsActivity, isPrivate)) })
         }
         empty = text("", 15f, R.color.muted).apply {
             gravity = Gravity.CENTER
@@ -178,6 +183,7 @@ class ClipsActivity : AppCompatActivity() {
             menu.add(0, 2, 2, "🔁 Repeat")
             menu.add(0, 3, 3, "▶ Play the whole video")
             menu.add(0, 6, 3, "🔁 Loop all clips of this video")
+            menu.add(0, 7, 3, "🎬 Add to an edit…")
             menu.add(0, 4, 4, "★ Stars…")
             menu.add(0, 5, 5, "🗑 Delete")
             setOnMenuItemClickListener {
@@ -186,6 +192,7 @@ class ClipsActivity : AppCompatActivity() {
                     2 -> play(c, -1)
                     3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).putExtra(PlayerActivity.EXTRA_WHOLE, true).keepPrivate())
                     6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).keepPrivate())
+                    7 -> addToEdit(c)
                     4 -> {
                         val labels = arrayOf("No stars", "★", "★★", "★★★", "★★★★", "★★★★★")
                         AlertDialog.Builder(this@ClipsActivity)
@@ -205,6 +212,30 @@ class ClipsActivity : AppCompatActivity() {
             }
             show()
         }
+    }
+
+    /** 🎬 Adds the clip at the end of an edit (with its framing), or starts a new edit with it. */
+    private fun addToEdit(c: ClipRef) {
+        val edits = Store.edits(private = isPrivate)
+        val labels = arrayOf("＋ New edit") + edits.map { it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Add this clip to an edit")
+            .setItems(labels) { _, which ->
+                val part = EditPart(c.video, c.clip.start, c.clip.end, zoom = c.clip.zoom)
+                val e = if (which == 0) {
+                    val taken = (Store.edits(false) + Store.edits(true)).map { it.name }
+                    Edit(Store.newEditId(), EditPlan.defaultName(c.video, taken), listOf(part))
+                } else {
+                    edits[which - 1].let { it.copy(parts = it.parts + part) }
+                }
+                val saved = Store.saveEdit(e)
+                android.widget.Toast.makeText(
+                    this,
+                    if (saved.parts.size == 1) "New edit “${saved.name}” in 🎬 Edits" else "Added to “${saved.name}” as part ${saved.parts.size}",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+            .show()
     }
 
     override fun onStop() {

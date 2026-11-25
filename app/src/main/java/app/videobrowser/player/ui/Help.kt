@@ -42,6 +42,14 @@ object Help {
 • <b>✂ My clips</b> (in the library) shows every clip. Tap one to loop it.<br>
 • <b>▦ Clip wall</b> fills up to four tiles with your clips. Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.<br><br>
 
+<b>🎬 Edits: cut out the boring parts</b><br>
+• In the player, ⋯ → <b>🎬 Cut out boring parts</b>. Set <b>A</b> where a boring stretch starts and <b>B</b> where it ends, then <b>✂ Cut A–B</b>. It plays on without that stretch, as one video. Cut as many as you like; <b>↶ Undo</b> takes a change back.<br>
+• <b>⟦ Start here</b> and <b>End here ⟧</b> trim the part playing, such as an intro or an ending.<br>
+• An edit can mix videos: <b>⏬ Add a video</b> puts one at the end (its clips, or all of it). Move parts with ↑ ↓, and give each one its own speed and zoom (zoom in, then ⋯ on the part → Keep the current zoom).<br>
+• A clips loop can become an edit too: ⋯ → <b>🎬 Save this loop as an edit</b>. In My clips, ⋯ on a clip → 🎬 Add to an edit.<br>
+• Edits save as you go, in <b>🎬 My edits</b> (⋮ in the library). They play straight from your videos, so they take no space and the videos stay as they are. One seek bar covers the whole edit.<br>
+• Edits with private videos stay in the private area (⋮ → 🎬 Private edits).<br><br>
+
 <b>🔒 Private area</b><br>
 • Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, it asks you to choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button. With fingerprint unlock on (⚙ Settings, after your PIN), long-press the empty search box and touch the sensor. Any fingerprint set up on the phone can then open it.<br>
 • <b>Find hidden videos</b> looks through the phone for videos other apps have hidden (in hidden folders, or renamed). It needs “All files access”, and only reads your files.<br>

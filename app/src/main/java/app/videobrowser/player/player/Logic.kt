@@ -1,11 +1,13 @@
 package app.videobrowser.player.player
 
 import app.videobrowser.player.data.Clip
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.VideoRef
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /** Plain-math pieces of the player, kept apart so they can be tested on a computer. */
 
@@ -282,6 +284,128 @@ object ClipPlan {
             if (c.end > posMs) return i to (posMs - c.start).coerceAtLeast(0)
         }
         return 0 to 0L
+    }
+}
+
+/**
+ * 🎬 The math of edits. An edit plays its parts one after another as one video: its timeline is
+ * the parts' playing times (a part at 2× takes half as long), and the player's position within a
+ * part is in the video's own time from the part's start.
+ */
+object EditPlan {
+    /** Shortest part worth keeping (as for clips). */
+    const val MIN_PART_MS = ClipPlan.MIN_CLIP_MS
+
+    /** Speeds a part can play at. */
+    val speeds = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
+
+    private fun speedOf(p: EditPart) = p.speed.coerceIn(0.1f, 16f)
+
+    /** How long a part plays, at its speed. */
+    fun playMs(p: EditPart): Long = (p.length.coerceAtLeast(0) / speedOf(p)).roundToLong()
+
+    /** How long the whole edit plays. */
+    fun totalMs(parts: List<EditPart>): Long = parts.sumOf { playMs(it) }
+
+    /** When part [i] starts, in the edit's time. */
+    fun startOf(parts: List<EditPart>, i: Int): Long = parts.take(i.coerceAtLeast(0)).sumOf { playMs(it) }
+
+    /** The edit's time at [offsetMs] (the player's position, in the video's time) into part [i]. */
+    fun timeAt(parts: List<EditPart>, i: Int, offsetMs: Long): Long {
+        if (parts.isEmpty()) return 0
+        val k = i.coerceIn(0, parts.lastIndex)
+        val p = parts[k]
+        return startOf(parts, k) + (offsetMs.coerceIn(0, p.length.coerceAtLeast(0)) / speedOf(p)).roundToLong()
+    }
+
+    /** Where time [t] of the edit falls: the part, and how far into it in the video's time (for the player). */
+    fun locate(parts: List<EditPart>, t: Long): Pair<Int, Long> {
+        if (parts.isEmpty()) return 0 to 0L
+        var rest = t.coerceAtLeast(0)
+        for ((i, p) in parts.withIndex()) {
+            val d = playMs(p)
+            if (rest < d) return i to (rest * speedOf(p)).roundToLong().coerceIn(0, p.length)
+            rest -= d
+        }
+        return parts.lastIndex to parts.last().length.coerceAtLeast(0)
+    }
+
+    /** A point in an edit: part [index], at [at] in that part's video (the video's own time). */
+    data class Mark(val index: Int, val at: Long) : Comparable<Mark> {
+        override fun compareTo(other: Mark): Int = compareValuesBy(this, other, { it.index }, { it.at })
+    }
+
+    /** [m] moved into its part (and the part into the edit). */
+    fun clamp(parts: List<EditPart>, m: Mark): Mark {
+        val i = m.index.coerceIn(0, parts.lastIndex)
+        return Mark(i, m.at.coerceIn(parts[i].start, parts[i].end))
+    }
+
+    /**
+     * Cuts out everything between [a] and [b] (either order). Within one part it splits the part
+     * in two; across parts it ends the first part at the cut, drops the parts between and starts
+     * the last one after it. Pieces left shorter than [MIN_PART_MS] go too. Returns the new parts
+     * and the index of the part that comes next after the cut (the size when nothing does).
+     */
+    fun cut(parts: List<EditPart>, a: Mark, b: Mark): Pair<List<EditPart>, Int> {
+        if (parts.isEmpty()) return parts to 0
+        val x = clamp(parts, minOf(a, b))
+        val y = clamp(parts, maxOf(a, b))
+        val out = ArrayList<EditPart>(parts.size + 1)
+        for (i in 0 until x.index) out += parts[i]
+        val before = parts[x.index].copy(end = x.at)
+        if (before.length >= MIN_PART_MS) out += before
+        val next = out.size
+        val after = parts[y.index].copy(start = y.at)
+        if (after.length >= MIN_PART_MS) out += after
+        for (i in y.index + 1 until parts.size) out += parts[i]
+        return out to next
+    }
+
+    /** Part [i] starts at [at] instead (what came before it in that part is cut); null if too little would be left. */
+    fun startAt(parts: List<EditPart>, i: Int, at: Long): List<EditPart>? {
+        val p = parts.getOrNull(i) ?: return null
+        val s = at.coerceIn(p.start, p.end)
+        if (p.end - s < MIN_PART_MS) return null
+        return parts.toMutableList().also { it[i] = p.copy(start = s) }
+    }
+
+    /** Part [i] ends at [at] instead (what came after it in that part is cut); null if too little would be left. */
+    fun endAt(parts: List<EditPart>, i: Int, at: Long): List<EditPart>? {
+        val p = parts.getOrNull(i) ?: return null
+        val e = at.coerceIn(p.start, p.end)
+        if (e - p.start < MIN_PART_MS) return null
+        return parts.toMutableList().also { it[i] = p.copy(end = e) }
+    }
+
+    /** Part [i] moved [by] places (−1 = earlier); unchanged at the ends. */
+    fun move(parts: List<EditPart>, i: Int, by: Int): List<EditPart> {
+        val j = i + by
+        if (i !in parts.indices || j !in parts.indices) return parts
+        return parts.toMutableList().also { val t = it[i]; it[i] = it[j]; it[j] = t }
+    }
+
+    /**
+     * Parts for what a clips loop plays ([ClipPlan.segments]): each clip with its framing, and a
+     * video without clips whole (left out when its length isn't known).
+     */
+    fun fromSegments(segments: List<Segment>, lengthOf: (VideoRef) -> Long): List<EditPart> =
+        segments.mapNotNull { s ->
+            val c = s.clip
+            if (c != null) EditPart(s.video, c.start, maxOf(c.end, c.start + MIN_PART_MS), zoom = c.zoom)
+            else lengthOf(s.video).takeIf { it >= MIN_PART_MS }?.let { EditPart(s.video, 0, it) }
+        }
+
+    /** "Beach Day (edit)", or "Beach Day (edit 2)" when that name is taken. */
+    fun defaultName(video: VideoRef, taken: Collection<String>): String {
+        val base = video.name.substringBeforeLast('.').ifBlank { video.name }
+        val names = taken.mapTo(HashSet()) { it.lowercase() }
+        var n = 1
+        while (true) {
+            val name = if (n == 1) "$base (edit)" else "$base (edit $n)"
+            if (name.lowercase() !in names) return name
+            n++
+        }
     }
 }
 
