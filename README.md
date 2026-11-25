@@ -42,6 +42,15 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - Swipe sideways to move back or ahead (across the whole width moves the whole of a short video, at most 2 minutes), up/down on the right half for volume, on the left half for brightness. Touch and hold plays fast (1.5× to 4×, or off) until you let go. Double-tap the middle: zoom, play/pause, or nothing. Pinch zoom up to 4×, 8× or 16×.
 - ⋯ in the player: speed (0.25× to 3×), ⏾ sleep timer, 📊 playback stats (decoder in use, hardware or software, picture size, frame rate, bit rate, dropped frames), 📺 show on a TV (Android's Cast screen, for a Chromecast or a TV with Google Cast / Android TV), ↗ share or save (the share sheet, e.g. Save to Drive).
 
+**Watching**
+- **💬 Subtitles** (⋯): off, the video's own subtitle tracks, or a subtitle file from the phone (SubRip .srt, WebVTT .vtt, SubStation .ssa/.ass, in UTF-8, UTF-16 or the older Windows encoding). Files are shown by VB Player at the video's time plus a shift, so **⏱ Timing** can move them earlier or later (±0.1 s, ±1 s). The choice and the shift are remembered per video, and follow clips loops, edits and the clip wall. Subtitles sit on the picture, sized from it (never below 13 sp), and move up only as far as needed to clear the controls. ⚙ Settings: size, look (outlined white, white on a dark box, outlined yellow, or Android's caption settings), and subtitles or sound in the phone's language.
+- **🔈 Sound track** (⋯) when a video has several: language, channels and codec.
+- **🔊 Volume boost** (⋯): 125 % to 200 % (+6 dB) with Android's loudness effect on that video's sound. ⚙ Gestures can let the volume swipe carry on past the phone's top volume into the boost.
+- **⬚ Picture** (⋯): the shape (as filmed, 16:9, 4:3, 21:9, 1:1, or stretched over the tile), a quarter turn clockwise at a time, and mirroring. Remembered per video; zoom, subtitles, saved frames and saved edits all follow it.
+- **📷 Save this frame** (⋯): the video's own frame at full size, as a JPEG in Pictures/VB Player named after the video and the time; zoomed in, **Save what's showing** keeps that part. Not in the private area.
+- **🧒 Kids' lock** (⋯): the videos play on, but touches and Back are ignored; hold 🔒 at the top for 1.5 seconds to unlock. ⚙ Screen can add Android's screen pinning (no Home or Recents until unpinned).
+- **🎧 Keep playing the sound when you leave** (⚙ Playback, off by default): leaving the player, the video with sound plays on, sound only (its picture isn't decoded), and the others pause. A media session gives it controls in the notification, on the lock screen and on headphones and Bluetooth; tapping the notification goes back to the player. Never for the private area (the controls would show the video's name).
+
 **⚙ Settings**
 - Gestures (above); playback: resume, start muted, start speed, repeat or stop at the end, precise or quick jumps, picture-in-picture when leaving the app, video decoding (automatic, hardware only, software first); screen: controls timeout, rotation (turns with the phone, follows the video, always sideways or upright), time left, grow and fill, 2×2; clips: Quick clip length, clip wall repeat; privacy: don't keep watch history, block screenshots everywhere, and the private area.
 
@@ -99,7 +108,8 @@ Needs JDK 17+ and the Android SDK (platform 35, build-tools 35).
 ## Tests
 
 - `LogicTest`: tile layouts (1 to 4, upright and sideways, divider), tap sides, side-tap jump totals, zoom (pinch keeps the point under the fingers, no empty edges, saved zoom round trip), clip wall order, an edit's timeline at its parts' speeds, cuts within and across parts, trims, export size, zoom crop and file names, formats.
-- `StoreTest`: resume, clips, favorites, clearing history, the JSON file round trip, edits (saved, private when a video is, deleted videos leave them, moved videos are followed).
+- `StoreTest`: resume, clips, favorites, clearing history, the JSON file round trip, edits (saved, private when a video is, deleted videos leave them, moved videos are followed), each video's subtitles and picture look.
+- `SubtitlesTest`: reading SubRip, WebVTT and SSA files in each encoding, telling them apart by what's inside, track names.
 - `ScreensTest` (Robolectric): opens every screen with a stand-in media library, checks behaviour (sound on one tile, replacing the fourth video, side double-taps, clip wall picks four different videos, open-with links), and saves a picture of each screen to `app/build/screens/`.
 
 Robolectric cannot decode video, so the screen pictures show a white box where the picture goes. Real playback has to be checked on a phone.
@@ -118,5 +128,7 @@ Robolectric cannot decode video, so the screen pictures show a white box where t
 | `player/Logic.kt` | The plain math: layouts, tap sides, jump totals, zoom, clip wall order. |
 | `clips/ClipPanel.kt`, `clips/ClipsActivity.kt` | ✂ clip tools in the player, and ✂ My clips. |
 | `edits/EditPanel.kt`, `edits/EditsActivity.kt` | 🎬 edit tools in the player (A–B cut, trims, parts, undo), and 🎬 My edits. |
+| `player/Subtitles.kt` | 💬 Reading subtitle files with Media3's parsers (and their encodings), and naming sound and subtitle tracks. |
+| `player/Frames.kt`, `player/KidsLock.kt`, `player/PlaybackService.kt` | 📷 Saving a frame; 🧒 the kids' lock; 🎧 the media playback service for sound in the background. |
 | `edits/Exporter.kt`, `edits/ExportService.kt`, `edits/Exports.kt`, `edits/ExportStarter.kt`, `edits/VideoFiles.kt` | ⬇ Saving an edit as an MP4: the Transformer composition, the foreground service and its notifications, the queue, the permissions asked first, and where the file goes (Movies/VB Player, or private storage). |
 | `data/` | `MediaRepo` (videos on the phone), `Store` (per-video JSON: resume, views, ♥, clips; and the edits), `Prefs` (settings), models. |

@@ -19,6 +19,12 @@ object Help {
 • <b>Touch and hold</b> to play fast (2×) until you let go.<br>
 • <b>Pinch</b> to zoom into a video, drag to move around, double-tap the middle to zoom in or back out.<br>
 • Tap the time to switch between the length and the time left. ⋯ has the speed, a ⏾ sleep timer, 📊 playback stats, 📺 show on a TV and ↗ share or save (Google Drive and other apps).<br>
+• ⋯ → <b>💬 Subtitles</b>: the video's own, or a subtitle file from the phone (.srt, .vtt, .ass). Out of step? <b>⏱ Timing</b> moves them earlier or later. ⋯ → <b>🔈 Sound track</b> picks another language when a video has several. Both are remembered for the video.<br>
+• ⋯ → <b>🔊 Volume boost</b>: up to 200 % for quiet videos. ⚙ Settings can also let the volume swipe go on past the top.<br>
+• ⋯ → <b>⬚ Picture</b>: force its shape (16:9, 4:3, 21:9, square, stretch), turn it a quarter at a time (for a video filmed sideways), or mirror it. Remembered for the video.<br>
+• ⋯ → <b>📷 Save this frame</b> keeps the picture, full size, in Pictures/VB Player. Zoomed in, <b>Save what's showing</b> keeps just that part.<br>
+• ⋯ → <b>🧒 Lock the screen</b> for kids: the video plays on, but touches and Back do nothing. Hold 🔒 at the top for a moment to unlock. ⚙ Settings can also pin the screen.<br>
+• ⚙ Settings → <b>Keep playing the sound when you leave</b>: the video's sound plays on, with play, pause and skip in the notification, on the lock screen and on your headphones.<br>
 • ⚙ Settings has every option: gestures and amounts, start speed, repeat, precise jumps, picture-in-picture, hardware or software decoding, screen rotation, privacy.<br><br>
 
 <b>Up to four videos at once</b><br>
