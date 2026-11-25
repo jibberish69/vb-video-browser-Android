@@ -162,8 +162,10 @@ class VideoActions(
 
     private fun finished(done: List<VideoRef>, failed: List<VideoRef>) {
         if (done.isNotEmpty()) {
-            Store.forget(done)
+            // Close what shows them first: a closing player tile saves its place, which would bring
+            // the saved record back (and, for a private video, outside the private area).
             onDeleted(done)
+            Store.forget(done)
         }
         val msg = when {
             failed.isEmpty() -> "Deleted ${if (done.size == 1) "1 video" else "${done.size} videos"}"

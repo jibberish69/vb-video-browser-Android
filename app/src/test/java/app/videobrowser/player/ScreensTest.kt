@@ -514,6 +514,24 @@ class ScreensTest {
         assertTrue(Store.allClips(private = true).isEmpty())
     }
 
+    @Test fun deletingFromThePlayerLeavesNoSavedRecordBehind() {
+        val f = File(app.cacheDir, "player-delete-test.mp4").apply { writeBytes(ByteArray(100_000)) }
+        // A known length, so closing the tile saves its place.
+        val r = VideoRef(android.net.Uri.fromFile(f).toString(), f.name, f.length(), durationMs = 60_000)
+        Privacy.setPin("2468")
+        Store.setPrivate(listOf(r), true)
+        Privacy.unlock()
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java,
+            PlayerActivity.intent(app, listOf(r)).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
+        idle()
+        val actions = a.javaClass.getDeclaredField("actions").apply { isAccessible = true }.get(a) as VideoActions
+        actions.deleteNow(listOf(r))
+        idle(40)
+        assertTrue("file deleted", !f.exists())
+        assertTrue("its tile closed", a.tiles.isEmpty())
+        assertEquals("no record brought back by the closing tile", null, Store.get(r.key))
+    }
+
     @Test fun infoShowsTheDetails() {
         grant()
         seedHistory()
