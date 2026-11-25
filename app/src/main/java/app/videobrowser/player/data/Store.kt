@@ -138,6 +138,20 @@ object Store {
 
     fun clips(key: String): List<Clip> = synchronized(this) { records[key]?.clips?.toList() ?: emptyList() }
 
+    /** The clips a loop plays: the ones that are on, in time order. */
+    fun loopableClips(key: String): List<Clip> = clips(key).filter { it.on }.sortedBy { it.start }
+
+    /** Does this video open playing its clips in a loop? */
+    fun loopsClips(key: String): Boolean = synchronized(this) { records[key]?.loopClips == true }
+
+    fun setLoopClips(ref: VideoRef, on: Boolean) {
+        synchronized(this) {
+            if (!on && records[ref.key] == null) return
+            touch(ref).loopClips = on
+        }
+        changed()
+    }
+
     fun addClip(ref: VideoRef, start: Long, end: Long, repeat: Int, rating: Int, zoom: Zoom?): Clip {
         val c = Clip(
             id = UUID.randomUUID().toString().substring(0, 8),
@@ -241,6 +255,7 @@ object Store {
                 o.put("views", r.views)
                 o.put("fav", r.fav)
                 o.put("playMs", r.playMs)
+                if (r.loopClips) o.put("loopClips", true)
                 val clips = JSONArray()
                 for (c in r.clips) {
                     val co = JSONObject()
@@ -307,6 +322,7 @@ object Store {
                     fav = o.optBoolean("fav"),
                     playMs = o.optLong("playMs"),
                     clips = clips,
+                    loopClips = o.optBoolean("loopClips"),
                 )
             }
             return out

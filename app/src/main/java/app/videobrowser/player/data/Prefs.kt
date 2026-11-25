@@ -92,6 +92,11 @@ object Prefs {
         get() = sp.getStringSet("privateFolders", emptySet())?.toSet() ?: emptySet()
         set(v) = sp.edit().putStringSet("privateFolders", v).apply()
 
+    /** Clip wall: each tile repeats its clip until ⏭ (off: moves on after each clip). */
+    var wallRepeat: Boolean
+        get() = sp.getBoolean("wallRepeat", true)
+        set(v) = sp.edit().putBoolean("wallRepeat", v).apply()
+
     var helpSeen: Boolean
         get() = sp.getBoolean("helpSeen", false)
         set(v) = sp.edit().putBoolean("helpSeen", v).apply()

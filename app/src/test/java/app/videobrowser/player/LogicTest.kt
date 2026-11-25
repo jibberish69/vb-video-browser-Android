@@ -193,6 +193,28 @@ class LogicTest {
         assertTrue(WallQueue(emptyList<C>(), { it.video }).firstPicks(4).isEmpty())
     }
 
+    @Test fun clipsLoopPlaysEachVideosClipsInOrderThenTheNext() {
+        val a = app.videobrowser.player.data.VideoRef("content://a", "a.mp4", 10)
+        val b = app.videobrowser.player.data.VideoRef("content://b", "b.mp4", 20)
+        fun clip(id: String, s: Long, e: Long, rep: Int = 1, on: Boolean = true) =
+            app.videobrowser.player.data.Clip(id, s, e, repeat = rep, on = on)
+        val clips = mapOf(
+            a.key to listOf(clip("c2", 6_000, 7_500), clip("c1", 1_000, 2_500, rep = 2), clip("off", 3_000, 4_000, on = false), clip("tiny", 9_000, 9_050)),
+            b.key to emptyList(),
+        )
+        val segs = app.videobrowser.player.player.ClipPlan.segments(listOf(a, b)) { clips[it.key] ?: emptyList() }
+        // a: C–D after A–B (time order), A–B twice (its "Plays 2×"), off and too-short ones left out; b has none, so whole.
+        assertEquals(listOf("a:c1", "a:c1", "a:c2", "b:whole"), segs.map { "${it.video.name.first()}:${it.clip?.id ?: "whole"}" })
+        // Carrying on from 5 s in a: the next clip (C–D) from its start; from 6.5 s: 0.5 s into it.
+        assertEquals(2 to 0L, app.videobrowser.player.player.ClipPlan.startAt(segs, 5_000))
+        assertEquals(2 to 500L, app.videobrowser.player.player.ClipPlan.startAt(segs, 6_500))
+        // Past a's last clip: back to the first.
+        assertEquals(0 to 0L, app.videobrowser.player.player.ClipPlan.startAt(segs, 8_000))
+        // A video without clips carries on where it was.
+        val whole = app.videobrowser.player.player.ClipPlan.segments(listOf(b)) { emptyList() }
+        assertEquals(0 to 4_000L, app.videobrowser.player.player.ClipPlan.startAt(whole, 4_000))
+    }
+
     @Test fun formats() {
         assertEquals("0:05", Format.dur(5_400))
         assertEquals("1:02:03", Format.dur(3_723_000))

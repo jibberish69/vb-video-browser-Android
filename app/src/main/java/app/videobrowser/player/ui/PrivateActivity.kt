@@ -126,6 +126,10 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
 
+    override fun onLoopClips(refs: List<VideoRef>) {
+        startActivity(PlayerActivity.loopIntent(this, refs).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+    }
+
     override fun onScanned(result: HiddenRepo.Result) {
         if (!reportNextScan || isFinishing || isDestroyed) return
         reportNextScan = false

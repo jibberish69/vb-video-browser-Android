@@ -31,9 +31,12 @@ object Help {
 
 <b>Clips</b><br>
 • In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⟦⟧ Quick: A now, B five seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>
-• <b>▶ Preview A–B</b> loops it. <b>★ Save clip</b> keeps it, with your zoom, stars and repeat count.<br>
+• <b>🔁 Loop A–B</b> repeats that part until you tap ✕. <b>★ Save clip</b> keeps it, with your zoom, stars and repeat count. Save as many parts of a video as you like: A–B, C–D, and so on.<br>
+• <b>🔁 Loop all saved clips</b> plays them in order, then starts again, until you tap ✕ on the loop. The video remembers this and opens that way next time; ⋯ → ▶ Play normally stops it.<br>
+• <b>⏬ Play next</b> (⋯) queues another video after this one. Each plays its own clips (or the whole video if it has none), then the next, round and round. ⏭ goes to the next clip.<br>
+• In the library, long-press videos, then ⋯ → <b>🔁 Loop their clips</b> to play them like that one after another.<br>
 • <b>✂ My clips</b> (in the library) shows every clip. Tap one to loop it.<br>
-• <b>▦ Clip wall</b> fills up to four tiles with your clips. When a clip ends, that tile moves on to another, shuffled. ⏭ skips.<br><br>
+• <b>▦ Clip wall</b> fills up to four tiles with your clips. Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.<br><br>
 
 <b>🔒 Private area</b><br>
 • Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, it asks you to choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button. With fingerprint unlock on (⚙ Settings, after your PIN), long-press the empty search box and touch the sensor. Any fingerprint set up on the phone can then open it.<br>

@@ -1,5 +1,7 @@
 package app.videobrowser.player.player
 
+import app.videobrowser.player.data.Clip
+import app.videobrowser.player.data.VideoRef
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -240,5 +242,40 @@ class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private v
             next(seen)?.let { out += it; seen += videoOf(it) }
         }
         return out
+    }
+}
+
+/** One part of a tile's playlist: a saved clip of a video, or (clip == null) the whole video. */
+data class Segment(val video: VideoRef, val clip: Clip?)
+
+/** What a looping playlist plays. */
+object ClipPlan {
+    /** Shortest clip worth playing (the clip panel saves nothing shorter). */
+    const val MIN_CLIP_MS = 200L
+
+    /**
+     * Each video's clips that are on, in time order, each played as many times as it is set to
+     * (its "Plays N×"); a video without any plays whole. The tile loops the lot until stopped.
+     */
+    fun segments(videos: List<VideoRef>, clipsOf: (VideoRef) -> List<Clip>): List<Segment> =
+        videos.flatMap { v ->
+            val clips = clipsOf(v).filter { it.on && it.end - it.start >= MIN_CLIP_MS }.sortedBy { it.start }
+            if (clips.isEmpty()) listOf(Segment(v, null))
+            else clips.flatMap { c -> List(c.repeat.coerceIn(1, 20)) { Segment(v, c) } }
+        }
+
+    /**
+     * Where to start in [segments] to carry on from [posMs] in the first video: the clip playing
+     * there or the next one after it (else the first), and how far into it.
+     */
+    fun startAt(segments: List<Segment>, posMs: Long): Pair<Int, Long> {
+        if (segments.isEmpty() || posMs < 0) return 0 to 0L
+        val first = segments[0].video.key
+        for ((i, s) in segments.withIndex()) {
+            if (s.video.key != first) break
+            val c = s.clip ?: return i to posMs
+            if (c.end > posMs) return i to (posMs - c.start).coerceAtLeast(0)
+        }
+        return 0 to 0L
     }
 }

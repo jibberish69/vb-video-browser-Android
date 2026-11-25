@@ -408,6 +408,102 @@ class ScreensTest {
         starred.finish()
     }
 
+    @Test fun wallTilesRepeatTheirClipUntilNext() {
+        seedHistory()
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle()
+        assertTrue("each clip repeats", wall.tiles.all { it.player.repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE })
+        assertTrue("nothing queued after it", wall.tiles.all { it.player.mediaItemCount == 1 })
+        // ⏭ still moves a tile on, and the new clip repeats too. (The tile showing ref(0), which has a
+        // second clip; with every other video on screen, a one-clip video's tile replays its clip.)
+        val t = wall.tiles.first { it.wallClip?.video?.key == ref(0).key }
+        val before = t.wallClip!!.clip.id
+        t.next()
+        idle()
+        assertTrue(t.wallClip!!.clip.id != before)
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_ONE, t.player.repeatMode)
+        // Turned off: tiles move on by themselves again.
+        Prefs.wallRepeat = false
+        wall.tiles.forEach { it.setWallRepeat(false) }
+        idle()
+        assertTrue(wall.tiles.all { it.player.repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF })
+        assertTrue("next clips queued", wall.tiles.all { it.player.mediaItemCount == 2 })
+        wall.finish()
+    }
+
+    @Test fun loopingAVideosClipsPlaysThemInOrderAndIsRemembered() {
+        seedHistory() // ref(0) has 12–17.5 s (plays 1×) and 40–44 s (plays 2×)
+        val a = player(0)
+        val t = a.tiles[0]
+        a.loopClipsOf(t)
+        idle()
+        assertEquals(VideoTile.Mode.CLIPS, t.mode)
+        assertEquals("A–B once, C–D twice", 3, t.player.mediaItemCount)
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_ALL, t.player.repeatMode)
+        assertEquals(12_000L, t.segment?.clip?.start)
+        assertTrue(Store.loopsClips(ref(0).key))
+        val chip = findAll(t).filterIsInstance<android.widget.TextView>().first { it.text.startsWith("🔁") }
+        assertTrue(chip.text.toString(), chip.text.contains("Clip 1/2"))
+        shot(a, "16-clips-loop")
+        // ⏭ goes to the next clip, not to the same one again.
+        t.next(); idle()
+        assertEquals(40_000L, t.segment?.clip?.start)
+        t.next(); idle()
+        assertEquals("round again", 12_000L, t.segment?.clip?.start)
+        a.finish()
+        // Opening the video again plays its clips.
+        val again = player(0)
+        assertEquals(VideoTile.Mode.CLIPS, again.tiles[0].mode)
+        // ▶ Play normally: the whole video, and no longer remembered.
+        again.tiles[0].stopClips(); idle()
+        assertEquals(VideoTile.Mode.NORMAL, again.tiles[0].mode)
+        assertTrue(!Store.loopsClips(ref(0).key))
+        again.finish()
+    }
+
+    @Test fun playNextQueuesAnotherVideoAfterThisOne() {
+        seedHistory() // ref(0): two clips (3 parts); ref(2): no clips
+        val a = player(0)
+        val t = a.tiles[0]
+        // ⋯ → Play next, then pick a video in the library picker.
+        a.pickNext(t)
+        idle()
+        shot(a, "17-play-next-picker")
+        a.javaClass.getDeclaredMethod("picked", VideoRef::class.java).apply { isAccessible = true }.invoke(a, ref(2))
+        idle()
+        assertEquals("still one tile", 1, a.tiles.size)
+        assertEquals(VideoTile.Mode.CLIPS, t.mode)
+        assertEquals(listOf(ref(0).name, ref(2).name), t.playlist.map { it.name })
+        assertEquals("ref(0)'s three parts, then ref(2) whole", 4, t.player.mediaItemCount)
+        // And a third, queued on the loop that's already running.
+        t.playNext(ref(1)); idle()
+        assertEquals(3, t.playlist.size)
+        assertEquals("ref(1)'s one clip", 5, t.player.mediaItemCount)
+        a.finish()
+    }
+
+    @Test fun libraryLoopsThePickedVideosClips() {
+        grant()
+        seedHistory()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        grid.getChildAt(1).performClick(); idle()
+        panel.onSelectionAction(LibraryPanel.MENU_LOOP)
+        val started = shadowOf(home).nextStartedActivity
+        assertTrue(started.getBooleanExtra(PlayerActivity.EXTRA_LOOP_CLIPS, false))
+        assertEquals(2, androidx.core.content.IntentCompat.getParcelableArrayListExtra(started, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!.size)
+        // The player opens them as one looping tile.
+        val p = open(Robolectric.buildActivity(PlayerActivity::class.java, started))
+        idle()
+        assertEquals(1, p.tiles.size)
+        assertEquals(VideoTile.Mode.CLIPS, p.tiles[0].mode)
+        assertEquals(2, p.tiles[0].playlist.size)
+        p.finish()
+    }
+
     @Test fun wallRespectsStartMuted() {
         seedHistory()
         Prefs.startMuted = true

@@ -38,10 +38,12 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - ⇅ moves a video one place, ⛶ keeps only that one, ✕ closes it. Buttons that don't fit a small tile are in ⋯.
 
 **Clips (✂)**
-- Set A and B (or ⟦⟧ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), ▶ Preview A–B to loop it, then ★ Save clip with stars, a repeat count and the current zoom.
+- Set A and B (or ⟦⟧ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), 🔁 Loop A–B to repeat that part until you stop it, then ★ Save clip with stars, a repeat count and the current zoom. Save as many as you like (A–B, C–D, ...): they're your bookmarks for that video, kept on the phone.
 - Each saved clip: ▶ play (its repeat count), 🔁 loop, ★ stars, and ⋯ (trim by loading A and B, turn off, use the current zoom, delete).
+- **🔁 Loop all saved clips** (in ✂, the player's ⋯, a clip's ⋯ in My clips, or long-press videos in the library → ⋯ → 🔁 Loop their clips): plays the video's clips in time order (each as many times as its "Plays N×"), then starts again at the first, until you tap ✕ on the loop or ⋯ → ▶ Play normally. Each clip keeps its saved zoom. The video remembers: next time it opens, it plays its clips again, until you play it normally. Clips that are turned off are left out.
+- **⏬ Play next** (player ⋯): queue another video after this one. Each queued video plays its clips (or the whole video, if it has none), then the next; after the last, back to the first. ⏭ goes to the next clip.
 - **✂ My clips**: every clip from every video, filtered by stars and search. Tap one to loop it at its saved zoom.
-- **▦ Clip wall**: up to four tiles of your clips. When a clip ends, that tile moves on to another one, shuffled, every clip once before repeats, avoiding videos already on screen. ⏭ skips. "▶ Play these in order" plays them one after another in one tile.
+- **▦ Clip wall**: up to four tiles of your clips, shuffled, avoiding videos already on screen. Each tile repeats its clip until you tap ⏭, which moves it on to another. To have the tiles move on by themselves when a clip ends, turn off ⋯ → Repeat each clip (or in ⚙ Settings). "▶ Play these in order" plays them one after another in one tile.
 
 **🔒 Private area**
 - Open it with the **🔒 Private** button next to Favorites (PIN or fingerprint; the first tap sets up the PIN), by typing the PIN in the library's search box, or from Settings. Settings can hide the button so only the PIN in search opens it. With **fingerprint unlock** on, long-press the empty search box and touch the sensor (the PIN still works). Turning it on in Settings asks for the PIN first, because any fingerprint set up on the phone can then open the private area.

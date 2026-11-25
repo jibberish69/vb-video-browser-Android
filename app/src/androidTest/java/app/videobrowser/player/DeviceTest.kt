@@ -250,7 +250,50 @@ class DeviceTest {
         assertTrue("goes round more than once", seen.zipWithNext().any { (p, q) -> q < p })
     }
 
+    @Test fun clipWallRepeatsEachClipUntilNext() {
+        val names = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4")
+        for (n in names) {
+            val r = video(n)
+            Store.addClip(r, 1_000, 2_500, 1, 3, null)
+            Store.addClip(r, 6_000, 7_500, 1, 4, null)
+        }
+        val a = player(PlayerActivity.wallIntent(ctx, 0, "", inOrder = false))
+        val tiles = main { a.tiles.toList() }
+        waitFor("wall playing", 30_000) { tiles.all { it.player.isPlaying } }
+        val first = tiles.map { main { it.wallClip!!.clip.id } }
+        // Well over two rounds of the 1.5-second clips: every tile is still on its first clip, and playing.
+        Thread.sleep(4_500)
+        assertEquals("same clips, repeating", first, tiles.map { main { it.wallClip!!.clip.id } })
+        assertTrue(tiles.all { main { it.player.isPlaying } })
+        // ⏭ moves a tile on (each video has a second clip).
+        main { tiles[0].next() }
+        waitFor("tile 0 on another clip") { tiles[0].wallClip!!.clip.id != first[0] }
+        log("wall repeat: ${first.size} tiles kept their clips for 4.5 s; ⏭ moved tile 0 on")
+    }
+
+    @Test fun clipsLoopGoesRoundTheClips() {
+        val r = video("red.mp4")
+        Store.addClip(r, 1_000, 2_500, 1, 0, null)
+        Store.addClip(r, 6_000, 7_500, 1, 0, null)
+        val a = player(PlayerActivity.loopIntent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        // A–B, then C–D, then A–B again: the parts it plays, in order.
+        val seen = mutableListOf<Long>()
+        val end = SystemClock.uptimeMillis() + 20_000
+        while (SystemClock.uptimeMillis() < end && seen.size < 3) {
+            val s = main { t.segment?.clip?.start }
+            if (s != null && seen.lastOrNull() != s) seen += s
+            Thread.sleep(100)
+        }
+        log("clips loop: $seen, centre ${hex(centreColour(t))}")
+        assertEquals(listOf(1_000L, 6_000L, 1_000L), seen.take(3))
+        assertTrue(main { t.player.isPlaying })
+        assertTrue(near(centreColour(t), colors.getValue("red.mp4")))
+    }
+
     @Test fun clipWallMovesOnToOtherClips() {
+        // With "Repeat each clip" off, tiles move on by themselves.
+        app.videobrowser.player.data.Prefs.wallRepeat = false
         val names = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4")
         for (n in names) {
             val r = video(n)

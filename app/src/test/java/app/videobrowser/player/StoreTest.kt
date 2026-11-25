@@ -26,6 +26,24 @@ class StoreTest {
 
     @After fun tearDown() = Store.resetForTest()
 
+    @Test fun aVideoRemembersToLoopItsClips() {
+        val r = app.videobrowser.player.data.VideoRef("content://x", "x.mp4", 123)
+        Store.addClip(r, 1_000, 2_000, 1, 0, null)
+        Store.addClip(r, 500, 900, 1, 0, null)
+        val c3 = Store.addClip(r, 3_000, 4_000, 1, 0, null)
+        Store.updateClip(r.key, c3.copy(on = false))
+        assertEquals("on ones, in time order", listOf(500L, 1_000L), Store.loopableClips(r.key).map { it.start })
+        assertTrue(!Store.loopsClips(r.key))
+        Store.setLoopClips(r, true)
+        assertTrue(Store.loopsClips(r.key))
+        // Kept in the saved file.
+        val back = Store.Codec.decode(Store.Codec.encode(mapOf(r.key to Store.get(r.key)!!)))
+        assertTrue(back[r.key]!!.loopClips)
+        Store.setLoopClips(r, false)
+        assertTrue(!Store.loopsClips(r.key))
+        assertTrue(!Store.Codec.decode(Store.Codec.encode(mapOf(r.key to Store.get(r.key)!!)))[r.key]!!.loopClips)
+    }
+
     @Test fun keyFollowsNameAndSize() {
         assertEquals("beach day.mp4|123456", ref.key)
         assertEquals(ref.key, ref.copy(uri = "content://other/9").key)

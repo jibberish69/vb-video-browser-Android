@@ -53,6 +53,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val starsRow = LinearLayout(context)
     private val list = LinearLayout(context)
     private val listTitle: TextView
+    private val loopAll: TextView
 
     init {
         orientation = VERTICAL
@@ -98,7 +99,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val actions = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(context.pill("▶ Preview A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+            addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
             addView(context.pill("★ Save clip", primary = true) { save() }, lp(0, WRAP, 1f))
         }
         addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
@@ -115,7 +116,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         paintStars()
 
         listTitle = context.text("", 13f, R.color.muted).apply { setPadding(0, dp(8), 0, dp(2)) }
-        addView(listTitle, lp(MATCH, WRAP))
+        // All the saved clips of this video, one after another, round and round (remembered for this video).
+        loopAll = context.pill("🔁 Loop all saved clips") { tile?.let { activity.loopClipsOf(it) } }
+        addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(listTitle, lp(0, WRAP, 1f))
+            addView(loopAll, lp(WRAP, WRAP).apply { topMargin = dp(6) })
+        }, lp(MATCH, WRAP))
         list.orientation = VERTICAL
         addView(ScrollView(context).apply { addView(list) }, lp(MATCH, 0, 1f))
     }
@@ -255,6 +263,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val key = videoKey ?: return
         val clips = Store.clips(key).sortedBy { it.start }
         listTitle.text = if (clips.isEmpty()) "No clips saved for this video yet." else "Saved clips (${clips.size})"
+        loopAll.visibility = if (clips.any { it.on }) VISIBLE else GONE
         clips.forEachIndexed { i, c -> list.addView(clipRow(i + 1, key, c)) }
     }
 
@@ -291,7 +300,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private fun rowMenu(anchor: View, key: String, c: Clip) {
         android.widget.PopupMenu(context, anchor).apply {
             menu.add(0, 1, 1, "Set A and B from this clip (to trim it)")
-            menu.add(0, 2, 2, if (c.on) "Turn off (hide from My clips)" else "Turn on")
+            menu.add(0, 2, 2, if (c.on) "Turn off (leave out of loops, the wall and My clips)" else "Turn on")
             menu.add(0, 3, 3, "Use the current zoom")
             menu.add(0, 4, 4, "🗑 Delete")
             setOnMenuItemClickListener {

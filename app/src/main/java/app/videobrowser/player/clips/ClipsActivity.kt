@@ -177,6 +177,7 @@ class ClipsActivity : AppCompatActivity() {
             menu.add(0, 1, 1, "▶ Play once")
             menu.add(0, 2, 2, "🔁 Repeat")
             menu.add(0, 3, 3, "▶ Play the whole video")
+            menu.add(0, 6, 3, "🔁 Loop all clips of this video")
             menu.add(0, 4, 4, "★ Stars…")
             menu.add(0, 5, 5, "🗑 Delete")
             setOnMenuItemClickListener {
@@ -184,6 +185,7 @@ class ClipsActivity : AppCompatActivity() {
                     1 -> play(c, maxOf(1, c.clip.repeat))
                     2 -> play(c, -1)
                     3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).keepPrivate())
+                    6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).keepPrivate())
                     4 -> {
                         val labels = arrayOf("No stars", "★", "★★", "★★★", "★★★★", "★★★★★")
                         AlertDialog.Builder(this@ClipsActivity)

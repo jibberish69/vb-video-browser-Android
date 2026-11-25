@@ -56,4 +56,6 @@ class VideoRecord(
     var fav: Boolean = false,
     var playMs: Long = 0,
     val clips: MutableList<Clip> = mutableListOf(),
+    /** Opening this video plays its clips in a loop (set by "Loop the clips", cleared by playing it normally). */
+    var loopClips: Boolean = false,
 )

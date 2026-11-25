@@ -75,6 +75,7 @@ class SettingsActivity : AppCompatActivity() {
         toggle("Fill the tiles", "Crops the edges so there are no black bars", Prefs.fill) { Prefs.fill = it }
         toggle("Pick up where you left off", "Videos start where you stopped them", Prefs.resume) { Prefs.resume = it }
         toggle("Start videos muted", null, Prefs.startMuted) { Prefs.startMuted = it }
+        toggle("Clip wall: repeat each clip until ⏭", "Off: each tile moves on by itself when its clip ends", Prefs.wallRepeat) { Prefs.wallRepeat = it }
 
         body.addView(text("🔒 Private area", 13f, R.color.muted).apply { setPadding(0, dp(24), 0, dp(6)) })
         body.addView(text(

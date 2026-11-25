@@ -75,6 +75,8 @@ class LibraryPanel(
         fun onInfo(ref: VideoRef) {}
         /** Long-press on the empty search box: open the private area with a fingerprint. */
         fun onFingerprint(): Boolean = false
+        /** Selection ⋯ → Loop their clips: one tile, each video's clips one after another, round and round. */
+        fun onLoopClips(refs: List<VideoRef>) {}
     }
 
     private var all: List<VideoRef> = emptyList()
@@ -250,6 +252,9 @@ class LibraryPanel(
         super.onConfigurationChanged(newConfig)
         (grid.layoutManager as GridLayoutManager).spanCount = columns()
     }
+
+    /** Picker: what picking a video does ("Pick a video to add", "... to play next"). */
+    fun setPickHint(text: String) { if (pickMode) search.hint = text }
 
     /** Loads (or reloads) the phone's videos. */
     fun reload() {
@@ -477,6 +482,7 @@ class LibraryPanel(
             menu.add(0, MENU_FAV, 1, if (allFav) "♡ Remove from favorites" else "♥ Add to favorites")
             menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Show in the main library again" else "🔒 Hide in VB Player")
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ⓘ Info")
+            if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
             setOnMenuItemClickListener { onSelectionAction(it.itemId); true }
             show()
@@ -490,6 +496,10 @@ class LibraryPanel(
             MENU_PRIVATE -> privateSelected(!privateMode)
             MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
+            MENU_LOOP -> if (refs.isNotEmpty()) {
+                selected.clear(); selectedRefs.clear(); paintSelection()
+                listener.onLoopClips(refs)
+            }
         }
     }
 
@@ -674,6 +684,7 @@ class LibraryPanel(
         const val MENU_PRIVATE = 2
         const val MENU_INFO = 3
         const val MENU_DELETE = 4
+        const val MENU_LOOP = 5
         private const val PAYLOAD_SELECTION = "sel"
         private val io = Executors.newSingleThreadExecutor()
     }

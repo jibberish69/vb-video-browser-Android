@@ -53,6 +53,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private val hide = Runnable { setControls(false) }
     private var wall: WallQueue<ClipRef>? = null
     private var rotationLocked = false
+    /** ＋ Play next: the tile the picked video is queued on (else the picker adds or replaces a tile). */
+    private var pickFor: VideoTile? = null
 
     /** The add-a-video picker's "Allow access" button. */
     private val askAccess = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) {
@@ -71,7 +73,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     /** Delete and info. A deleted video's tile closes. */
     private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }) { gone ->
         val keys = gone.map { it.key }.toSet()
-        grid.order.filter { it.ref?.key in keys && it.mode == VideoTile.Mode.NORMAL }.forEach { onClose(it) }
+        grid.order.filter { it.ref?.key in keys && it.mode != VideoTile.Mode.WALL }.forEach { onClose(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -140,6 +142,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         }
         val refs = IntentCompat.getParcelableArrayListExtra(i, EXTRA_REFS, VideoRef::class.java) ?: return false
         if (refs.isEmpty()) return false
+        if (i.getBooleanExtra(EXTRA_LOOP_CLIPS, false)) {
+            // One tile: each video's clips (or the whole video), one after another, round and round.
+            addTile().openClips(refs)
+            paintAllSound()
+            return true
+        }
         val loopEnd = i.getLongExtra(EXTRA_LOOP_END, -1)
         if (loopEnd > 0) {
             val tile = addTile()
@@ -166,16 +174,35 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     runOnUiThread {
                         // Skipped if the tile closed, or was given another video meanwhile (Add with four showing).
                         if (!isDestroyed && tile.parent != null && tile.opens == asked) {
-                            tile.open(sized)
+                            openRemembered(tile, sized)
                             // Left the app while asking the PC: open it, but don't start playing in the background.
                             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) tile.pause()
                             paintAllSound()
                         }
                     }
                 }.start()
-            } else tile.open(r)
+            } else openRemembered(tile, r)
         }
         paintAllSound()
+    }
+
+    /** A video set to loop its clips opens that way (until played normally again). */
+    private fun openRemembered(tile: VideoTile, r: VideoRef) {
+        if (Store.loopsClips(r.key) && Store.loopableClips(r.key).isNotEmpty()) tile.openClips(listOf(r)) else tile.open(r)
+    }
+
+    /** 🔁 Loop the clips: this video's clips, A–B, C–D, ..., round and round; remembered for next time. */
+    fun loopClipsOf(tile: VideoTile) {
+        val r = tile.ref ?: return
+        val n = Store.loopableClips(r.key).size
+        if (n == 0) {
+            Toast.makeText(this, "Save a clip first: ✂, set A and B, then ★ Save clip", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (clipPanel.tile === tile) hideClips()
+        Store.setLoopClips(r, true)
+        tile.openClips(listOf(r))
+        Toast.makeText(this, "Looping ${if (n == 1) "its clip" else "its $n clips"}. It opens this way next time too; tap ✕ on the loop to play it normally.", Toast.LENGTH_LONG).show()
     }
 
     private fun addTile(): VideoTile {
@@ -261,6 +288,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         paintAllSound()
     }
 
+    /** ＋ Play next: pick a video to play after this tile's (as its clips, if it has any). */
+    fun pickNext(tile: VideoTile) {
+        pickFor = tile
+        showPicker()
+    }
+
     override fun onClips(tile: VideoTile) {
         if (tile.mode != VideoTile.Mode.NORMAL) return
         clipPanel.bind(tile)
@@ -286,7 +319,17 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         PopupMenu(this, anchor).apply {
             val m = menu
             if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 1, 1, "✂ Clips: mark A and B")
-            if (tile.mode == VideoTile.Mode.WALL) m.add(0, 2, 2, "⏭ Next clip")
+            val hasClips = tile.ref?.let { r -> Store.loopableClips(r.key).isNotEmpty() } == true
+            if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(0, 18, 1, "🔁 Loop this video's clips")
+            if (tile.mode == VideoTile.Mode.CLIPS) {
+                m.add(0, 2, 1, "⏭ Next clip")
+                m.add(0, 20, 1, "▶ Play normally (stop the clips loop)")
+            }
+            if (tile.mode != VideoTile.Mode.WALL) m.add(0, 19, 1, "⏬ Play next (after this one)…")
+            if (tile.mode == VideoTile.Mode.WALL) {
+                m.add(0, 2, 2, "⏭ Next clip")
+                m.add(0, 21, 2, if (Prefs.wallRepeat) "✓ Repeat each clip until ⏭" else "🔁 Repeat each clip until ⏭")
+            }
             val secs = tile.jumpSecs()
             m.add(0, 13, 2, "⏪ Jump back $secs s")
             m.add(0, 14, 2, "⏩ Jump ahead $secs s")
@@ -302,22 +345,24 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 m.add(0, 8, 8, "⛶ Only this video")
             }
             if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 9, 9, "⏮ Start over")
+            if (tile.mode == VideoTile.Mode.CLIPS) m.add(0, 9, 9, "⏮ Back to the first clip")
             m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
             m.add(0, 16, 10, "ⓘ Info")
-            if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(0, 17, 11, "🗑 Delete from the phone…")
+            if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(0, 17, 11, "🗑 Delete from the phone…")
             if (many) m.add(0, 11, 11, "✕ Close this video")
             m.add(0, 12, 12, "❓ How to")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> onClips(tile)
-                    2 -> tile.wallNext()
+                    2 -> tile.next()
                     3 -> chooseSpeed(tile, anchor)
                     4 -> onFill()
                     5 -> tile.resetZoom()
                     6 -> onAdd(tile)
                     7 -> onMove(tile)
                     8 -> onSolo(tile)
-                    9 -> { tile.stopLoop(); tile.player.seekTo(0); tile.player.play() }
+                    9 -> if (tile.mode == VideoTile.Mode.CLIPS) { tile.player.seekTo(0, 0); tile.player.play() }
+                        else { tile.stopLoop(); tile.player.seekTo(0); tile.player.play() }
                     10 -> toggleRotationLock()
                     11 -> onClose(tile)
                     12 -> Help.show(this@PlayerActivity)
@@ -328,6 +373,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     17 -> tile.ref?.let { r ->
                         tile.pause()
                         actions.confirmDelete(listOf(r))
+                    }
+                    18 -> loopClipsOf(tile)
+                    19 -> pickNext(tile)
+                    20 -> tile.stopClips()
+                    21 -> {
+                        Prefs.wallRepeat = !Prefs.wallRepeat
+                        grid.order.forEach { t -> t.setWallRepeat(Prefs.wallRepeat) }
+                        Toast.makeText(this@PlayerActivity, if (Prefs.wallRepeat) "Each clip repeats until you tap ⏭" else "Each tile moves on when its clip ends", Toast.LENGTH_SHORT).show()
                     }
                 }
                 true
@@ -374,24 +427,30 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             pickerBox.addView(it, flp(MATCH, MATCH))
             it.reload()
         }
+        p.setPickHint(if (pickFor != null) "Pick a video to play next" else "Pick a video to add")
         p.refresh(keepScroll = true)
         pickerBox.visibility = View.VISIBLE
         removeCallbacksHide()
     }
 
     private fun hidePicker() {
+        pickFor = null
         pickerBox.visibility = View.GONE
         WindowInsetsControllerCompat(window, root).hide(WindowInsetsCompat.Type.systemBars())
         scheduleHide()
     }
 
     private fun picked(ref: VideoRef) {
+        val queueOn = pickFor?.takeIf { it in grid.order }
         hidePicker()
-        if (grid.order.size >= TileMath.MAX_TILES) {
+        if (queueOn != null) {
+            queueOn.playNext(ref)
+            Toast.makeText(this, "Plays next: ${ref.name}", Toast.LENGTH_SHORT).show()
+        } else if (grid.order.size >= TileMath.MAX_TILES) {
             // With four playing, a new one replaces the last.
-            grid.order.last().open(ref)
+            openRemembered(grid.order.last(), ref)
         } else {
-            addTile().open(ref)
+            openRemembered(addTile(), ref)
         }
         paintAllSound()
         setControls(true)
@@ -536,6 +595,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         const val EXTRA_ZOOM_S = "zoomS"
         const val EXTRA_ZOOM_X = "zoomX"
         const val EXTRA_ZOOM_Y = "zoomY"
+        const val EXTRA_LOOP_CLIPS = "loopClips"
 
         fun intent(context: Context, refs: List<VideoRef>): Intent =
             Intent(context, PlayerActivity::class.java).putParcelableArrayListExtra(EXTRA_REFS, ArrayList(refs))
@@ -550,6 +610,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 .apply {
                     c.clip.zoom?.let { z -> putExtra(EXTRA_ZOOM_S, z.s).putExtra(EXTRA_ZOOM_X, z.x).putExtra(EXTRA_ZOOM_Y, z.y) }
                 }
+
+        /** One tile looping each video's clips (or the whole video, if it has none), one after another. */
+        fun loopIntent(context: Context, refs: List<VideoRef>): Intent = intent(context, refs).putExtra(EXTRA_LOOP_CLIPS, true)
 
         fun wallIntent(context: Context, minStars: Int, query: String, inOrder: Boolean): Intent =
             Intent(context, PlayerActivity::class.java)

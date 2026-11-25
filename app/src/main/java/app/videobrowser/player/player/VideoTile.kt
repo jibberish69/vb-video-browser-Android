@@ -77,7 +77,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun nextClip(tile: VideoTile): ClipRef?
     }
 
-    enum class Mode { NORMAL, WALL }
+    /** NORMAL: one video. WALL: the clip wall. CLIPS: a video's saved clips (and any queued after it) in a loop. */
+    enum class Mode { NORMAL, WALL, CLIPS }
 
     /** An A–B loop over the whole video; [remaining] < 0 repeats until stopped. */
     data class Loop(val start: Long, val end: Long, var remaining: Int, val label: String)
@@ -94,6 +95,19 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         private set
     private val wallItems = HashMap<String, ClipRef>()
     private var wallSerial = 0
+
+    /** Clips loop: one part of the playlist, and which video of [playlist] it belongs to. */
+    private data class Part(val seg: Segment, val entry: Int)
+    private val playlistVideos = mutableListOf<VideoRef>()
+    /** Clips loop: the videos this tile plays one after another, each as its clips (or whole). */
+    val playlist: List<VideoRef> get() = playlistVideos
+    /** Clips loop: the part playing now. */
+    var segment: Segment? = null
+        private set
+    private var entry = 0
+    private val parts = mutableListOf<Part>()
+    private val partItems = HashMap<String, Part>()
+    private var clipFailures = 0
 
     private val viewport = FrameLayout(context)
     private val texture = TextureView(context)
@@ -211,7 +225,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         // Bottom bar: play, seek, time; then the buttons
         playButton = context.iconButton(R.drawable.ic_pause, "Play or pause") { togglePlay() }
         soundButton = context.iconButton(R.drawable.ic_volume, "Sound on this video") { host.toggleSound(this) }
-        nextButton = context.iconButton(R.drawable.ic_next, "Next clip") { wallNext() }.apply { visibility = GONE }
+        nextButton = context.iconButton(R.drawable.ic_next, "Next clip") { next() }.apply { visibility = GONE }
         jumpBack = context.iconButton(R.drawable.ic_rewind, "Jump back") { seekBy(-jumpSecs() * 1000L) }.apply { visibility = GONE }
         jumpAhead = context.iconButton(R.drawable.ic_forward, "Jump ahead") { seekBy(jumpSecs() * 1000L) }.apply { visibility = GONE }
         time = context.text("0:00", 12f, R.color.text).apply { setShadowLayer(3f, 0f, 1f, Color.BLACK) }
@@ -263,6 +277,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         this.ref = ref
         mode = Mode.NORMAL
         cancelDecoderRetry(); decoderRetries = 0
+        clearClipsLoop()
+        player.repeatMode = Player.REPEAT_MODE_OFF
         wallClip = null
         loop = loopSpec
         countedView = false
@@ -289,8 +305,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.WALL
         cancelDecoderRetry(); decoderRetries = 0
+        clearClipsLoop()
         loop = null
         wallItems.clear()
+        // Each clip repeats until ⏭ (or, with that off, the wall moves on when it ends).
+        player.repeatMode = if (Prefs.wallRepeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         message.visibility = GONE
         player.setMediaItem(wallItem(first))
         player.prepare()
@@ -327,7 +346,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     private val queueNext = Runnable {
-        if (!released && mode == Mode.WALL && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
+        if (!released && mode == Mode.WALL && !Prefs.wallRepeat && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
+    }
+
+    /** Clip wall: repeat each clip until ⏭, or move on when it ends. */
+    fun setWallRepeat(on: Boolean) {
+        if (mode != Mode.WALL) return
+        player.repeatMode = if (on) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        if (!on) queueNextSoon()
     }
 
     private fun queueNextSoon() {
@@ -375,6 +401,144 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (player.hasNextMediaItem()) player.seekToNextMediaItem()
     }
 
+    /* ---------- clips loop: A–B, C–D, ... of each video, round and round ---------- */
+
+    /**
+     * Plays [videos] one after another, each as its saved clips (or whole, if it has none), and
+     * starts again at the first after the last, until stopped. [fromMs] carries on from that
+     * point of the first video (the clip playing there, or the next one).
+     */
+    fun openClips(videos: List<VideoRef>, fromMs: Long = -1) {
+        if (videos.isEmpty()) return
+        opens++
+        saveProgress()
+        addPlayTime(SystemClock.elapsedRealtime())
+        mode = Mode.CLIPS
+        cancelDecoderRetry(); decoderRetries = 0
+        removeCallbacks(recoverClips)
+        clipFailures = 0
+        loop = null
+        wallClip = null
+        wallItems.clear()
+        countedView = false
+        message.visibility = GONE
+        clearClipsLoop()
+        playlistVideos += videos
+        val items = videos.withIndex().flatMap { (i, v) -> partsOf(v, i) }.map { partItem(it) }
+        val (index, offset) = ClipPlan.startAt(parts.map { it.seg }, fromMs)
+        player.repeatMode = Player.REPEAT_MODE_ALL
+        player.setMediaItems(items, index, offset)
+        player.prepare()
+        player.playWhenReady = true
+        showPart(parts[index])
+        paintFav(); paintSound(); buildButtons()
+    }
+
+    /** Queues [next] after what this tile plays (its clips, or the whole video); a plain video becomes a loop of both. */
+    fun playNext(next: VideoRef) {
+        when (mode) {
+            Mode.CLIPS -> {
+                playlistVideos += next
+                player.addMediaItems(partsOf(next, playlistVideos.size - 1).map { partItem(it) })
+                paintLoop()
+            }
+            Mode.NORMAL -> {
+                val cur = ref
+                if (cur == null) open(next) else openClips(listOf(cur, next), fromMs = player.currentPosition)
+            }
+            Mode.WALL -> Unit
+        }
+    }
+
+    /** Back to playing the video now showing, whole, from where it is. */
+    fun stopClips() {
+        if (mode != Mode.CLIPS) return
+        val r = ref ?: return
+        val at = (segment?.clip?.start ?: 0L) + player.currentPosition
+        Store.setLoopClips(r, false)
+        open(r, startMs = at)
+    }
+
+    /** ⏭: the next clip on the wall, or the next different part of the clips loop. */
+    fun next() {
+        when (mode) {
+            Mode.WALL -> wallNext()
+            Mode.CLIPS -> {
+                val n = player.mediaItemCount
+                val cur = player.currentMediaItemIndex
+                val here = partItems[player.currentMediaItem?.mediaId]
+                for (k in 1 until n) {
+                    val j = (cur + k) % n
+                    val p = partItems[player.getMediaItemAt(j).mediaId]
+                    if (p == null || p.entry != here?.entry || p.seg.clip?.id != here.seg.clip?.id) { player.seekTo(j, 0); return }
+                }
+                player.seekTo(cur, 0)
+            }
+            Mode.NORMAL -> Unit
+        }
+    }
+
+    private fun clearClipsLoop() {
+        playlistVideos.clear()
+        parts.clear()
+        partItems.clear()
+        segment = null
+        entry = 0
+    }
+
+    private fun partsOf(v: VideoRef, entryIndex: Int): List<Part> =
+        ClipPlan.segments(listOf(v)) { Store.clips(it.key) }.map { Part(it, entryIndex) }.also { parts += it }
+
+    private fun partItem(p: Part): MediaItem {
+        val id = "c${wallSerial++}"
+        partItems[id] = p
+        val b = MediaItem.Builder().setUri(Uri.parse(p.seg.video.uri)).setMediaId(id)
+        p.seg.clip?.let { c ->
+            b.setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(c.start)
+                    .setEndPositionMs(maxOf(c.end, c.start + ClipPlan.MIN_CLIP_MS))
+                    .build(),
+            )
+        }
+        return b.build()
+    }
+
+    private fun showPart(p: Part) {
+        // Watch time so far belongs to the part that just ended.
+        val now = SystemClock.elapsedRealtime()
+        addPlayTime(now)
+        if (player.isPlaying) playStartedAt = now
+        segment = p.seg
+        entry = p.entry
+        ref = p.seg.video
+        title.text = p.seg.video.name
+        // Each clip with its saved framing; a whole video with the whole picture.
+        pendingZoom = p.seg.clip?.zoom ?: Zoom(1f, 0.5f, 0.5f)
+        applyPendingZoom()
+        paintFav()
+        paintLoop()
+    }
+
+    /** "Clip 2/3 · video 1/2" */
+    private fun clipsLabel(): String {
+        val s = segment ?: return "Clips"
+        val c = s.clip
+        val what = if (c == null) "Whole video" else {
+            val mine = parts.filter { it.entry == entry && it.seg.clip != null }.map { it.seg.clip!!.id }.distinct()
+            "Clip ${mine.indexOf(c.id) + 1}/${mine.size}"
+        }
+        return what + if (playlistVideos.size > 1) " · video ${entry + 1}/${playlistVideos.size}" else ""
+    }
+
+    /** A part that can't play is skipped a moment later (not while paused); gives up once every part has failed. */
+    private val recoverClips = Runnable {
+        if (!released && mode == Mode.CLIPS && player.playWhenReady) {
+            next()
+            player.prepare()
+        }
+    }
+
     /* ---------- loops ---------- */
 
     fun startLoop(start: Long, end: Long, times: Int, label: String) {
@@ -386,13 +550,21 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     fun stopLoop() {
+        if (mode == Mode.CLIPS) { stopClips(); return }
         loop = null
         paintLoop()
     }
 
     private fun paintLoop() {
+        if (mode == Mode.CLIPS) {
+            loopChip.visibility = VISIBLE
+            loopChip.text = "🔁 ${clipsLabel()}   ✕"
+            loopChip.contentDescription = "Stop the clips loop and play this video normally"
+            return
+        }
         val l = loop
         loopChip.visibility = if (l != null) VISIBLE else GONE
+        loopChip.contentDescription = "Stop the loop"
         if (l != null) loopChip.text = "↻ ${l.label}   ✕"
     }
 
@@ -522,7 +694,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val many = host.tileCount() > 1
         compact = many && (width in 1 until dp(380) || height in 1 until dp(230))
         backButton.visibility = if (host.isFirst(this)) VISIBLE else GONE
-        nextButton.visibility = if (mode == Mode.WALL) VISIBLE else GONE
+        nextButton.visibility = if (mode != Mode.NORMAL) VISIBLE else GONE
         compactSlot.removeAllViews()
         buttonsRow.removeAllViews()
         val c = context
@@ -761,7 +933,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             if (isPlaying) {
                 playStartedAt = now
                 decoderRetries = 0
-                if (!countedView && mode == Mode.NORMAL) { ref?.let { Store.addView(it) }; countedView = true }
+                clipFailures = 0
+                if (!countedView && mode != Mode.WALL) { ref?.let { Store.addView(it) }; countedView = true }
             } else {
                 addPlayTime(now)
                 saveProgress()
@@ -785,6 +958,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mode == Mode.CLIPS && mediaItem != null) {
+                partItems[mediaItem.mediaId]?.let { showPart(it) }
+                host.onPlayingChanged()
+                return
+            }
             if (mode != Mode.WALL || mediaItem == null) return
             wallItems[mediaItem.mediaId]?.let { showWallClip(it) }
             // Keep one clip queued ahead; drop the ones already played.
@@ -802,7 +980,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** Also called by tests, which can't make a real decoder fail on demand. */
     internal fun handleError(error: PlaybackException) {
-        if (mode == Mode.NORMAL && error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && decoderRetries < 2) {
+        if (mode != Mode.WALL && error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && decoderRetries < 2) {
             decoderRetries++
             retryingAfter = error
             removeCallbacks(retryDecoder)
@@ -816,6 +994,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (mode == Mode.WALL && player.playWhenReady) {
             removeCallbacks(recoverWall)
             postDelayed(recoverWall, 1500)
+        }
+        // A clips loop skips a part that can't play, the same way.
+        if (mode == Mode.CLIPS && player.playWhenReady && player.mediaItemCount > 1 && ++clipFailures < player.mediaItemCount) {
+            removeCallbacks(recoverClips)
+            postDelayed(recoverClips, 1500)
         }
     }
 
@@ -908,7 +1091,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (!seeking && controlsShown) {
             val d = duration()
             if (d > 0) seek.progress = ((pos * SEEK_MAX) / d).toInt()
-            time.text = if (compact || d <= 0) Format.dur(pos) else "${Format.dur(pos)} / ${Format.dur(d)}"
+            // A clip in a clips loop: the time in the video, and where the clip ends (the bar spans the clip).
+            val clip = segment?.clip?.takeIf { mode == Mode.CLIPS }
+            time.text = when {
+                clip != null -> if (compact) Format.dur(clip.start + pos) else "${Format.dur(clip.start + pos)} / ${Format.dur(clip.end)}"
+                compact || d <= 0 -> Format.dur(pos)
+                else -> "${Format.dur(pos)} / ${Format.dur(d)}"
+            }
         }
         val now = SystemClock.elapsedRealtime()
         if (player.isPlaying && now - lastPosSave > 5000) {
@@ -935,6 +1124,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun pause() {
         removeCallbacks(recoverWall)
+        removeCallbacks(recoverClips)
         // Waiting to try a decoder again: stop waiting, and say why it isn't playing (Play tries again).
         retryingAfter?.let { showError(it) }
         cancelDecoderRetry()
@@ -951,6 +1141,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         removeCallbacks(ticker)
         removeCallbacks(queueNext)
         removeCallbacks(recoverWall)
+        removeCallbacks(recoverClips)
         removeCallbacks(retryDecoder)
         removeCallbacks(hideBubble)
         cancelPendingTap()

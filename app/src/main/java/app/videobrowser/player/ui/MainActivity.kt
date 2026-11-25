@@ -116,6 +116,10 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
 
+    override fun onLoopClips(refs: List<VideoRef>) {
+        startActivity(PlayerActivity.loopIntent(this, refs))
+    }
+
     override fun onClips() {
         startActivity(Intent(this, ClipsActivity::class.java))
     }
