@@ -854,14 +854,41 @@ class ScreensTest {
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, e.id)))
         idle()
         val t = a.tiles.single()
-        Store.forget(listOf(two)) // what deleting it does first
+        // Deleting tells the screens first, then forgets the video (so a closing tile can't save it back).
         a.onVideosDeleted(listOf(two)); idle()
+        Store.forget(listOf(two))
         assertEquals(1, a.tiles.size)
         assertEquals(2, t.player.mediaItemCount)
         assertTrue(t.editParts.none { it.video.key == two.key })
-        Store.forget(listOf(one))
+        assertEquals(t.editParts, Store.edit(e.id)?.parts)
+        // ↶ Undo can't bring the deleted video back.
+        assertTrue(!t.canUndoEdit())
         a.onVideosDeleted(listOf(one))
+        Store.forget(listOf(one))
         assertTrue("nothing left to play", a.isFinishing)
+    }
+
+    @Test fun pausedTilesStayPausedWhenAndroidRecreatesThePlayer() {
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0), ref(1))))
+        controllers += c
+        c.setup(); idle()
+        c.get().tiles[0].player.pause(); idle()
+        c.recreate(); idle()
+        val b = c.get()
+        assertEquals(2, b.tiles.size)
+        assertTrue("the paused one stays paused", !b.tiles[0].player.playWhenReady)
+        assertTrue("the other plays on", b.tiles[1].player.playWhenReady)
+    }
+
+    @Test fun playingClipsInOrderMovesOnFromEachClip() {
+        seedHistory()
+        assertTrue("wall tiles repeat their clip by default", Prefs.wallRepeat)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = true)))
+        idle()
+        val t = a.tiles.single()
+        assertEquals("moves on when a clip ends", androidx.media3.common.Player.REPEAT_MODE_OFF, t.player.repeatMode)
+        assertEquals("with the next clip queued", 2, t.player.mediaItemCount)
+        a.finish()
     }
 
     @Test fun anEditComesBackWhenAndroidRecreatesThePlayer() {

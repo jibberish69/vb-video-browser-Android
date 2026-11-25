@@ -57,6 +57,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private var wakeTap = false
     private val hide = Runnable { setControls(false) }
     private var wall: WallQueue<ClipRef>? = null
+    /** "▶ Play these in order" (My clips): one tile that moves on from each clip, whatever the wall's repeat setting. */
+    private var wallInOrder = false
     private var rotationLocked = false
     /** ＋ Play next: the tile the picked video is queued on (else the picker adds or replaces a tile). */
     private var pickFor: VideoTile? = null
@@ -289,11 +291,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         }
         val q = WallQueue(clips, { it.video.key }, shuffle = !inOrder)
         wall = q
+        wallInOrder = inOrder
         val n = if (inOrder) 1 else minOf(TileMath.MAX_TILES, clips.size)
         for (c in q.firstPicks(n)) addTile().openWall(c)
         paintAllSound()
         return true
     }
+
+    override fun wallRepeats() = Prefs.wallRepeat && !wallInOrder
 
     override fun nextClip(tile: VideoTile): ClipRef? {
         val q = wall ?: return null
@@ -519,7 +524,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             if (tile.mode != VideoTile.Mode.WALL) m.add(0, 19, 1, if (inEdit) "⏬ Add a video to this edit…" else "⏬ Play next (after this one)…")
             if (tile.mode == VideoTile.Mode.WALL) {
                 m.add(0, 2, 2, "⏭ Next clip")
-                m.add(0, 21, 2, if (Prefs.wallRepeat) "✓ Repeat each clip until ⏭" else "🔁 Repeat each clip until ⏭")
+                if (!wallInOrder) m.add(0, 21, 2, if (Prefs.wallRepeat) "✓ Repeat each clip until ⏭" else "🔁 Repeat each clip until ⏭")
             }
             val back = tile.backSecs()
             val ahead = tile.fwdSecs()
@@ -591,7 +596,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     25 -> tile.ref?.let { share(it) }
                     21 -> {
                         Prefs.wallRepeat = !Prefs.wallRepeat
-                        grid.order.forEach { t -> t.setWallRepeat(Prefs.wallRepeat) }
+                        grid.order.forEach { t -> t.setWallRepeat(wallRepeats()) }
                         Toast.makeText(this@PlayerActivity, if (Prefs.wallRepeat) "Each clip repeats until you tap ⏭" else "Each tile moves on when its clip ends", Toast.LENGTH_SHORT).show()
                     }
                 }

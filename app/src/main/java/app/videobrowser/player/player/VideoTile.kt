@@ -82,6 +82,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun onEdit(tile: VideoTile) {}
         /** The tile was given something new to play (a video, clips loop, wall clip or edit). */
         fun onModeChanged(tile: VideoTile) {}
+        /** Clip wall: does each clip repeat until ⏭ (or does the tile move on when it ends)? */
+        fun wallRepeats(): Boolean = Prefs.wallRepeat
         fun onFill()
         fun onMore(tile: VideoTile, anchor: View)
         /** Clip wall: the next clip for this tile. */
@@ -406,7 +408,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         loop = null
         wallItems.clear()
         // Each clip repeats until ⏭ (or, with that off, the wall moves on when it ends).
-        player.repeatMode = if (Prefs.wallRepeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.repeatMode = if (host.wallRepeats()) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         startSettings()
         message.visibility = GONE
         player.setMediaItem(wallItem(first))
@@ -445,7 +447,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     private val queueNext = Runnable {
-        if (!released && mode == Mode.WALL && !Prefs.wallRepeat && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
+        if (!released && mode == Mode.WALL && !host.wallRepeats() && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
     }
 
     /** Clip wall: repeat each clip until ⏭, or move on when it ends. */
@@ -644,16 +646,6 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         changeEdit(e.copy(parts = parts), EditPlan.timeAt(parts, m.index, m.at - parts[m.index].start))
     }
 
-    /** The saved edit was changed elsewhere (a video in it deleted, renamed…): plays the saved one, or false if it's gone. */
-    fun reloadEdit(): Boolean {
-        val e = edit ?: return false
-        if (editDraft) return true
-        val now = Store.edit(e.id) ?: return false
-        if (now == e) return true
-        loadEdit(now, editPosition().coerceAtMost(EditPlan.totalMs(now.parts)), play = player.playWhenReady)
-        return true
-    }
-
     private fun editItem(p: EditPart): MediaItem {
         val id = "e${wallSerial++}"
         return MediaItem.Builder().setUri(Uri.parse(p.video.uri)).setMediaId(id)
@@ -794,9 +786,23 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (mode == Mode.EDIT) {
             val e = edit ?: return false
             if (e.parts.none { it.video.key in keys }) return true
-            if (editDraft) return false
-            // The saved edit has already lost those parts (or is gone, with nothing left).
-            return reloadEdit()
+            val left = e.parts.filter { it.video.key !in keys }
+            if (left.isEmpty()) return false
+            // Undo mustn't bring them back either.
+            val history = editHistory.mapNotNull { h -> h.copy(parts = h.parts.filter { it.video.key !in keys }).takeIf { it.parts.isNotEmpty() } }
+            editHistory.clear()
+            editHistory.addAll(history)
+            // Play on from the same place, or (if that part went) from the next part left.
+            val m = editMark()
+            val before = e.parts.take(m.index).count { it.video.key !in keys }
+            val at = when {
+                e.parts[m.index].video.key !in keys -> EditPlan.timeAt(left, before, m.at - e.parts[m.index].start)
+                before < left.size -> EditPlan.startOf(left, before)
+                else -> 0L
+            }
+            // Only this tile's copy: the saved edit loses those parts as the video is forgotten, just after.
+            loadEdit(e.copy(parts = left), at, play = player.playWhenReady)
+            return true
         }
         if (mode != Mode.CLIPS) return ref?.key !in keys
         for (i in player.mediaItemCount - 1 downTo 0) {
@@ -825,7 +831,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     /** The screen as it is, so it comes back the same when Android recreates the player (not the clip wall). */
-    fun saveState(): android.os.Bundle? = when (mode) {
+    fun saveState(): android.os.Bundle? = stateOf()?.apply {
+        // Paused or playing, as it was (leaving the app pauses every tile before this is saved).
+        putBoolean("playing", player.playWhenReady)
+    }
+
+    private fun stateOf(): android.os.Bundle? = when (mode) {
         Mode.WALL -> null
         Mode.NORMAL -> ref?.let { r ->
             android.os.Bundle().apply {
@@ -870,6 +881,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     fun restoreState(b: android.os.Bundle) {
+        reopen(b)
+        if (!b.getBoolean("playing", true)) pause()
+    }
+
+    private fun reopen(b: android.os.Bundle) {
         val videos = androidx.core.os.BundleCompat.getParcelableArrayList(b, "videos", VideoRef::class.java) ?: return
         if (videos.isEmpty()) return
         val pos = b.getLong("pos")
