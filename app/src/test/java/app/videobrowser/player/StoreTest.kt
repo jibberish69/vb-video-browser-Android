@@ -69,6 +69,38 @@ class StoreTest {
         assertTrue(Store.allClips().any { it.video.uri == link.uri })
     }
 
+    @Test fun linksFromThePcGetTheirSizeSoSameNamesStayApart() {
+        // A tiny stand-in for Video Browser: answers a one-byte range request with the total size.
+        val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val serving = Thread {
+            runCatching {
+                while (true) {
+                    server.accept().use { sock ->
+                        val first = sock.getInputStream().bufferedReader().readLine() ?: ""
+                        val total = if (first.contains("tokenA")) 111_111L else 222_222L
+                        val out = sock.getOutputStream()
+                        out.write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/$total\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".toByteArray())
+                        out.flush()
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val base = "http://127.0.0.1:${server.localPort}/play"
+            val a = app.videobrowser.player.data.MediaRepo.withRemoteSize(VideoRef("$base/tokenA/Holiday.mp4", "Holiday.mp4"))
+            val b = app.videobrowser.player.data.MediaRepo.withRemoteSize(VideoRef("$base/tokenB/Holiday.mp4", "Holiday.mp4"))
+            assertEquals(111_111L, a.size)
+            assertEquals(222_222L, b.size)
+            assertTrue(a.key != b.key)
+            // A server that doesn't answer leaves the link as it was.
+            val none = app.videobrowser.player.data.MediaRepo.withRemoteSize(VideoRef("http://127.0.0.1:1/play/x/Holiday.mp4", "Holiday.mp4"), 500)
+            assertEquals(-1L, none.size)
+        } finally {
+            server.close()
+            serving.interrupt()
+        }
+    }
+
     @Test fun jsonRoundTrip() {
         Store.addClip(ref, 10_000, 15_500, 3, 5, Zoom(2.5f, 0.4f, 0.6f))
         Store.savePosition(ref, 42_000, ref.durationMs)

@@ -96,7 +96,7 @@ class SettingsActivity : AppCompatActivity() {
                     } else Prefs.fingerprint = false
                 }
             }
-            body.addView(pill("Change the PIN") { PinDialogs.setPin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            body.addView(pill("Change the PIN") { PinDialogs.changePin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
         } else {
             body.addView(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
         }

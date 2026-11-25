@@ -480,6 +480,78 @@ class ScreensTest {
         shot(d.window!!.decorView, "15-info")
     }
 
+    @Test fun changingThePinNeedsTheCurrentOne() {
+        Privacy.setPin("2468")
+        val a = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        findAll(a.window.decorView).first { it is android.widget.TextView && it.text.toString() == "Change the PIN" }.performClick()
+        idle()
+        var d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val field = findAll(d.window!!.decorView).filterIsInstance<android.widget.EditText>().single()
+        assertEquals("Current PIN", field.hint.toString())
+        field.setText("1111") // wrong
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle()
+        assertTrue("no way to set a new PIN", ShadowDialog.getLatestDialog() === d)
+        assertTrue(Privacy.check("2468"))
+        // Right PIN: then the new-PIN dialog.
+        findAll(a.window.decorView).first { it is android.widget.TextView && it.text.toString() == "Change the PIN" }.performClick()
+        idle()
+        d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        findAll(d.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText("2468")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle()
+        val next = ShadowDialog.getLatestDialog()
+        assertTrue(next !== d)
+        assertEquals(2, findAll(next.window!!.decorView).filterIsInstance<android.widget.EditText>().size) // new PIN, twice
+    }
+
+    @Test fun pickedPcLinksSurviveSwitchingLists() {
+        grant()
+        val link = VideoRef("http://192.168.1.10:8787/play/t/Holiday.mp4", "Holiday.mp4", 5_000_000)
+        Store.setFavorite(link, true)
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val chips = findAll(home.window.decorView).filterIsInstance<com.google.android.material.chip.Chip>()
+        chips.first { it.tag == "fav" }.performClick(); idle()
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle() // the PC link
+        chips.first { it.tag == "all" }.performClick(); idle()
+        grid.getChildAt(0).performClick(); idle() // a phone video
+        findAll(home.window.decorView).first { it is android.widget.TextView && it.text.toString() == "▦ Play together" }.performClick()
+        val started = shadowOf(home).nextStartedActivity
+        val refs = androidx.core.content.IntentCompat.getParcelableArrayListExtra(started, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!
+        assertEquals(listOf("Holiday.mp4", "Beach Day 2026.mp4"), refs.map { it.name })
+    }
+
+    @Test fun hiddenPcLinksCanComeBackOut() {
+        val link = VideoRef("http://192.168.1.10:8787/play/t/Holiday.mp4", "Holiday.mp4", 5_000_000)
+        Store.setFavorite(link, true)
+        Privacy.setPin("2468")
+        Store.setPrivate(listOf(link), true)
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        findAll(priv.window.decorView).filterIsInstance<com.google.android.material.chip.Chip>().first { it.tag == "fav" }.performClick(); idle()
+        val grid = findView(priv.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        findView(priv.window.decorView, LibraryPanel::class.java)!!.onSelectionAction(LibraryPanel.MENU_PRIVATE)
+        idle()
+        assertTrue(!Store.isPrivate(link.key))
+    }
+
+    @Test fun aResetZoomStaysResetWhenTheControlsFade() {
+        val a = player(0)
+        val t = a.tiles[0]
+        t.presetZoom(Zoom(2.5f, 0.3f, 0.3f))
+        assertEquals(2.5f, t.zoom.k, 0.01f)
+        t.resetZoom()
+        t.setIdle(true)
+        idle()
+        assertEquals(1f, t.zoom.k, 0.01f)
+        a.finish()
+    }
+
     @Test fun privateAreaIsLockedUntilThePinIsGiven() {
         Privacy.resetForTest()
         val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))

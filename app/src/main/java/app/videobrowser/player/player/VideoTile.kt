@@ -186,7 +186,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             ellipsize = android.text.TextUtils.TruncateAt.END
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
         }
-        zoomLabel = context.barButton("1×", "Reset the zoom") { zoom.reset(); applyZoom() }.apply { textSize = 13f }
+        zoomLabel = context.barButton("1×", "Reset the zoom") { resetZoom() }.apply { textSize = 13f }
         favButton = context.iconButton(R.drawable.ic_fav_border, "Favorite") { toggleFav() }
         topBar.apply {
             orientation = LinearLayout.HORIZONTAL
@@ -295,6 +295,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
      * see every tile to avoid the videos they show or are about to show.
      */
     private var released = false
+
+    /** After a clip fails, the wall moves on a moment later (cancelled if playback is paused meanwhile). */
+    private val recoverWall = Runnable { if (!released && mode == Mode.WALL) host.nextClip(this)?.let { openWall(it) } }
 
     private val queueNext = Runnable {
         if (!released && mode == Mode.WALL && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
@@ -566,6 +569,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** For tests: the picture's width on screen. */
     fun pictureWidth(): Float = texture.width * texture.scaleX
 
+    /** Back to the whole picture, for good (a clip's saved zoom doesn't come back when the controls fade). */
+    fun resetZoom() {
+        pendingZoom = null
+        zoom.reset()
+        applyZoom()
+    }
+
     /** Starts at a saved zoom (a clip's), once the picture size is known. */
     fun presetZoom(z: Zoom?) {
         pendingZoom = z
@@ -747,7 +757,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             message.visibility = VISIBLE
             if (mode == Mode.WALL) {
                 // Skip a clip that can't play, so the wall keeps going.
-                postDelayed({ if (!released && mode == Mode.WALL) host.nextClip(this@VideoTile)?.let { openWall(it) } }, 1500)
+                removeCallbacks(recoverWall)
+                postDelayed(recoverWall, 1500)
             }
         }
     }
@@ -861,6 +872,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     fun pause() {
+        removeCallbacks(recoverWall)
         player.pause()
         saveProgress()
     }
@@ -872,6 +884,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         released = true
         removeCallbacks(ticker)
         removeCallbacks(queueNext)
+        removeCallbacks(recoverWall)
         removeCallbacks(hideBubble)
         cancelPendingTap()
         player.release()

@@ -47,6 +47,24 @@ object PinDialogs {
             .show()
     }
 
+    /**
+     * Changing an existing PIN from outside the private area: the current PIN first, so nobody
+     * holding the phone can set their own PIN and get in.
+     */
+    fun changePin(context: Context, onDone: () -> Unit = {}) {
+        if (!Privacy.hasPin()) { setPin(context, onDone); return }
+        val a = pinField(context, "Current PIN")
+        AlertDialog.Builder(context)
+            .setTitle("Change the PIN")
+            .setView(box(context, a))
+            .setPositiveButton("Next") { _, _ ->
+                if (Privacy.check(a.text.toString())) setPin(context, onDone)
+                else Toast.makeText(context, "Wrong PIN", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     /** Asks for the PIN, then unlocks and runs [onOk]. */
     fun askPin(context: Context, onOk: () -> Unit) {
         if (!Privacy.hasPin()) { setPin(context) { Privacy.unlock(); onOk() }; return }

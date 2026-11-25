@@ -99,6 +99,33 @@ object MediaRepo {
         return VideoRef(uri = uri.toString(), name = name ?: "video", size = size, folder = if (uri.scheme?.startsWith("http") == true) "From the PC" else "")
     }
 
+    /**
+     * A link's file size, asked of the server with a one-byte range request (the total comes back
+     * in Content-Range), so links to different videos with the same name get different keys.
+     * Gives the link back unchanged if the server doesn't say. Network: call off the main thread.
+     */
+    fun withRemoteSize(ref: VideoRef, timeoutMs: Int = 4000): VideoRef {
+        if (!ref.isRemote || ref.size >= 0) return ref
+        val size = runCatching {
+            val c = java.net.URL(ref.uri).openConnection() as java.net.HttpURLConnection
+            try {
+                c.connectTimeout = timeoutMs
+                c.readTimeout = timeoutMs
+                c.setRequestProperty("Range", "bytes=0-0")
+                val code = c.responseCode
+                val range = c.getHeaderField("Content-Range") // "bytes 0-0/12345"
+                when {
+                    code == 206 && range != null -> range.substringAfterLast('/').trim().toLongOrNull()
+                    code == 200 -> c.contentLengthLong.takeIf { it > 0 }
+                    else -> null
+                }
+            } finally {
+                c.disconnect()
+            }
+        }.getOrNull()
+        return if (size != null && size > 0) ref.copy(size = size) else ref
+    }
+
     /** "/play/abc123/My%20Video.mp4?dl=1" → "My Video.mp4" */
     fun nameFromPath(uri: Uri): String? = uri.lastPathSegment?.takeIf { it.isNotBlank() }
 }

@@ -80,6 +80,8 @@ class LibraryPanel(
     private var filter = "all" // all | fav | recent | most | folder:<name>
     private var query = ""
     private val selected = LinkedHashSet<String>() // uris, in the order picked
+    /** The picked videos themselves: a PC link picked in Favorites isn't in the phone list after switching lists. */
+    private val selectedRefs = HashMap<String, VideoRef>()
     private var loaded = false
 
     private val search: EditText
@@ -207,7 +209,7 @@ class LibraryPanel(
             addView(selectLabel, lp(0, WRAP, 1f))
             addView(context.pill("▦ Play together", primary = true) { playSelected() })
             addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, hide, info, delete") { selectionMenu(it) })
-            addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); paintSelection() })
+            addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); selectedRefs.clear(); paintSelection() })
             visibility = GONE
         }
         addView(selectBar, lp(MATCH, WRAP))
@@ -431,10 +433,7 @@ class LibraryPanel(
         adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
     }
 
-    private fun pickedRefs(): List<VideoRef> {
-        val pool = (shown + all).associateBy { it.uri }
-        return selected.mapNotNull { pool[it] }
-    }
+    private fun pickedRefs(): List<VideoRef> = selected.mapNotNull { selectedRefs[it] }
 
     /** ⋯ on the selection bar. Ids are public so tests can press them. */
     fun selectionMenu(anchor: View) {
@@ -464,14 +463,13 @@ class LibraryPanel(
     fun removeDeleted(refs: List<VideoRef>) {
         val gone = refs.map { it.uri }.toSet()
         all = all.filterNot { it.uri in gone }
-        selected.removeAll(gone)
+        selected.removeAll(gone); gone.forEach { selectedRefs.remove(it) }
         buildChips()
         refresh(keepScroll = true)
     }
 
     private fun favSelected() {
-        val pool = (shown + all).associateBy { it.uri }
-        val refs = selected.mapNotNull { pool[it] }
+        val refs = pickedRefs()
         val makeFav = !refs.all { Store.isFavorite(it.key) }
         refs.forEach { Store.setFavorite(it, makeFav) }
         android.widget.Toast.makeText(context, if (makeFav) "Added to ♥ Favorites" else "Removed from Favorites", android.widget.Toast.LENGTH_SHORT).show()
@@ -480,16 +478,15 @@ class LibraryPanel(
     private fun privateSelected(private: Boolean) {
         // Hiding needs a PIN first, or the videos would have nowhere to be seen again.
         if (private && !Privacy.hasPin()) { PinDialogs.setPin(context) { privateSelected(true) }; return }
-        val pool = (shown + all).associateBy { it.uri }
-        val refs = selected.mapNotNull { pool[it] }
-        // Files another app hid can only be shown here; only phone-library videos can come back out.
-        val movable = if (private) refs else refs.filter { it.uri.startsWith("content://media/") }
+        val refs = pickedRefs()
+        // Files another app hid can only be shown here; phone-library videos and PC links can come back out.
+        val movable = if (private) refs else refs.filter { it.uri.startsWith("content://media/") || it.isRemote }
         if (movable.isEmpty()) {
             android.widget.Toast.makeText(context, "These are hidden by another app, so VB Player can only show them here", android.widget.Toast.LENGTH_LONG).show()
             return
         }
         Store.setPrivate(movable, private)
-        selected.clear()
+        selected.clear(); selectedRefs.clear()
         if (!private) all = all.filterNot { r -> movable.any { it.uri == r.uri } }
         buildChips()
         refresh(keepScroll = true)
@@ -501,20 +498,22 @@ class LibraryPanel(
     }
 
     private fun playSelected() {
-        val pool = (shown + all).associateBy { it.uri }
-        val refs = selected.mapNotNull { pool[it] }
-        selected.clear()
+        val refs = pickedRefs()
+        selected.clear(); selectedRefs.clear()
         paintSelection()
         if (refs.isNotEmpty()) listener.onPlay(refs)
     }
 
     private fun toggleSelect(ref: VideoRef) {
-        if (!selected.remove(ref.uri)) {
+        if (selected.remove(ref.uri)) {
+            selectedRefs.remove(ref.uri)
+        } else {
             if (selected.size >= 4) {
                 android.widget.Toast.makeText(context, "Up to four videos at once", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
             selected += ref.uri
+            selectedRefs[ref.uri] = ref
         }
         paintSelection()
     }

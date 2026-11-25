@@ -156,7 +156,16 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     private fun openRefs(refs: List<VideoRef>) {
-        for (r in refs.take(TileMath.MAX_TILES)) addTile().open(r)
+        for (r in refs.take(TileMath.MAX_TILES)) {
+            val tile = addTile()
+            if (r.isRemote && r.size < 0) {
+                // Saved data follows name and size; a link doesn't say its size, so ask the PC first.
+                Thread {
+                    val sized = MediaRepo.withRemoteSize(r)
+                    runOnUiThread { if (!isDestroyed && tile.parent != null) { tile.open(sized); paintAllSound() } }
+                }.start()
+            } else tile.open(r)
+        }
         paintAllSound()
     }
 
@@ -291,7 +300,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     2 -> tile.wallNext()
                     3 -> chooseSpeed(tile, anchor)
                     4 -> onFill()
-                    5 -> { tile.zoom.reset(); tile.applyZoom() }
+                    5 -> tile.resetZoom()
                     6 -> onAdd(tile)
                     7 -> onMove(tile)
                     8 -> onSolo(tile)
@@ -437,6 +446,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             grid.order.forEach { it.pause() }
         }
+        // Lost for good: the next Play has to ask for it again, so the other app stops.
+        if (change == AudioManager.AUDIOFOCUS_LOSS) abandonFocus()
     }
 
     private fun requestFocus() {
