@@ -93,6 +93,8 @@ class ExportService : Service() {
             finish(job, null, "the edit was deleted")
             return
         }
+        // A video in it may have been hidden while it waited: then it's saved privately.
+        job.private = Exports.stillPrivate(job, e.parts)
         working = true
         Exports.current = job
         Exports.changed()
@@ -110,7 +112,7 @@ class ExportService : Service() {
                 val ex = Exporter(app)
                 exporter = ex
                 ex.start(e, size, out, object : Exporter.Listener {
-                    override fun onDone(result: ExportResult) = save(job, out, result)
+                    override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
                     override fun onError(message: String) = finish(job, null, message)
                 })
                 main.removeCallbacks(tick)
@@ -122,9 +124,11 @@ class ExportService : Service() {
     private fun madeFile(job: Exports.Job) = File(cacheDir, "export-${job.editId}.mp4")
 
     /** Puts the made file in its place: Movies/VB Player, or (private) VB Player's own storage. */
-    private fun save(job: Exports.Job, made: File, r: ExportResult) {
+    private fun save(job: Exports.Job, parts: List<app.videobrowser.player.data.EditPart>, made: File, r: ExportResult) {
         main.removeCallbacks(tick)
         exporter = null
+        // Or hidden while it was being made: still saved privately, never published.
+        job.private = Exports.stillPrivate(job, parts)
         val app = applicationContext
         Thread {
             val saved = runCatching {

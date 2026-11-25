@@ -151,6 +151,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             }
         })
 
+        if (isPrivate && !Privacy.unlocked) {
+            // The private area is locked: open nothing (not even for the moment before the lock closes this).
+            finish()
+            return
+        }
         // Recreated by Android (e.g. after being reclaimed in the background): the videos that were on
         // screen, not the ones first opened. Otherwise what the intent asks for.
         val restored = savedInstanceState?.let { restoreTiles(it) } == true
@@ -178,16 +183,55 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         return true
     }
 
+    /**
+     * A link from another app into VB Player's own storage: its file provider (how it shares the
+     * private videos it made) or a file in its data folder. No other app has a reason to send one,
+     * and this screen would open it with VB Player's own access, so such links are refused.
+     */
+    private fun isOwnFile(uri: Uri): Boolean {
+        if (uri.scheme == "content") return uri.authority == "$packageName.files"
+        if (uri.scheme != "file") return false
+        val path = uri.path ?: return false
+        val f = runCatching { java.io.File(path).canonicalPath }.getOrNull() ?: return true
+        val own = listOfNotNull(applicationInfo.dataDir, filesDir.parent, cacheDir.parent)
+            .mapNotNull { runCatching { java.io.File(it).canonicalPath }.getOrNull() }
+        return own.any { f == it || f.startsWith(it + java.io.File.separator) }
+    }
+
+    /**
+     * Outside the private area, private videos don't play: those hidden in VB Player, and the
+     * private videos it made (whose files only it can read). Asked for by name too, since this
+     * screen can be started by other apps.
+     */
+    private fun allowed(ref: VideoRef): Boolean {
+        if (isPrivate) return true
+        val u = Uri.parse(ref.uri)
+        val shared = u.scheme == "content" && u.authority == "$packageName.files"
+        return !shared && !Store.isPrivate(ref.key) && !app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, ref.uri)
+    }
+
+    private fun refusePrivate() {
+        Toast.makeText(this, "That video is in VB Player's private area. Open it there.", Toast.LENGTH_LONG).show()
+        finish()
+    }
+
     /** Opens what the intent asks for; false if there was nothing. */
     private fun handleIntent(i: Intent): Boolean {
         when {
             i.action == Intent.ACTION_VIEW && i.data != null -> {
-                openRefs(listOf(MediaRepo.fromUri(this, i.data!!, i.type)))
+                val uri = i.data!!
+                if (isOwnFile(uri)) { refusePrivate(); return true }
+                val ref = MediaRepo.fromUri(this, uri, i.type)
+                if (!allowed(ref)) { refusePrivate(); return true }
+                openRefs(listOf(ref))
                 return true
             }
             i.action == Intent.ACTION_SEND -> {
                 val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java) ?: return false
-                openRefs(listOf(MediaRepo.fromUri(this, uri, i.type)))
+                if (isOwnFile(uri)) { refusePrivate(); return true }
+                val ref = MediaRepo.fromUri(this, uri, i.type)
+                if (!allowed(ref)) { refusePrivate(); return true }
+                openRefs(listOf(ref))
                 return true
             }
             i.getStringExtra(EXTRA_MODE) == MODE_WALL -> {
@@ -202,8 +246,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             paintAllSound()
             return true
         }
-        val refs = IntentCompat.getParcelableArrayListExtra(i, EXTRA_REFS, VideoRef::class.java) ?: return false
-        if (refs.isEmpty()) return false
+        val asked = IntentCompat.getParcelableArrayListExtra(i, EXTRA_REFS, VideoRef::class.java) ?: return false
+        if (asked.isEmpty()) return false
+        val refs = asked.filter { allowed(it) }
+        if (refs.isEmpty()) { refusePrivate(); return true }
         if (i.getBooleanExtra(EXTRA_LOOP_CLIPS, false)) {
             // One tile: each video's clips (or the whole video), one after another, round and round.
             addTile().openClips(refs)

@@ -978,6 +978,59 @@ class ScreensTest {
         assertEquals("${app.packageName}.files", stream.authority)
     }
 
+    @Test fun otherAppsCantOpenPrivateVideosVBPlayerMade() {
+        val f = File(VideoFiles.privateDir(app).apply { mkdirs() }, "Secret (edit).mp4").apply { writeBytes(ByteArray(4096)) }
+        val made = VideoRef(android.net.Uri.fromFile(f).toString(), f.name, f.length(), durationMs = 42_000)
+        Store.setPrivate(listOf(made), true)
+        // Its link through VB Player's file provider, or its file path, as another app could send them.
+        val provider = android.net.Uri.parse("content://${app.packageName}.files/private/Secret%20(edit).mp4")
+        val asks = listOf(
+            Intent(Intent.ACTION_VIEW).setDataAndType(provider, "video/mp4"),
+            Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.fromFile(f), "video/mp4"),
+            Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, provider),
+            // Or asked for directly, outside the private area.
+            PlayerActivity.intent(app, listOf(made)),
+        )
+        for (i in asks) {
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, i.setClass(app, PlayerActivity::class.java)))
+            idle()
+            assertTrue("refused: $i", a.isFinishing && a.tiles.isEmpty())
+        }
+        // A video hidden in VB Player doesn't play outside the private area either.
+        Store.setPrivate(listOf(ref(3)), true)
+        val hidden = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(3)))))
+        idle()
+        assertTrue(hidden.isFinishing && hidden.tiles.isEmpty())
+        // The private area's player opens nothing while the area is locked...
+        val asPrivate = PlayerActivity.intent(app, listOf(made)).putExtra(PlayerActivity.EXTRA_PRIVATE, true)
+        val locked = open(Robolectric.buildActivity(PlayerActivity::class.java, asPrivate))
+        idle()
+        assertTrue(locked.isFinishing && locked.tiles.isEmpty())
+        // ...and plays it once unlocked.
+        Privacy.unlock()
+        val unlocked = open(Robolectric.buildActivity(PlayerActivity::class.java, Intent(asPrivate)))
+        idle()
+        assertEquals(1, unlocked.tiles.size)
+    }
+
+    @Test fun aVideoHiddenWhileAnExportWaitsIsSavedPrivately() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000), EditPart(ref(2), 0, 5_000))))
+        Exports.start(app, e)
+        assertTrue("an ordinary edit, when asked for", Exports.job(e.id)?.private == false)
+        // One of its videos is hidden before its turn comes.
+        Store.setPrivate(listOf(ref(2)), true)
+        val service = Robolectric.buildService(ExportService::class.java, Intent(app, ExportService::class.java).setAction(ExportService.ACTION_START))
+        service.create().startCommand(0, 1)
+        assertEquals(e.id, Exports.current?.editId)
+        assertTrue("saved privately", Exports.current?.private == true)
+        // It never goes back to public, even if the video is shown again.
+        Store.setPrivate(listOf(ref(2)), false)
+        assertTrue(Exports.stillPrivate(Exports.current!!, e.parts))
+        // (Robolectric can't make the video: stop before it tries.)
+        Exports.resetForTest()
+        service.destroy()
+    }
+
     @Test fun libraryLoopsThePickedVideosClips() {
         grant()
         seedHistory()

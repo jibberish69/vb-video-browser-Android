@@ -12,7 +12,10 @@ import app.videobrowser.player.data.VideoRef
  * went. The work itself runs in [ExportService]. Use from the main thread.
  */
 object Exports {
-    class Job(val editId: String, val name: String, val private: Boolean) {
+    class Job(val editId: String, val name: String, private: Boolean) {
+        /** Saved privately. Once private, it stays so (see [stillPrivate]). */
+        var private = private
+            internal set
         /** How far it has got, 0–100, or −1 while that isn't known. */
         var progress = -1
         internal var cancelled = false
@@ -40,6 +43,13 @@ object Exports {
     fun isWaiting(editId: String) = waiting.any { it.editId == editId }
 
     internal fun next(): Job? = waiting.removeFirstOrNull()
+
+    /**
+     * Whether a job's video must be saved privately: if it was when asked for, or if any video in
+     * the [parts] it is made from has been hidden since (it never becomes public on its own).
+     */
+    fun stillPrivate(job: Job, parts: List<app.videobrowser.player.data.EditPart>): Boolean =
+        job.private || parts.any { Store.isPrivate(it.video.key) }
 
     /** Saves [e] as a video file, after any already waiting, in the background with a notification. */
     fun start(context: Context, e: Edit) {
