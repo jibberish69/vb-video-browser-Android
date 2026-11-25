@@ -178,7 +178,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun nextClip(tile: VideoTile): ClipRef? {
         val q = wall ?: return null
-        val onScreen = grid.order.filter { it !== tile }.mapNotNull { it.wallClip?.video?.key }
+        // Avoid what the other tiles show now and what they will show next.
+        val onScreen = grid.order.filter { it !== tile }.flatMap { listOfNotNull(it.wallClip?.video?.key, it.upcomingClip()?.video?.key) }
         return q.next(onScreen)
     }
 

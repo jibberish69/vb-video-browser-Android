@@ -282,11 +282,18 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         wallItems.clear()
         message.visibility = GONE
         player.setMediaItem(wallItem(first))
-        host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
         player.prepare()
         player.playWhenReady = true
         showWallClip(first)
         paintLoop(); paintFav(); paintSound(); buildButtons()
+        // Queue the next clip once every tile has its first one, so the choice can avoid them all.
+        post { if (mode == Mode.WALL && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) } }
+    }
+
+    /** Clip wall: the clip queued to play next in this tile, if any. */
+    fun upcomingClip(): ClipRef? {
+        if (mode != Mode.WALL || !player.hasNextMediaItem()) return null
+        return wallItems[player.getMediaItemAt(player.currentMediaItemIndex + 1).mediaId]
     }
 
     private fun wallItem(c: ClipRef): MediaItem {

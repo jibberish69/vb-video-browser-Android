@@ -49,7 +49,8 @@ class DeviceTest {
     private val scenarios = mutableListOf<ActivityScenario<*>>()
     private val inserted = mutableListOf<Uri>()
     private val colors = mapOf(
-        "red.mp4" to Color.RED, "green.mp4" to Color.GREEN, "blue.mp4" to Color.BLUE, "yellow.mp4" to Color.YELLOW,
+        // ffmpeg's colour names: its "green" is #008000, not #00FF00.
+        "red.mp4" to Color.RED, "green.mp4" to Color.rgb(0, 128, 0), "blue.mp4" to Color.BLUE, "yellow.mp4" to Color.YELLOW,
         "purple43.mp4" to Color.rgb(128, 0, 128), // 4:3, so it has black bars to lose in a wide tile
     )
 
@@ -247,9 +248,10 @@ class DeviceTest {
         val a = player(PlayerActivity.wallIntent(ctx, 0, "", inOrder = false))
         val tiles = main { a.tiles.toList() }
         assertEquals(4, tiles.size)
-        waitFor("wall playing", 30_000) { tiles.all { it.player.isPlaying } }
-        val first = tiles.map { main { it.wallClip!!.clip.id } }
+        // Checked straight away: 1.5-second clips move on quickly.
         assertEquals("four different videos at first", 4, tiles.map { main { it.wallClip!!.video.key } }.toSet().size)
+        val first = tiles.map { main { it.wallClip!!.clip.id } }
+        waitFor("wall playing", 30_000) { tiles.all { it.player.isPlaying } }
         waitFor("every tile moved on to another clip", 20_000) { tiles.indices.all { tiles[it].wallClip!!.clip.id != first[it] } }
         tiles.forEachIndexed { i, t -> log("wall tile $i: ${main { t.wallClip?.video?.name }} ${main { t.wallClip?.clip?.start }}") }
         screenshot("clip-wall")
