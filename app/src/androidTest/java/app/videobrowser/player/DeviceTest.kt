@@ -363,17 +363,28 @@ class DeviceTest {
             Thread.sleep(40)
         }
         val order = snaps.map { it.part }.fold(mutableListOf<Int>()) { acc, i -> if (acc.lastOrNull() != i) acc += i; acc }
+        fun inside(s: Snap, part: Int) = s.part == part && s.playing && s.pos in 250..1_750
+        // Each moment (one snapshot to the next) inside a part. On the emulator the sound output now
+        // and then runs dry ("underrun" in the log), and the video's time, which follows the sound,
+        // stands still until it recovers: that says nothing about the part's speed, so how fast it
+        // plays is measured over the moments its time moves.
+        fun moments(part: Int) = snaps.zipWithNext().filter { (a, b) -> inside(a, part) && inside(b, part) }
         // How fast the video's own time goes by in a part, against the clock (2.0 = twice as fast).
         fun rate(part: Int): Double {
-            val inside = snaps.filter { it.part == part && it.playing && it.pos in 250..1_750 }
-            if (inside.size < 3) return -1.0
-            return (inside.last().pos - inside.first().pos).toDouble() / (inside.last().at - inside.first().at)
+            val moving = moments(part).filter { (a, b) -> b.pos > a.pos }
+            val clock = moving.sumOf { (a, b) -> b.at - a.at }
+            if (clock < 300) return -1.0
+            return moving.sumOf { (a, b) -> b.pos - a.pos }.toDouble() / clock
         }
-        val middle = snaps.filter { it.part == 1 && it.playing && it.pos in 250..1_750 }
-        log("edit: parts $order, middle speeds ${middle.map { it.speed }.distinct()}, rates ${rate(1)} / ${rate(2)}, green=$greenSeen")
+        fun stoodStill(part: Int) = moments(part).filter { (a, b) -> b.pos <= a.pos }.sumOf { (a, b) -> b.at - a.at }
+        val middle = snaps.filter { inside(it, 1) }
+        val last = snaps.filter { inside(it, 2) }
+        log("edit: parts $order, speeds ${middle.map { it.speed }.distinct()} / ${last.map { it.speed }.distinct()}, " +
+            "rates ${rate(1)} / ${rate(2)}, stood still ${stoodStill(1)} / ${stoodStill(2)} ms, green=$greenSeen")
         assertEquals("in order, then round again", listOf(0, 1, 2, 0), order.take(4))
         assertTrue("the middle part shows the green video", greenSeen)
         assertTrue("the middle part is set to 2×: ${middle.map { it.speed }}", middle.isNotEmpty() && middle.all { it.speed == 2f })
+        assertTrue("the last part is set back to 1×: ${last.map { it.speed }}", last.isNotEmpty() && last.all { it.speed == 1f })
         assertEquals("the middle part plays twice as fast", 2.0, rate(1), 0.5)
         assertEquals("the last part at its own speed", 1.0, rate(2), 0.35)
     }
@@ -531,12 +542,24 @@ class DeviceTest {
         }
     }
 
-    /** The colour on screen at a point of a view (as Android composes the screen). */
-    private fun screenColour(v: View, fx: Float, fy: Float): Int {
+    /**
+     * The colour at a point of a view as VB Player's window shows it (its picture turned, scaled and
+     * mirrored as drawn). Copied from the window rather than from a picture of the whole screen:
+     * on the emulator, Android sometimes puts another app's "isn't responding" box over everything.
+     */
+    private fun windowColour(a: Activity, v: View, fx: Float, fy: Float): Int {
         val at = IntArray(2)
-        main { v.getLocationOnScreen(at) }
-        val shot = inst.uiAutomation.takeScreenshot()
-        return shot.getPixel((at[0] + v.width * fx).toInt(), (at[1] + v.height * fy).toInt())
+        val bmp = main {
+            v.getLocationInWindow(at)
+            Bitmap.createBitmap(a.window.decorView.width, a.window.decorView.height, Bitmap.Config.ARGB_8888)
+        }
+        val done = java.util.concurrent.CountDownLatch(1)
+        var result = -1
+        main {
+            android.view.PixelCopy.request(a.window, bmp, { result = it; done.countDown() }, android.os.Handler(android.os.Looper.getMainLooper()))
+        }
+        assertTrue("copied the window", done.await(5, java.util.concurrent.TimeUnit.SECONDS) && result == android.view.PixelCopy.SUCCESS)
+        return bmp.getPixel((at[0] + v.width * fx).toInt(), (at[1] + v.height * fy).toInt())
     }
 
     @Test fun aTurnedPictureTurnsOnScreenInSavedFramesAndInSavedEdits() {
@@ -548,9 +571,9 @@ class DeviceTest {
         waitFor("playing") { playing(t) }
         main { a.lockForKids() } // the controls out of the way
         Thread.sleep(800)
-        val top = screenColour(t, 0.5f, 0.35f)
-        val bottom = screenColour(t, 0.5f, 0.65f)
-        log("turned on screen: above ${hex(top)}, below ${hex(bottom)}")
+        val top = windowColour(a, t, 0.5f, 0.35f)
+        val bottom = windowColour(a, t, 0.5f, 0.65f)
+        log("turned in the window: above ${hex(top)}, below ${hex(bottom)}")
         assertTrue("red above: ${hex(top)}", near(top, Color.RED))
         assertTrue("blue below: ${hex(bottom)}", near(bottom, Color.BLUE))
         // 📷 A saved frame is turned the same way.

@@ -6,6 +6,9 @@ set -u
 PKG=app.videobrowser.player
 mkdir -p out
 adb wait-for-device
+# Another app not answering in time (common on a freshly started emulator) is closed quietly instead
+# of Android keeping its "isn't responding" box over the screen for the rest of the run.
+adb shell settings put global hide_error_dialogs 1 || true
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # The private area's "Find hidden videos" needs All files access (the user turns it on in Settings).

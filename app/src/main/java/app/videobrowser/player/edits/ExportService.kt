@@ -68,6 +68,8 @@ class ExportService : Service() {
                 },
             )
         }
+        // Files of attempts that never finished (VB Player was closed while making them).
+        if (Exports.current == null) madeFiles(this).forEach { it.delete() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -124,7 +126,7 @@ class ExportService : Service() {
         }.start()
     }
 
-    private fun madeFile(job: Exports.Job) = File(cacheDir, "export-${job.editId}.mp4")
+    private fun madeFile(job: Exports.Job) = File(cacheDir, job.madeName)
 
     /** Puts the made file in its place: Movies/VB Player, or (private) VB Player's own storage. */
     private fun save(job: Exports.Job, parts: List<app.videobrowser.player.data.EditPart>, made: File, r: ExportResult) {
@@ -286,5 +288,9 @@ class ExportService : Service() {
         private const val CHANNEL = "exports"
         private const val NOTE_PROGRESS = 41
         private const val NOTE_DONE = 42
+
+        /** Files edits are being made in (see [Exports.Job.madeName]), or were left in. */
+        internal fun madeFiles(context: android.content.Context): List<File> =
+            context.cacheDir.listFiles { f -> f.name.startsWith("export-") && f.name.endsWith(".mp4") }?.toList().orEmpty()
     }
 }

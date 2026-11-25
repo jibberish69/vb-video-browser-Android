@@ -1322,6 +1322,30 @@ class ScreensTest {
         service.destroy()
     }
 
+    @Test fun anEditSavedAgainIsMadeInAFileOfItsOwn() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000))))
+        Exports.start(app, e)
+        val first = Exports.job(e.id)!!
+        // Cancelled, then saved again at once: the first attempt may still be being put in place,
+        // and when it finishes it deletes its file. That must not be the new attempt's file.
+        Exports.cancel(app, e.id)
+        Exports.start(app, e)
+        val again = Exports.job(e.id)!!
+        assertTrue("another attempt", first !== again)
+        assertTrue("its own file: ${first.madeName} / ${again.madeName}", first.madeName != again.madeName)
+    }
+
+    @Test fun filesLeftByUnfinishedExportsAreClearedAway() {
+        // VB Player was closed while making a video: its file is left in the cache.
+        val left = File(app.cacheDir, "export-e1-7.mp4").apply { writeBytes(ByteArray(10)) }
+        val mine = File(app.cacheDir, "Holiday.mp4").apply { writeBytes(ByteArray(10)) }
+        val service = Robolectric.buildService(ExportService::class.java).create()
+        assertTrue("an unfinished export's file is gone", !left.exists())
+        assertTrue("nothing else is touched", mine.exists())
+        service.destroy()
+        mine.delete()
+    }
+
     @Test fun libraryLoopsThePickedVideosClips() {
         grant()
         seedHistory()

@@ -20,7 +20,15 @@ object Exports {
         var progress = -1
         /** Set on the main thread, read by the thread putting the file in place. */
         @Volatile internal var cancelled = false
+        /**
+         * The file it is made in, its own: a cancelled attempt still being put in place cleans up
+         * after itself later, and must never delete a newer attempt's file for the same edit.
+         */
+        internal val madeName = "export-$editId-${++attempts}.mp4"
     }
+
+    /** Export attempts so far (each [Job] is made in a file of its own). */
+    private var attempts = 0
 
     /** A finished export: the new video, or why there isn't one ([CANCELLED] if it was stopped). */
     data class Done(val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?)
