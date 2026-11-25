@@ -1,0 +1,180 @@
+package app.videobrowser.player
+
+import app.videobrowser.player.player.Box
+import app.videobrowser.player.player.SkipRun
+import app.videobrowser.player.player.TapMath
+import app.videobrowser.player.player.TileMath
+import app.videobrowser.player.player.WallQueue
+import app.videobrowser.player.player.ZoomState
+import app.videobrowser.player.util.Format
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Random
+
+class LogicTest {
+
+    private fun overlaps(a: Box, b: Box) = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+
+    private fun checkTiles(boxes: List<Box>, w: Int, h: Int) {
+        for (b in boxes) {
+            assertTrue("inside: $b", b.left >= 0 && b.top >= 0 && b.right <= w && b.bottom <= h)
+            assertTrue("not empty: $b", b.width > 0 && b.height > 0)
+        }
+        for (i in boxes.indices) for (j in i + 1 until boxes.size) assertFalse("$i overlaps $j", overlaps(boxes[i], boxes[j]))
+    }
+
+    @Test fun layoutsFillTheScreenWithoutOverlap() {
+        for ((w, h) in listOf(1080 to 2400, 2400 to 1080)) {
+            for (n in 1..4) for (grid in listOf(false, true)) {
+                val boxes = TileMath.layout(n, w, h, 0.5f, 8, grid)
+                assertEquals(n, boxes.size)
+                checkTiles(boxes, w, h)
+            }
+        }
+    }
+
+    @Test fun twoVideosFollowTheDivider() {
+        val up = TileMath.layout(2, 1000, 2000, 0.3f, 0, false)
+        assertEquals(600, up[0].bottom)
+        assertEquals(1000, up[0].width)
+        val wide = TileMath.layout(2, 2000, 1000, 0.7f, 0, false)
+        assertEquals(1400, wide[0].right)
+        // Clamped to 15–85 %.
+        assertEquals(1700, TileMath.layout(2, 1000, 2000, 0.99f, 0, false)[0].bottom)
+    }
+
+    @Test fun fourVideosAreRowsUprightAndTwoByTwoWide() {
+        val rows = TileMath.layout(4, 1000, 2000, 0.5f, 0, false)
+        assertTrue(rows.all { it.width == 1000 })
+        val gridUp = TileMath.layout(4, 1000, 2000, 0.5f, 0, true)
+        assertEquals(500, gridUp[0].width)
+        val wide = TileMath.layout(4, 2000, 1000, 0.5f, 0, false)
+        assertEquals(1000, wide[0].width)
+        assertEquals(500, wide[0].height)
+        val three = TileMath.layout(3, 2000, 1000, 0.5f, 0, false)
+        assertTrue(three.all { it.height == 1000 })
+    }
+
+    @Test fun tapSides() {
+        assertEquals(-1, TapMath.side(10f, 300))
+        assertEquals(0, TapMath.side(150f, 300))
+        assertEquals(1, TapMath.side(290f, 300))
+    }
+
+    @Test fun sideTapsAddUpWithinTheWindow() {
+        val run = SkipRun(900)
+        assertEquals(10, run.add(1, 10, 0))
+        assertTrue(run.continues(1, 500))
+        assertEquals(20, run.add(1, 10, 500))
+        assertEquals(30, run.add(1, 10, 1300))
+        // Too late: a new run.
+        assertFalse(run.continues(1, 2300))
+        assertEquals(10, run.add(1, 10, 2300))
+        // Other side: a new run going back.
+        assertEquals(-10, run.add(-1, 10, 2400))
+        assertFalse(run.continues(0, 2500))
+    }
+
+    @Test fun fittedSizes() {
+        // 16:9 picture in an upright tile: full width when fitting, full height when filling.
+        assertEquals(1000 to 563, ZoomState.fitted(1000, 1000, 16f / 9f, fill = false))
+        assertEquals(1778 to 1000, ZoomState.fitted(1000, 1000, 16f / 9f, fill = true))
+        assertEquals(500 to 1000, ZoomState.fitted(1000, 1000, 0.5f, fill = false))
+    }
+
+    @Test fun pinchKeepsThePointUnderTheFingers() {
+        val z = ZoomState()
+        z.setSizes(1000f, 1000f, 1000f, 1000f)
+        // Picture point under (800, 500) before.
+        val before = (800f - 500f - z.tx) / z.k
+        z.pinch(2f, 800f, 500f)
+        val after = (800f - 500f - z.tx) / z.k
+        assertEquals(2f, z.k, 0.001f)
+        assertEquals(before, after, 0.01f)
+    }
+
+    @Test fun zoomNeverShowsEmptyEdges() {
+        val z = ZoomState()
+        z.setSizes(1000f, 1000f, 1000f, 1000f)
+        z.pinch(2f, 500f, 500f)
+        z.pan(10_000f, -10_000f)
+        // Picture is 2000 wide in a 1000 tile: at most 500 either way.
+        assertEquals(500f, z.tx, 0.01f)
+        assertEquals(-500f, z.ty, 0.01f)
+        z.pinch(0.1f, 500f, 500f)
+        assertEquals(1f, z.k, 0.001f)
+        assertEquals(0f, z.tx, 0.01f)
+        z.pinch(100f, 0f, 0f)
+        assertEquals(ZoomState.MAX, z.k, 0.001f)
+    }
+
+    @Test fun savedZoomRoundTrips() {
+        val z = ZoomState()
+        z.setSizes(1080f, 600f, 1080f, 608f)
+        z.applyNormalized(3f, 0.3f, 0.6f)
+        val (s, x, y) = z.normalized()
+        assertEquals(3f, s, 0.001f)
+        assertEquals(0.3f, x, 0.001f)
+        assertEquals(0.6f, y, 0.001f)
+        // The same saved zoom in a different tile size shows the same picture point.
+        z.setSizes(500f, 300f, 500f, 281f)
+        z.applyNormalized(s, x, y)
+        assertEquals(0.3f, z.normalized().second, 0.001f)
+    }
+
+    @Test fun middleDoubleTapTogglesZoom() {
+        val z = ZoomState()
+        z.setSizes(1000f, 1000f, 1000f, 1000f)
+        z.toggleAt(500f, 500f)
+        assertEquals(2.5f, z.k, 0.001f)
+        z.toggleAt(500f, 500f)
+        assertEquals(1f, z.k, 0.001f)
+    }
+
+    data class C(val id: Int, val video: String)
+
+    @Test fun wallPlaysEveryClipOnceBeforeRepeating() {
+        val clips = (1..9).map { C(it, "v${it % 3}") }
+        val q = WallQueue(clips, { it.video }, shuffle = true, random = Random(1))
+        val seen = (1..9).map { q.next(emptySet())!!.id }.toSet()
+        assertEquals(9, seen.size)
+        assertTrue(q.next(emptySet()) != null) // starts over
+    }
+
+    @Test fun wallAvoidsVideosAlreadyShowing() {
+        val clips = listOf(C(1, "a"), C(2, "a"), C(3, "b"), C(4, "c"))
+        val q = WallQueue(clips, { it.video }, shuffle = false)
+        assertEquals("b", q.next(setOf("a"))!!.video)
+        // When every choice is on screen, it still gives one.
+        assertTrue(q.next(setOf("a", "b", "c")) != null)
+    }
+
+    @Test fun wallFirstPicksComeFromDifferentVideos() {
+        val clips = listOf(C(1, "a"), C(2, "a"), C(3, "a"), C(4, "b"), C(5, "c"), C(6, "d"))
+        val q = WallQueue(clips, { it.video }, shuffle = true, random = Random(7))
+        val picks = q.firstPicks(4)
+        assertEquals(4, picks.size)
+        assertEquals(4, picks.map { it.video }.toSet().size)
+        // Fewer clips than tiles.
+        assertEquals(1, WallQueue(listOf(C(1, "a")), { it.video }).firstPicks(4).size)
+        assertTrue(WallQueue(emptyList<C>(), { it.video }).firstPicks(4).isEmpty())
+    }
+
+    @Test fun formats() {
+        assertEquals("0:05", Format.dur(5_400))
+        assertEquals("1:02:03", Format.dur(3_723_000))
+        assertEquals("1:05.3", Format.precise(65_300))
+        assertEquals("+30 s", Format.jump(30))
+        assertEquals("−10 s", Format.jump(-10))
+        assertEquals("+1 min", Format.jump(60))
+        assertEquals("+1 min 30 s", Format.jump(90))
+        assertEquals("1080p", Format.res(1920, 1080))
+        assertEquals("4K", Format.res(3840, 2160))
+        assertEquals("1080p", Format.res(1080, 1920))
+        assertEquals("1.5 GB", Format.size(1610612736))
+        assertNotEquals("", Format.date(1_700_000_000_000))
+    }
+}

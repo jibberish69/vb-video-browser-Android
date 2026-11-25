@@ -1,0 +1,222 @@
+package app.videobrowser.player.player
+
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Plain-math pieces of the player, kept apart so they can be tested on a computer. */
+
+data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width get() = right - left
+    val height get() = bottom - top
+}
+
+object TileMath {
+    const val MAX_TILES = 4
+
+    /**
+     * Where each video goes, the way Video Browser lays them out:
+     * 1 = whole screen; 2 = split at the divider (rows upright, side by side when wide);
+     * 3 = rows upright, three across when wide; 4 = rows upright (or 2×2 if chosen), 2×2 when wide.
+     */
+    fun layout(n: Int, w: Int, h: Int, split: Float, gap: Int, gridUpright: Boolean): List<Box> {
+        if (n <= 0) return emptyList()
+        val wide = w > h
+        return when (n) {
+            1 -> listOf(Box(0, 0, w, h))
+            2 -> {
+                val s = split.coerceIn(0.15f, 0.85f)
+                if (wide) {
+                    val x = (w * s).roundToInt()
+                    listOf(Box(0, 0, x - gap / 2, h), Box(x + (gap - gap / 2), 0, w, h))
+                } else {
+                    val y = (h * s).roundToInt()
+                    listOf(Box(0, 0, w, y - gap / 2), Box(0, y + (gap - gap / 2), w, h))
+                }
+            }
+            3 -> if (wide) columns(3, w, h, gap) else rows(3, w, h, gap)
+            else -> if (wide || gridUpright) grid2x2(w, h, gap) else rows(4, w, h, gap)
+        }
+    }
+
+    private fun rows(n: Int, w: Int, h: Int, gap: Int): List<Box> {
+        val each = (h - gap * (n - 1)) / n.toFloat()
+        return (0 until n).map { i ->
+            val top = (i * (each + gap)).roundToInt()
+            val bottom = if (i == n - 1) h else (top + each).roundToInt()
+            Box(0, top, w, bottom)
+        }
+    }
+
+    private fun columns(n: Int, w: Int, h: Int, gap: Int): List<Box> {
+        val each = (w - gap * (n - 1)) / n.toFloat()
+        return (0 until n).map { i ->
+            val left = (i * (each + gap)).roundToInt()
+            val right = if (i == n - 1) w else (left + each).roundToInt()
+            Box(left, 0, right, h)
+        }
+    }
+
+    private fun grid2x2(w: Int, h: Int, gap: Int): List<Box> {
+        val cw = (w - gap) / 2
+        val ch = (h - gap) / 2
+        return listOf(
+            Box(0, 0, cw, ch), Box(cw + gap, 0, w, ch),
+            Box(0, ch + gap, cw, h), Box(cw + gap, ch + gap, w, h),
+        )
+    }
+}
+
+object TapMath {
+    /** −1 = left third (jump back), 1 = right third (jump ahead), 0 = middle (zoom). */
+    fun side(x: Float, width: Int): Int {
+        if (width <= 0) return 0
+        val f = x / width
+        return when {
+            f < 1f / 3f -> -1
+            f > 2f / 3f -> 1
+            else -> 0
+        }
+    }
+}
+
+/**
+ * Side double-taps: each further tap on the same side within the window adds another jump,
+ * and the bubble shows the running total ("+30 s").
+ */
+class SkipRun(private val windowMs: Long = 900) {
+    var side = 0
+        private set
+    var total = 0
+        private set
+    private var until = 0L
+
+    /** A tap that should continue the run, if one is going on this side. */
+    fun continues(side: Int, now: Long) = side != 0 && side == this.side && now < until
+
+    /** Adds one jump; returns the running total in seconds (negative = back). */
+    fun add(side: Int, secs: Int, now: Long): Int {
+        if (!continues(side, now)) { this.side = side; total = 0 }
+        total += side * secs
+        until = now + windowMs
+        return total
+    }
+
+    fun active(now: Long) = side != 0 && now < until
+}
+
+/**
+ * Zoom for one tile. The picture is laid out at its fitted (or filled) size, centred; on top of
+ * that it is scaled by [k] and shifted by [tx],[ty] pixels. Shifts are clamped so no empty edge
+ * shows where the picture is bigger than the tile.
+ */
+class ZoomState {
+    var k = 1f
+        private set
+    var tx = 0f
+        private set
+    var ty = 0f
+        private set
+
+    /** Viewport (tile) and fitted picture sizes, in pixels. */
+    var vw = 1f; var vh = 1f; var cw = 1f; var ch = 1f
+
+    fun setSizes(viewW: Float, viewH: Float, contentW: Float, contentH: Float) {
+        vw = max(1f, viewW); vh = max(1f, viewH); cw = max(1f, contentW); ch = max(1f, contentH)
+        clamp()
+    }
+
+    fun reset() { k = 1f; tx = 0f; ty = 0f }
+
+    /** Pinch: scale by [factor] around the focal point (fx, fy) given relative to the tile's top-left. */
+    fun pinch(factor: Float, fx: Float, fy: Float) {
+        val nk = (k * factor).coerceIn(1f, MAX)
+        val px = fx - vw / 2; val py = fy - vh / 2
+        // Keep the picture point under the fingers where it is.
+        tx = px - (px - tx) * (nk / k)
+        ty = py - (py - ty) * (nk / k)
+        k = nk
+        clamp()
+    }
+
+    fun pan(dx: Float, dy: Float) { tx += dx; ty += dy; clamp() }
+
+    /** Double-tap in the middle: 2.5× at the tapped point, or back to the whole picture. */
+    fun toggleAt(fx: Float, fy: Float) {
+        if (k > 1.01f) reset() else pinch(2.5f, fx, fy)
+    }
+
+    private fun clamp() {
+        if (k <= 1.0001f) { k = 1f }
+        val mx = max(0f, (cw * k - vw) / 2)
+        val my = max(0f, (ch * k - vh) / 2)
+        tx = tx.coerceIn(-mx, mx)
+        ty = ty.coerceIn(-my, my)
+    }
+
+    /** As Video Browser saves it: scale and the picture point at the tile's centre (0..1 shares). */
+    fun normalized(): Triple<Float, Float, Float> {
+        val x = 0.5f - tx / (cw * k)
+        val y = 0.5f - ty / (ch * k)
+        return Triple(k, x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+    }
+
+    fun applyNormalized(s: Float, x: Float, y: Float) {
+        k = s.coerceIn(1f, MAX)
+        tx = -(x - 0.5f) * cw * k
+        ty = -(y - 0.5f) * ch * k
+        clamp()
+    }
+
+    companion object {
+        const val MAX = 8f
+
+        /** Fitted (or filled) picture size inside a tile. */
+        fun fitted(viewW: Int, viewH: Int, aspect: Float, fill: Boolean): Pair<Int, Int> {
+            if (viewW <= 0 || viewH <= 0 || aspect <= 0f) return viewW to viewH
+            val viewAspect = viewW.toFloat() / viewH
+            val widthBound = if (fill) aspect < viewAspect else aspect > viewAspect
+            return if (widthBound) viewW to (viewW / aspect).roundToInt()
+            else (viewH * aspect).roundToInt() to viewH
+        }
+    }
+}
+
+/**
+ * Clip wall order: shuffled, every clip once before any repeats, and not a video that is
+ * already on screen when that can be avoided.
+ */
+class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private val shuffle: Boolean = true, private val random: java.util.Random = java.util.Random()) {
+    private val all = items.toList()
+    private var list = order()
+    private var i = 0
+
+    private fun order(): MutableList<T> = all.toMutableList().also { if (shuffle) it.shuffle(random) }
+
+    val isEmpty get() = all.isEmpty()
+
+    fun next(onScreen: Collection<String>): T? {
+        if (all.isEmpty()) return null
+        if (i >= list.size) { list = order(); i = 0 }
+        // Prefer the next clip from a video not already showing.
+        var pick = -1
+        for (j in i until list.size) {
+            if (videoOf(list[j]) !in onScreen) { pick = j; break }
+        }
+        if (pick < 0) pick = i
+        val item = list.removeAt(pick)
+        list.add(i, item)
+        i++
+        return item
+    }
+
+    /** The first clips for [n] tiles, from different videos where possible. */
+    fun firstPicks(n: Int): List<T> {
+        val out = ArrayList<T>()
+        val seen = HashSet<String>()
+        repeat(min(n, max(1, all.size))) {
+            next(seen)?.let { out += it; seen += videoOf(it) }
+        }
+        return out
+    }
+}

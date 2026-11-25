@@ -1,0 +1,783 @@
+package app.videobrowser.player.player
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.net.Uri
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.TextureView
+import android.view.View
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.SeekBar
+import android.widget.TextView
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import app.videobrowser.player.R
+import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.util.Format
+import app.videobrowser.player.util.MATCH
+import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.barButton
+import app.videobrowser.player.util.color
+import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.flp
+import app.videobrowser.player.util.iconButton
+import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.text
+import kotlin.math.hypot
+
+/**
+ * One video on screen, with its own player, zoom, controls and gestures.
+ * The player screen holds one to four of these.
+ */
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+@OptIn(UnstableApi::class)
+class VideoTile(context: Context, private val host: Host) : FrameLayout(context) {
+
+    interface Host {
+        fun tileCount(): Int
+        fun isFirst(tile: VideoTile): Boolean
+        fun isAudible(tile: VideoTile): Boolean
+        fun toggleSound(tile: VideoTile)
+        /** A touch somewhere: keep the controls up. */
+        fun onUserActivity()
+        /** True once if this touch only woke the controls (so it should not also pause). */
+        fun consumeWakeTap(): Boolean
+        fun onPlayingChanged()
+        fun onBack()
+        fun onAdd(tile: VideoTile)
+        fun onClose(tile: VideoTile)
+        fun onMove(tile: VideoTile)
+        fun onSolo(tile: VideoTile)
+        fun onClips(tile: VideoTile)
+        fun onFill()
+        fun onMore(tile: VideoTile, anchor: View)
+        /** Clip wall: the next clip for this tile. */
+        fun nextClip(tile: VideoTile): ClipRef?
+    }
+
+    enum class Mode { NORMAL, WALL }
+
+    /** An A–B loop over the whole video; [remaining] < 0 repeats until stopped. */
+    data class Loop(val start: Long, val end: Long, var remaining: Int, val label: String)
+
+    val player: ExoPlayer
+    var ref: VideoRef? = null
+        private set
+    var mode = Mode.NORMAL
+        private set
+    var loop: Loop? = null
+        private set
+    /** Clip wall: the clip playing now. */
+    var wallClip: ClipRef? = null
+        private set
+    private val wallItems = HashMap<String, ClipRef>()
+    private var wallSerial = 0
+
+    private val viewport = FrameLayout(context)
+    private val texture = TextureView(context)
+    val zoom = ZoomState()
+    private var aspect = 16f / 9f
+    private var pendingZoom: Zoom? = null
+
+    private val topBar = LinearLayout(context)
+    private val bottomBar = LinearLayout(context)
+    private val title: TextView
+    private val zoomLabel: TextView
+    private val favButton: ImageView
+    private val backButton: ImageView
+    private val playButton: ImageView
+    private val soundButton: ImageView
+    private val nextButton: ImageView
+    private val time: TextView
+    private val seek = SeekBar(context)
+    private val buttonsRow = LinearLayout(context)
+    private val compactSlot = LinearLayout(context)
+    private val bubble: TextView
+    private val loopChip: TextView
+    private val message: TextView
+    private val buffering = ProgressBar(context)
+
+    private var seeking = false
+    private var lastSeekAt = 0L
+    private var controlsShown = true
+    private var compact = false
+
+    // Gestures
+    private val scale = ScaleGestureDetector(context, ScaleListener())
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f; private var downY = 0f; private var downT = 0L
+    private var lastX = 0f; private var lastY = 0f
+    private var moved = false; private var multi = false
+    private var pendingTap: Runnable? = null
+    private var lastTapT = 0L; private var lastTapX = 0f; private var lastTapY = 0f
+    private val skipRun = SkipRun()
+    private val hideBubble = Runnable { bubble.visibility = GONE }
+
+    // Bookkeeping
+    private var playStartedAt = 0L
+    private var lastPosSave = 0L
+    private var countedView = false
+
+    init {
+        setBackgroundColor(Color.BLACK)
+        clipChildren = true
+
+        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        player = ExoPlayer.Builder(context, renderers)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        player.setVideoTextureView(texture)
+        player.addListener(PlayerEvents())
+
+        viewport.clipChildren = true
+        viewport.addView(texture, flp(MATCH, MATCH, Gravity.CENTER))
+        viewport.setOnTouchListener { _, e -> onViewportTouch(e) }
+        addView(viewport, flp(MATCH, MATCH))
+
+        buffering.visibility = GONE
+        addView(buffering, flp(dp(44), dp(44), Gravity.CENTER))
+
+        message = context.text("", 14f, R.color.text).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setBackgroundResource(R.drawable.badge_bg)
+            visibility = GONE
+        }
+        addView(message, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(dp(16), 0, dp(16), 0) })
+
+        bubble = context.text("", 20f, R.color.text, bold = true).apply {
+            setBackgroundResource(R.drawable.bubble_bg)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            visibility = GONE
+        }
+        addView(bubble, flp(WRAP, WRAP, Gravity.CENTER_VERTICAL or Gravity.START))
+
+        // Top bar: back (first tile), title, zoom, favorite
+        backButton = context.iconButton(R.drawable.ic_back, "Back") { host.onBack() }
+        title = context.text("", 14f, R.color.text, bold = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+        zoomLabel = context.barButton("1×", "Reset the zoom") { zoom.reset(); applyZoom() }.apply { textSize = 13f }
+        favButton = context.iconButton(R.drawable.ic_fav_border, "Favorite") { toggleFav() }
+        topBar.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bar_bg_top)
+            setPadding(dp(4), dp(2), dp(4), dp(10))
+            addView(backButton)
+            addView(title, lp(0, WRAP, 1f).apply { marginStart = dp(8) })
+            addView(zoomLabel)
+            addView(favButton)
+        }
+        addView(topBar, flp(MATCH, WRAP, Gravity.TOP))
+
+        loopChip = context.text("", 13f, R.color.text, bold = true).apply {
+            setBackgroundResource(R.drawable.bubble_bg)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            visibility = GONE
+            setOnClickListener { stopLoop() }
+            contentDescription = "Stop the loop"
+        }
+
+        // Bottom bar: play, seek, time; then the buttons
+        playButton = context.iconButton(R.drawable.ic_pause, "Play or pause") { togglePlay() }
+        soundButton = context.iconButton(R.drawable.ic_volume, "Sound on this video") { host.toggleSound(this) }
+        nextButton = context.iconButton(R.drawable.ic_next, "Next clip") { wallNext() }.apply { visibility = GONE }
+        time = context.text("0:00", 12f, R.color.text).apply { setShadowLayer(3f, 0f, 1f, Color.BLACK) }
+        seek.max = SEEK_MAX
+        seek.progressTintList = ColorStateList.valueOf(context.color(R.color.accent))
+        seek.thumbTintList = ColorStateList.valueOf(context.color(R.color.accent))
+        seek.setOnSeekBarChangeListener(SeekEvents())
+        compactSlot.orientation = LinearLayout.HORIZONTAL
+
+        val row1 = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(playButton)
+            addView(nextButton)
+            addView(seek, lp(0, WRAP, 1f))
+            addView(time)
+            addView(compactSlot)
+        }
+        buttonsRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        bottomBar.apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bar_bg)
+            setPadding(dp(4), dp(14), dp(4), dp(2))
+            addView(loopChip, lp(WRAP, WRAP).apply { marginStart = dp(8); bottomMargin = dp(4) })
+            addView(row1, lp(MATCH, WRAP))
+            addView(buttonsRow, lp(MATCH, WRAP))
+        }
+        addView(bottomBar, flp(MATCH, WRAP, Gravity.BOTTOM))
+        buildButtons()
+    }
+
+    /* ---------- opening ---------- */
+
+    /** Plays a whole video, from where it was left (unless [startMs] says otherwise). */
+    fun open(ref: VideoRef, startMs: Long = -1, loopSpec: Loop? = null) {
+        saveProgress()
+        this.ref = ref
+        mode = Mode.NORMAL
+        wallClip = null
+        loop = loopSpec
+        countedView = false
+        message.visibility = GONE
+        title.text = ref.name
+        val start = when {
+            loopSpec != null -> loopSpec.start
+            startMs >= 0 -> startMs
+            Prefs.resume -> Store.position(ref.key)
+            else -> 0L
+        }
+        player.setMediaItem(MediaItem.fromUri(Uri.parse(ref.uri)), start)
+        player.prepare()
+        player.playWhenReady = true
+        pendingZoom = null
+        zoom.reset(); applyZoom()
+        paintLoop(); paintFav(); paintSound(); buildButtons()
+    }
+
+    /** Clip wall: plays clips one after another, asking the host for each next one. */
+    fun openWall(first: ClipRef) {
+        saveProgress()
+        mode = Mode.WALL
+        loop = null
+        wallItems.clear()
+        message.visibility = GONE
+        player.setMediaItem(wallItem(first))
+        host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
+        player.prepare()
+        player.playWhenReady = true
+        showWallClip(first)
+        paintLoop(); paintFav(); paintSound(); buildButtons()
+    }
+
+    private fun wallItem(c: ClipRef): MediaItem {
+        val id = "w${wallSerial++}"
+        wallItems[id] = c
+        return MediaItem.Builder()
+            .setUri(Uri.parse(c.video.uri))
+            .setMediaId(id)
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(c.clip.start)
+                    .setEndPositionMs(maxOf(c.clip.end, c.clip.start + 200))
+                    .build(),
+            )
+            .build()
+    }
+
+    private fun showWallClip(c: ClipRef) {
+        wallClip = c
+        ref = c.video
+        title.text = c.video.name
+        pendingZoom = c.clip.zoom ?: Zoom(1f, 0.5f, 0.5f)
+        applyPendingZoom()
+        paintFav()
+    }
+
+    fun wallNext() {
+        if (mode != Mode.WALL) return
+        if (!player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
+        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+    }
+
+    /* ---------- loops ---------- */
+
+    fun startLoop(start: Long, end: Long, times: Int, label: String) {
+        if (end - start < 100) return
+        loop = Loop(start, end, times, label)
+        player.seekTo(start)
+        player.play()
+        paintLoop()
+    }
+
+    fun stopLoop() {
+        loop = null
+        paintLoop()
+    }
+
+    private fun paintLoop() {
+        val l = loop
+        loopChip.visibility = if (l != null) VISIBLE else GONE
+        if (l != null) loopChip.text = "↻ ${l.label}   ✕"
+    }
+
+    /* ---------- controls ---------- */
+
+    fun togglePlay() {
+        if (player.playbackState == Player.STATE_ENDED) player.seekTo(if (mode == Mode.WALL) 0L else loop?.start ?: 0L)
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        player.playWhenReady = !player.playWhenReady
+    }
+
+    private fun setPlayIcon(playing: Boolean) {
+        playButton.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        playButton.contentDescription = if (playing) "Pause" else "Play"
+    }
+
+    /** Playing or about to (not paused, finished or failed). */
+    fun isPlaying() = player.playWhenReady && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+
+    fun position(): Long = player.currentPosition
+    fun duration(): Long = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: (ref?.durationMs ?: 0)
+
+    fun seekBy(ms: Long) {
+        val d = duration()
+        // Stop just short of the end so the video doesn't finish; very short videos have no room for that.
+        val max = when {
+            d > 1000 -> d - 250
+            d > 0 -> d
+            else -> Long.MAX_VALUE
+        }
+        val target = (player.currentPosition + ms).coerceIn(0L, max)
+        player.setSeekParameters(SeekParameters.EXACT)
+        player.seekTo(target)
+    }
+
+    fun setSpeed(speed: Float) = player.setPlaybackSpeed(speed)
+
+    fun paintSound() {
+        val audible = host.isAudible(this)
+        player.volume = if (audible) 1f else 0f
+        soundButton.setImageResource(if (audible) R.drawable.ic_volume else R.drawable.ic_volume_off)
+        soundButton.contentDescription = if (audible) "Mute" else "Sound on this video"
+    }
+
+    private fun toggleFav() {
+        val r = ref ?: return
+        Store.setFavorite(r, !Store.isFavorite(r.key))
+        paintFav()
+    }
+
+    private fun paintFav() {
+        val r = ref
+        val fav = r != null && Store.isFavorite(r.key)
+        favButton.setImageResource(if (fav) R.drawable.ic_fav else R.drawable.ic_fav_border)
+        favButton.imageTintList = ColorStateList.valueOf(if (fav) context.color(R.color.accent) else Color.WHITE)
+    }
+
+    fun setControlsVisible(show: Boolean, animate: Boolean = true) {
+        controlsShown = show
+        for (v in listOf(topBar, bottomBar)) {
+            v.animate().cancel()
+            if (show) {
+                v.visibility = VISIBLE
+                if (animate) v.animate().alpha(1f).setDuration(150).start() else v.alpha = 1f
+            } else if (animate) {
+                v.animate().alpha(0f).setDuration(250).withEndAction { if (!controlsShown) v.visibility = INVISIBLE }.start()
+            } else {
+                v.alpha = 0f; v.visibility = INVISIBLE
+            }
+        }
+    }
+
+    /** The buttons depend on how big the tile is and how many videos are showing. */
+    fun buildButtons() {
+        val many = host.tileCount() > 1
+        compact = many && (width in 1 until dp(380) || height in 1 until dp(230))
+        backButton.visibility = if (host.isFirst(this)) VISIBLE else GONE
+        nextButton.visibility = if (mode == Mode.WALL) VISIBLE else GONE
+        compactSlot.removeAllViews()
+        buttonsRow.removeAllViews()
+        val c = context
+        val more = c.iconButton(R.drawable.ic_more, "More") { host.onMore(this, it) }
+        if (compact) {
+            compactSlot.addView(soundButton)
+            compactSlot.addView(more)
+            buttonsRow.visibility = GONE
+            time.visibility = if (width in 1 until dp(260)) GONE else VISIBLE
+            return
+        }
+        time.visibility = VISIBLE
+        buttonsRow.visibility = VISIBLE
+        val skip = Prefs.skipSecs.takeIf { it > 0 } ?: 10
+        // Each button with its place on the bar and how much it matters; what doesn't fit is in ⋯.
+        data class B(val place: Int, val rank: Int, val view: View)
+        val all = buildList {
+            add(B(0, 6, c.barButton("−$skip", "Back $skip seconds") { seekBy(-skip * 1000L) }))
+            add(B(1, 7, c.barButton("+$skip", "Ahead $skip seconds") { seekBy(skip * 1000L) }))
+            add(B(2, 1, soundButton))
+            if (mode == Mode.NORMAL) add(B(3, 2, c.iconButton(R.drawable.ic_cut, "Clips: mark A and B") { host.onClips(this@VideoTile) }))
+            add(B(4, 5, c.iconButton(if (Prefs.fill) R.drawable.ic_fit else R.drawable.ic_fill, if (Prefs.fill) "Fit the whole picture" else "Fill the tile (crop the edges)") { host.onFill() }))
+            if (many) {
+                add(B(5, 9, c.iconButton(R.drawable.ic_swap, "Move this video one place") { host.onMove(this@VideoTile) }))
+                add(B(6, 8, c.iconButton(R.drawable.ic_solo, "Only this video") { host.onSolo(this@VideoTile) }))
+            }
+            add(B(7, 4, c.iconButton(R.drawable.ic_add, "Add another video") { host.onAdd(this@VideoTile) }))
+            if (many) add(B(8, 3, c.iconButton(R.drawable.ic_close, "Close this video") { host.onClose(this@VideoTile) }))
+        }
+        val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        fun w(v: View): Int { v.measure(unspecified, unspecified); return v.measuredWidth }
+        var room = if (width > 0) width - bottomBar.paddingLeft - bottomBar.paddingRight - w(more) else Int.MAX_VALUE
+        val kept = all.sortedBy { it.rank }.filter { b -> val bw = w(b.view); (bw <= room).also { if (it) room -= bw } }
+        kept.sortedBy { it.place }.forEach { buttonsRow.addView(it.view) }
+        buttonsRow.addView(View(c), lp(0, 1, 1f))
+        buttonsRow.addView(more)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        post {
+            refit()
+            buildButtons()
+        }
+    }
+
+    /** Sizes the picture to the tile (fit or fill), keeping the zoom where it was. */
+    fun refit() {
+        val w = width; val h = height
+        if (w <= 0 || h <= 0) return
+        val norm = zoom.normalized()
+        val (cw, ch) = ZoomState.fitted(w, h, aspect, Prefs.fill)
+        val lpT = texture.layoutParams as LayoutParams
+        if (lpT.width != cw || lpT.height != ch) {
+            lpT.width = cw; lpT.height = ch; lpT.gravity = Gravity.CENTER
+            texture.layoutParams = lpT
+        }
+        zoom.setSizes(w.toFloat(), h.toFloat(), cw.toFloat(), ch.toFloat())
+        if (pendingZoom != null) applyPendingZoom()
+        else { zoom.applyNormalized(norm.first, norm.second, norm.third); applyZoom() }
+    }
+
+    /** Starts at a saved zoom (a clip's), once the picture size is known. */
+    fun presetZoom(z: Zoom?) {
+        pendingZoom = z
+        applyPendingZoom()
+    }
+
+    private fun applyPendingZoom() {
+        val z = pendingZoom ?: return
+        if (width <= 0) return
+        zoom.applyNormalized(z.s, z.x, z.y)
+        applyZoom()
+    }
+
+    fun applyZoom() {
+        texture.scaleX = zoom.k
+        texture.scaleY = zoom.k
+        texture.translationX = zoom.tx
+        texture.translationY = zoom.ty
+        zoomLabel.visibility = if (zoom.k > 1.01f) VISIBLE else GONE
+        zoomLabel.text = String.format(java.util.Locale.US, if (zoom.k < 10) "%.1f×" else "%.0f×", zoom.k)
+    }
+
+    fun currentZoom(): Zoom { val (s, x, y) = zoom.normalized(); return Zoom(s, x, y) }
+
+    /* ---------- gestures ---------- */
+
+    private inner class ScaleListener : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        private var fx = 0f; private var fy = 0f
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+            fx = d.focusX; fy = d.focusY
+            multi = true
+            cancelPendingTap()
+            return true
+        }
+
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            zoom.pinch(d.scaleFactor, d.focusX, d.focusY)
+            zoom.pan(d.focusX - fx, d.focusY - fy)
+            fx = d.focusX; fy = d.focusY
+            pendingZoom = null
+            applyZoom()
+            return true
+        }
+    }
+
+    private fun onViewportTouch(e: MotionEvent): Boolean {
+        host.onUserActivity()
+        scale.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y; downT = e.eventTime
+                lastX = e.x; lastY = e.y
+                moved = false; multi = false
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> { multi = true; cancelPendingTap() }
+            MotionEvent.ACTION_MOVE -> {
+                if (!scale.isInProgress && e.pointerCount == 1) {
+                    if (!moved && hypot(e.x - downX, e.y - downY) > slop) moved = true
+                    if (moved && zoom.k > 1f) {
+                        zoom.pan(e.x - lastX, e.y - lastY)
+                        pendingZoom = null
+                        applyZoom()
+                    }
+                }
+                lastX = e.x; lastY = e.y
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!moved && !multi && e.eventTime - downT < TAP_MAX_MS) onTap(e.x, e.y, e.eventTime)
+            }
+        }
+        return true
+    }
+
+    private fun onTap(x: Float, y: Float, t: Long) {
+        val side = TapMath.side(x, width)
+        val secs = Prefs.skipSecs
+        // Further taps on the same side keep adding to the jump.
+        if (secs > 0 && skipRun.continues(side, t)) {
+            cancelPendingTap()
+            doSkip(side, secs, t)
+            return
+        }
+        if (pendingTap != null && t - lastTapT < DOUBLE_TAP_MS && hypot(x - lastTapX, y - lastTapY) < dp(80)) {
+            cancelPendingTap()
+            if (secs > 0 && side != 0) doSkip(side, secs, t)
+            else { zoom.toggleAt(x, y); pendingZoom = null; applyZoom() }
+            return
+        }
+        lastTapT = t; lastTapX = x; lastTapY = y
+        val wake = host.consumeWakeTap()
+        val r = Runnable {
+            pendingTap = null
+            if (!wake) togglePlay()
+        }
+        pendingTap = r
+        postDelayed(r, DOUBLE_TAP_MS)
+    }
+
+    private fun cancelPendingTap() {
+        pendingTap?.let { removeCallbacks(it) }
+        pendingTap = null
+    }
+
+    private fun doSkip(side: Int, secs: Int, t: Long) {
+        val total = skipRun.add(side, secs, t)
+        seekBy(side * secs * 1000L)
+        bubble.text = Format.jump(total)
+        (bubble.layoutParams as LayoutParams).apply {
+            gravity = Gravity.CENTER_VERTICAL or (if (side < 0) Gravity.START else Gravity.END)
+            marginStart = dp(24); marginEnd = dp(24)
+            bubble.layoutParams = this
+        }
+        bubble.visibility = VISIBLE
+        removeCallbacks(hideBubble)
+        postDelayed(hideBubble, 800)
+    }
+
+    /* ---------- player events ---------- */
+
+    private inner class PlayerEvents : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                refit()
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            setPlayIcon(isPlaying)
+            val now = SystemClock.elapsedRealtime()
+            if (isPlaying) {
+                playStartedAt = now
+                if (!countedView && mode == Mode.NORMAL) { ref?.let { Store.addView(it) }; countedView = true }
+            } else {
+                addPlayTime(now)
+                saveProgress()
+            }
+            host.onPlayingChanged()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            setPlayIcon(playWhenReady)
+            host.onPlayingChanged()
+        }
+
+        override fun onPlaybackStateChanged(state: Int) {
+            buffering.visibility = if (state == Player.STATE_BUFFERING) VISIBLE else GONE
+            if (state == Player.STATE_READY) message.visibility = GONE
+            if (state == Player.STATE_ENDED && mode == Mode.WALL) wallNext()
+            if (state == Player.STATE_ENDED) { setPlayIcon(false); saveProgress() }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mode != Mode.WALL || mediaItem == null) return
+            wallItems[mediaItem.mediaId]?.let { showWallClip(it) }
+            // Keep one clip queued ahead; drop the ones already played.
+            val idx = player.currentMediaItemIndex
+            if (idx > 0) {
+                for (i in 0 until idx) wallItems.remove(player.getMediaItemAt(i).mediaId)
+                player.removeMediaItems(0, idx)
+            }
+            if (!player.hasNextMediaItem()) host.nextClip(this@VideoTile)?.let { player.addMediaItem(wallItem(it)) }
+            host.onPlayingChanged()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            buffering.visibility = GONE
+            message.text = explain(error)
+            message.visibility = VISIBLE
+            if (mode == Mode.WALL) {
+                // Skip a clip that can't play, so the wall keeps going.
+                postDelayed({ if (mode == Mode.WALL) host.nextClip(this@VideoTile)?.let { openWall(it) } }, 1500)
+            }
+        }
+    }
+
+    private fun explain(e: PlaybackException): String {
+        val name = ref?.name ?: "this video"
+        val ext = name.substringAfterLast('.', "").uppercase()
+        return when (e.errorCode) {
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ->
+                if (host.tileCount() > 1) "The phone can't decode this many videos at once. Close one, or pick smaller files."
+                else "The phone couldn't start playing this video."
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+                "This phone can't play ${if (ext.isNotEmpty()) "$ext files like this one" else "this file"}.\nVideo Browser on your PC can convert it."
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                "Can't reach the PC. Is it on, and is the phone on the home Wi-Fi?"
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                "The PC refused this link. Play links last 12 hours: open it again from Video Browser."
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+                "This video isn't on the phone any more."
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION, PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ->
+                "VB Player can't read this file. Open it again from the library."
+            else -> "Couldn't play this video (${e.errorCodeName})."
+        }
+    }
+
+    /* ---------- seek bar ---------- */
+
+    private inner class SeekEvents : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
+            if (!fromUser) return
+            host.onUserActivity()
+            val d = duration()
+            if (d <= 0) return
+            val target = d * progress / SEEK_MAX
+            time.text = Format.dur(target)
+            val now = SystemClock.uptimeMillis()
+            if (now - lastSeekAt > 120) {
+                lastSeekAt = now
+                player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                player.seekTo(target)
+            }
+        }
+
+        override fun onStartTrackingTouch(sb: SeekBar) { seeking = true }
+
+        override fun onStopTrackingTouch(sb: SeekBar) {
+            seeking = false
+            val d = duration()
+            if (d > 0) {
+                player.setSeekParameters(SeekParameters.EXACT)
+                player.seekTo(d * sb.progress / SEEK_MAX)
+            }
+        }
+    }
+
+    /* ---------- ticking: time, loops, saving ---------- */
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            tick()
+            postDelayed(this, if (loop != null) 30 else 200)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        removeCallbacks(ticker)
+        post(ticker)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(ticker)
+        super.onDetachedFromWindow()
+    }
+
+    private fun tick() {
+        val pos = player.currentPosition
+        val l = loop
+        if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) {
+            when {
+                l.remaining == 1 -> { loop = null; player.pause(); player.seekTo(l.end); paintLoop() }
+                else -> { if (l.remaining > 1) l.remaining--; player.seekTo(l.start) }
+            }
+        }
+        if (!seeking && controlsShown) {
+            val d = duration()
+            if (d > 0) seek.progress = ((pos * SEEK_MAX) / d).toInt()
+            time.text = if (compact || d <= 0) Format.dur(pos) else "${Format.dur(pos)} / ${Format.dur(d)}"
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (player.isPlaying && now - lastPosSave > 5000) {
+            lastPosSave = now
+            saveProgress()
+        }
+    }
+
+    private fun addPlayTime(now: Long) {
+        if (playStartedAt > 0) {
+            ref?.let { Store.addPlayTime(it, now - playStartedAt) }
+            playStartedAt = 0
+        }
+    }
+
+    /** Remembers where this video was (not for clip wall tiles). */
+    fun saveProgress() {
+        val r = ref ?: return
+        if (mode != Mode.NORMAL) return
+        val d = duration()
+        val p = player.currentPosition
+        if (p > 0 || d > 0) Store.savePosition(r, p, d)
+    }
+
+    fun pause() {
+        player.pause()
+        saveProgress()
+    }
+
+    fun release() {
+        addPlayTime(SystemClock.elapsedRealtime())
+        saveProgress()
+        removeCallbacks(ticker)
+        cancelPendingTap()
+        player.release()
+    }
+
+    /** For tests: what the tile is showing. */
+    internal fun describe(): String = "${ref?.name}|$mode|${if (compact) "compact" else "full"}"
+    internal fun bubbleText(): String? = if (bubble.visibility == VISIBLE) bubble.text.toString() else null
+    internal fun messageText(): String? = if (message.visibility == VISIBLE) message.text.toString() else null
+
+    companion object {
+        const val SEEK_MAX = 10_000
+        const val DOUBLE_TAP_MS = 300L
+        const val TAP_MAX_MS = 350L
+    }
+}

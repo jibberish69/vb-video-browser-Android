@@ -1,0 +1,77 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.parcelize")
+}
+
+// Release signing: the key never goes in the repository. Point VBPLAYER_SIGNING at a
+// keystore.properties file (storeFile, storePassword, keyAlias, keyPassword), or put one
+// next to settings.gradle.kts (it is git-ignored). Without one, release builds use the debug key.
+val signingProps = Properties().apply {
+    val path = System.getenv("VBPLAYER_SIGNING") ?: rootProject.file("keystore.properties").path
+    val f = file(path)
+    if (f.isFile) f.inputStream().use { load(it) }
+}
+
+android {
+    namespace = "app.videobrowser.player"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "app.videobrowser.player"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    signingConfigs {
+        if (signingProps.getProperty("storeFile") != null) {
+            create("release") {
+                storeFile = file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+        // English-only app with text built in code; dependency versions are pinned on purpose.
+        disable += listOf("SetTextI18n", "GradleDependency", "NotifyDataSetChanged")
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+}

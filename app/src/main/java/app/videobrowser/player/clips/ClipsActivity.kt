@@ -1,0 +1,272 @@
+package app.videobrowser.player.clips
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import app.videobrowser.player.R
+import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.player.PlayerActivity
+import app.videobrowser.player.ui.AspectFrame
+import app.videobrowser.player.ui.ThumbLoader
+import app.videobrowser.player.util.Format
+import app.videobrowser.player.util.MATCH
+import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.barButton
+import app.videobrowser.player.util.color
+import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.flp
+import app.videobrowser.player.util.iconButton
+import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.pill
+import app.videobrowser.player.util.text
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+
+/** ✂ My clips: every saved clip from every video, the clip wall, and play-all. */
+class ClipsActivity : AppCompatActivity() {
+    private var all: List<ClipRef> = emptyList()
+    private var shown: List<ClipRef> = emptyList()
+    private var query = ""
+    private lateinit var title: TextView
+    private lateinit var empty: TextView
+    private lateinit var grid: RecyclerView
+    private val adapter = ClipAdapter()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Prefs.init(this)
+        Store.init(this)
+
+        title = text("✂ My clips", 18f, R.color.text, bold = true)
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(6), dp(8), dp(2))
+            addView(iconButton(R.drawable.ic_back, "Back") { finish() })
+            addView(title, lp(0, WRAP, 1f))
+        }
+        val search = EditText(this).apply {
+            hint = "Search clips by video name"
+            setSingleLine()
+            textSize = 15f
+            setTextColor(color(R.color.text))
+            setHintTextColor(color(R.color.muted))
+            setBackgroundColor(color(R.color.surface))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) { query = s?.toString()?.trim() ?: ""; refresh() }
+            })
+        }
+        val stars = ChipGroup(this).apply {
+            isSingleSelection = true
+            isSingleLine = true
+            isSelectionRequired = true
+            setPadding(dp(8), 0, dp(8), 0)
+            for (n in 0..5) {
+                addView(Chip(this@ClipsActivity).apply {
+                    text = if (n == 0) "All" else "★".repeat(n) + if (n < 5) "+" else ""
+                    isCheckable = true
+                    isChecked = Prefs.clipMinStars == n
+                    setOnClickListener { Prefs.clipMinStars = n; refresh() }
+                })
+            }
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(2), dp(10), dp(4))
+            addView(pill("▦ Clip wall", primary = true) {
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = false))
+            }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            addView(pill("▶ Play these in order") {
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true))
+            })
+        }
+        empty = text("", 15f, R.color.muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(40), dp(24), dp(24))
+            visibility = View.GONE
+        }
+        grid = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(this@ClipsActivity, columns())
+            adapter = this@ClipsActivity.adapter
+            clipToPadding = false
+            setPadding(dp(6), dp(4), dp(6), dp(24))
+        }
+        val body = android.widget.FrameLayout(this).apply {
+            addView(grid, flp(MATCH, MATCH))
+            addView(empty, flp(MATCH, WRAP))
+        }
+        val rootView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(R.color.bg))
+            addView(top, lp(MATCH, WRAP))
+            addView(search, lp(MATCH, WRAP).apply { setMargins(dp(10), dp(4), dp(10), dp(6)) })
+            addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(stars) }, lp(MATCH, WRAP))
+            addView(actions, lp(MATCH, WRAP))
+            addView(body, lp(MATCH, 0, 1f))
+        }
+        setContentView(rootView)
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        refresh()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        (grid.layoutManager as GridLayoutManager).spanCount = columns()
+    }
+
+    private fun columns(): Int {
+        val c = resources.configuration
+        return if (c.screenWidthDp > c.screenHeightDp) 3 else 2
+    }
+
+    private fun refresh() {
+        all = Store.allClips()
+        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        shown = all.filter { c -> c.clip.rating >= Prefs.clipMinStars && words.all { it in c.video.name.lowercase() } }
+        title.text = "✂ My clips (${shown.size})"
+        empty.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
+        empty.text = if (all.isEmpty()) "No clips yet.\n\nIn the player, tap ✂, set A and B, then ★ Save clip." else "No clips match."
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun play(c: ClipRef, times: Int) = startActivity(PlayerActivity.clipIntent(this, c, times))
+
+    private fun menuFor(c: ClipRef, anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(0, 1, 1, "▶ Play once")
+            menu.add(0, 2, 2, "🔁 Repeat")
+            menu.add(0, 3, 3, "▶ Play the whole video")
+            menu.add(0, 4, 4, "★ Stars…")
+            menu.add(0, 5, 5, "🗑 Delete")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> play(c, maxOf(1, c.clip.repeat))
+                    2 -> play(c, -1)
+                    3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)))
+                    4 -> {
+                        val labels = arrayOf("No stars", "★", "★★", "★★★", "★★★★", "★★★★★")
+                        AlertDialog.Builder(this@ClipsActivity)
+                            .setTitle("Stars for this clip")
+                            .setSingleChoiceItems(labels, c.clip.rating) { d, which ->
+                                Store.updateClip(c.video.key, c.clip.copy(rating = which)); d.dismiss(); refresh()
+                            }
+                            .show()
+                    }
+                    5 -> AlertDialog.Builder(this@ClipsActivity)
+                        .setMessage("Delete this clip from ${c.video.name}?")
+                        .setPositiveButton("Delete") { _, _ -> Store.deleteClip(c.video.key, c.clip.id); refresh() }
+                        .setNegativeButton("Keep", null)
+                        .show()
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Store.flush()
+    }
+
+    private inner class ClipAdapter : RecyclerView.Adapter<Holder>() {
+        override fun getItemCount() = shown.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(ClipTile(parent.context))
+        override fun onBindViewHolder(h: Holder, position: Int) {
+            val c = shown[position]
+            h.tile.title.text = c.video.name
+            h.tile.info.text = listOf(
+                "${Format.dur(c.clip.start)}–${Format.dur(c.clip.end)}",
+                String.format(java.util.Locale.US, "%.1f s", c.clip.length / 1000.0),
+                Format.stars(c.clip.rating),
+                if (c.clip.repeat > 1) "${c.clip.repeat}×" else "",
+            ).filter { it.isNotEmpty() }.joinToString(" · ")
+            h.tile.zoom.visibility = if (c.clip.zoom != null) View.VISIBLE else View.GONE
+            c.clip.zoom?.let { h.tile.zoom.text = String.format(java.util.Locale.US, "🔍 %.1f×", it.s) }
+            ThumbLoader.load(h.tile.image, c.video, c.clip.start)
+            h.tile.setOnClickListener { play(c, -1) }
+            h.tile.setOnLongClickListener { menuFor(c, h.tile); true }
+            h.tile.more.setOnClickListener { menuFor(c, it) }
+        }
+    }
+
+    private class Holder(val tile: ClipTile) : RecyclerView.ViewHolder(tile)
+
+    @SuppressLint("ViewConstructor")
+    private class ClipTile(context: Context) : LinearLayout(context) {
+        val image = ImageView(context)
+        val title: TextView
+        val info: TextView
+        val zoom: TextView
+        val more: ImageView
+
+        init {
+            orientation = VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(8))
+            val out = android.util.TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+            setBackgroundResource(out.resourceId)
+            val frame = AspectFrame(context, 16f / 9f)
+            image.scaleType = ImageView.ScaleType.CENTER_CROP
+            image.setBackgroundColor(context.color(R.color.surface))
+            frame.addView(image, flp(MATCH, MATCH))
+            zoom = context.text("", 12f, R.color.text, bold = true).apply {
+                setBackgroundResource(R.drawable.badge_bg)
+                setPadding(dp(5), dp(1), dp(5), dp(1))
+            }
+            frame.addView(zoom, flp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
+            frame.addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_repeat)
+                setBackgroundResource(R.drawable.bubble_bg)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+            }, flp(WRAP, WRAP, Gravity.CENTER))
+            addView(frame, lp(MATCH, WRAP))
+            title = context.text("", 13f, R.color.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+            info = context.text("", 11f, R.color.muted).apply { maxLines = 1 }
+            more = context.iconButton(R.drawable.ic_more, "More") {}
+            val textCol = LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(2), dp(4), 0, 0)
+                addView(title, lp(MATCH, WRAP))
+                addView(info, lp(MATCH, WRAP))
+            }
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(textCol, lp(0, WRAP, 1f))
+                addView(more)
+            }, lp(MATCH, WRAP))
+        }
+    }
+}

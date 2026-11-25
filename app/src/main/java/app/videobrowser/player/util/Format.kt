@@ -1,0 +1,64 @@
+package app.videobrowser.player.util
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.min
+
+/** Short, plain formats for the screen. */
+object Format {
+    /** 1:05, 12:30, 1:02:03 */
+    fun dur(ms: Long): String {
+        val total = (maxOf(ms, 0L) / 1000)
+        val h = total / 3600
+        val m = (total % 3600) / 60
+        val s = total % 60
+        return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(Locale.US, "%d:%02d", m, s)
+    }
+
+    /** 1:05.3, for clip marks where tenths matter. */
+    fun precise(ms: Long): String {
+        val tenths = (maxOf(ms, 0L) % 1000) / 100
+        return dur(ms) + "." + tenths
+    }
+
+    /** "+30 s", "−10 s", "+1 min 30 s" */
+    fun jump(seconds: Int): String {
+        val sign = if (seconds < 0) "−" else "+"
+        val a = abs(seconds)
+        return when {
+            a >= 60 && a % 60 == 0 -> "$sign${a / 60} min"
+            a >= 60 -> "$sign${a / 60} min ${a % 60} s"
+            else -> "$sign$a s"
+        }
+    }
+
+    fun size(bytes: Long): String {
+        if (bytes < 0) return ""
+        val kb = 1024.0
+        return when {
+            bytes >= kb * kb * kb -> String.format(Locale.US, "%.1f GB", bytes / (kb * kb * kb))
+            bytes >= kb * kb -> String.format(Locale.US, "%.0f MB", bytes / (kb * kb))
+            else -> String.format(Locale.US, "%.0f KB", bytes / kb)
+        }
+    }
+
+    /** "1080p" from the shorter side, the way Video Browser shows it. */
+    fun res(width: Int, height: Int): String {
+        if (width <= 0 || height <= 0) return ""
+        val p = min(width, height)
+        return when {
+            p >= 2000 -> "4K"
+            else -> "${p}p"
+        }
+    }
+
+    fun date(epochMs: Long): String {
+        if (epochMs <= 0) return ""
+        return SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(epochMs))
+    }
+
+    fun stars(n: Int): String = if (n <= 0) "" else "★".repeat(n.coerceAtMost(5))
+}

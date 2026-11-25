@@ -1,0 +1,52 @@
+package app.videobrowser.player.ui
+
+import android.content.Context
+import android.text.Html
+import android.widget.ScrollView
+import androidx.appcompat.app.AlertDialog
+import app.videobrowser.player.R
+import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.text
+
+/** The "❓ How to" guide: short, plain words. */
+object Help {
+    private const val GUIDE = """
+<b>Playing</b><br>
+• Tap a tile to play it. It picks up where you left off.<br>
+• Tap the video to pause or play. The controls drop away after a few seconds; touch to bring them back.<br>
+• <b>Double-tap the right side</b> to jump ahead, the <b>left side</b> to jump back. Keep tapping to jump further. Change the amount in ⚙ Settings.<br>
+• <b>Pinch</b> to zoom into a video, drag to move around, double-tap the middle to zoom in or back out.<br><br>
+
+<b>Up to four videos at once</b><br>
+• In the library, <b>long-press</b> a tile and choose “Pick for split screen”, then tap up to three more and press <b>▦ Play together</b>.<br>
+• Or, while a video plays, tap <b>＋</b> to add another. With four playing, a new one replaces the last.<br>
+• Each video zooms on its own. Only one plays sound: tap 🔇 on the one you want to hear.<br>
+• With two videos, drag the bar between them to give one more room. Double-tap the bar to even them up.<br>
+• ⤢ Fill crops the edges so there are no black bars. ⇅ moves a video one place. ✕ closes it.<br>
+• Hold the phone sideways for 2×2. ⚙ Settings can also use 2×2 when upright.<br><br>
+
+<b>Clips</b><br>
+• In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⟦⟧ Quick: A now, B five seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>
+• <b>▶ Preview A–B</b> loops it. <b>★ Save clip</b> keeps it, with your zoom, stars and repeat count.<br>
+• <b>✂ My clips</b> (in the library) shows every clip. Tap one to loop it.<br>
+• <b>▦ Clip wall</b> fills up to four tiles with your clips. When a clip ends, that tile moves on to another, shuffled. ⏭ skips.<br><br>
+
+<b>Videos from your PC</b><br>
+• In Video Browser on your phone, use <b>↗ Play in another app</b> and choose VB Player. The PC must be on and you must be on the home Wi-Fi.<br>
+• If VB Player isn't in that list, use ⋮ → <b>Open a link</b> and paste a play link from Video Browser.<br>
+• Formats this phone can't play (often WMV) still need Video Browser, which converts them on the PC.<br>
+"""
+
+    fun show(context: Context) {
+        val tv = context.text("", 15f, R.color.text).apply {
+            text = Html.fromHtml(GUIDE.trimIndent(), Html.FROM_HTML_MODE_COMPACT)
+            setPadding(dp(22), dp(12), dp(22), dp(8))
+            setLineSpacing(0f, 1.15f)
+        }
+        AlertDialog.Builder(context)
+            .setTitle("❓ How to")
+            .setView(ScrollView(context).apply { addView(tv) })
+            .setPositiveButton("Got it", null)
+            .show()
+    }
+}

@@ -1,0 +1,167 @@
+package app.videobrowser.player.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.View
+import android.widget.EditText
+import android.widget.PopupMenu
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import app.videobrowser.player.R
+import app.videobrowser.player.clips.ClipsActivity
+import app.videobrowser.player.data.MediaRepo
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.player.PlayerActivity
+import app.videobrowser.player.util.dp
+
+/** Home: the library of videos on this phone. */
+class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
+    private lateinit var library: LibraryPanel
+    private var askedOnce = false
+
+    private val askAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        library.reload()
+        if (MediaRepo.access(this) == MediaRepo.Access.NONE && askedOnce) offerSettings()
+        askedOnce = true
+    }
+
+    private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            play(listOf(MediaRepo.fromUri(this, uri)))
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Prefs.init(this)
+        Store.init(this)
+        library = LibraryPanel(this, pickMode = false, listener = this)
+        setContentView(library)
+        ViewCompat.setOnApplyWindowInsetsListener(library) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        if (MediaRepo.access(this) == MediaRepo.Access.NONE && savedInstanceState == null) {
+            askAccess.launch(MediaRepo.permissions())
+        } else {
+            library.reload()
+        }
+        if (!Prefs.helpSeen) {
+            Prefs.helpSeen = true
+            library.post { Help.show(this) }
+        }
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        // Back from the player: resume bars, views and clips may have changed; the phone may have new videos.
+        library.reload()
+    }
+
+    override fun onRequestAccess() {
+        if (MediaRepo.access(this) == MediaRepo.Access.NONE && askedOnce && !shouldShowRequestPermissionRationale(MediaRepo.permissions()[0])) {
+            offerSettings()
+        } else {
+            askedOnce = true
+            askAccess.launch(MediaRepo.permissions())
+        }
+    }
+
+    private fun offerSettings() {
+        AlertDialog.Builder(this)
+            .setTitle("Allow access to videos")
+            .setMessage("Android is no longer asking. Open VB Player's settings, tap Permissions → Photos and videos, and choose Allow.")
+            .setPositiveButton("Open settings") { _, _ ->
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    override fun onPlay(refs: List<VideoRef>) = play(refs)
+
+    private fun play(refs: List<VideoRef>) {
+        startActivity(PlayerActivity.intent(this, refs))
+    }
+
+    override fun onClips() {
+        startActivity(Intent(this, ClipsActivity::class.java))
+    }
+
+    override fun onMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(0, 1, 1, "✂ My clips")
+            menu.add(0, 2, 2, "📂 Open a file…")
+            menu.add(0, 3, 3, "🔗 Open a link…")
+            menu.add(0, 4, 4, "🖥 Video Browser on your PC")
+            menu.add(0, 5, 5, "⚙ Settings")
+            menu.add(0, 6, 6, "❓ How to")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> onClips()
+                    2 -> openFile.launch(arrayOf("video/*"))
+                    3 -> askLink()
+                    4 -> openVideoBrowser()
+                    5 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                    6 -> Help.show(this@MainActivity)
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun askLink() {
+        val input = EditText(this).apply {
+            hint = "http://192.168.1.10:8787/play/…"
+            setSingleLine()
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Open a link")
+            .setMessage("Paste a play link from Video Browser (in a web browser, its ↗ button copies one), or any video link.")
+            .setView(input)
+            .setPositiveButton("Play") { _, _ ->
+                val s = input.text.toString().trim()
+                val uri = Uri.parse(if (s.startsWith("http")) s else "http://$s")
+                if (uri.host.isNullOrBlank()) Toast.makeText(this, "That isn't a link", Toast.LENGTH_SHORT).show()
+                else play(listOf(MediaRepo.fromUri(this, uri)))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Opens the Video Browser app (the PC's library on the home Wi-Fi), if it is installed. */
+    private fun openVideoBrowser() {
+        val launch = packageManager.getLaunchIntentForPackage(VIDEO_BROWSER_PACKAGE)
+        if (launch == null) {
+            AlertDialog.Builder(this)
+                .setTitle("Video Browser isn't installed")
+                .setMessage("Install the Video Browser app (from your Google Drive “Video Browser apps” folder) to reach the videos on your PC. In it, “↗ Play in another app” can send a video here.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        try { startActivity(launch) } catch (_: ActivityNotFoundException) { }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Store.flush()
+    }
+
+    companion object {
+        const val VIDEO_BROWSER_PACKAGE = "app.videobrowser.home"
+    }
+}

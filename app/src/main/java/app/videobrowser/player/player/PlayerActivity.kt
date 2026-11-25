@@ -1,0 +1,470 @@
+package app.videobrowser.player.player
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.IntentCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import app.videobrowser.player.clips.ClipPanel
+import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.MediaRepo
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.ui.Help
+import app.videobrowser.player.ui.LibraryPanel
+import app.videobrowser.player.util.MATCH
+import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.flp
+import app.videobrowser.player.util.lp
+
+/** The player: one to four videos at once, a clip wall, or a looping clip. */
+class PlayerActivity : AppCompatActivity(), VideoTile.Host {
+
+    private lateinit var root: FrameLayout
+    private lateinit var grid: TileGrid
+    private lateinit var clipPanel: ClipPanel
+    private lateinit var pickerBox: FrameLayout
+    private var picker: LibraryPanel? = null
+
+    private var audible: VideoTile? = null
+    private var controlsShown = true
+    private var wakeTap = false
+    private val hide = Runnable { setControls(false) }
+    private var wall: WallQueue<ClipRef>? = null
+    private var rotationLocked = false
+
+    private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private var focus: AudioFocusRequest? = null
+
+    val tiles: List<VideoTile> get() = grid.order
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Prefs.init(this)
+        Store.init(this)
+
+        root = FrameLayout(this)
+        grid = TileGrid(this) { onUserActivity() }
+        clipPanel = ClipPanel(this, this).apply { visibility = View.GONE }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(grid, lp(MATCH, 0, 1f))
+            addView(clipPanel, lp(MATCH, WRAP))
+        }
+        root.addView(column, flp(MATCH, MATCH))
+        pickerBox = FrameLayout(this).apply { visibility = View.GONE }
+        root.addView(pickerBox, flp(MATCH, MATCH))
+        setContentView(root)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, root).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            column.setPadding(cut.left, cut.top, cut.right, cut.bottom)
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            pickerBox.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    pickerBox.visibility == View.VISIBLE -> hidePicker()
+                    clipPanel.visibility == View.VISIBLE -> hideClips()
+                    else -> finish()
+                }
+            }
+        })
+
+        if (!handleIntent(intent)) {
+            Toast.makeText(this, "Nothing to play", Toast.LENGTH_SHORT).show()
+            finish()
+        }
+    }
+
+    /** Opens what the intent asks for; false if there was nothing. */
+    private fun handleIntent(i: Intent): Boolean {
+        when {
+            i.action == Intent.ACTION_VIEW && i.data != null -> {
+                openRefs(listOf(MediaRepo.fromUri(this, i.data!!, i.type)))
+                return true
+            }
+            i.action == Intent.ACTION_SEND -> {
+                val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java) ?: return false
+                openRefs(listOf(MediaRepo.fromUri(this, uri, i.type)))
+                return true
+            }
+            i.getStringExtra(EXTRA_MODE) == MODE_WALL -> {
+                return startWall(i.getIntExtra(EXTRA_MIN_STARS, 0), i.getStringExtra(EXTRA_QUERY) ?: "", i.getBooleanExtra(EXTRA_IN_ORDER, false))
+            }
+        }
+        val refs = IntentCompat.getParcelableArrayListExtra(i, EXTRA_REFS, VideoRef::class.java) ?: return false
+        if (refs.isEmpty()) return false
+        val loopEnd = i.getLongExtra(EXTRA_LOOP_END, -1)
+        if (loopEnd > 0) {
+            val tile = addTile()
+            val start = i.getLongExtra(EXTRA_LOOP_START, 0)
+            val times = i.getIntExtra(EXTRA_LOOP_TIMES, -1)
+            tile.open(refs[0], loopSpec = VideoTile.Loop(start, loopEnd, times, i.getStringExtra(EXTRA_LOOP_LABEL) ?: "Clip"))
+            val zs = i.getFloatExtra(EXTRA_ZOOM_S, 1f)
+            if (zs > 1.001f) tile.presetZoom(Zoom(zs, i.getFloatExtra(EXTRA_ZOOM_X, 0.5f), i.getFloatExtra(EXTRA_ZOOM_Y, 0.5f)))
+            paintAllSound()
+            return true
+        }
+        openRefs(refs)
+        return true
+    }
+
+    private fun openRefs(refs: List<VideoRef>) {
+        for (r in refs.take(TileMath.MAX_TILES)) addTile().open(r)
+        paintAllSound()
+    }
+
+    private fun addTile(): VideoTile {
+        val t = VideoTile(this, this)
+        grid.add(t)
+        if (audible == null && grid.order.size == 1 && !Prefs.startMuted) audible = t
+        t.setControlsVisible(controlsShown, animate = false)
+        return t
+    }
+
+    /* ---------- clip wall ---------- */
+
+    private fun startWall(minStars: Int, query: String, inOrder: Boolean): Boolean {
+        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val clips = Store.allClips().filter { c ->
+            c.clip.rating >= minStars && words.all { it in c.video.name.lowercase() }
+        }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
+        if (clips.isEmpty()) {
+            Toast.makeText(this, "No clips to show yet. Save some with ✂ in the player.", Toast.LENGTH_LONG).show()
+            return false
+        }
+        val q = WallQueue(clips, { it.video.key }, shuffle = !inOrder)
+        wall = q
+        val n = if (inOrder) 1 else minOf(TileMath.MAX_TILES, clips.size)
+        for (c in q.firstPicks(n)) addTile().openWall(c)
+        if (audible == null) audible = grid.order.firstOrNull()
+        paintAllSound()
+        return true
+    }
+
+    override fun nextClip(tile: VideoTile): ClipRef? {
+        val q = wall ?: return null
+        val onScreen = grid.order.filter { it !== tile }.mapNotNull { it.wallClip?.video?.key }
+        return q.next(onScreen)
+    }
+
+    /* ---------- Host ---------- */
+
+    override fun tileCount() = grid.order.size
+    override fun isFirst(tile: VideoTile) = grid.order.firstOrNull() === tile
+    override fun isAudible(tile: VideoTile) = audible === tile
+
+    override fun toggleSound(tile: VideoTile) {
+        audible = if (audible === tile) null else tile
+        paintAllSound()
+    }
+
+    private fun paintAllSound() = grid.order.forEach { it.paintSound() }
+
+    override fun onBack() = finish()
+
+    override fun onAdd(tile: VideoTile) {
+        if (wall != null) {
+            if (grid.order.size < TileMath.MAX_TILES) {
+                val t = addTile()
+                nextClip(t)?.let { t.openWall(it) } ?: grid.remove(t)
+                paintAllSound()
+            } else Toast.makeText(this, "Four is the most", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showPicker()
+    }
+
+    override fun onClose(tile: VideoTile) {
+        if (clipPanel.tile === tile) hideClips()
+        tile.release()
+        grid.remove(tile)
+        if (audible === tile) audible = grid.order.firstOrNull()
+        paintAllSound()
+        if (grid.order.isEmpty()) finish()
+    }
+
+    override fun onMove(tile: VideoTile) = grid.moveOn(tile)
+
+    override fun onSolo(tile: VideoTile) {
+        grid.order.filter { it !== tile }.forEach { onClose(it) }
+        audible = tile
+        paintAllSound()
+    }
+
+    override fun onClips(tile: VideoTile) {
+        if (tile.mode != VideoTile.Mode.NORMAL) return
+        clipPanel.bind(tile)
+        clipPanel.visibility = View.VISIBLE
+        setControls(true)
+    }
+
+    fun hideClips() {
+        clipPanel.unbind()
+        clipPanel.visibility = View.GONE
+        scheduleHide()
+    }
+
+    override fun onFill() {
+        Prefs.fill = !Prefs.fill
+        grid.order.forEach { it.refit(); it.buildButtons() }
+        Toast.makeText(this, if (Prefs.fill) "Fill: edges cropped, no black bars" else "Fit: the whole picture", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onMore(tile: VideoTile, anchor: View) {
+        val many = grid.order.size > 1
+        val speed = tile.player.playbackParameters.speed
+        PopupMenu(this, anchor).apply {
+            val m = menu
+            if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 1, 1, "✂ Clips: mark A and B")
+            if (tile.mode == VideoTile.Mode.WALL) m.add(0, 2, 2, "⏭ Next clip")
+            m.add(0, 3, 3, "⏱ Speed (${fmtSpeed(speed)})")
+            m.add(0, 4, 4, if (Prefs.fill) "⤡ Fit the whole picture" else "⤢ Fill (crop the edges)")
+            if (tile.zoom.k > 1.01f) m.add(0, 5, 5, "↺ Reset the zoom")
+            m.add(0, 6, 6, if (wall != null) "＋ Add a clip tile" else "＋ Add a video")
+            if (many) {
+                m.add(0, 7, 7, "⇅ Move one place")
+                m.add(0, 8, 8, "⛶ Only this video")
+            }
+            if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 9, 9, "⏮ Start over")
+            m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
+            if (many) m.add(0, 11, 11, "✕ Close this video")
+            m.add(0, 12, 12, "❓ How to")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> onClips(tile)
+                    2 -> tile.wallNext()
+                    3 -> chooseSpeed(tile, anchor)
+                    4 -> onFill()
+                    5 -> { tile.zoom.reset(); tile.applyZoom() }
+                    6 -> onAdd(tile)
+                    7 -> onMove(tile)
+                    8 -> onSolo(tile)
+                    9 -> { tile.stopLoop(); tile.player.seekTo(0); tile.player.play() }
+                    10 -> toggleRotationLock()
+                    11 -> onClose(tile)
+                    12 -> Help.show(this@PlayerActivity)
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun fmtSpeed(s: Float) = if (s == s.toInt().toFloat()) "${s.toInt()}×" else "${s}×"
+
+    private fun chooseSpeed(tile: VideoTile, anchor: View) {
+        val speeds = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        val now = tile.player.playbackParameters.speed
+        PopupMenu(this, anchor).apply {
+            speeds.forEachIndexed { i, s -> menu.add(0, i, i, (if (s == now) "✓ " else "") + fmtSpeed(s)) }
+            setOnMenuItemClickListener { tile.setSpeed(speeds[it.itemId]); true }
+            show()
+        }
+    }
+
+    private fun toggleRotationLock() {
+        rotationLocked = !rotationLocked
+        requestedOrientation = if (rotationLocked) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    /* ---------- adding a video while others play ---------- */
+
+    private fun showPicker() {
+        val p = picker ?: LibraryPanel(this, pickMode = true, listener = object : LibraryPanel.Listener {
+            override fun onPlay(refs: List<VideoRef>) { refs.firstOrNull()?.let { picked(it) } }
+            override fun onPick(ref: VideoRef) = picked(ref)
+            override fun onBack() = hidePicker()
+        }).also {
+            picker = it
+            pickerBox.addView(it, flp(MATCH, MATCH))
+            it.reload()
+        }
+        p.refresh(keepScroll = true)
+        pickerBox.visibility = View.VISIBLE
+        removeCallbacksHide()
+    }
+
+    private fun hidePicker() {
+        pickerBox.visibility = View.GONE
+        WindowInsetsControllerCompat(window, root).hide(WindowInsetsCompat.Type.systemBars())
+        scheduleHide()
+    }
+
+    private fun picked(ref: VideoRef) {
+        hidePicker()
+        if (grid.order.size >= TileMath.MAX_TILES) {
+            // With four playing, a new one replaces the last.
+            grid.order.last().open(ref)
+        } else {
+            addTile().open(ref)
+        }
+        paintAllSound()
+        setControls(true)
+    }
+
+    /* ---------- controls that drop away ---------- */
+
+    override fun onUserActivity() {
+        if (!controlsShown) setControls(true) else scheduleHide()
+    }
+
+    override fun consumeWakeTap(): Boolean {
+        val w = wakeTap
+        wakeTap = false
+        return w
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && pickerBox.visibility != View.VISIBLE) {
+            if (!controlsShown) {
+                wakeTap = true
+                setControls(true)
+            } else {
+                wakeTap = false
+                scheduleHide()
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun setControls(show: Boolean) {
+        controlsShown = show
+        grid.order.forEach { it.setControlsVisible(show) }
+        grid.gap = if (show) dp(4) else dp(1)
+        grid.dividerShown = show
+        if (show) scheduleHide() else removeCallbacksHide()
+    }
+
+    private fun removeCallbacksHide() = root.removeCallbacks(hide)
+
+    private fun scheduleHide() {
+        root.removeCallbacks(hide)
+        val busy = pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE
+        if (!busy && grid.order.any { it.isPlaying() }) root.postDelayed(hide, Prefs.hideMs.toLong())
+    }
+
+    override fun onPlayingChanged() {
+        val any = grid.order.any { it.isPlaying() }
+        if (any) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            requestFocus()
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        if (controlsShown) scheduleHide()
+        clipPanel.onTileChanged()
+    }
+
+    /* ---------- audio focus: other apps' sound pauses us, and ours pauses theirs ---------- */
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            grid.order.forEach { it.pause() }
+        }
+    }
+
+    private fun requestFocus() {
+        if (focus != null) return
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
+            .setOnAudioFocusChangeListener(focusListener)
+            .setWillPauseWhenDucked(false)
+            .build()
+        if (audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = req
+    }
+
+    private fun abandonFocus() {
+        focus?.let { audio.abandonAudioFocusRequest(it) }
+        focus = null
+    }
+
+    /* ---------- lifecycle ---------- */
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && pickerBox.visibility != View.VISIBLE) {
+            WindowInsetsControllerCompat(window, root).hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) grid.order.forEach { it.pause() }
+        Store.flush()
+        abandonFocus()
+    }
+
+    override fun onDestroy() {
+        root.removeCallbacks(hide)
+        grid.order.toList().forEach { it.release() }
+        Store.flush()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_REFS = "refs"
+        const val EXTRA_MODE = "mode"
+        const val MODE_WALL = "wall"
+        const val EXTRA_MIN_STARS = "minStars"
+        const val EXTRA_QUERY = "query"
+        const val EXTRA_IN_ORDER = "inOrder"
+        const val EXTRA_LOOP_START = "loopStart"
+        const val EXTRA_LOOP_END = "loopEnd"
+        const val EXTRA_LOOP_TIMES = "loopTimes"
+        const val EXTRA_LOOP_LABEL = "loopLabel"
+        const val EXTRA_ZOOM_S = "zoomS"
+        const val EXTRA_ZOOM_X = "zoomX"
+        const val EXTRA_ZOOM_Y = "zoomY"
+
+        fun intent(context: Context, refs: List<VideoRef>): Intent =
+            Intent(context, PlayerActivity::class.java).putParcelableArrayListExtra(EXTRA_REFS, ArrayList(refs))
+
+        /** Loops one saved clip ([times] < 0 = until stopped). */
+        fun clipIntent(context: Context, c: ClipRef, times: Int): Intent =
+            intent(context, listOf(c.video))
+                .putExtra(EXTRA_LOOP_START, c.clip.start)
+                .putExtra(EXTRA_LOOP_END, c.clip.end)
+                .putExtra(EXTRA_LOOP_TIMES, times)
+                .putExtra(EXTRA_LOOP_LABEL, app.videobrowser.player.util.Format.dur(c.clip.start) + "–" + app.videobrowser.player.util.Format.dur(c.clip.end))
+                .apply {
+                    c.clip.zoom?.let { z -> putExtra(EXTRA_ZOOM_S, z.s).putExtra(EXTRA_ZOOM_X, z.x).putExtra(EXTRA_ZOOM_Y, z.y) }
+                }
+
+        fun wallIntent(context: Context, minStars: Int, query: String, inOrder: Boolean): Intent =
+            Intent(context, PlayerActivity::class.java)
+                .putExtra(EXTRA_MODE, MODE_WALL)
+                .putExtra(EXTRA_MIN_STARS, minStars)
+                .putExtra(EXTRA_QUERY, query)
+                .putExtra(EXTRA_IN_ORDER, inOrder)
+    }
+}
