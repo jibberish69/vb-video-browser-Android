@@ -757,6 +757,25 @@ class ScreensTest {
         assertTrue(Store.isPrivate(file.key) && Store.isPrivate(link.key))
     }
 
+    @Test fun aVideoDeletedFromThePlayerLeavesThePrivateList() {
+        val doc = android.net.Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fbeach.mp4")
+        app.contentResolver.takePersistableUriPermission(doc, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val file = VideoRef(doc.toString(), "beach.mp4", 5_000_000)
+        val link = VideoRef("http://192.168.1.10:8787/play/abc123/Trip.mp4", "Trip.mp4", 9_000_000)
+        Privacy.setPin("2468")
+        Store.setPrivate(listOf(file, link), true)
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val grid = findView(priv.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        assertEquals(2, grid.adapter!!.itemCount)
+        // The player's Delete forgets the video; back in the private area the list is refreshed, not searched again.
+        Store.forget(listOf(link))
+        findView(priv.window.decorView, LibraryPanel::class.java)!!.refresh(keepScroll = true)
+        idle()
+        assertEquals(1, grid.adapter!!.itemCount)
+    }
+
     @Test fun privateAreaIsLockedUntilThePinIsGiven() {
         Privacy.resetForTest()
         val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))

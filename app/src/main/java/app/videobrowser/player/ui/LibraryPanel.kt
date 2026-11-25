@@ -309,8 +309,13 @@ class LibraryPanel(
         runCatching { context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.mapTo(HashSet()) { it.uri.toString() } }
             .getOrDefault(emptySet())
 
-    /** What the library shows: private videos stay out of the main library. */
-    private fun visible(): List<VideoRef> = if (privateMode) all else all.filterNot { Store.isPrivate(it.key) }
+    /**
+     * What the library shows: private videos stay out of the main library. The private area keeps
+     * only what is still private, so a video deleted from the player (or shown again) leaves it
+     * without searching the phone again.
+     */
+    private fun visible(): List<VideoRef> =
+        if (privateMode) all.filter { Store.isPrivate(it.key) } else all.filterNot { Store.isPrivate(it.key) }
 
     private fun buildChips() {
         val folders = visible().groupingBy { it.folder }.eachCount().filterKeys { it.isNotBlank() }
