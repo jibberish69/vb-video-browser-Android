@@ -120,16 +120,24 @@ class DeviceTest {
 
     private fun hex(c: Int) = String.format("#%06X", c and 0xFFFFFF)
 
+    /** The window the last [point] was in: taps go straight to it, through the activity, like a finger. */
+    private var touchRoot: View? = null
+
     private fun tap(x: Float, y: Float) {
-        val t = SystemClock.uptimeMillis()
-        inst.sendPointerSync(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0))
-        inst.sendPointerSync(MotionEvent.obtain(t, t + 20, MotionEvent.ACTION_UP, x, y, 0))
+        val root = touchRoot!!
+        main {
+            val t = SystemClock.uptimeMillis()
+            root.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0))
+            root.dispatchTouchEvent(MotionEvent.obtain(t, t + 20, MotionEvent.ACTION_UP, x, y, 0))
+        }
+        Thread.sleep(60)
     }
 
     /** A point inside a tile, as shares of its width and height, in screen coordinates. */
     private fun point(t: VideoTile, fx: Float, fy: Float): Pair<Float, Float> = main {
+        touchRoot = t.rootView
         val loc = IntArray(2)
-        t.getLocationOnScreen(loc)
+        t.getLocationInWindow(loc)
         (loc[0] + t.width * fx) to (loc[1] + t.height * fy)
     }
 

@@ -294,8 +294,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
      * while the wall is still giving the other tiles their first clips), and the choice has to
      * see every tile to avoid the videos they show or are about to show.
      */
+    private var released = false
+
     private val queueNext = Runnable {
-        if (mode == Mode.WALL && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
+        if (!released && mode == Mode.WALL && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
     }
 
     private fun queueNextSoon() {
@@ -745,7 +747,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             message.visibility = VISIBLE
             if (mode == Mode.WALL) {
                 // Skip a clip that can't play, so the wall keeps going.
-                postDelayed({ if (mode == Mode.WALL) host.nextClip(this@VideoTile)?.let { openWall(it) } }, 1500)
+                postDelayed({ if (!released && mode == Mode.WALL) host.nextClip(this@VideoTile)?.let { openWall(it) } }, 1500)
             }
         }
     }
@@ -864,9 +866,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     fun release() {
+        if (released) return
         addPlayTime(SystemClock.elapsedRealtime())
         saveProgress()
+        released = true
         removeCallbacks(ticker)
+        removeCallbacks(queueNext)
+        removeCallbacks(hideBubble)
         cancelPendingTap()
         player.release()
     }
