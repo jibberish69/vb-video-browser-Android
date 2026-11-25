@@ -18,7 +18,8 @@ object Exports {
             internal set
         /** How far it has got, 0–100, or −1 while that isn't known. */
         var progress = -1
-        internal var cancelled = false
+        /** Set on the main thread, read by the thread putting the file in place. */
+        @Volatile internal var cancelled = false
     }
 
     /** A finished export: the new video, or why there isn't one ([CANCELLED] if it was stopped). */

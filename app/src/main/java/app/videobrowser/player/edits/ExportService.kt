@@ -134,9 +134,15 @@ class ExportService : Service() {
             val saved = runCatching {
                 val name = ExportPlan.fileName(job.name)
                 if (job.private) VideoFiles.keepPrivate(app, made, name, r.durationMs, r.width, r.height)
-                else VideoFiles.publish(app, made, name, r.durationMs, r.width, r.height)
+                else VideoFiles.publish(app, made, name, r.durationMs, r.width, r.height) { job.cancelled }
             }
             main.post {
+                if (job.cancelled) {
+                    // Cancelled while it was being put in place: take it back out again.
+                    made.delete()
+                    saved.getOrNull()?.let { ref -> Thread { VideoFiles.remove(app, ref) }.start() }
+                    return@post
+                }
                 saved.onSuccess { ref ->
                     // A private one belongs to the private area, so it never shows anywhere else.
                     if (job.private) Store.setPrivate(listOf(ref), true)

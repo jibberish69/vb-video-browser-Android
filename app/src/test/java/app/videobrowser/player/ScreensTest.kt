@@ -934,6 +934,24 @@ class ScreensTest {
         assertTrue(Exports.job(e.id) == null)
     }
 
+    @Test fun aSaveWaitingForAPermissionAnswerSurvivesTheScreenBeingRecreated() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000))))
+        val c = Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app))
+        controllers += c
+        c.setup(); idle(30)
+        askToExport(c.get(), e)
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle()
+        // Android asks whether VB Player may show notifications; the screen is recreated meanwhile (turned).
+        val asked = shadowOf(c.get()).lastRequestedPermission
+        assertTrue(asked.requestedPermissions.contains(Manifest.permission.POST_NOTIFICATIONS))
+        assertTrue("not started before the answer", Exports.job(e.id) == null)
+        c.recreate(); idle()
+        c.get().onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED))
+        idle()
+        assertTrue("started once answered, on the recreated screen", Exports.isWaiting(e.id))
+    }
+
     @Test fun aPrivateEditIsSavedPrivately() {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         Store.setPrivate(listOf(ref(1)), true)

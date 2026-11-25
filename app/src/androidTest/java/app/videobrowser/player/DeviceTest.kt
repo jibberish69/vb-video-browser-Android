@@ -468,6 +468,22 @@ class DeviceTest {
         assertTrue(main { Store.isPrivate(p.video!!.key) })
     }
 
+    @Test fun aSaveCancelledWhileItIsCopiedLeavesNothingInMovies() {
+        if (Build.VERSION.SDK_INT < 30) return
+        video("red.mp4")
+        val madeFile = File(ctx.cacheDir, "cancel-test.mp4").also { File(ctx.filesDir, "red.mp4").copyTo(it, overwrite = true); made += it }
+        val r = runCatching { VideoFiles.publish(ctx, madeFile, "VB cancel test.mp4", 20_000, 320, 180) { true } }
+        assertTrue("stopped: ${r.exceptionOrNull()}", r.exceptionOrNull() is java.util.concurrent.CancellationException)
+        // Nothing like it in the media library, not even an unfinished (pending) entry.
+        val args = android.os.Bundle().apply {
+            putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?")
+            putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf("VB cancel test%"))
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+        }
+        val found = ctx.contentResolver.query(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), arrayOf(MediaStore.Video.Media._ID), args, null)?.use { it.count } ?: -1
+        assertEquals(0, found)
+    }
+
     @Test fun clipWallMovesOnToOtherClips() {
         // With "Repeat each clip" off, tiles move on by themselves.
         app.videobrowser.player.data.Prefs.wallRepeat = false

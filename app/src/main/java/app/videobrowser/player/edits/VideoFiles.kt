@@ -42,6 +42,21 @@ object VideoFiles {
                 )
             }
 
+    /** Takes a saved video back out (its export was cancelled while it was being put in place). */
+    fun remove(context: Context, ref: VideoRef) {
+        val u = Uri.parse(ref.uri)
+        runCatching {
+            when (u.scheme) {
+                "content" -> context.contentResolver.delete(u, null, null)
+                "file" -> u.path?.let { p ->
+                    File(p).delete()
+                    // A file the media library may already have seen (Android 8 and 9).
+                    MediaScannerConnection.scanFile(context, arrayOf(p), null, null)
+                }
+            }
+        }
+    }
+
     /** Moves a made video into the private folder as [fileName] (or a free name like it). */
     fun keepPrivate(context: Context, made: File, fileName: String, durationMs: Long, w: Int, h: Int): VideoRef {
         val dir = privateDir(context).apply { mkdirs() }
@@ -62,7 +77,7 @@ object VideoFiles {
      * library, the gallery and other apps (Drive, a TV app…) see it. Android 8 and 9 need the
      * storage permission for this (asked for before exporting).
      */
-    fun publish(context: Context, made: File, fileName: String, durationMs: Long, w: Int, h: Int): VideoRef {
+    fun publish(context: Context, made: File, fileName: String, durationMs: Long, w: Int, h: Int, cancelled: () -> Boolean = { false }): VideoRef {
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
@@ -76,6 +91,8 @@ object VideoFiles {
             try {
                 resolver.openOutputStream(uri)?.use { out -> made.inputStream().use { it.copyTo(out) } }
                     ?: throw IllegalStateException("Android didn't open the new video for writing")
+                // Cancelled while it was being copied: it never shows up (it's still pending, so unseen).
+                if (cancelled()) throw java.util.concurrent.CancellationException("cancelled")
                 resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
             } catch (e: Exception) {
                 runCatching { resolver.delete(uri, null, null) }

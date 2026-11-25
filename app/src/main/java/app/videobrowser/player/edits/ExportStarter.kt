@@ -21,15 +21,28 @@ import app.videobrowser.player.util.Format
 class ExportStarter(private val activity: AppCompatActivity, private val beforeSystemPrompt: () -> Unit = {}) {
     private var pending: Edit? = null
 
+    init {
+        // Android can recreate the screen while its permission prompt is up (turning the phone, say):
+        // the edit waiting for the answer is kept with the screen's state.
+        activity.savedStateRegistry.registerSavedStateProvider(STATE_KEY) {
+            android.os.Bundle().apply { pending?.let { putString("edit", it.id) } }
+        }
+    }
+
+    /** The edit waiting for a permission answer, also after the screen was recreated. */
+    private fun waiting(): Edit? = pending ?: runCatching {
+        activity.savedStateRegistry.consumeRestoredStateForKey(STATE_KEY)?.getString("edit")?.let { Store.edit(it) }
+    }.getOrNull()?.also { pending = it }
+
     private val askStorage = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        val e = pending ?: return@registerForActivityResult
+        val e = waiting() ?: return@registerForActivityResult
         if (ok) askNotifications(e)
         else Toast.makeText(activity, "VB Player needs the storage permission to save videos in Movies", Toast.LENGTH_LONG).show()
     }
 
     private val askNotify = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Either way: without notifications it still runs, and 🎬 My edits shows how it's going.
-        pending?.let { go(it) }
+        waiting()?.let { go(it) }
     }
 
     fun ask(e: Edit) {
@@ -87,5 +100,6 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
 
     private companion object {
         const val ASKED_NOTIFY = "askedNotifyForExports"
+        const val STATE_KEY = "vbplayer.exportStarter"
     }
 }
