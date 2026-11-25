@@ -364,23 +364,45 @@ class DeviceTest {
         }
         val order = snaps.map { it.part }.fold(mutableListOf<Int>()) { acc, i -> if (acc.lastOrNull() != i) acc += i; acc }
         fun inside(s: Snap, part: Int) = s.part == part && s.playing && s.pos in 250..1_750
-        // Each moment (one snapshot to the next) inside a part. On the emulator the sound output now
-        // and then runs dry ("underrun" in the log), and the video's time, which follows the sound,
-        // stands still until it recovers: that says nothing about the part's speed, so how fast it
-        // plays is measured over the moments its time moves.
+        // Each moment (one snapshot to the next) inside a part.
         fun moments(part: Int) = snaps.zipWithNext().filter { (a, b) -> inside(a, part) && inside(b, part) }
+        // Where the video's time stood still for a while. On the emulator the sound output now and
+        // then runs dry ("underrun" in the log), and the video's time, which follows the sound, waits
+        // for it: that says nothing about the part's speed. Short stops are kept: the player's clock
+        // runs a little ahead and then waits for the sound, so they are part of how fast it plays.
+        fun stalls(part: Int): List<List<Pair<Snap, Snap>>> {
+            val out = mutableListOf<List<Pair<Snap, Snap>>>()
+            var run = mutableListOf<Pair<Snap, Snap>>()
+            fun close() { if (run.sumOf { (a, b) -> b.at - a.at } >= STALL_MS) out += run }
+            for (m in moments(part)) {
+                val still = m.second.pos <= m.first.pos
+                if (still && (run.isEmpty() || run.last().second === m.first)) {
+                    run.add(m)
+                } else {
+                    close()
+                    run = if (still) mutableListOf(m) else mutableListOf()
+                }
+            }
+            close()
+            return out
+        }
         // How fast the video's own time goes by in a part, against the clock (2.0 = twice as fast).
         fun rate(part: Int): Double {
-            val moving = moments(part).filter { (a, b) -> b.pos > a.pos }
-            val clock = moving.sumOf { (a, b) -> b.at - a.at }
+            val stalled = stalls(part).flatten().toSet()
+            val counted = moments(part).filter { it !in stalled }
+            val clock = counted.sumOf { (a, b) -> b.at - a.at }
             if (clock < 300) return -1.0
-            return moving.sumOf { (a, b) -> b.pos - a.pos }.toDouble() / clock
+            return counted.sumOf { (a, b) -> b.pos - a.pos }.toDouble() / clock
         }
+        fun stalledMs(part: Int) = stalls(part).flatten().sumOf { (a, b) -> b.at - a.at }
         fun stoodStill(part: Int) = moments(part).filter { (a, b) -> b.pos <= a.pos }.sumOf { (a, b) -> b.at - a.at }
         val middle = snaps.filter { inside(it, 1) }
         val last = snaps.filter { inside(it, 2) }
         log("edit: parts $order, speeds ${middle.map { it.speed }.distinct()} / ${last.map { it.speed }.distinct()}, " +
-            "rates ${rate(1)} / ${rate(2)}, stood still ${stoodStill(1)} / ${stoodStill(2)} ms, green=$greenSeen")
+            "rates ${rate(1)} / ${rate(2)}, stood still ${stoodStill(1)} / ${stoodStill(2)} ms " +
+            "(left out as the sound running dry: ${stalledMs(1)} / ${stalledMs(2)} ms), green=$greenSeen")
+        // Each part's moments, for a look when it fails: clock ms : video ms.
+        for (p in 1..2) log("edit part $p: " + moments(p).joinToString(" ") { (a, b) -> "${b.at - a.at}:${b.pos - a.pos}" })
         assertEquals("in order, then round again", listOf(0, 1, 2, 0), order.take(4))
         assertTrue("the middle part shows the green video", greenSeen)
         assertTrue("the middle part is set to 2×: ${middle.map { it.speed }}", middle.isNotEmpty() && middle.all { it.speed == 2f })
@@ -821,5 +843,10 @@ class DeviceTest {
         is android.widget.TextView -> v.text.toString()
         is ViewGroup -> (0 until v.childCount).joinToString(" ") { treeText(v.getChildAt(it)) }
         else -> ""
+    }
+
+    private companion object {
+        /** The video's time standing still this long is the sound running dry, not the player's clock settling. */
+        const val STALL_MS = 150L
     }
 }
