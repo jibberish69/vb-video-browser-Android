@@ -1,0 +1,305 @@
+package app.videobrowser.player
+
+import android.Manifest
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.recyclerview.widget.RecyclerView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.player.PlayerActivity
+import app.videobrowser.player.player.VideoTile
+import app.videobrowser.player.ui.MainActivity
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * Runs on a real Android device or emulator: real decoding, real touches, real media index.
+ * Test videos are 20-second solid colours (red, green, blue, yellow) with a tone.
+ */
+@RunWith(AndroidJUnit4::class)
+class DeviceTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val ctx: Context = inst.targetContext
+    private val scenarios = mutableListOf<ActivityScenario<*>>()
+    private val inserted = mutableListOf<Uri>()
+    private val colors = mapOf("red.mp4" to Color.RED, "green.mp4" to Color.GREEN, "blue.mp4" to Color.BLUE, "yellow.mp4" to Color.YELLOW)
+
+    @get:Rule
+    val permissions: GrantPermissionRule =
+        if (Build.VERSION.SDK_INT >= 33) GrantPermissionRule.grant(Manifest.permission.READ_MEDIA_VIDEO)
+        else GrantPermissionRule.grant(Manifest.permission.READ_EXTERNAL_STORAGE)
+
+    @Before fun setUp() {
+        ctx.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).commit()
+        Store.resetForTest()
+        File(ctx.filesDir, "videos.json").delete()
+        Store.init(ctx)
+        app.videobrowser.player.data.Prefs.init(ctx)
+    }
+
+    @After fun tearDown() {
+        scenarios.forEach { runCatching { it.close() } }
+        inserted.forEach { runCatching { ctx.contentResolver.delete(it, null, null) } }
+    }
+
+    /* ---------- helpers ---------- */
+
+    private fun video(name: String): VideoRef {
+        val f = File(ctx.filesDir, name)
+        if (!f.exists()) inst.context.assets.open(name).use { i -> f.outputStream().use { i.copyTo(it) } }
+        return VideoRef(uri = Uri.fromFile(f).toString(), name = name, size = f.length(), durationMs = 20_000)
+    }
+
+    private fun <T> main(block: () -> T): T {
+        var r: Result<T>? = null
+        inst.runOnMainSync { r = runCatching(block) }
+        return r!!.getOrThrow()
+    }
+
+    private fun waitFor(what: String, timeoutMs: Long = 20_000, cond: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < end) {
+            if (main { runCatching(cond).getOrDefault(false) }) return
+            Thread.sleep(100)
+        }
+        throw AssertionError("Timed out waiting for: $what")
+    }
+
+    private fun player(intent: Intent): PlayerActivity {
+        val s = ActivityScenario.launch<PlayerActivity>(intent)
+        scenarios += s
+        var a: PlayerActivity? = null
+        s.onActivity { a = it }
+        return a!!
+    }
+
+    private fun playing(t: VideoTile) = t.player.isPlaying && t.player.currentPosition > 500
+
+    /** The colour in the middle of what the tile's picture shows. */
+    private fun centreColour(t: VideoTile): Int = main {
+        val bmp: Bitmap? = t.textureView().getBitmap(32, 18)
+        bmp?.getPixel(16, 9) ?: 0
+    }
+
+    private fun near(a: Int, b: Int) =
+        abs(Color.red(a) - Color.red(b)) < 70 && abs(Color.green(a) - Color.green(b)) < 70 && abs(Color.blue(a) - Color.blue(b)) < 70
+
+    private fun hex(c: Int) = String.format("#%06X", c and 0xFFFFFF)
+
+    private fun tap(x: Float, y: Float) {
+        val t = SystemClock.uptimeMillis()
+        inst.sendPointerSync(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0))
+        inst.sendPointerSync(MotionEvent.obtain(t, t + 20, MotionEvent.ACTION_UP, x, y, 0))
+    }
+
+    /** A point inside a tile, as shares of its width and height, in screen coordinates. */
+    private fun point(t: VideoTile, fx: Float, fy: Float): Pair<Float, Float> = main {
+        val loc = IntArray(2)
+        t.getLocationOnScreen(loc)
+        (loc[0] + t.width * fx) to (loc[1] + t.height * fy)
+    }
+
+    private fun screenshot(name: String) {
+        runCatching {
+            val bmp = inst.uiAutomation.takeScreenshot() ?: return
+            val dir = File(ctx.getExternalFilesDir(null), "test-output").apply { mkdirs() }
+            File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    private fun log(msg: String) = Log.i("VBPlayerTest", msg)
+
+    /* ---------- tests ---------- */
+
+    @Test fun oneVideoPlaysAndShowsItsPicture() {
+        val a = player(PlayerActivity.intent(ctx, listOf(video("red.mp4"))))
+        val t = main { a.tiles.single() }
+        waitFor("red video playing") { playing(t) }
+        Thread.sleep(500)
+        val c = centreColour(t)
+        log("one video: centre ${hex(c)} at ${main { t.player.currentPosition }} ms")
+        assertTrue("picture should be red, was ${hex(c)}", near(c, Color.RED))
+        screenshot("one-video")
+    }
+
+    @Test fun fourVideosPlayAtOnceAndRotate() {
+        val names = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4")
+        val a = player(PlayerActivity.intent(ctx, names.map { video(it) }))
+        val tiles = main { a.tiles.toList() }
+        assertEquals(4, tiles.size)
+        waitFor("all four playing", 30_000) { tiles.all { playing(it) } }
+        Thread.sleep(800)
+        tiles.forEachIndexed { i, t ->
+            val c = centreColour(t)
+            log("four upright: tile $i ${names[i]} centre ${hex(c)} pos ${main { t.player.currentPosition }}")
+            assertTrue("tile $i should show ${names[i]}, was ${hex(c)}", near(c, colors.getValue(names[i])))
+        }
+        // Only the first has sound.
+        assertEquals(1f, main { tiles[0].player.volume }, 0f)
+        assertTrue(tiles.drop(1).all { main { it.player.volume } == 0f })
+        screenshot("four-upright")
+
+        // Sideways: 2×2, same players, still playing.
+        main { a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        waitFor("2×2 layout after rotating", 15_000) { tiles[0].top == tiles[1].top && tiles[2].top > tiles[0].top && tiles[0].width > 0 }
+        val before = tiles.map { main { it.player.currentPosition } }
+        Thread.sleep(1500)
+        tiles.forEachIndexed { i, t ->
+            val now = main { t.player.currentPosition }
+            log("four wide: tile $i pos ${before[i]} -> $now")
+            assertTrue("tile $i should keep playing after rotation", now > before[i])
+        }
+        assertTrue(main { a.tiles.toList() } == tiles)
+        screenshot("four-wide")
+    }
+
+    @Test fun sideDoubleTapsJumpAndAddUp() {
+        val a = player(PlayerActivity.intent(ctx, listOf(video("green.mp4"))))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { playing(t) }
+        val start = main { t.player.currentPosition }
+        val (x, y) = point(t, 0.85f, 0.5f)
+        tap(x, y); tap(x, y)
+        waitFor("jumped ahead about 10 s", 5_000) { t.player.currentPosition >= start + 8_000 }
+        val after = main { t.player.currentPosition }
+        log("double-tap right: $start -> $after, bubble ${main { t.bubbleText() }}")
+        // Back with the left side.
+        val (lx, ly) = point(t, 0.15f, 0.5f)
+        tap(lx, ly); tap(lx, ly)
+        waitFor("jumped back", 5_000) { t.player.currentPosition < after - 7_000 }
+        log("double-tap left: now ${main { t.player.currentPosition }}")
+    }
+
+    @Test fun abLoopStaysInside() {
+        val ref = video("blue.mp4")
+        val clip = Store.addClip(ref, 2_000, 3_500, 1, 3, null)
+        val a = player(PlayerActivity.clipIntent(ctx, ClipRef(ref, clip), -1))
+        val t = main { a.tiles.single() }
+        waitFor("loop playing") { t.player.isPlaying }
+        val seen = mutableListOf<Long>()
+        repeat(30) { Thread.sleep(150); seen += main { t.player.currentPosition } }
+        log("loop positions: ${seen.joinToString()}")
+        assertTrue("stays between A and B: $seen", seen.drop(3).all { it in 1_700..3_800 })
+        assertTrue("goes round more than once", seen.zipWithNext().any { (p, q) -> q < p })
+    }
+
+    @Test fun clipWallMovesOnToOtherClips() {
+        val names = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4")
+        for (n in names) {
+            val r = video(n)
+            Store.addClip(r, 1_000, 2_500, 1, 3, null)
+            Store.addClip(r, 6_000, 7_500, 1, 4, null)
+        }
+        val a = player(PlayerActivity.wallIntent(ctx, 0, "", inOrder = false))
+        val tiles = main { a.tiles.toList() }
+        assertEquals(4, tiles.size)
+        waitFor("wall playing", 30_000) { tiles.all { it.player.isPlaying } }
+        val first = tiles.map { main { it.wallClip!!.clip.id } }
+        assertEquals("four different videos at first", 4, tiles.map { main { it.wallClip!!.video.key } }.toSet().size)
+        waitFor("every tile moved on to another clip", 20_000) { tiles.indices.all { tiles[it].wallClip!!.clip.id != first[it] } }
+        tiles.forEachIndexed { i, t -> log("wall tile $i: ${main { t.wallClip?.video?.name }} ${main { t.wallClip?.clip?.start }}") }
+        screenshot("clip-wall")
+    }
+
+    @Test fun resumesWhereItStopped() {
+        val ref = video("yellow.mp4")
+        val a = player(PlayerActivity.intent(ctx, listOf(ref)))
+        val t = main { a.tiles.single() }
+        waitFor("playing to 3 s", 20_000) { t.player.currentPosition > 3_000 }
+        scenarios.removeAt(0).close()
+        val saved = Store.position(ref.key)
+        log("saved position $saved")
+        assertTrue("position saved", saved > 2_500)
+        val b = player(PlayerActivity.intent(ctx, listOf(ref)))
+        val t2 = main { b.tiles.single() }
+        waitFor("playing again") { t2.player.isPlaying }
+        assertTrue("starts near $saved, was ${main { t2.player.currentPosition }}", main { t2.player.currentPosition } >= saved - 500)
+    }
+
+    @Test fun fileThatIsNotAVideoShowsAMessage() {
+        val f = File(ctx.filesDir, "broken.mp4").apply { writeText("this is not a video") }
+        val a = player(PlayerActivity.intent(ctx, listOf(VideoRef(Uri.fromFile(f).toString(), "broken.mp4", f.length()))))
+        val t = main { a.tiles.single() }
+        waitFor("error message") { t.messageText() != null }
+        log("message: ${main { t.messageText() }}")
+        assertTrue(main { t.messageText()!! }.contains("can't play"))
+    }
+
+    @Test fun libraryListsPhoneVideosAndPlaysOne() {
+        if (Build.VERSION.SDK_INT < 29) return
+        // Put two test videos into the phone's media index, the way a camera or download would.
+        for (n in listOf("red.mp4", "blue.mp4")) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, "vbtest_$n")
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/VBPlayerTest")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)!!
+            inserted += uri
+            ctx.contentResolver.openOutputStream(uri)!!.use { out -> inst.context.assets.open(n).use { it.copyTo(out) } }
+            ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+        }
+        val monitor = inst.addMonitor(PlayerActivity::class.java.name, null, false)
+        val s = ActivityScenario.launch(MainActivity::class.java)
+        scenarios += s
+        var home: Activity? = null
+        s.onActivity { home = it }
+        fun grid(): RecyclerView? = findView(home!!.window.decorView, RecyclerView::class.java)
+        waitFor("library shows the test videos", 20_000) {
+            val g = grid() ?: return@waitFor false
+            (g.adapter?.itemCount ?: 0) > 0 && treeText(g).contains("vbtest_red.mp4")
+        }
+        screenshot("library")
+        // Tap the first test tile.
+        main {
+            val g = grid()!!
+            val tile = (0 until g.childCount).map { g.getChildAt(it) }.first { treeText(it).contains("vbtest_") }
+            tile.performClick()
+        }
+        val p = inst.waitForMonitorWithTimeout(monitor, 10_000) as PlayerActivity?
+        assertNotNull("player opened", p)
+        val t = main { p!!.tiles.single() }
+        waitFor("phone video playing") { playing(t) }
+        log("library video playing: ${main { t.ref?.name }} ${main { t.ref?.uri }}")
+        main { p!!.finish() }
+    }
+
+    private fun <T : View> findView(root: View, type: Class<T>): T? {
+        if (type.isInstance(root)) return type.cast(root)
+        if (root is ViewGroup) for (i in 0 until root.childCount) findView(root.getChildAt(i), type)?.let { return it }
+        return null
+    }
+
+    private fun treeText(v: View): String = when (v) {
+        is android.widget.TextView -> v.text.toString()
+        is ViewGroup -> (0 until v.childCount).joinToString(" ") { treeText(v.getChildAt(it)) }
+        else -> ""
+    }
+}

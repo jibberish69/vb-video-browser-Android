@@ -159,9 +159,9 @@ object Store {
         changed()
     }
 
-    /** For tests. */
+    /** For tests: forgets everything in memory (the file stays unless deleted). */
     @Synchronized
-    internal fun resetForTest() {
+    fun resetForTest() {
         records.clear()
         file = null
     }

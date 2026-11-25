@@ -771,9 +771,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     /** For tests: what the tile is showing. */
-    internal fun describe(): String = "${ref?.name}|$mode|${if (compact) "compact" else "full"}"
-    internal fun bubbleText(): String? = if (bubble.visibility == VISIBLE) bubble.text.toString() else null
-    internal fun messageText(): String? = if (message.visibility == VISIBLE) message.text.toString() else null
+    fun describe(): String = "${ref?.name}|$mode|${if (compact) "compact" else "full"}"
+    fun bubbleText(): String? = if (bubble.visibility == VISIBLE) bubble.text.toString() else null
+    fun messageText(): String? = if (message.visibility == VISIBLE) message.text.toString() else null
+    fun textureView(): TextureView = texture
 
     companion object {
         const val SEEK_MAX = 10_000
