@@ -172,6 +172,21 @@ object Store {
         changed()
     }
 
+    /** 💬 The subtitles chosen for a video (see [VideoRecord.subs]) and the file's shift. */
+    fun subtitles(key: String): Pair<String, Long> = synchronized(this) {
+        records[key]?.let { it.subs to it.subsShiftMs } ?: ("" to 0L)
+    }
+
+    fun setSubtitles(ref: VideoRef, subs: String, shiftMs: Long = 0) {
+        synchronized(this) {
+            if (subs.isEmpty() && records[ref.key] == null) return
+            val r = touch(ref)
+            r.subs = subs
+            r.subsShiftMs = shiftMs
+        }
+        changed()
+    }
+
     fun addClip(ref: VideoRef, start: Long, end: Long, repeat: Int, rating: Int, zoom: Zoom?): Clip {
         val c = Clip(
             id = UUID.randomUUID().toString().substring(0, 8),
@@ -283,7 +298,7 @@ object Store {
             while (it.hasNext()) {
                 val r = it.next()
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0
-                if (!r.fav && r.clips.isEmpty() && r.ref.key !in privateKeys) it.remove()
+                if (!r.fav && r.clips.isEmpty() && r.subs.isEmpty() && r.ref.key !in privateKeys) it.remove()
             }
         }
         changed()
@@ -341,6 +356,7 @@ object Store {
                 o.put("fav", r.fav)
                 o.put("playMs", r.playMs)
                 if (r.loopClips) o.put("loopClips", true)
+                if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
                 val clips = JSONArray()
                 for (c in r.clips) {
                     val co = JSONObject()
@@ -441,6 +457,8 @@ object Store {
                     playMs = o.optLong("playMs"),
                     clips = clips,
                     loopClips = o.optBoolean("loopClips"),
+                    subs = o.optString("subs"),
+                    subsShiftMs = o.optLong("subsShift"),
                 )
             }
             return out

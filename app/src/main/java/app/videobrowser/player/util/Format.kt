@@ -66,5 +66,12 @@ object Format {
         return (if (r == r.toInt().toFloat()) r.toInt().toString() else r.toString()) + "×"
     }
 
+    /** A subtitle shift: "In step", "+0.5 s (later)", "−1.2 s (earlier)". */
+    fun shift(ms: Long): String = when {
+        ms == 0L -> "In step"
+        ms > 0 -> String.format(java.util.Locale.US, "+%.1f s (later)", ms / 1000.0)
+        else -> String.format(java.util.Locale.US, "−%.1f s (earlier)", -ms / 1000.0)
+    }
+
     fun stars(n: Int): String = if (n <= 0) "" else "★".repeat(n.coerceAtMost(5))
 }

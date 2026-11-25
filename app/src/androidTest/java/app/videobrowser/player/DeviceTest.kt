@@ -484,6 +484,24 @@ class DeviceTest {
         assertEquals(0, found)
     }
 
+    @Test fun aSubtitleFileShowsWhileTheVideoPlays() {
+        val r = video("blue.mp4")
+        val srt = File(ctx.filesDir, "blue.srt").apply {
+            writeText("1\n00:00:00,500 --> 00:00:19,000\nBlue all the way\n")
+            made += this
+        }
+        val a = player(PlayerActivity.intent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { t.player.isPlaying }
+        var problem: String? = "not answered"
+        main { t.loadSubtitleFile(Uri.fromFile(srt), "blue.srt") { problem = it } }
+        waitFor("subtitles read") { problem != "not answered" }
+        assertEquals(null, problem)
+        waitFor("the line showing") { t.subtitleText() == "Blue all the way" }
+        log("subtitles: '${main { t.subtitleText() }}' at ${main { t.player.currentPosition }} ms")
+        screenshot("subtitles")
+    }
+
     @Test fun clipWallMovesOnToOtherClips() {
         // With "Repeat each clip" off, tiles move on by themselves.
         app.videobrowser.player.data.Prefs.wallRepeat = false

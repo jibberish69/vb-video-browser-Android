@@ -36,11 +36,14 @@ import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.ui.Help
 import app.videobrowser.player.ui.LibraryPanel
+import app.videobrowser.player.R
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.barButton
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.flp
 import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.text
 
 /** The player: one to four videos at once, a clip wall, or a looping clip. */
 class PlayerActivity : AppCompatActivity(), VideoTile.Host {
@@ -75,6 +78,22 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     /** The add-a-video picker's "Allow access" button. */
+    /** 📄 Picking a subtitle file, for this tile. */
+    private var subsFor: VideoTile? = null
+    private val pickSubs = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        val t = subsFor?.takeIf { it in grid.order }
+        subsFor = null
+        if (uri == null || t == null) return@registerForActivityResult
+        // Kept readable, so the video shows these subtitles next time too.
+        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull()
+        t.loadSubtitleFile(uri, name) { problem ->
+            Toast.makeText(this, problem ?: "Subtitles: ${name ?: "on"}. ⋯ → 💬 Subtitles → ⏱ Timing if they're out of step.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private val askAccess = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) {
         picker?.reload()
     }
@@ -577,6 +596,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             m.add(0, 13, 2, "⏪ Jump back $back s")
             m.add(0, 14, 2, "⏩ Jump ahead $ahead s")
             m.add(0, 3, 3, (if (inEdit) "⏱ This part's speed (" else "⏱ Speed (") + "${app.videobrowser.player.util.Format.speed(speed)})")
+            if (tile.mode != VideoTile.Mode.WALL) m.add(0, 32, 3, if (tile.subtitleFile() != null || tile.subtitleTracks().any { it.selected }) "💬 Subtitles (on)…" else "💬 Subtitles…")
+            if (tile.soundTracks().size > 1) m.add(0, 33, 3, "🔈 Sound track…")
             if (grid.order.size == TileMath.MAX_TILES && !isWide()) {
                 m.add(0, 15, 4, if (Prefs.gridUpright) "☰ Show as four rows" else "▦ Show as a 2×2 grid")
             }
@@ -635,6 +656,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     }
                     28 -> tile.stopEdit()
                     29 -> makeEdit(tile)
+                    32 -> chooseSubtitles(tile)
+                    33 -> chooseSound(tile)
                     30 -> saveLoopAsEdit(tile)
                     31 -> tile.edit?.let { e -> export.ask(e) }
                     23 -> chooseSleep()
@@ -658,6 +681,78 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     fun toggleGridLayout() {
         Prefs.gridUpright = !Prefs.gridUpright
         grid.changed()
+    }
+
+    /* ---------- 💬 subtitles and 🔈 sound tracks ---------- */
+
+    private fun chooseSubtitles(tile: VideoTile) {
+        val own = tile.subtitleTracks()
+        val file = tile.subtitleFile()
+        val labels = ArrayList<String>()
+        val acts = ArrayList<() -> Unit>()
+        fun item(label: String, act: () -> Unit) { labels += label; acts += act }
+        item((if (file == null && own.none { it.selected }) "✓ " else "") + "Off") { tile.subtitlesOff() }
+        for (c in own) item((if (file == null && c.selected) "✓ " else "") + c.label) { tile.chooseSubtitles(c) }
+        if (file != null) {
+            item("✓ 📄 " + tile.subtitleFileName()) {}
+            item("⏱ Timing: earlier or later…") { subtitleTiming(tile) }
+        }
+        item("📄 Load a subtitle file (.srt, .vtt, .ass)…") { pickSubtitles(tile) }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("💬 Subtitles")
+            .setItems(labels.toTypedArray()) { _, i -> acts[i]() }
+            .show()
+    }
+
+    private fun pickSubtitles(tile: VideoTile) {
+        subsFor = tile
+        if (isPrivate) guard.expectReturn()
+        leavingForOwnScreen = true
+        // Any file: phones label subtitle files inconsistently (text, unknown, …); VB Player checks what it is.
+        runCatching { pickSubs.launch(arrayOf("*/*")) }.onFailure { leavingForOwnScreen = false }
+    }
+
+    /** ⏱ Moves a subtitle file earlier or later, until it matches what's said. */
+    private fun subtitleTiming(tile: VideoTile) {
+        val shown = text("", 20f, R.color.text, bold = true).apply {
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        fun paint() { shown.text = app.videobrowser.player.util.Format.shift(tile.subtitleShift()) }
+        paint()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            for ((label, ms) in listOf("−1 s" to -1000L, "−0.1 s" to -100L, "+0.1 s" to 100L, "+1 s" to 1000L)) {
+                addView(barButton(label, "Move the subtitles $label") { tile.shiftSubtitles(ms); paint() }.apply { textSize = 16f })
+            }
+        }
+        val hint = text("Too late (after the words are said)? Move them earlier (−). Too early? Later (+). Remembered for this video.", 14f, R.color.muted).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(shown, lp(MATCH, WRAP))
+            addView(row, lp(MATCH, WRAP))
+            addView(hint, lp(MATCH, WRAP))
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("⏱ Subtitle timing")
+            .setView(box)
+            .setPositiveButton("Done", null)
+            .setNeutralButton("In step again") { _, _ -> tile.shiftSubtitles(0, reset = true) }
+            .show()
+    }
+
+    private fun chooseSound(tile: VideoTile) {
+        val tracks = tile.soundTracks()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("🔈 Sound track")
+            .setSingleChoiceItems(tracks.map { it.label }.toTypedArray(), tracks.indexOfFirst { it.selected }) { d, i ->
+                tile.chooseSound(tracks[i])
+                d.dismiss()
+            }
+            .show()
     }
 
     private fun chooseSpeed(tile: VideoTile, anchor: View) {

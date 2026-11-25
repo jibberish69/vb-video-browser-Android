@@ -105,6 +105,17 @@ class SettingsActivity : AppCompatActivity() {
         choice("Video decoding", dec.map { it.second }, dec.indexOfFirst { it.first == Prefs.decoder }.coerceAtLeast(0)) { Prefs.decoder = dec[it].first }
         note("Automatic: the phone's video chip first, software if it can't. Hardware: the chip only (fastest and coolest; a few files may not play). Software: the processor first (can play some files the chip can't; uses more battery, and very large videos may stutter). Applies to videos opened after the change. ⋯ → 📊 Playback stats shows which decoder is playing.")
 
+        section("💬 Subtitles and sound")
+        val sizes = listOf("Small", "Normal", "Large", "Huge")
+        choice("Subtitle size", sizes, Prefs.subsSizes.indexOfFirst { it == Prefs.subsSize }.coerceAtLeast(1)) { Prefs.subsSize = Prefs.subsSizes[it] }
+        val looks = listOf(
+            "outline" to "White with an outline", "box" to "White on a dark box",
+            "yellow" to "Yellow with an outline", "system" to "As in Android's caption settings",
+        )
+        choice("Subtitle look", looks.map { it.second }, looks.indexOfFirst { it.first == Prefs.subsStyle }.coerceAtLeast(0)) { Prefs.subsStyle = looks[it].first }
+        toggle("Turn on subtitles in my language", "When a video has them in the phone's language. ⋯ → 💬 Subtitles in the player chooses any, or loads a subtitle file", Prefs.subsMyLanguage) { Prefs.subsMyLanguage = it }
+        toggle("Sound in my language", "When a video has several sound tracks. ⋯ → 🔈 Sound track chooses any", Prefs.soundMyLanguage) { Prefs.soundMyLanguage = it }
+
         section("📱 Screen")
         choice("Hide the controls after", Prefs.hideChoices.map { "${it / 1000} s" }, Prefs.hideChoices.indexOf(Prefs.hideMs).coerceAtLeast(0)) {
             Prefs.hideMs = Prefs.hideChoices[it]

@@ -35,6 +35,7 @@ import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.ui.PrivateActivity
 import app.videobrowser.player.ui.VideoActions
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
@@ -866,6 +867,47 @@ class ScreensTest {
         a.onVideosDeleted(listOf(one))
         Store.forget(listOf(one))
         assertTrue("nothing left to play", a.isFinishing)
+    }
+
+    /** Moves the main thread's clock on, running what was waiting for that long (the subtitle ticker). */
+    private fun tick(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+
+    @Test fun aSubtitleFileShowsInStepAndCanBeMoved() {
+        val v = longRef("Talk.mp4")
+        val f = File(app.cacheDir, "Talk.srt").apply {
+            writeText("1\n00:00:02,000 --> 00:00:04,000\nHello there\n\n2\n00:00:10,000 --> 00:00:12,000\nGoodbye\n")
+        }
+        val uri = android.net.Uri.fromFile(f)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        t.player.seekTo(2_500); idle()
+        var problem: String? = "not answered"
+        t.loadSubtitleFile(uri, "Talk.srt") { problem = it }
+        repeat(100) { if (problem == "not answered") { Thread.sleep(20); idle(1) } }
+        assertEquals(null, problem)
+        tick(100)
+        assertEquals("Hello there", t.subtitleText())
+        assertEquals("Talk.srt", t.subtitleFileName())
+        shot(a, "33-subtitles")
+        // Moved a second later: at 2.5 s the file is at 1.5 s, before its first line.
+        t.shiftSubtitles(1_000); tick(100)
+        assertEquals("", t.subtitleText())
+        t.player.seekTo(3_500); tick(100)
+        assertEquals("Hello there", t.subtitleText())
+        assertEquals(uri.toString() to 1_000L, Store.subtitles(v.key))
+        a.finish()
+        // Remembered: the video opens with them, moved as they were.
+        val again = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t2 = again.tiles[0]
+        t2.player.seekTo(11_500); tick(100)
+        assertEquals("Goodbye", t2.subtitleText())
+        // ⋯ → 💬 → Off: none, also next time.
+        t2.subtitlesOff(); tick(100)
+        assertEquals("", t2.subtitleText())
+        assertEquals(VideoRecord.SUBS_OFF, Store.subtitles(v.key).first)
+        again.finish()
     }
 
     @Test fun pausedTilesStayPausedWhenAndroidRecreatesThePlayer() {

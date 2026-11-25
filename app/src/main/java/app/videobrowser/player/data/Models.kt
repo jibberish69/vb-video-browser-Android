@@ -87,4 +87,15 @@ class VideoRecord(
     val clips: MutableList<Clip> = mutableListOf(),
     /** Opening this video plays its clips in a loop (set by "Loop the clips", cleared by playing it normally). */
     var loopClips: Boolean = false,
-)
+    /**
+     * 💬 Subtitles chosen for this video: a subtitle file's address, [SUBS_OFF] for none at all, or
+     * empty for the player's own choice from the video's tracks.
+     */
+    var subs: String = "",
+    /** How far the subtitle file is moved (ms; more = later). */
+    var subsShiftMs: Long = 0,
+) {
+    companion object {
+        const val SUBS_OFF = "off"
+    }
+}

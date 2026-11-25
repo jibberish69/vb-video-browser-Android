@@ -177,6 +177,30 @@ object Prefs {
         get() = sp.getString("decoder", "auto") ?: "auto"
         set(v) = sp.edit().putString("decoder", v).apply()
 
+    /* ---------- 💬 subtitles and sound ---------- */
+
+    val subsSizes = floatArrayOf(0.75f, 1f, 1.35f, 1.7f)
+
+    /** Subtitle size, against Android's usual size. */
+    var subsSize: Float
+        get() = sp.getFloat("subsSize", 1f)
+        set(v) = sp.edit().putFloat("subsSize", v).apply()
+
+    /** Subtitle look: "outline" (white, outlined), "box" (white on a dark box), "yellow", or "system" (Android's caption settings). */
+    var subsStyle: String
+        get() = sp.getString("subsStyle", "outline") ?: "outline"
+        set(v) = sp.edit().putString("subsStyle", v).apply()
+
+    /** Turn on a video's subtitles in the phone's language when it has them. */
+    var subsMyLanguage: Boolean
+        get() = sp.getBoolean("subsMyLanguage", false)
+        set(v) = sp.edit().putBoolean("subsMyLanguage", v).apply()
+
+    /** A video with several sound tracks plays the one in the phone's language. */
+    var soundMyLanguage: Boolean
+        get() = sp.getBoolean("soundMyLanguage", true)
+        set(v) = sp.edit().putBoolean("soundMyLanguage", v).apply()
+
     /* ---------- display ---------- */
 
     /** The time shows what's left (−3:20) instead of the length. */

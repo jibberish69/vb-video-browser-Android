@@ -25,6 +25,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -33,12 +37,15 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.SubtitleView
 import app.videobrowser.player.R
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.util.Format
@@ -153,6 +160,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     val loopSegments: List<Segment> get() = parts.map { it.seg }
 
     private val viewport = FrameLayout(context)
+    /** 💬 Subtitles: the video's own, or a subtitle file's. Above the picture, so zooming leaves them readable. */
+    private val subtitleView = SubtitleView(context)
+    private var shownCues: List<Cue> = emptyList()
+    /** A subtitle file showing on this video instead of its own subtitles, and which video it belongs to. */
+    private var ext: SubtitleFiles.Track? = null
+    private var extUri: String? = null
+    private var extName: String? = null
+    private var extFor: String? = null
+    private var extShiftMs = 0L
     private val texture = TextureView(context)
     val zoom = ZoomState()
     private var aspect = 16f / 9f
@@ -257,6 +273,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         viewport.addView(texture, flp(MATCH, MATCH, Gravity.CENTER))
         viewport.setOnTouchListener { _, e -> onViewportTouch(e) }
         addView(viewport, flp(MATCH, MATCH))
+        applySubtitleStyle()
+        addView(subtitleView, flp(MATCH, MATCH))
 
         buffering.visibility = GONE
         addView(buffering, flp(dp(44), dp(44), Gravity.CENTER))
@@ -394,6 +412,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         pendingZoom = null
         zoom.reset(); applyZoom()
         paintLoop(); paintFav(); paintSound(); buildButtons()
+        syncSubtitles()
         host.onModeChanged(this)
     }
 
@@ -494,6 +513,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         pendingZoom = c.clip.zoom ?: Zoom(1f, 0.5f, 0.5f)
         applyPendingZoom()
         paintFav()
+        syncSubtitles()
     }
 
     fun wallNext() {
@@ -673,6 +693,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         applyPendingZoom()
         paintFav()
         paintLoop()
+        syncSubtitles()
     }
 
     /** The part playing now (an index into [editParts]). */
@@ -763,7 +784,229 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         endHold()
         player.setPlaybackSpeed(Prefs.defaultSpeed)
         zoom.maxK = Prefs.maxZoom
+        applySubtitleStyle()
+        // ⚙ The phone's language for the sound track (when there are several) and, if chosen, subtitles.
+        val lang = java.util.Locale.getDefault().language
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguage(if (Prefs.soundMyLanguage) lang else null)
+            .setPreferredTextLanguage(if (Prefs.subsMyLanguage) lang else null)
+            .build()
     }
+
+    /* ---------- 💬 subtitles and 🔈 sound tracks ---------- */
+
+    /** ⚙ Subtitle look. */
+    private fun applySubtitleStyle() {
+        when (Prefs.subsStyle) {
+            "system" -> subtitleView.setUserDefaultStyle()
+            "box" -> subtitleView.setStyle(CaptionStyleCompat(Color.WHITE, 0xCC000000.toInt(), Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_NONE, Color.BLACK, null))
+            "yellow" -> subtitleView.setStyle(CaptionStyleCompat(Color.YELLOW, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null))
+            else -> subtitleView.setStyle(CaptionStyleCompat(Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null))
+        }
+        placeSubtitles()
+    }
+
+    /**
+     * Subtitles cover the picture (not the whole tile: upright, the picture is a band across the
+     * middle), sized from its height but never too small to read in a small tile, and clear of the
+     * controls while they show.
+     */
+    private fun placeSubtitles() {
+        val w = width; val h = height
+        if (w <= 0 || h <= 0) return
+        val lpT = texture.layoutParams as LayoutParams
+        val sw = if (lpT.width > 0) minOf(lpT.width, w) else w
+        val sh = if (lpT.height > 0) minOf(lpT.height, h) else h
+        val lpS = subtitleView.layoutParams as LayoutParams
+        if (lpS.width != sw || lpS.height != sh || lpS.gravity != Gravity.CENTER) {
+            lpS.width = sw; lpS.height = sh; lpS.gravity = Gravity.CENTER
+            subtitleView.layoutParams = lpS
+        }
+        if (Prefs.subsStyle == "system") {
+            subtitleView.setUserDefaultTextSize()
+        } else {
+            val least = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
+            val size = maxOf(sh * SubtitleView.DEFAULT_TEXT_SIZE_FRACTION, least) * Prefs.subsSize
+            subtitleView.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size)
+        }
+        // Where the controls start, while they show: lines that would be under them move up.
+        val barTop = if (controlsShown) h - (bottomBar.height.takeIf { it > 0 } ?: dp(96)) else h
+        val pictureBottom = (h + sh) / 2f
+        val under = (pictureBottom - barTop).coerceAtLeast(0f)
+        subtitleView.setBottomPaddingFraction(maxOf(SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION, (under + dp(6)) / sh))
+    }
+
+    private fun showCues(cues: List<Cue>) {
+        if (cues == shownCues) return
+        shownCues = cues
+        subtitleView.setCues(cues)
+    }
+
+    /** Where the video showing is, in its own time (a clip or part is a stretch of it). */
+    fun videoTime(): Long = when (mode) {
+        Mode.NORMAL -> player.currentPosition
+        Mode.CLIPS -> (segment?.clip?.start ?: 0L) + player.currentPosition
+        Mode.EDIT -> editMark().at
+        Mode.WALL -> (wallClip?.clip?.start ?: 0L) + player.currentPosition
+    }
+
+    /** A subtitle file's lines, shown at the video's time plus the file's shift. */
+    private val subsTick = object : Runnable {
+        override fun run() {
+            val e = ext ?: return
+            val here = ref?.key == extFor
+            showCues(if (here) e.at((videoTime() - extShiftMs) * 1000) else emptyList())
+            postDelayed(this, 80)
+        }
+    }
+
+    private fun setTextTracksOff(off: Boolean) {
+        val params = player.trackSelectionParameters
+        if ((C.TRACK_TYPE_TEXT in params.disabledTrackTypes) != off) {
+            player.trackSelectionParameters = params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, off).build()
+        }
+    }
+
+    private fun setExternal(track: SubtitleFiles.Track?, uri: String?, key: String?, name: String? = null) {
+        ext = track
+        extUri = uri
+        extName = name
+        extFor = key
+        removeCallbacks(subsTick)
+        // While a file's subtitles show, the video's own stay off (they would overlap).
+        if (track != null) {
+            setTextTracksOff(true)
+            post(subsTick)
+        } else {
+            showCues(emptyList())
+        }
+    }
+
+    /** The subtitles chosen for the video now showing: a file (read once), none, or the video's own. */
+    private fun syncSubtitles() {
+        val r = ref ?: return
+        val (subs, shift) = Store.subtitles(r.key)
+        extShiftMs = shift
+        when {
+            subs.isEmpty() || subs == VideoRecord.SUBS_OFF -> {
+                setExternal(null, null, null)
+                setTextTracksOff(subs == VideoRecord.SUBS_OFF)
+            }
+            subs == extUri && extFor == r.key -> Unit
+            else -> readSubtitles(r, subs, name = null, done = null)
+        }
+    }
+
+    /** Reads a subtitle file in the background; [done] gets null when it's showing, else why not. */
+    private fun readSubtitles(r: VideoRef, uri: String, name: String?, done: ((String?) -> Unit)?) {
+        readCache[uri]?.let { (track, shown) -> setExternal(track, uri, r.key, name ?: shown); done?.invoke(null); return }
+        val app = context.applicationContext
+        val asked = r.key
+        Thread {
+            val u = Uri.parse(uri)
+            val result = runCatching {
+                val shown = name ?: runCatching {
+                    app.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull() ?: u.lastPathSegment ?: ""
+                val bytes = app.contentResolver.openInputStream(u)!!.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > MAX_SUBTITLE_BYTES) throw IllegalStateException("too big for a subtitle file")
+                    }
+                    out.toByteArray()
+                }
+                SubtitleFiles.parse(bytes, shown)?.let { it to shown }
+            }
+            post {
+                if (released || ref?.key != asked) return@post
+                val read = result.getOrNull()
+                when {
+                    result.isFailure -> done?.invoke("VB Player can't read that file")
+                    read == null -> done?.invoke("That isn't a subtitle file VB Player knows (.srt, .vtt, .ssa or .ass)")
+                    else -> {
+                        readCache[uri] = read
+                        setExternal(read.first, uri, asked, read.second)
+                        done?.invoke(null)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** 📄 Shows a subtitle file on this video (remembered for it); [done] gets null when it shows, else why not. */
+    fun loadSubtitleFile(uri: Uri, name: String?, done: (String?) -> Unit) {
+        val r = ref ?: return
+        readSubtitles(r, uri.toString(), name) { problem ->
+            if (problem == null) {
+                extShiftMs = 0
+                Store.setSubtitles(r, uri.toString(), 0)
+            }
+            done(problem)
+        }
+    }
+
+    /** The subtitle file showing, if any (its address). */
+    fun subtitleFile(): String? = extUri?.takeIf { ext != null && extFor == ref?.key }
+
+    /** Its name, as shown in the menu. */
+    fun subtitleFileName(): String = extName?.takeIf { it.isNotBlank() } ?: "Subtitle file"
+
+    fun subtitleShift(): Long = extShiftMs
+
+    /** Moves the subtitle file's lines later (+) or earlier (−); remembered for the video. */
+    fun shiftSubtitles(byMs: Long, reset: Boolean = false) {
+        val r = ref ?: return
+        val uri = subtitleFile() ?: return
+        extShiftMs = if (reset) 0 else (extShiftMs + byMs).coerceIn(-600_000, 600_000)
+        Store.setSubtitles(r, uri, extShiftMs)
+        removeCallbacks(subsTick)
+        post(subsTick)
+    }
+
+    /** A sound or subtitle track that can be chosen. */
+    class TrackChoice(val label: String, val selected: Boolean, internal val group: Tracks.Group, internal val index: Int)
+
+    private fun choices(type: Int, name: (androidx.media3.common.Format, Int) -> String): List<TrackChoice> {
+        var n = 0
+        return player.currentTracks.groups.filter { it.type == type }.flatMap { g ->
+            (0 until g.length).filter { g.isTrackSupported(it) }.map { i -> TrackChoice(name(g.getTrackFormat(i), ++n), g.isTrackSelected(i), g, i) }
+        }
+    }
+
+    fun soundTracks(): List<TrackChoice> = choices(C.TRACK_TYPE_AUDIO, TrackNames::audio)
+
+    /** The video's own subtitle tracks. */
+    fun subtitleTracks(): List<TrackChoice> = choices(C.TRACK_TYPE_TEXT, TrackNames::text)
+
+    fun chooseSound(c: TrackChoice) {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(c.group.mediaTrackGroup, c.index)).build()
+    }
+
+    /** One of the video's own subtitle tracks (instead of a file, and remembered as "the video's own"). */
+    fun chooseSubtitles(c: TrackChoice) {
+        ref?.let { Store.setSubtitles(it, "", 0) }
+        setExternal(null, null, null)
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(c.group.mediaTrackGroup, c.index)).build()
+    }
+
+    /** No subtitles on this video (remembered for it). */
+    fun subtitlesOff() {
+        ref?.let { Store.setSubtitles(it, VideoRecord.SUBS_OFF, 0) }
+        setExternal(null, null, null)
+        setTextTracksOff(true)
+    }
+
+    /** For tests: the subtitle text showing. */
+    fun subtitleText(): String = shownCues.joinToString("\n") { it.text?.toString() ?: "" }
 
     private fun clearClipsLoop() {
         entries.clear()
@@ -945,6 +1188,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         applyPendingZoom()
         paintFav()
         paintLoop()
+        syncSubtitles()
     }
 
     /** "Clip 2/3 · video 1/2" */
@@ -1121,6 +1365,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun setControlsVisible(show: Boolean, animate: Boolean = true) {
         controlsShown = show
+        // Subtitles move up out of the way of the controls while they show.
+        placeSubtitles()
         for (v in listOf(topBar, bottomBar)) {
             v.animate().cancel()
             if (show) {
@@ -1210,6 +1456,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             texture.layoutParams = lpT
         }
         zoom.setSizes(w.toFloat(), h.toFloat(), cw.toFloat(), ch.toFloat())
+        placeSubtitles()
         if (pendingZoom != null) { applyPendingZoom(); return }
         zoom.applyNormalized(norm.first, norm.second, norm.third)
         if (animate && shownW > 0f && cw > 0) {
@@ -1535,6 +1782,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
 
         override fun onPlayerError(error: PlaybackException) = handleError(error)
+
+        override fun onCues(cueGroup: CueGroup) {
+            // The video's own subtitles (a subtitle file, when there is one, shows instead).
+            if (ext == null) showCues(cueGroup.cues)
+        }
     }
 
     /** Also called by tests, which can't make a real decoder fail on demand. */
@@ -1755,6 +2007,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         removeCallbacks(retryDecoder)
         removeCallbacks(hideBubble)
         removeCallbacks(startHold)
+        removeCallbacks(subsTick)
         cancelPendingTap()
         player.release()
     }
@@ -1772,5 +2025,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         /** Touch and hold this long to play fast. */
         const val HOLD_MS = 450L
         const val IDLE_ENLARGE = 1.4f
+        /** Larger than any real subtitle file. */
+        const val MAX_SUBTITLE_BYTES = 10 * 1024 * 1024
+        /** Subtitle files already read (by address), shared by the tiles: a loop comes round to them often. */
+        private val readCache = object : LinkedHashMap<String, Pair<SubtitleFiles.Track, String>>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<SubtitleFiles.Track, String>>?) = size > 8
+        }
     }
 }
