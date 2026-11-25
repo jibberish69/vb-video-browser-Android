@@ -81,6 +81,27 @@ object Store {
         return r
     }
 
+    /**
+     * After the phone's library loads: a video that was moved or re-imported keeps its name and
+     * size (its key) but gets a new address. Point saved records at the new one so My clips,
+     * the clip wall and the lists still play it.
+     */
+    fun syncWithLibrary(videos: List<VideoRef>) {
+        var any = false
+        synchronized(this) {
+            val byKey = videos.associateBy { it.key }
+            for (r in records.values) {
+                if (r.ref.isRemote) continue
+                val now = byKey[r.ref.key] ?: continue
+                if (now.uri != r.ref.uri) {
+                    r.ref = r.ref.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified)
+                    any = true
+                }
+            }
+        }
+        if (any) changed()
+    }
+
     fun position(key: String): Long = get(key)?.pos ?: 0
 
     fun savePosition(ref: VideoRef, pos: Long, durationMs: Long) {

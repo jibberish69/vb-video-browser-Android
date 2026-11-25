@@ -239,6 +239,7 @@ class LibraryPanel(
                 spinner.visibility = GONE
                 all = list
                 loaded = true
+                Store.syncWithLibrary(list)
                 buildChips()
                 refresh()
             }

@@ -55,6 +55,20 @@ class StoreTest {
         assertEquals(1, Store.clips(ref.key).size)
     }
 
+    @Test fun movedVideoKeepsItsClips() {
+        Store.addClip(ref, 1_000, 2_000, 1, 0, null)
+        val moved = ref.copy(uri = "content://media/external/video/media/99", mediaId = 99, folder = "Movies")
+        Store.syncWithLibrary(listOf(moved))
+        val c = Store.allClips().single()
+        assertEquals(moved.uri, c.video.uri)
+        assertEquals("Movies", c.video.folder)
+        // A link from the PC is left alone.
+        val link = VideoRef("http://192.168.1.10:8787/play/t/Beach Day.mp4", "Beach Day.mp4")
+        Store.addClip(link, 0, 1_000, 1, 0, null)
+        Store.syncWithLibrary(listOf(VideoRef("content://x/1", "Beach Day.mp4")))
+        assertTrue(Store.allClips().any { it.video.uri == link.uri })
+    }
+
     @Test fun jsonRoundTrip() {
         Store.addClip(ref, 10_000, 15_500, 3, 5, Zoom(2.5f, 0.4f, 0.6f))
         Store.savePosition(ref, 42_000, ref.durationMs)

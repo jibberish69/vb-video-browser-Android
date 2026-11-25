@@ -343,9 +343,28 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /* ---------- controls ---------- */
 
     fun togglePlay() {
-        if (player.playbackState == Player.STATE_ENDED) player.seekTo(if (mode == Mode.WALL) 0L else loop?.start ?: 0L)
+        if (player.playbackState == Player.STATE_ENDED) {
+            // Finished: Play starts again (the player still holds "play" from before, so don't just flip it).
+            player.seekTo(if (mode == Mode.WALL) 0L else loop?.start ?: 0L)
+            player.play()
+            return
+        }
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.playWhenReady = !player.playWhenReady
+    }
+
+    /** At B (or the end of the video, when B is there): go round again, or stop after the last time. */
+    private fun loopAround(l: Loop) {
+        if (l.remaining == 1) {
+            loop = null
+            player.pause()
+            player.seekTo(l.end)
+            paintLoop()
+        } else {
+            if (l.remaining > 1) l.remaining--
+            player.seekTo(l.start)
+            player.play()
+        }
     }
 
     private fun setPlayIcon(playing: Boolean) {
@@ -681,6 +700,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             buffering.visibility = if (state == Player.STATE_BUFFERING) VISIBLE else GONE
             if (state == Player.STATE_READY) message.visibility = GONE
             if (state == Player.STATE_ENDED && mode == Mode.WALL) wallNext()
+            // A loop whose B is the very end can reach the end before the ticker sees B.
+            val l = loop
+            if (state == Player.STATE_ENDED && mode == Mode.NORMAL && l != null) { loopAround(l); return }
             if (state == Player.STATE_ENDED) { setPlayIcon(false); saveProgress() }
         }
 
@@ -787,12 +809,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun tick() {
         val pos = player.currentPosition
         val l = loop
-        if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) {
-            when {
-                l.remaining == 1 -> { loop = null; player.pause(); player.seekTo(l.end); paintLoop() }
-                else -> { if (l.remaining > 1) l.remaining--; player.seekTo(l.start) }
-            }
-        }
+        if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) loopAround(l)
         if (!seeking && controlsShown) {
             val d = duration()
             if (d > 0) seek.progress = ((pos * SEEK_MAX) / d).toInt()

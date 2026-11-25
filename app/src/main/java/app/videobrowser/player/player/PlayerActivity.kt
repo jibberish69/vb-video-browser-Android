@@ -53,6 +53,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private var wall: WallQueue<ClipRef>? = null
     private var rotationLocked = false
 
+    /** The add-a-video picker's "Allow access" button. */
+    private val askAccess = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) {
+        picker?.reload()
+    }
+
     private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     private var focus: AudioFocusRequest? = null
 
@@ -167,7 +172,6 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         wall = q
         val n = if (inOrder) 1 else minOf(TileMath.MAX_TILES, clips.size)
         for (c in q.firstPicks(n)) addTile().openWall(c)
-        if (audible == null) audible = grid.order.firstOrNull()
         paintAllSound()
         return true
     }
@@ -322,6 +326,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             override fun onPlay(refs: List<VideoRef>) { refs.firstOrNull()?.let { picked(it) } }
             override fun onPick(ref: VideoRef) = picked(ref)
             override fun onBack() = hidePicker()
+            override fun onRequestAccess() = askAccess.launch(MediaRepo.permissions())
         }).also {
             picker = it
             pickerBox.addView(it, flp(MATCH, MATCH))

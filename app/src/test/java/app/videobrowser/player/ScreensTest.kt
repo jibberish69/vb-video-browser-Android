@@ -352,6 +352,15 @@ class ScreensTest {
         starred.finish()
     }
 
+    @Test fun wallRespectsStartMuted() {
+        seedHistory()
+        Prefs.startMuted = true
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle()
+        assertTrue(wall.tiles.all { it.player.volume == 0f })
+        wall.finish()
+    }
+
     @Test fun emptyWallClosesWithAMessage() {
         val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
         assertTrue(wall.isFinishing)

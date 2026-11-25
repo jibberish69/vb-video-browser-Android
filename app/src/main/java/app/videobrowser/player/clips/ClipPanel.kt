@@ -272,13 +272,20 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(label, lp(0, WRAP, 1f))
-            addView(c0.iconButton(R.drawable.ic_play, "Play this clip") { tile?.startLoop(c.start, c.end, c.repeat, label2) })
-            addView(c0.iconButton(R.drawable.ic_repeat, "Repeat this clip") { tile?.startLoop(c.start, c.end, -1, label2) })
+            addView(c0.iconButton(R.drawable.ic_play, "Play this clip") { playClip(c, c.repeat, label2) })
+            addView(c0.iconButton(R.drawable.ic_repeat, "Repeat this clip") { playClip(c, -1, label2) })
             addView(c0.barButton("★", "Change the stars") {
                 Store.updateClip(key, c.copy(rating = (c.rating + 1) % 6)); paintList()
             }.apply { setTextColor(context.color(R.color.gold)) })
             addView(c0.iconButton(R.drawable.ic_more, "More") { v -> rowMenu(v, key, c) })
         }
+    }
+
+    /** Plays a saved clip with its saved framing (or the whole picture if it has none). */
+    private fun playClip(c: Clip, times: Int, label: String) {
+        val t = tile ?: return
+        t.presetZoom(c.zoom ?: app.videobrowser.player.data.Zoom(1f, 0.5f, 0.5f))
+        t.startLoop(c.start, c.end, times, label)
     }
 
     private fun rowMenu(anchor: View, key: String, c: Clip) {
