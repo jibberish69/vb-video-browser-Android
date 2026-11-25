@@ -615,6 +615,34 @@ class ScreensTest {
         assertEquals(2, findAll(next.window!!.decorView).filterIsInstance<android.widget.EditText>().size) // new PIN, twice
     }
 
+    @Test fun turningOnFingerprintUnlockNeedsThePin() {
+        Privacy.setPin("2468")
+        // A phone with a fingerprint set up (anyone's).
+        org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowBiometricManager>(
+            app.getSystemService(android.hardware.biometrics.BiometricManager::class.java),
+        ).apply {
+            setCanAuthenticate(true)
+            setAuthenticatorType(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        }
+        val a = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        fun row() = findAll(a.window.decorView).first { it is android.widget.TextView && it.text.toString() == "Unlock with fingerprint" }.parent.parent as View
+        val before = ShadowDialog.getLatestDialog()
+        row().performClick()
+        idle()
+        val d = ShadowDialog.getLatestDialog()
+        assertTrue("asks for the PIN before any finger", d != null && d !== before)
+        val field = findAll(d.window!!.decorView).filterIsInstance<android.widget.EditText>().single()
+        assertEquals("Current PIN", field.hint.toString())
+        field.setText("1111") // wrong
+        (d as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle()
+        assertTrue("still off", !Prefs.fingerprint)
+        assertTrue("and nothing was unlocked", !Privacy.unlocked)
+        val sw = findAll(row()).filterIsInstance<com.google.android.material.materialswitch.MaterialSwitch>().single()
+        assertTrue("the switch shows off", !sw.isChecked)
+    }
+
     @Test fun pickedPcLinksSurviveSwitchingLists() {
         grant()
         val link = VideoRef("http://192.168.1.10:8787/play/t/Holiday.mp4", "Holiday.mp4", 5_000_000)

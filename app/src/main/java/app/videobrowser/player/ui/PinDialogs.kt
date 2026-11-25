@@ -53,12 +53,21 @@ object PinDialogs {
      */
     fun changePin(context: Context, onDone: () -> Unit = {}) {
         if (!Privacy.hasPin()) { setPin(context, onDone); return }
+        confirmPin(context, "Change the PIN") { setPin(context, onDone) }
+    }
+
+    /**
+     * Checks the current PIN before changing how the private area opens. Unlike [askPin], it
+     * doesn't open (unlock) anything.
+     */
+    fun confirmPin(context: Context, title: String, message: String? = null, onOk: () -> Unit) {
         val a = pinField(context, "Current PIN")
         AlertDialog.Builder(context)
-            .setTitle("Change the PIN")
+            .setTitle(title)
+            .apply { if (message != null) setMessage(message) }
             .setView(box(context, a))
             .setPositiveButton("Next") { _, _ ->
-                if (Privacy.check(a.text.toString())) setPin(context, onDone)
+                if (Privacy.check(a.text.toString())) onOk()
                 else Toast.makeText(context, "Wrong PIN", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)

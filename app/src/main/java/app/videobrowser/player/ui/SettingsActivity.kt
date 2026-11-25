@@ -90,11 +90,7 @@ class SettingsActivity : AppCompatActivity() {
             toggle("Show 🔒 Private next to Favorites", "Off: no button, only your PIN typed in Search opens it", Prefs.showPrivateButton) { Prefs.showPrivateButton = it }
             if (Unlock.fingerprintReady(this)) {
                 toggle("Unlock with fingerprint", "Long-press the empty search box, then touch the sensor. The PIN still works.", Prefs.fingerprint) { on ->
-                    if (on) {
-                        // Make sure the finger works before relying on it.
-                        Unlock.fingerprint(this, "Turn on fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
-                        build()
-                    } else Prefs.fingerprint = false
+                    if (on) { turnOnFingerprint(); build() } else Prefs.fingerprint = false
                 }
             }
             body.addView(pill("Change the PIN") { PinDialogs.changePin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
@@ -114,6 +110,19 @@ class SettingsActivity : AppCompatActivity() {
 
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
         body.addView(text("VB Player $version", 12f, R.color.muted).apply { setPadding(0, dp(28), 0, 0) })
+    }
+
+    /**
+     * Settings is open to anyone holding the phone, and any finger set up on it passes Android's
+     * check: so the private area's PIN comes first, then a finger to make sure it works.
+     */
+    private fun turnOnFingerprint() {
+        PinDialogs.confirmPin(
+            this, "Turn on fingerprint unlock",
+            "Enter the private area's PIN first. Then anyone whose fingerprint is set up on this phone can open the private area.",
+        ) {
+            Unlock.fingerprint(this, "Turn on fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
+        }
     }
 
     private fun choice(label: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
