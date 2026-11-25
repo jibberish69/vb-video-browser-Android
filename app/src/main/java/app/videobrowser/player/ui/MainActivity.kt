@@ -27,6 +27,7 @@ import app.videobrowser.player.util.dp
 class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
     private lateinit var library: LibraryPanel
     private var askedOnce = false
+    private val actions = VideoActions(this) { library.removeDeleted(it) }
 
     private val askAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         library.reload()
@@ -98,6 +99,16 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onOpenPrivate() {
         startActivity(Intent(this, PrivateActivity::class.java))
     }
+
+    override fun onFingerprint(): Boolean {
+        if (!Unlock.fingerprintOn(this)) return false
+        Unlock.fingerprint(this, "Private area", onOk = { app.videobrowser.player.data.Privacy.unlock(); onOpenPrivate() })
+        return true
+    }
+
+    override fun onDelete(refs: List<VideoRef>) = actions.confirmDelete(refs)
+
+    override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
 
     override fun onClips() {
         startActivity(Intent(this, ClipsActivity::class.java))

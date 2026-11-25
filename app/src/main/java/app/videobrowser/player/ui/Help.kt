@@ -25,6 +25,10 @@ object Help {
 • ⤢ Fill crops the edges so there are no black bars. ⇅ moves a video one place. ✕ closes it.<br>
 • Upright, three or four videos stack in rows. Sideways, four make a 2×2 grid. For 2×2 while upright, use ⋯ → Show as a 2×2 grid.<br><br>
 
+<b>Info and deleting</b><br>
+• Long-press a video, then ⋯ → <b>ⓘ Info</b> for where it is, its size, length, picture, sound and bit rate. In the player: ⋯ → ⓘ Info.<br>
+• ⋯ → <b>🗑 Delete from the phone</b> deletes the file (after asking), with its clips and history. Android may ask once more to allow it.<br><br>
+
 <b>Clips</b><br>
 • In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⟦⟧ Quick: A now, B five seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>
 • <b>▶ Preview A–B</b> loops it. <b>★ Save clip</b> keeps it, with your zoom, stars and repeat count.<br>
@@ -32,9 +36,9 @@ object Help {
 • <b>▦ Clip wall</b> fills up to four tiles with your clips. When a clip ends, that tile moves on to another, shuffled. ⏭ skips.<br><br>
 
 <b>🔒 Private area</b><br>
-• Set a PIN in ⚙ Settings. To open the private area, type the PIN in the library's search box.<br>
+• Set a PIN in ⚙ Settings. To open the private area, type the PIN in the library's search box. With fingerprint unlock on (⚙ Settings), long-press the empty search box and touch the sensor.<br>
 • <b>Find hidden videos</b> looks through the phone for videos other apps have hidden (in hidden folders, or renamed). It needs “All files access”, and only reads your files.<br>
-• To hide videos yourself, long-press them in the library, then tap the lock. They leave the main library, Recent, Favorites and My clips, and only show in the private area. The lock there brings them back.<br>
+• To hide videos yourself, long-press them in the library, then ⋯ → 🔒 Hide in VB Player. They leave the main library, Recent, Favorites and My clips, and only show in the private area. ⋯ → 🔓 there brings them back. Clips you make from private videos stay private too.<br>
 • No screenshots in the private area, and leaving the app locks it again.<br>
 • Videos a hide app has encrypted, or keeps inside its own storage, can only be played by that app.<br><br>
 

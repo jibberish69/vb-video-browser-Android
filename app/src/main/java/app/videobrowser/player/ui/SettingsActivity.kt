@@ -85,8 +85,17 @@ class SettingsActivity : AppCompatActivity() {
         ))
         if (app.videobrowser.player.data.Privacy.hasPin()) {
             body.addView(pill("Open the private area") {
-                PinDialogs.askPin(this) { startActivity(android.content.Intent(this, PrivateActivity::class.java)) }
+                Unlock.open(this) { startActivity(android.content.Intent(this, PrivateActivity::class.java)) }
             }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            if (Unlock.fingerprintReady(this)) {
+                toggle("Unlock with fingerprint", "Long-press the empty search box, then touch the sensor. The PIN still works.", Prefs.fingerprint) { on ->
+                    if (on) {
+                        // Make sure the finger works before relying on it.
+                        Unlock.fingerprint(this, "Turn on fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
+                        build()
+                    } else Prefs.fingerprint = false
+                }
+            }
             body.addView(pill("Change the PIN") { PinDialogs.setPin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
         } else {
             body.addView(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })

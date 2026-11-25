@@ -26,7 +26,9 @@ import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
+import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.ui.PrivateActivity
+import app.videobrowser.player.ui.VideoActions
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
@@ -396,7 +398,8 @@ class ScreensTest {
         // Pick "Beach Day" (newest, first) and "Concert", then the lock.
         grid.getChildAt(0).performLongClick(); idle()
         grid.getChildAt(1).performClick(); idle()
-        findAll(home.window.decorView).first { it.contentDescription?.startsWith("Hide the picked") == true }.performClick()
+        findView(home.window.decorView, LibraryPanel::class.java)!!
+            .onSelectionAction(LibraryPanel.MENU_PRIVATE)
         idle(20)
         assertEquals(6, grid.adapter!!.itemCount)
         assertTrue(!treeText(home.window.decorView).contains("Beach Day 2026.mp4"))
@@ -414,6 +417,67 @@ class ScreensTest {
         assertTrue(treeText(priv.window.decorView).contains("Beach Day 2026.mp4"))
         assertTrue("no screenshots", priv.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
         shot(priv, "13-private-area")
+    }
+
+    @Test fun clipsOfHiddenVideosStayHidden() {
+        val r = ref(2)
+        Store.setPrivate(listOf(r), true)
+        Store.addClip(r, 10_000, 15_000, 1, 5, null) // a clip made while watching it in the private area
+        Store.addClip(ref(3), 1_000, 4_000, 1, 0, null) // and an ordinary one
+        assertEquals(listOf("Lake Sunset.mov"), Store.allClips().map { it.video.name })
+        assertEquals(listOf("Kids Soccer Final.mp4"), Store.allClips(private = true).map { it.video.name })
+        // The normal clip wall only ever gets the ordinary clip.
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle()
+        assertEquals(listOf("Lake Sunset.mov"), wall.tiles.mapNotNull { it.wallClip?.video?.name })
+        // My clips: the ordinary list doesn't show it; the private one does (when unlocked).
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle(30)
+        assertTrue(!treeText(clips.window.decorView).contains("Kids Soccer"))
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(ClipsActivity::class.java, android.content.Intent(app, ClipsActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
+        idle(30)
+        assertTrue(treeText(priv.window.decorView).contains("Kids Soccer"))
+        assertTrue(priv.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+    }
+
+    @Test fun deleteAHiddenFileAndForgetIt() {
+        grant()
+        val f = File(app.cacheDir, "hidden-test.mp4").apply { writeBytes(ByteArray(100_000)) }
+        val r = VideoRef(android.net.Uri.fromFile(f).toString(), f.name, f.length())
+        Store.setPrivate(listOf(r), true)
+        Store.addClip(r, 0, 2_000, 1, 0, null)
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(30)
+        val actions = home.javaClass.getDeclaredField("actions").apply { isAccessible = true }.get(home) as VideoActions
+        // It asks first.
+        actions.confirmDelete(listOf(r))
+        idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(d.isShowing)
+        shot(d.window!!.decorView, "14-delete-confirm")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle(40)
+        assertTrue("file deleted", !f.exists())
+        assertEquals(null, Store.get(r.key))
+        assertTrue(Store.allClips(private = true).isEmpty())
+    }
+
+    @Test fun infoShowsTheDetails() {
+        grant()
+        seedHistory()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        panel.onSelectionAction(LibraryPanel.MENU_INFO)
+        idle(40)
+        val d = ShadowDialog.getLatestDialog()
+        assertTrue(d.isShowing)
+        val text = treeText(d.window!!.decorView)
+        assertTrue(text, text.contains("Beach Day 2026.mp4") && text.contains("Size") && text.contains("Clips"))
+        shot(d.window!!.decorView, "15-info")
     }
 
     @Test fun privateAreaIsLockedUntilThePinIsGiven() {

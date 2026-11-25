@@ -68,6 +68,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private val isPrivate by lazy { intent.getBooleanExtra(EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
 
+    /** Delete and info. A deleted video's tile closes. */
+    private val actions = app.videobrowser.player.ui.VideoActions(this) { gone ->
+        val keys = gone.map { it.key }.toSet()
+        grid.order.filter { it.ref?.key in keys && it.mode == VideoTile.Mode.NORMAL }.forEach { onClose(it) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
@@ -275,6 +281,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             }
             if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 9, 9, "⏮ Start over")
             m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
+            m.add(0, 16, 10, "ⓘ Info")
+            if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(0, 17, 11, "🗑 Delete from the phone…")
             if (many) m.add(0, 11, 11, "✕ Close this video")
             m.add(0, 12, 12, "❓ How to")
             setOnMenuItemClickListener {
@@ -294,6 +302,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     13 -> tile.seekBy(-secs * 1000L)
                     14 -> tile.seekBy(secs * 1000L)
                     15 -> toggleGridLayout()
+                    16 -> (tile.wallClip?.video ?: tile.ref)?.let { actions.showInfo(it) }
+                    17 -> tile.ref?.let { r ->
+                        tile.pause()
+                        if (isPrivate) guard.expectReturn()
+                        actions.confirmDelete(listOf(r))
+                    }
                 }
                 true
             }

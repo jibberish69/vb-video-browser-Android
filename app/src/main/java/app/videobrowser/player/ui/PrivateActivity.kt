@@ -41,6 +41,7 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
     private lateinit var library: LibraryPanel
     private var waitingForFilesAccess = false
     private var reportNextScan = false
+    private val actions = VideoActions(this) { library.removeDeleted(it) }
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) {
@@ -118,6 +119,14 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
     }
 
     override fun onRequestAccess() = findHidden()
+
+    override fun onDelete(refs: List<VideoRef>) {
+        // Android's own "allow deleting" screen takes us out of the app for a moment.
+        guard.expectReturn()
+        actions.confirmDelete(refs)
+    }
+
+    override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
 
     override fun onScanned(result: HiddenRepo.Result) {
         if (!reportNextScan) return

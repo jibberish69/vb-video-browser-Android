@@ -158,6 +158,17 @@ object Store {
         changed()
     }
 
+    /** Forgets deleted videos completely: history, favorites, clips, private mark. */
+    fun forget(refs: Collection<VideoRef>) {
+        synchronized(this) {
+            for (r in refs) {
+                records.remove(r.key)
+                privateKeys.remove(r.key)
+            }
+        }
+        changed()
+    }
+
     fun deleteClip(key: String, id: String) {
         synchronized(this) { records[key]?.clips?.removeAll { it.id == id } }
         changed()

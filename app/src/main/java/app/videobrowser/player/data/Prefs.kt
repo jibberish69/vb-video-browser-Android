@@ -72,6 +72,11 @@ object Prefs {
         get() = sp.getString("pinHash", "") ?: ""
         set(v) = sp.edit().putString("pinHash", v).apply()
 
+    /** Private area: open with a fingerprint (the PIN still works). */
+    var fingerprint: Boolean
+        get() = sp.getBoolean("fingerprint", false)
+        set(v) = sp.edit().putBoolean("fingerprint", v).apply()
+
     /** Private area: look through the whole phone for hidden videos (needs All files access). */
     var privateScanAll: Boolean
         get() = sp.getBoolean("privateScanAll", false)

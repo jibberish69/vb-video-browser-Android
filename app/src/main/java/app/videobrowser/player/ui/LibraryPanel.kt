@@ -69,6 +69,10 @@ class LibraryPanel(
         fun onOpenPrivate() {}
         /** The private area finished looking for hidden videos. */
         fun onScanned(result: HiddenRepo.Result) {}
+        fun onDelete(refs: List<VideoRef>) {}
+        fun onInfo(ref: VideoRef) {}
+        /** Long-press on the empty search box: open the private area with a fingerprint. */
+        fun onFingerprint(): Boolean = false
     }
 
     private var all: List<VideoRef> = emptyList()
@@ -141,6 +145,8 @@ class LibraryPanel(
                     refresh()
                 }
             })
+            // A long-press on the empty search box opens the private area with a fingerprint (when turned on).
+            setOnLongClickListener { !privateMode && !pickMode && text.isEmpty() && listener.onFingerprint() }
             setOnEditorActionListener { v, _, _ ->
                 (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
                 true
@@ -200,11 +206,7 @@ class LibraryPanel(
             setBackgroundColor(context.color(R.color.surface))
             addView(selectLabel, lp(0, WRAP, 1f))
             addView(context.pill("▦ Play together", primary = true) { playSelected() })
-            addView(context.iconButton(R.drawable.ic_fav_border, "Add the picked videos to favorites (or remove them)") { favSelected() })
-            addView(
-                if (privateMode) context.iconButton(R.drawable.ic_lock_open, "Show the picked videos in the main library again") { privateSelected(false) }
-                else context.iconButton(R.drawable.ic_lock, "Hide the picked videos in VB Player (move them to the private area)") { privateSelected(true) },
-            )
+            addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, hide, info, delete") { selectionMenu(it) })
             addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); paintSelection() })
             visibility = GONE
         }
@@ -429,6 +431,44 @@ class LibraryPanel(
         adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
     }
 
+    private fun pickedRefs(): List<VideoRef> {
+        val pool = (shown + all).associateBy { it.uri }
+        return selected.mapNotNull { pool[it] }
+    }
+
+    /** ⋯ on the selection bar. Ids are public so tests can press them. */
+    fun selectionMenu(anchor: View) {
+        val refs = pickedRefs()
+        PopupMenu(context, anchor).apply {
+            val allFav = refs.isNotEmpty() && refs.all { Store.isFavorite(it.key) }
+            menu.add(0, MENU_FAV, 1, if (allFav) "♡ Remove from favorites" else "♥ Add to favorites")
+            menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Show in the main library again" else "🔒 Hide in VB Player")
+            if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ⓘ Info")
+            menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
+            setOnMenuItemClickListener { onSelectionAction(it.itemId); true }
+            show()
+        }
+    }
+
+    fun onSelectionAction(id: Int) {
+        val refs = pickedRefs()
+        when (id) {
+            MENU_FAV -> favSelected()
+            MENU_PRIVATE -> privateSelected(!privateMode)
+            MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
+            MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
+        }
+    }
+
+    /** After videos were deleted: take them off the screen. */
+    fun removeDeleted(refs: List<VideoRef>) {
+        val gone = refs.map { it.uri }.toSet()
+        all = all.filterNot { it.uri in gone }
+        selected.removeAll(gone)
+        buildChips()
+        refresh(keepScroll = true)
+    }
+
     private fun favSelected() {
         val pool = (shown + all).associateBy { it.uri }
         val refs = selected.mapNotNull { pool[it] }
@@ -591,6 +631,10 @@ class LibraryPanel(
     }
 
     companion object {
+        const val MENU_FAV = 1
+        const val MENU_PRIVATE = 2
+        const val MENU_INFO = 3
+        const val MENU_DELETE = 4
         private const val PAYLOAD_SELECTION = "sel"
         private val io = Executors.newSingleThreadExecutor()
     }
