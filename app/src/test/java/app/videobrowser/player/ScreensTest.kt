@@ -904,6 +904,60 @@ class ScreensTest {
         }
     }
 
+    @Test fun soundRefusedByAndroidPausesTheVideos() {
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        // Another app holds the sound (a call, say).
+        shadowOf(am).setNextFocusRequestResponse(android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        val a = player(0)
+        idle()
+        assertTrue("asked for the sound", shadowOf(am).lastAudioFocusRequest != null)
+        assertTrue("paused rather than play over it", !a.tiles[0].player.playWhenReady)
+        a.finish()
+    }
+
+    @Test fun mutedVideosLeaveOtherAppsSoundAlone() {
+        Prefs.startMuted = true
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        val a = player(0, 1)
+        idle()
+        assertEquals("no sound, so no asking other apps to stop theirs", null, shadowOf(am).lastAudioFocusRequest)
+        a.finish()
+    }
+
+    @Test fun aLateSizeAnswerDoesNotReplaceANewerChoice() {
+        // A slow stand-in for the PC: the size check takes a while.
+        val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val answered = java.util.concurrent.CountDownLatch(1)
+        Thread {
+            runCatching {
+                server.accept().use { sock ->
+                    sock.getInputStream().bufferedReader().readLine()
+                    Thread.sleep(800)
+                    sock.getOutputStream().apply {
+                        write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/7340032\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".toByteArray())
+                        flush()
+                    }
+                }
+                answered.countDown()
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val link = VideoRef("http://127.0.0.1:${server.localPort}/play/abc123/Old.mp4", "Old.mp4")
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(link))))
+            idle()
+            val t = a.tiles[0]
+            // Meanwhile the user picks another video for this tile.
+            val newer = ref(1)
+            t.open(newer)
+            assertTrue("the PC answered", answered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            idle(20)
+            assertEquals("the newer choice stays", newer.uri, t.ref?.uri)
+            a.finish()
+        } finally {
+            server.close()
+        }
+    }
+
     @Test fun settings() {
         val a = open(Robolectric.buildActivity(SettingsActivity::class.java))
         idle()

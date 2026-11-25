@@ -160,10 +160,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             val tile = addTile()
             if (r.isRemote && r.size < 0) {
                 // Saved data follows name and size; a link doesn't say its size, so ask the PC first.
+                val asked = tile.opens
                 Thread {
                     val sized = MediaRepo.withRemoteSize(r)
                     runOnUiThread {
-                        if (!isDestroyed && tile.parent != null) {
+                        // Skipped if the tile closed, or was given another video meanwhile (Add with four showing).
+                        if (!isDestroyed && tile.parent != null && tile.opens == asked) {
                             tile.open(sized)
                             // Left the app while asking the PC: open it, but don't start playing in the background.
                             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) tile.pause()
@@ -220,6 +222,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     override fun toggleSound(tile: VideoTile) {
         audible = if (audible === tile) null else tile
         paintAllSound()
+        syncFocus()
     }
 
     private fun paintAllSound() = grid.order.forEach { it.paintSound() }
@@ -438,7 +441,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val any = grid.order.any { it.isPlaying() }
         if (any) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            requestFocus()
+            syncFocus()
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
@@ -456,14 +459,26 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (change == AudioManager.AUDIOFOCUS_LOSS) abandonFocus()
     }
 
-    private fun requestFocus() {
-        if (focus != null) return
+    /**
+     * Sound is about to play: ask other apps to stop theirs. If Android says no (a call, say), the
+     * videos pause rather than talk over it. Muted videos don't ask, so they leave other apps' sound alone.
+     */
+    private fun syncFocus() {
+        if (audible?.isPlaying() != true || requestFocus()) return
+        grid.order.forEach { it.pause() }
+        Toast.makeText(this, "Another app is using the sound (a call?), so the videos paused", Toast.LENGTH_LONG).show()
+    }
+
+    private fun requestFocus(): Boolean {
+        if (focus != null) return true
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
             .setOnAudioFocusChangeListener(focusListener)
             .setWillPauseWhenDucked(false)
             .build()
-        if (audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = req
+        val granted = audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (granted) focus = req
+        return granted
     }
 
     private fun abandonFocus() {

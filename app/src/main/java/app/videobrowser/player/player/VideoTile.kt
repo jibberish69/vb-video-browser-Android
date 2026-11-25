@@ -251,7 +251,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /* ---------- opening ---------- */
 
     /** Plays a whole video, from where it was left (unless [startMs] says otherwise). */
+    /** How many times this tile has been given something to play, so late answers for an older one can be ignored. */
+    var opens = 0
+        private set
+
     fun open(ref: VideoRef, startMs: Long = -1, loopSpec: Loop? = null) {
+        opens++
         saveProgress()
         // The old video's watch time goes to the old video, before the tile switches.
         addPlayTime(SystemClock.elapsedRealtime())
@@ -279,6 +284,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** Clip wall: plays clips one after another, asking the host for each next one. */
     fun openWall(first: ClipRef) {
+        opens++
         saveProgress()
         addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.WALL
