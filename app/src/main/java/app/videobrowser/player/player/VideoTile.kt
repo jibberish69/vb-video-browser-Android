@@ -22,6 +22,7 @@ import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -414,7 +415,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             Prefs.resume -> Store.position(ref.key)
             else -> 0L
         }
-        player.setMediaItem(MediaItem.fromUri(Uri.parse(ref.uri)), start)
+        player.setMediaItem(MediaItem.Builder().setUri(Uri.parse(ref.uri)).setMediaMetadata(titled(ref)).build(), start)
         player.prepare()
         player.playWhenReady = true
         pendingZoom = null
@@ -501,6 +502,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         return MediaItem.Builder()
             .setUri(Uri.parse(c.video.uri))
             .setMediaId(id)
+            .setMediaMetadata(titled(c.video))
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(c.clip.start)
@@ -676,7 +678,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     private fun editItem(p: EditPart): MediaItem {
         val id = "e${wallSerial++}"
-        return MediaItem.Builder().setUri(Uri.parse(p.video.uri)).setMediaId(id)
+        return MediaItem.Builder().setUri(Uri.parse(p.video.uri)).setMediaId(id).setMediaMetadata(titled(p.video))
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(p.start)
@@ -799,6 +801,18 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             .setPreferredAudioLanguage(if (Prefs.soundMyLanguage) lang else null)
             .setPreferredTextLanguage(if (Prefs.subsMyLanguage) lang else null)
             .build()
+    }
+
+    /** 🎧 What media controls (notification, lock screen) show for a video. */
+    private fun titled(r: VideoRef): MediaMetadata =
+        MediaMetadata.Builder().setTitle(r.name.substringBeforeLast('.').ifBlank { r.name }).setArtist("VB Player").build()
+
+    /** 🎧 Sound only (in the background): the picture isn't decoded, which saves battery. */
+    fun setPictureOff(off: Boolean) {
+        val params = player.trackSelectionParameters
+        if ((C.TRACK_TYPE_VIDEO in params.disabledTrackTypes) != off) {
+            player.trackSelectionParameters = params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, off).build()
+        }
     }
 
     /* ---------- 🔊 volume boost ---------- */
@@ -1210,7 +1224,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun partItem(p: Part): MediaItem {
         val id = "c${wallSerial++}"
         partItems[id] = p
-        val b = MediaItem.Builder().setUri(Uri.parse(p.seg.video.uri)).setMediaId(id)
+        val b = MediaItem.Builder().setUri(Uri.parse(p.seg.video.uri)).setMediaId(id).setMediaMetadata(titled(p.seg.video))
         p.seg.clip?.let { c ->
             b.setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()

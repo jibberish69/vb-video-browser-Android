@@ -584,6 +584,27 @@ class DeviceTest {
         }
     }
 
+    @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {
+        app.videobrowser.player.data.Prefs.backgroundSound = true
+        val r = video("yellow.mp4")
+        val a = player(PlayerActivity.intent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { playing(t) }
+        main { a.moveTaskToBack(true) }
+        waitFor("left") { !a.hasWindowFocus() }
+        Thread.sleep(2_000)
+        val p1 = main { t.player.currentPosition }
+        Thread.sleep(1_500)
+        val p2 = main { t.player.currentPosition }
+        log("background sound: $p1 -> $p2 ms")
+        assertTrue("still playing in the background: $p1 -> $p2", p2 - p1 > 800)
+        // Its controls are in the notification.
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+        waitFor("media notification") {
+            nm.activeNotifications.any { it.notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() == "yellow" }
+        }
+    }
+
     @Test fun clipWallMovesOnToOtherClips() {
         // With "Repeat each clip" off, tiles move on by themselves.
         app.videobrowser.player.data.Prefs.wallRepeat = false

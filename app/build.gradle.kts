@@ -77,6 +77,8 @@ dependencies {
     implementation("androidx.media3:media3-transformer:1.5.1")
     // 💬 Showing subtitles (its subtitle view; the player's controls are VB Player's own).
     implementation("androidx.media3:media3-ui:1.5.1")
+    // 🎧 Sound in the background, with notification, lock-screen and headset controls.
+    implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.biometric:biometric:1.1.0")
 
     testImplementation("junit:junit:4.13.2")

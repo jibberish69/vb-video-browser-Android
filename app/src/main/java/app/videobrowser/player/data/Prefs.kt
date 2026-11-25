@@ -172,6 +172,11 @@ object Prefs {
         get() = sp.getBoolean("exactJumps", true)
         set(v) = sp.edit().putBoolean("exactJumps", v).apply()
 
+    /** 🎧 Leaving the player, the video with sound plays on (sound only), with media controls (not in the private area). */
+    var backgroundSound: Boolean
+        get() = sp.getBoolean("backgroundSound", false)
+        set(v) = sp.edit().putBoolean("backgroundSound", v).apply()
+
     /** Leaving the app while a video plays keeps it playing in a small window (not in the private area). */
     var pipOnLeave: Boolean
         get() = sp.getBoolean("pipOnLeave", false)

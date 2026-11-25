@@ -46,6 +46,7 @@ import app.videobrowser.player.edits.Exports
 import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.player.EditPlan.Mark
 import app.videobrowser.player.player.KidsLock
+import app.videobrowser.player.player.PlaybackService
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
@@ -1023,6 +1024,44 @@ class ScreensTest {
         assertTrue(!b.kidsLocked())
         b.onBackPressedDispatcher.onBackPressed(); idle()
         assertTrue("Back works again", b.isFinishing)
+    }
+
+    @Test fun withBackgroundSoundTheVideoWithSoundPlaysOnWhenLeft() {
+        Prefs.backgroundSound = true
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0), ref(1))))
+        controllers += c
+        c.setup(); idle()
+        val a = c.get()
+        assertEquals(PlaybackService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
+        assertTrue("the media controls reach the video with sound", a.sessionPlayer() === a.tiles[0].player)
+        a.toggleSound(a.tiles[1]); idle()
+        assertTrue("and follow the sound", a.sessionPlayer() === a.tiles[1].player)
+        // Leaving: the one with sound plays on, sound only; the other pauses.
+        c.pause().stop(); idle()
+        assertTrue(a.tiles[1].player.playWhenReady)
+        assertTrue(androidx.media3.common.C.TRACK_TYPE_VIDEO in a.tiles[1].player.trackSelectionParameters.disabledTrackTypes)
+        assertTrue(!a.tiles[0].player.playWhenReady)
+        // Back: the pictures again.
+        c.start().resume(); idle()
+        assertTrue(androidx.media3.common.C.TRACK_TYPE_VIDEO !in a.tiles[1].player.trackSelectionParameters.disabledTrackTypes)
+    }
+
+    @Test fun withoutBackgroundSoundOrInThePrivateAreaLeavingPausesEverything() {
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))))
+        controllers += c
+        c.setup(); idle()
+        assertTrue(c.get().sessionPlayer() == null)
+        c.pause().stop(); idle()
+        assertTrue(!c.get().tiles[0].player.playWhenReady)
+        // On, but in the private area: no media controls (they'd show the video's name), and it pauses.
+        Prefs.backgroundSound = true
+        Privacy.unlock()
+        val p = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(2))).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+        controllers += p
+        p.setup(); idle()
+        assertTrue(p.get().sessionPlayer() == null)
+        p.pause().stop(); idle()
+        assertTrue(!p.get().tiles[0].player.playWhenReady)
     }
 
     @Test fun pausedTilesStayPausedWhenAndroidRecreatesThePlayer() {

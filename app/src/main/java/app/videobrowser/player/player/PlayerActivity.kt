@@ -439,7 +439,52 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private fun paintAllSound() {
         grid.order.forEach { it.paintSound() }
         syncFocus()
+        syncSession()
     }
+
+    /* ---------- 🎧 sound in the background ---------- */
+
+    private var session: androidx.media3.session.MediaSession? = null
+
+    /**
+     * ⚙ Keep playing the sound: a media session for the video with sound (the notification, lock
+     * screen and headset controls reach it), and the service that keeps it playing in the
+     * background. Never for the private area.
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun syncSession() {
+        val tile = audible ?: grid.order.firstOrNull()
+        if (!Prefs.backgroundSound || isPrivate || tile == null || isFinishing) {
+            releaseSession()
+            return
+        }
+        val s = session
+        if (s == null) {
+            // Back to VB Player as it was left (like tapping its icon), from the notification or lock screen.
+            val back = packageManager.getLaunchIntentForPackage(packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            val made = androidx.media3.session.MediaSession.Builder(this, tile.player)
+                .setId("vbplayer-${System.identityHashCode(this)}")
+                .apply { back?.let { setSessionActivity(android.app.PendingIntent.getActivity(this@PlayerActivity, 0, it, android.app.PendingIntent.FLAG_IMMUTABLE)) } }
+                .build()
+            session = made
+            BackgroundSound.session = made
+            // Started while VB Player is in front (Android allows playback services to start then).
+            runCatching { startService(Intent(this, PlaybackService::class.java)) }
+        } else if (s.player !== tile.player) {
+            s.player = tile.player
+        }
+    }
+
+    private fun releaseSession() {
+        val s = session ?: return
+        session = null
+        if (BackgroundSound.session === s) BackgroundSound.session = null
+        runCatching { stopService(Intent(this, PlaybackService::class.java)) }
+        s.release()
+    }
+
+    /** For tests: the tile the media controls reach, if any. */
+    internal fun sessionPlayer() = session?.player
 
     override fun onBack() = finish()
 
@@ -973,8 +1018,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         return android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational((r * 1000).toInt(), 1000)).build()
     }
 
+    /** The small window was just closed or opened up again (closed: what follows is the screen stopping). */
+    private var leftPip = false
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        leftPip = !isInPictureInPictureMode
         // In the small window: just the pictures.
         if (isInPictureInPictureMode) {
             if (pickerBox.visibility == View.VISIBLE) hidePicker()
@@ -1151,20 +1200,32 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     override fun onStart() {
         super.onStart()
         leavingForOwnScreen = false
+        leftPip = false
         if (isPrivate) guard.start()
+        if (::grid.isInitialized) {
+            // Back from sound only: the pictures again.
+            grid.order.forEach { it.setPictureOff(false) }
+            syncSession()
+        }
     }
 
     override fun onStop() {
         super.onStop()
         if (isPrivate) guard.stop()
-        if (!isChangingConfigurations) grid.order.forEach { it.pause() }
+        // 🎧 ⚙ Keep playing the sound: the video with sound plays on (sound only); the others pause.
+        // Not when the small window was closed: that's stopping the video.
+        val keep = if (!isChangingConfigurations && session != null && !isInPictureInPictureMode && !leftPip) audible?.takeIf { it.player.playWhenReady } else null
+        leftPip = false
+        if (!isChangingConfigurations) grid.order.forEach { if (it !== keep) it.pause() }
+        keep?.setPictureOff(true)
         Store.flush()
-        abandonFocus()
+        if (keep == null) abandonFocus()
     }
 
     override fun onDestroy() {
         root.removeCallbacks(hide)
         root.removeCallbacks(sleep)
+        releaseSession()
         grid.order.toList().forEach { it.release() }
         Store.flush()
         super.onDestroy()
