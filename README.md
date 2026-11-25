@@ -24,9 +24,10 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 **Player**
 - Picks up where you left off (Settings can turn this off). Near the end counts as finished.
-- Tap the video to pause or play. The controls drop away after 3 seconds (2, 3, 5 or 8 in Settings) and the videos **grow to fill their tiles** (up to 40 % bigger, cropping a little off the edges; a single video only when that fills the screen, as when held sideways). The first touch brings the controls back and the pictures shrink back smoothly. Settings can turn the growing off.
+- Tap the video to pause or play. The controls drop away after 3 seconds (2, 3, 5 or 8 in Settings) and the videos **grow to fill their tiles** (up to 40 % bigger, cropping a little off the edges; a single video only when that fills the screen, as when held sideways). A tap brings the controls back and the pictures shrink back smoothly. Settings can turn the growing off.
 - **Double-tap the right or left third** to jump ahead or back (off, 5, 10, 15, 30 s or 1 min in Settings). Keep tapping the same side to add more; a bubble shows the total ("+30 s").
 - **Pinch to zoom** (up to 8×), drag to move around, double-tap the middle for 2.5× or back. Each video zooms on its own.
+- **Drag a cut-off picture** to see the rest of it, without zooming in: when ⤢ Fill crops it, or it has grown while the controls are away, a drag along the way it's cut off (sideways when its sides are, up and down when its top and bottom are) moves it, as far as its edges. With the controls away, dragging leaves them away (they would shrink the picture back); a tap, a hold or a swipe brings them back. Drags the other way keep their swipes (seek, brightness, volume). Where you moved it is kept when the controls come and go.
 - Speed 0.25× to 2×, ⤢ Fill (crop edges, no black bars), rotation lock, favorite ♥.
 
 **Up to four videos at once**
@@ -39,7 +40,7 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 **Gestures and controls**
 - Double-tap the left side to jump back and the right side to jump ahead (each amount set separately in ⚙ Settings, 3 s to 90 s or off); keep tapping to add up. The −/+ and ⏪ ⏩ buttons use the same amounts.
-- Swipe sideways to move back or ahead (across the whole width moves the whole of a short video, at most 2 minutes), up/down on the right half for volume, on the left half for brightness. Touch and hold plays fast (1.5× to 4×, or off) until you let go. Double-tap the middle: zoom, play/pause, or nothing. Pinch zoom up to 4×, 8× or 16×.
+- Swipe sideways to move back or ahead (across the whole width moves the whole of a short video, at most 2 minutes), up/down on the right half for volume, on the left half for brightness. On a picture cut off that way (or zoomed in), the drag moves the picture instead. Touch and hold plays fast (1.5× to 4×, or off) until you let go. Double-tap the middle: zoom, play/pause, or nothing. Pinch zoom up to 4×, 8× or 16×.
 - ⋯ in the player: speed (0.25× to 3×), ⏾ sleep timer, 📊 playback stats (decoder in use, hardware or software, picture size, frame rate, bit rate, dropped frames), 📺 show on a TV (Android's Cast screen, for a Chromecast or a TV with Google Cast / Android TV), ↗ share or save (the share sheet, e.g. Save to Drive).
 
 **Watching**

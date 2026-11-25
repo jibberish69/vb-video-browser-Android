@@ -1107,6 +1107,17 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (!controlsShown) setControls(true) else scheduleHide()
     }
 
+    override fun controlsAway() = !controlsShown
+
+    /** The video under a touch (window coordinates). */
+    private fun tileAt(ev: MotionEvent): VideoTile? {
+        val at = IntArray(2)
+        return grid.order.firstOrNull { t ->
+            t.getLocationInWindow(at)
+            ev.x >= at[0] && ev.x < at[0] + t.width && ev.y >= at[1] && ev.y < at[1] + t.height
+        }
+    }
+
     override fun consumeWakeTap(): Boolean {
         val w = wakeTap
         wakeTap = false
@@ -1116,16 +1127,23 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         // Locked for kids: touches go only to the lock (which ignores them, apart from its button).
         if (::kidsLock.isInitialized && kidsLock.locked) return super.dispatchTouchEvent(ev)
+        var waiting: VideoTile? = null
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && pickerBox.visibility != View.VISIBLE) {
             if (!controlsShown) {
                 wakeTap = true
-                setControls(true)
+                // On a picture cut off at its edges, a drag moves it to show the rest: the controls
+                // come back only if it isn't one (the video sees to that), as they shrink the picture.
+                val t = tileAt(ev)
+                if (t?.zoom?.cutOff == true) waiting = t else setControls(true)
             } else {
                 wakeTap = false
                 scheduleHide()
             }
         }
-        return super.dispatchTouchEvent(ev)
+        val handled = super.dispatchTouchEvent(ev)
+        // The touch didn't reach the picture (a button still fading out took it): the controls come back as usual.
+        if (waiting != null && !waiting.wakesLater(ev)) setControls(true)
+        return handled
     }
 
     private fun setControls(show: Boolean) {

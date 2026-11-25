@@ -152,6 +152,24 @@ class ZoomState {
 
     fun pan(dx: Float, dy: Float) { tx += dx; ty += dy; clamp() }
 
+    /** How far the picture reaches past the tile on each side, across and up and down (0: it doesn't). */
+    val slackX get() = max(0f, (cw * k - vw) / 2)
+    val slackY get() = max(0f, (ch * k - vh) / 2)
+
+    /** Part of the picture is out of sight past the tile's edges: zoomed in, filling the tile, or grown past it. */
+    val cutOff get() = slackX >= MIN_SLACK || slackY >= MIN_SLACK
+
+    /**
+     * Does a one-finger drag that sets off this way (dx, dy) move the picture? Zoomed in, any way.
+     * Not zoomed in, along a way the picture is cut off, to bring the rest of it into view; other
+     * drags keep their swipes (sideways to seek, up and down for brightness and volume).
+     */
+    fun drags(dx: Float, dy: Float): Boolean = when {
+        k > 1.01f -> true
+        abs(dx) > abs(dy) -> slackX >= MIN_SLACK
+        else -> slackY >= MIN_SLACK
+    }
+
     /** Double-tap in the middle: 2.5× at the tapped point, or back to the whole picture. */
     fun toggleAt(fx: Float, fy: Float) {
         if (k > 1.01f) reset() else pinch(2.5f, fx, fy)
@@ -181,6 +199,8 @@ class ZoomState {
 
     companion object {
         const val MAX = 8f
+        /** Pixels past the tile's edge that count as cut off (less is just rounding). */
+        const val MIN_SLACK = 2f
 
         /** How much this picture would have to grow from fitting the tile to filling it (1 = already fills). */
         fun coverRatio(viewW: Int, viewH: Int, aspect: Float): Float {

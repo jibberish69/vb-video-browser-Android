@@ -607,6 +607,58 @@ class DeviceTest {
         }
     }
 
+    /** One finger dragged from (x0, y0) to (x1, y1) in the window of the last [point], like a real touch (through the screen). */
+    private fun dragTo(x0: Float, y0: Float, x1: Float, y1: Float) {
+        val root = touchRoot!!
+        val t = SystemClock.uptimeMillis()
+        main { root.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x0, y0, 0)) }
+        for (i in 1..12) {
+            val f = i / 12f
+            main { root.dispatchTouchEvent(MotionEvent.obtain(t, t + i * 16L, MotionEvent.ACTION_MOVE, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 0)) }
+            Thread.sleep(16)
+        }
+        main { root.dispatchTouchEvent(MotionEvent.obtain(t, t + 220, MotionEvent.ACTION_UP, x1, y1, 0)) }
+        Thread.sleep(400)
+    }
+
+    @Test fun aPictureCutOffAtItsSidesIsDraggedToShowTheRest() {
+        // ⤢ Fill on: a video red on its left half and blue on its right fills the upright screen,
+        // its sides cut off, the two halves meeting in the middle.
+        app.videobrowser.player.data.Prefs.fill = true
+        val r = video("halves.mp4").copy(durationMs = 10_000)
+        val a = player(PlayerActivity.intent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { playing(t) }
+        Thread.sleep(500)
+        assertTrue("cut off at the sides", main { t.zoom.slackX } > main { t.width } / 4f)
+        val (x, y) = point(t, 0.5f, 0.5f)
+        val w = main { t.width }.toFloat()
+        // Dragged right a quarter of the tile: the middle shows the red half.
+        dragTo(x - w / 8, y, x + w / 8, y)
+        val right = windowColour(a, t, 0.5f, 0.5f)
+        log("dragged right: middle ${hex(right)}, moved ${main { t.textureView().translationX }} px, zoom ${main { t.zoom.k }}")
+        assertTrue("red in the middle: ${hex(right)}", near(right, Color.RED))
+        assertEquals(1f, main { t.zoom.k }, 0.01f)
+        // Then back past the middle: the blue half.
+        dragTo(x + w / 4, y, x - w / 4, y)
+        val left = windowColour(a, t, 0.5f, 0.5f)
+        log("dragged left: middle ${hex(left)}")
+        assertTrue("blue in the middle: ${hex(left)}", near(left, Color.BLUE))
+        // With the controls away, a drag moves it and they stay away; a tap brings them back.
+        main { a.javaClass.getDeclaredMethod("setControls", Boolean::class.javaPrimitiveType).apply { isAccessible = true }.invoke(a, false) }
+        Thread.sleep(500)
+        dragTo(x - w / 4, y, x + w / 4, y)
+        val away = main { t.controlsVisible() }
+        val middle = windowColour(a, t, 0.5f, 0.5f)
+        log("controls away, dragged right: controls ${if (away) "back" else "away"}, middle ${hex(middle)}")
+        assertTrue("the controls stay away", !away)
+        assertTrue("red in the middle again: ${hex(middle)}", near(middle, Color.RED))
+        tap(x, y)
+        Thread.sleep(500)
+        assertTrue("a tap brings them back", main { t.controlsVisible() })
+        assertTrue("and doesn't pause", main { t.player.playWhenReady })
+    }
+
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {
         app.videobrowser.player.data.Prefs.backgroundSound = true
         val r = video("yellow.mp4")

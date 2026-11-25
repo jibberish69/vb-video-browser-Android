@@ -154,6 +154,36 @@ class LogicTest {
         assertEquals(0.3f, z.normalized().second, 0.001f)
     }
 
+    @Test fun aCutOffPictureMovesAlongTheWayItIsCutOff() {
+        val z = ZoomState()
+        // Fitted in the tile: nothing out of sight, so a drag is a swipe either way.
+        z.setSizes(1000f, 1000f, 1000f, 563f)
+        assertFalse(z.cutOff)
+        assertFalse(z.drags(50f, 0f))
+        assertFalse(z.drags(0f, 50f))
+        // A wide picture filling a square tile is cut off at its sides: a sideways drag moves it,
+        // as far as its edge, without zooming in.
+        z.setSizes(1000f, 1000f, 1778f, 1000f)
+        assertTrue(z.cutOff)
+        assertTrue(z.drags(50f, 10f))
+        assertFalse("up and down are still swipes", z.drags(10f, 50f))
+        z.pan(-10_000f, 0f)
+        assertEquals(-389f, z.tx, 0.5f)
+        assertEquals(0f, z.ty, 0.01f)
+        assertEquals(1f, z.k, 0.001f)
+        // A tall one cut off at its top and bottom: up and down.
+        z.setSizes(1000f, 1000f, 1000f, 1400f)
+        assertTrue(z.drags(0f, 50f))
+        assertFalse(z.drags(50f, 0f))
+        // A pixel over, from rounding, isn't cut off.
+        z.setSizes(1000f, 1000f, 1001f, 563f)
+        assertFalse(z.cutOff)
+        // Zoomed in: any way, as before.
+        z.setSizes(1000f, 1000f, 1000f, 563f)
+        z.pinch(2f, 500f, 500f)
+        assertTrue(z.drags(50f, 0f) && z.drags(0f, 50f))
+    }
+
     @Test fun middleDoubleTapTogglesZoom() {
         val z = ZoomState()
         z.setSizes(1000f, 1000f, 1000f, 1000f)

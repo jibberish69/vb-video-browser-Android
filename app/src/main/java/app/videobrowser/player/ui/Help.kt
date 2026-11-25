@@ -13,11 +13,12 @@ object Help {
     private const val GUIDE = """
 <b>Playing</b><br>
 • Tap a tile to play it. It picks up where you left off.<br>
-• Tap the video to pause or play. The controls drop away after a few seconds and the videos grow to fill the screen; touch to bring the controls back.<br>
+• Tap the video to pause or play. The controls drop away after a few seconds and the videos grow to fill the screen; tap to bring the controls back.<br>
 • <b>Double-tap the right side</b> to jump ahead, the <b>left side</b> to jump back. Keep tapping to jump further. Set each amount in ⚙ Settings.<br>
 • <b>Swipe left or right</b> to move back or ahead, <b>up or down on the right</b> for volume, <b>on the left</b> for brightness.<br>
 • <b>Touch and hold</b> to play fast (2×) until you let go.<br>
 • <b>Pinch</b> to zoom into a video, drag to move around, double-tap the middle to zoom in or back out.<br>
+• Part of the picture cut off (⤢ Fill, or grown while the controls are away)? <b>Drag it</b> to see the rest, no zooming needed: sideways when its sides are cut off, up or down when its top and bottom are. The controls stay away while you do.<br>
 • Tap the time to switch between the length and the time left. ⋯ has the speed, a ⏾ sleep timer, 📊 playback stats, 📺 show on a TV and ↗ share or save (Google Drive and other apps).<br>
 • ⋯ → <b>💬 Subtitles</b>: the video's own, or a subtitle file from the phone (.srt, .vtt, .ass). Out of step? <b>⏱ Timing</b> moves them earlier or later. ⋯ → <b>🔈 Sound track</b> picks another language when a video has several. Both are remembered for the video.<br>
 • ⋯ → <b>🔊 Volume boost</b>: up to 200 % for quiet videos. ⚙ Settings can also let the volume swipe go on past the top.<br>

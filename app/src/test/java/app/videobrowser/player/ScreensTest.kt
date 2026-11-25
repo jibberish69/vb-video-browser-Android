@@ -300,6 +300,90 @@ class ScreensTest {
         a.finish()
     }
 
+    /** A one-finger drag from (x0, y0) to (x1, y1), sent to [send]: a view, or the screen as a finger's touch comes (window coordinates). */
+    private fun drag(send: (MotionEvent) -> Boolean, x0: Float, y0: Float, x1: Float, y1: Float) {
+        val t = SystemClock.uptimeMillis()
+        send(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x0, y0, 0))
+        for (i in 1..10) {
+            val f = i / 10f
+            send(MotionEvent.obtain(t, t + i * 16L, MotionEvent.ACTION_MOVE, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 0))
+        }
+        send(MotionEvent.obtain(t, t + 200, MotionEvent.ACTION_UP, x1, y1, 0))
+    }
+
+    private fun tapAt(send: (MotionEvent) -> Boolean, x: Float, y: Float) {
+        val t = SystemClock.uptimeMillis()
+        send(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0))
+        send(MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_UP, x, y, 0))
+    }
+
+    /** The middle of a view, in its window. */
+    private fun middleOf(v: View): Pair<Float, Float> {
+        val at = IntArray(2)
+        v.getLocationInWindow(at)
+        return (at[0] + v.width / 2f) to (at[1] + v.height / 2f)
+    }
+
+    @Test fun aFilledPictureCutOffAtItsSidesIsDraggedSidewaysToSeeTheRest() {
+        Prefs.fill = true
+        // Saved as 3 minutes long, so a swipe that seeks would show (the stand-in media can't open it).
+        val long = VideoRef(android.net.Uri.fromFile(File(app.cacheDir, "missing-pan.mp4")).toString(), "pan.mp4", 1, durationMs = 180_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(long))))
+        idle()
+        val t = a.tiles[0]
+        val viewport = t.getChildAt(0)
+        val w = viewport.width.toFloat(); val h = viewport.height.toFloat()
+        // A wide picture filling an upright screen: its sides are cut off, its top and bottom aren't.
+        assertTrue("cut off at the sides: ${t.zoom.slackX}", t.zoom.slackX > w / 4)
+        assertEquals(0f, t.zoom.slackY, 0.5f)
+        val before = t.player.currentPosition
+        drag(viewport::dispatchTouchEvent, w * 0.2f, h / 2, w * 0.8f, h / 2)
+        // Moved right with the finger (more of its left side showing), not zoomed in, and the video didn't jump.
+        assertEquals(w * 0.6f, t.textureView().translationX, 2f)
+        assertEquals(1f, t.zoom.k, 0.001f)
+        assertEquals(before.toDouble(), t.player.currentPosition.toDouble(), 1_500.0)
+        assertTrue("no seek bubble", t.bubbleText() == null)
+        // As far as its edge, and no further.
+        repeat(2) { drag(viewport::dispatchTouchEvent, w * 0.1f, h / 2, w * 0.9f, h / 2) }
+        assertEquals(t.zoom.slackX, t.textureView().translationX, 1f)
+        // Up and down (not cut off that way) still sets the volume.
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 2, 0)
+        drag(viewport::dispatchTouchEvent, w * 0.8f, h * 0.8f, w * 0.8f, h * 0.3f)
+        assertTrue("volume up", am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) > 2)
+        a.finish()
+    }
+
+    @Test fun withTheControlsAwayAGrownPictureIsDraggedAndTheyStayAway() {
+        val a = player(0, 1, 2, 7)
+        // 2×2 upright: tall tiles, so a wide picture grown while the controls are away is cut off at its sides.
+        a.toggleGridLayout()
+        idle()
+        val t = a.tiles[0]
+        setControls(a, false)
+        val grown = t.textureView().layoutParams.width
+        assertTrue("grown past the tile's sides: $grown > ${t.width}", grown > t.width + 4)
+        assertTrue(t.zoom.cutOff)
+        // Dragged sideways with one finger, the touch coming through the screen as a real one does.
+        val (x, y) = middleOf(t)
+        drag(a::dispatchTouchEvent, x, y, x - t.width * 0.3f, y)
+        idle()
+        assertTrue("the controls stay away", a.tiles.none { it.controlsVisible() })
+        assertEquals("the picture stays grown", grown, t.textureView().layoutParams.width)
+        assertEquals("moved left, as far as its edge", -t.zoom.slackX, t.textureView().translationX, 1f)
+        val moved = t.zoom.tx
+        assertTrue(moved < -4f)
+        // A tap still brings the controls back, without pausing.
+        tapAt(a::dispatchTouchEvent, x, y)
+        tick(600)
+        assertTrue(a.tiles.all { it.controlsVisible() })
+        assertTrue("the tap only woke the controls", t.player.playWhenReady)
+        // When they drop away again, the picture goes back to where it was moved.
+        setControls(a, false)
+        assertEquals(moved, t.zoom.tx, 1f)
+        a.finish()
+    }
+
     @Test fun fourUprightSwitchToTwoByTwo() {
         val a = player(0, 1, 2, 7)
         assertTrue("rows first", a.tiles.map { it.top }.distinct().size == 4)

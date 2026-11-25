@@ -76,8 +76,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun isFirst(tile: VideoTile): Boolean
         fun isAudible(tile: VideoTile): Boolean
         fun toggleSound(tile: VideoTile)
-        /** A touch somewhere: keep the controls up. */
+        /** A touch somewhere: keep the controls up (bringing them back if they were away). */
         fun onUserActivity()
+        /** The controls have dropped away (the pictures grown to fill their tiles). */
+        fun controlsAway(): Boolean = false
         /** True once if this touch only woke the controls (so it should not also pause). */
         fun consumeWakeTap(): Boolean
         fun onPlayingChanged()
@@ -182,7 +184,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** The picture's box as it shows (turned), at fit or fill, before zooming. */
     private var boxW = 0
     private var boxH = 0
+    /** A saved framing to start at (a clip's, an edit part's), once the picture's size is known. */
     private var pendingZoom: Zoom? = null
+        set(v) { field = v; chosen = null }
+    /**
+     * Where the picture was moved or zoomed to by hand (as [ZoomState.normalized]). Kept while the
+     * picture can't show it (the controls back, and the picture fitted to the tile again), so it
+     * goes back there when it can.
+     */
+    private var chosen: Triple<Float, Float, Float>? = null
 
     private val topBar = LinearLayout(context)
     private val bottomBar = LinearLayout(context)
@@ -218,6 +228,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var downX = 0f; private var downY = 0f; private var downT = 0L
     private var lastX = 0f; private var lastY = 0f
     private var moved = false; private var multi = false
+    /**
+     * This touch began with the controls away, on a picture that's cut off: a drag moves the
+     * picture, and the controls stay away (bringing them back shrinks the picture). Anything else
+     * (a tap, a hold, a swipe) brings them back.
+     */
+    private var wakeLater = false
     private var pendingTap: Runnable? = null
     private var lastTapT = 0L; private var lastTapX = 0f; private var lastTapY = 0f
     private val skipRun = SkipRun()
@@ -1516,7 +1532,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun refit(animate: Boolean = false) {
         val w = width; val h = height
         if (w <= 0 || h <= 0) return
-        val norm = zoom.normalized()
+        // Where it was moved or zoomed to by hand, even if the picture couldn't show all of that just now.
+        val norm = chosen ?: zoom.normalized()
         // What the picture looks like now, to grow or shrink smoothly from there.
         val shownScale = if (texture.width > 0) kotlin.math.abs(texture.scaleX) else 0f
         val shownW = if (texture.width > 0) boxW * shownScale else 0f
@@ -1623,13 +1640,16 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             zoom.pan(d.focusX - fx, d.focusY - fy)
             fx = d.focusX; fy = d.focusY
             pendingZoom = null
+            chosen = zoom.normalized()
             applyZoom()
             return true
         }
     }
 
     private fun onViewportTouch(e: MotionEvent): Boolean {
-        host.onUserActivity()
+        // The controls away and part of the picture out of sight: wait to see whether it's moved.
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) wakeLater = host.controlsAway() && zoom.cutOff
+        if (!wakeLater) host.onUserActivity()
         scale.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -1655,9 +1675,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                         removeCallbacks(startHold)
                         if (!holding && !multi) beginDrag(e.x - downX, e.y - downY)
                     }
-                    if (moved && zoom.k > 1f && (drag == Drag.PAN || drag == Drag.NONE)) {
+                    if (moved && (drag == Drag.PAN || (drag == Drag.NONE && zoom.k > 1f))) {
                         zoom.pan(e.x - lastX, e.y - lastY)
                         pendingZoom = null
+                        chosen = zoom.normalized()
                         applyZoom()
                     } else {
                         when (drag) {
@@ -1683,6 +1704,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(startHold)
+                // Not a move of the picture or a pinch: now the controls come back (before the tap
+                // is handled, so it only wakes them, as when they come back at the first touch).
+                if (wakeLater && drag != Drag.PAN && !multi) host.onUserActivity()
+                wakeLater = false
                 when {
                     holding -> endHold()
                     drag != Drag.NONE && drag != Drag.PAN -> endDrag(commit = true)
@@ -1690,6 +1715,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
+                wakeLater = false
                 removeCallbacks(startHold)
                 endHold()
                 endDrag(commit = false)
@@ -1698,9 +1724,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         return true
     }
 
-    /** The first move of one finger decides: move a zoomed picture, or a swipe (⚙ Settings → Gestures). */
+    /** The touch starting with [down] reached this cut-off picture with the controls away: they come back unless it moves the picture. */
+    fun wakesLater(down: MotionEvent) = wakeLater && downT == down.eventTime
+
+    /**
+     * The first move of one finger decides: move the picture (zoomed in, or along a way it's cut
+     * off), or a swipe (⚙ Settings → Gestures).
+     */
     private fun beginDrag(dx: Float, dy: Float) {
-        drag = if (zoom.k > 1.01f) Drag.PAN else when (
+        drag = if (zoom.drags(dx, dy)) Drag.PAN else when (
             SwipeMath.kind(dx, dy, downX, width, Prefs.swipeSeek && barDuration() > 0, Prefs.swipeBrightness, Prefs.swipeVolume)
         ) {
             SwipeMath.Kind.SEEK -> { dragStartPos = barPosition(); dragTarget = -1; Drag.SEEK }
@@ -1709,6 +1741,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             SwipeMath.Kind.NONE -> Drag.NONE
         }
         if (drag != Drag.NONE && drag != Drag.PAN) cancelPendingTap()
+        // Not a move of the picture (a swipe): the controls come back now, as for any other touch.
+        if (wakeLater && drag != Drag.PAN) { wakeLater = false; host.onUserActivity() }
     }
 
     private fun dragSeek(dx: Float) {
@@ -1784,7 +1818,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             else when (Prefs.middleDoubleTap) {
                 "play" -> togglePlay()
                 "none" -> Unit
-                else -> { zoom.toggleAt(x, y); pendingZoom = null; applyZoom() }
+                else -> {
+                    zoom.toggleAt(x, y)
+                    pendingZoom = null
+                    // Zoomed in there, or back to the whole picture (centred).
+                    chosen = if (zoom.k > 1.01f) zoom.normalized() else null
+                    applyZoom()
+                }
             }
             return
         }
