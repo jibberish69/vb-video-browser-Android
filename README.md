@@ -58,7 +58,9 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - **Make one** from the video playing: ⋯ → 🎬 Cut out boring parts. Set **A** where a boring stretch starts and **B** where it ends (nudge them ±1 s or ±0.1 s to the exact frame), then **✂ Cut A–B**: it plays on right after the cut. Cut as many stretches as you like. **⟦ Start here** and **End here ⟧** trim the part playing (an intro, an ending). **↶ Undo** takes changes back one by one. The edit is saved at the first change, as “Name (edit)”.
 - **Or** from a clips loop (⋯ → 🎬 Save this loop as an edit: exactly what it plays, with each clip's zoom), or a clip at a time from ✂ My clips (⋯ → 🎬 Add to an edit).
 - **Parts from several videos**: ⏬ Add a video (in the edit tools or ⋯) puts one at the end, as its clips or, if it has none, whole. Move parts earlier or later (↑ ↓), give each its own **speed** (0.25× to 4×) and **zoom** (zoom in, then ⋯ on the part → Keep the current zoom), or remove one.
-- **🎬 My edits** (library ⋮, or 🎬 Edits in My clips): play, rename, copy, loop on or off, delete. Edits with a private video are private: they show only in the private area (⋮ → 🎬 Private edits) and don't play from outside it. Deleting a video takes its parts out of every edit.
+- **🎬 My edits** (library ⋮, or 🎬 Edits in My clips): play, rename, copy, loop on or off, save as a video file, delete. Edits with a private video are private: they show only in the private area (⋮ → 🎬 Private edits) and don't play from outside it. Deleting a video takes its parts out of every edit.
+- **⬇ Save as a video file** (an edit's ⋯ in My edits, or the player's ⋯ while it plays): makes a new MP4 from the edit with the phone's own video encoder (Media3 Transformer): each part at its speed (the sound keeps its pitch) and with its zoom, all at one picture size (the first part's, up to 1080p), H.264 video and AAC sound, which every phone, TV and Google Drive plays. It runs in the background with a progress notification (Cancel there, or ⋯ → Stop in My edits) and takes a few minutes. The file goes in the phone's **Movies/VB Player**, so it shows in the library and the gallery, and ↗ Share or save sends it to Drive.
+- An edit with a private video is saved **privately**: inside VB Player only (not in the gallery, other apps or Google's cloud backup), shown in the private area under “Made in VB Player”. Its notification doesn't name it and stays off the lock screen. ↗ Share or save there copies it out when you choose. Uninstalling VB Player deletes these, like the rest of its private data.
 
 **🔒 Private area**
 - Open it with the **🔒 Private** button next to Favorites (PIN or fingerprint; the first tap sets up the PIN), by typing the PIN in the library's search box, or from Settings. Settings can hide the button so only the PIN in search opens it. With **fingerprint unlock** on, long-press the empty search box and touch the sensor (the PIN still works). Turning it on in Settings asks for the PIN first, because any fingerprint set up on the phone can then open the private area.
@@ -78,7 +80,7 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 ## What it doesn't do (yet)
 
-- It does **not** convert formats. Whatever the phone's own decoders can't play (often WMV, some AVI) shows a clear message; use Video Browser, which converts on the PC.
+- It does **not** convert formats for playing. Whatever the phone's own decoders can't play (often WMV, some AVI) shows a clear message; use Video Browser, which converts on the PC. (Saving an edit as a video file needs the phone to decode its videos too.)
 - Clips, favorites and history are kept **on the phone** in VB Player's own storage. They are not synced with Video Browser's clips on the PC. Uninstalling VB Player deletes them.
 - Phones have a limited number of hardware video decoders. Four 4K videos at once may be too many on some phones; the tile says so and you can close one or pick smaller files.
 
@@ -96,7 +98,7 @@ Needs JDK 17+ and the Android SDK (platform 35, build-tools 35).
 
 ## Tests
 
-- `LogicTest`: tile layouts (1 to 4, upright and sideways, divider), tap sides, side-tap jump totals, zoom (pinch keeps the point under the fingers, no empty edges, saved zoom round trip), clip wall order, an edit's timeline at its parts' speeds, cuts within and across parts, trims, formats.
+- `LogicTest`: tile layouts (1 to 4, upright and sideways, divider), tap sides, side-tap jump totals, zoom (pinch keeps the point under the fingers, no empty edges, saved zoom round trip), clip wall order, an edit's timeline at its parts' speeds, cuts within and across parts, trims, export size, zoom crop and file names, formats.
 - `StoreTest`: resume, clips, favorites, clearing history, the JSON file round trip, edits (saved, private when a video is, deleted videos leave them, moved videos are followed).
 - `ScreensTest` (Robolectric): opens every screen with a stand-in media library, checks behaviour (sound on one tile, replacing the fourth video, side double-taps, clip wall picks four different videos, open-with links), and saves a picture of each screen to `app/build/screens/`.
 
@@ -116,4 +118,5 @@ Robolectric cannot decode video, so the screen pictures show a white box where t
 | `player/Logic.kt` | The plain math: layouts, tap sides, jump totals, zoom, clip wall order. |
 | `clips/ClipPanel.kt`, `clips/ClipsActivity.kt` | ✂ clip tools in the player, and ✂ My clips. |
 | `edits/EditPanel.kt`, `edits/EditsActivity.kt` | 🎬 edit tools in the player (A–B cut, trims, parts, undo), and 🎬 My edits. |
+| `edits/Exporter.kt`, `edits/ExportService.kt`, `edits/Exports.kt`, `edits/ExportStarter.kt`, `edits/VideoFiles.kt` | ⬇ Saving an edit as an MP4: the Transformer composition, the foreground service and its notifications, the queue, the permissions asked first, and where the file goes (Movies/VB Player, or private storage). |
 | `data/` | `MediaRepo` (videos on the phone), `Store` (per-video JSON: resume, views, ♥, clips; and the edits), `Prefs` (settings), models. |

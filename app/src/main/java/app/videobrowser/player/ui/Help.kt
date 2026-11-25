@@ -48,7 +48,8 @@ object Help {
 • An edit can mix videos: <b>⏬ Add a video</b> puts one at the end (its clips, or all of it). Move parts with ↑ ↓, and give each one its own speed and zoom (zoom in, then ⋯ on the part → Keep the current zoom).<br>
 • A clips loop can become an edit too: ⋯ → <b>🎬 Save this loop as an edit</b>. In My clips, ⋯ on a clip → 🎬 Add to an edit.<br>
 • Edits save as you go, in <b>🎬 My edits</b> (⋮ in the library). They play straight from your videos, so they take no space and the videos stay as they are. One seek bar covers the whole edit.<br>
-• Edits with private videos stay in the private area (⋮ → 🎬 Private edits).<br><br>
+• <b>⬇ Save as a video file</b> (⋯ on an edit in My edits, or ⋯ in the player) makes a real MP4 of the edit, up to 1080p, in Movies/VB Player, to share, put on Google Drive or play on a TV. It runs in the background with a notification, and takes a few minutes.<br>
+• Edits with private videos stay in the private area (⋮ → 🎬 Private edits), and their video files are kept privately inside VB Player.<br><br>
 
 <b>🔒 Private area</b><br>
 • Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, it asks you to choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button. With fingerprint unlock on (⚙ Settings, after your PIN), long-press the empty search box and touch the sensor. Any fingerprint set up on the phone can then open it.<br>
