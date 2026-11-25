@@ -1,0 +1,73 @@
+package app.videobrowser.player.player
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import app.videobrowser.player.data.Zoom
+import java.io.File
+
+/** 📷 Saving the frame showing as a picture, in the phone's Pictures/VB Player. */
+object Frames {
+    const val FOLDER = "VB Player"
+
+    /**
+     * The video's own frame at [timeMs], at its full size (null when it can't be read this way,
+     * e.g. a format Android's frame reader lacks).
+     */
+    fun exact(context: Context, uri: String, timeMs: Long): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            val u = Uri.parse(uri)
+            if (u.scheme == "http" || u.scheme == "https") r.setDataSource(uri, HashMap()) else r.setDataSource(context, u)
+            r.getFrameAtTime(timeMs.coerceAtLeast(0) * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    /** Only the part a zoom shows. */
+    fun crop(b: Bitmap, z: Zoom): Bitmap {
+        if (!z.isZoomed) return b
+        val c = FrameMath.crop(b.width, b.height, z.s, z.x, z.y)
+        return Bitmap.createBitmap(b, c[0], c[1], c[2] - c[0], c[3] - c[1])
+    }
+
+    /** Saves it as a JPEG in Pictures/VB Player, where the gallery sees it. Android 8 and 9 need the storage permission. */
+    fun save(context: Context, b: Bitmap, fileName: String): Uri {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + FOLDER)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: throw IllegalStateException("Android didn't make room for the picture")
+            try {
+                resolver.openOutputStream(uri)?.use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                    ?: throw IllegalStateException("Android didn't open the picture for writing")
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+            return uri
+        }
+        @Suppress("DEPRECATION")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), FOLDER).apply { mkdirs() }
+        val name = app.videobrowser.player.player.ExportPlan.unique(fileName) { File(dir, it).exists() }
+        val f = File(dir, name)
+        f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        MediaScannerConnection.scanFile(context, arrayOf(f.path), arrayOf("image/jpeg"), null)
+        return Uri.fromFile(f)
+    }
+}

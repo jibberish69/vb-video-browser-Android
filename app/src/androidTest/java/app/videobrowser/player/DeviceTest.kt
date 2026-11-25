@@ -502,6 +502,35 @@ class DeviceTest {
         screenshot("subtitles")
     }
 
+    @Test fun aFrameIsSavedAsAPictureAndTheBoostTurnsOn() {
+        val r = video("blue.mp4")
+        val a = player(PlayerActivity.intent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { playing(t) }
+        // 🔊 Android's loudness effect on the tile's sound.
+        main { t.setBoost(200) }
+        assertTrue("boost on", main { t.boostActive() })
+        main { t.setBoost(100) }
+        assertTrue("and off", !main { t.boostActive() })
+        // 📷 The exact frame, full size, into Pictures/VB Player.
+        if (Build.VERSION.SDK_INT < 29) return
+        var saved: Uri? = null
+        var answered = false
+        main { a.saveFrame(t, zoomed = false) { saved = it; answered = true } }
+        waitFor("saved", 30_000) { answered }
+        val uri = saved!!
+        inserted += uri
+        val bmp = ctx.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }
+        log("frame: ${bmp.width}x${bmp.height}, centre ${hex(bmp.getPixel(bmp.width / 2, bmp.height / 2))}")
+        assertEquals(320, bmp.width)
+        assertEquals(180, bmp.height)
+        assertTrue(near(bmp.getPixel(bmp.width / 2, bmp.height / 2), colors.getValue("blue.mp4")))
+        ctx.contentResolver.query(uri, arrayOf(MediaStore.Images.Media.RELATIVE_PATH), null, null, null)!!.use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("Pictures/VB Player/", c.getString(0))
+        }
+    }
+
     @Test fun clipWallMovesOnToOtherClips() {
         // With "Repeat each clip" off, tiles move on by themselves.
         app.videobrowser.player.data.Prefs.wallRepeat = false

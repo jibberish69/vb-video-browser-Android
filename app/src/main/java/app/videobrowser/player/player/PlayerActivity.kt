@@ -94,6 +94,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         }
     }
 
+    /** 📷 Saving a frame on Android 8 and 9 waits for the storage permission. */
+    private var pendingFrame: (() -> Unit)? = null
+    private val askWrite = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        val go = pendingFrame
+        pendingFrame = null
+        if (ok) go?.invoke() else Toast.makeText(this, "VB Player needs the storage permission to save pictures", Toast.LENGTH_LONG).show()
+    }
+
     private val askAccess = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) {
         picker?.reload()
     }
@@ -598,6 +606,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             m.add(0, 3, 3, (if (inEdit) "⏱ This part's speed (" else "⏱ Speed (") + "${app.videobrowser.player.util.Format.speed(speed)})")
             if (tile.mode != VideoTile.Mode.WALL) m.add(0, 32, 3, if (tile.subtitleFile() != null || tile.subtitleTracks().any { it.selected }) "💬 Subtitles (on)…" else "💬 Subtitles…")
             if (tile.soundTracks().size > 1) m.add(0, 33, 3, "🔈 Sound track…")
+            m.add(0, 36, 3, if (tile.boost > 100) "🔊 Volume boost (${tile.boost} %)…" else "🔊 Volume boost…")
             if (grid.order.size == TileMath.MAX_TILES && !isWide()) {
                 m.add(0, 15, 4, if (Prefs.gridUpright) "☰ Show as four rows" else "▦ Show as a 2×2 grid")
             }
@@ -614,6 +623,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
             m.add(0, 23, 10, if (sleepAt > 0) "⏾ Sleep timer (${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left)" else "⏾ Sleep timer…")
             m.add(0, 24, 10, "📺 Show on a TV (cast the screen)…")
+            // Pictures go to the phone's gallery, so not from the private area.
+            if (!isPrivate) {
+                m.add(0, 34, 10, "📷 Save this frame")
+                if (tile.zoom.k > 1.01f) m.add(0, 35, 10, "📷 Save what's showing (zoomed in)")
+            }
             val shareable = tile.ref?.let { it.isRemote || it.uri.startsWith("content://") || app.videobrowser.player.edits.VideoFiles.isPrivateFile(this@PlayerActivity, it.uri) } == true
             if (shareable) m.add(0, 25, 10, "↗ Share or save (Drive, …)")
             m.add(0, 22, 10, if (statsOn) "✓ 📊 Playback stats" else "📊 Playback stats")
@@ -657,6 +671,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     28 -> tile.stopEdit()
                     29 -> makeEdit(tile)
                     32 -> chooseSubtitles(tile)
+                    34 -> saveFrame(tile, zoomed = false)
+                    35 -> saveFrame(tile, zoomed = true)
+                    36 -> chooseBoost(tile)
                     33 -> chooseSound(tile)
                     30 -> saveLoopAsEdit(tile)
                     31 -> tile.edit?.let { e -> export.ask(e) }
@@ -742,6 +759,49 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             .setPositiveButton("Done", null)
             .setNeutralButton("In step again") { _, _ -> tile.shiftSubtitles(0, reset = true) }
             .show()
+    }
+
+    /* ---------- 🔊 volume boost and 📷 frames ---------- */
+
+    private fun chooseBoost(tile: VideoTile) {
+        val choices = BoostMath.choices
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("🔊 Louder than the phone's top volume")
+            .setSingleChoiceItems(choices.map { if (it == 100) "No boost (100 %)" else "$it %" }.toTypedArray(), choices.indexOf(tile.boost).coerceAtLeast(0)) { d, i ->
+                tile.setBoost(choices[i])
+                d.dismiss()
+            }
+            .show()
+    }
+
+    /** 📷 Saves the frame showing (the video's own, full size), or just the zoomed-in part, in Pictures/VB Player. */
+    internal fun saveFrame(tile: VideoTile, zoomed: Boolean, done: ((Uri?) -> Unit)? = null) {
+        val r = tile.ref ?: return
+        val at = tile.videoTime()
+        val z = tile.currentZoom()
+        // What shows now, in case the video's own frame can't be read (taken here, on the screen's thread).
+        val shown = runCatching { tile.textureView().bitmap }.getOrNull()
+        val go = {
+            val app = applicationContext
+            Thread {
+                val result = runCatching {
+                    val full = Frames.exact(app, r.uri, at) ?: shown ?: throw IllegalStateException("no picture to save")
+                    Frames.save(app, if (zoomed) Frames.crop(full, z) else full, FrameMath.fileName(r.name, at))
+                }
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        Toast.makeText(this, if (result.isSuccess) "📷 Saved in Pictures/${Frames.FOLDER}" else "Couldn't save the picture", Toast.LENGTH_SHORT).show()
+                    }
+                    done?.invoke(result.getOrNull())
+                }
+            }.start()
+        }
+        if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            pendingFrame = go
+            askWrite.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            go()
+        }
     }
 
     private fun chooseSound(tile: VideoTile) {

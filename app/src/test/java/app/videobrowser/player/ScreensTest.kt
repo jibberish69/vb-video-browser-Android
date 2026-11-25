@@ -478,6 +478,37 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun swipingThePhonesTopVolumeOnBoostsIt() {
+        val long = VideoRef(android.net.Uri.fromFile(File(app.cacheDir, "missing-loud.mp4")).toString(), "loud.mp4", 1, durationMs = 180_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(long))))
+        idle()
+        val tile = a.tiles[0]
+        val viewport = tile.getChildAt(0)
+        val w = viewport.width.toFloat(); val h = viewport.height.toFloat()
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+        fun swipeUp(fraction: Float) {
+            val t = SystemClock.uptimeMillis()
+            val x = w * 0.8f; val y0 = h * 0.8f; val y1 = y0 - h * fraction
+            viewport.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y0, 0))
+            for (i in 1..10) viewport.dispatchTouchEvent(MotionEvent.obtain(t, t + i * 16L, MotionEvent.ACTION_MOVE, x, y0 + (y1 - y0) * i / 10f, 0))
+            viewport.dispatchTouchEvent(MotionEvent.obtain(t, t + 200, MotionEvent.ACTION_UP, x, y1, 0))
+        }
+        am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, max, 0)
+        // Off (the default): the top is the top.
+        swipeUp(0.5f)
+        assertEquals(100, tile.boost)
+        // On: past the top, louder.
+        Prefs.swipeBoost = true
+        swipeUp(0.5f)
+        assertEquals(200, tile.boost)
+        assertTrue(tile.bubbleText()!!.contains("Boost 200 %"))
+        // ⋯ → 🔊 Volume boost sets it too.
+        tile.setBoost(125)
+        assertEquals(125, tile.boost)
+        a.finish()
+    }
+
     @Test fun playbackSettingsApplyWhenAVideoOpens() {
         Prefs.defaultSpeed = 1.5f
         Prefs.atEnd = "repeat"

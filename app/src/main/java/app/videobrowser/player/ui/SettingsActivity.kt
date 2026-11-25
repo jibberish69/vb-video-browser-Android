@@ -81,6 +81,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         toggle("Swipe up/down on the left: brightness", "For the player only; the phone's own brightness stays as it is", Prefs.swipeBrightness) { Prefs.swipeBrightness = it }
         toggle("Swipe up/down on the right: volume", null, Prefs.swipeVolume) { Prefs.swipeVolume = it }
+        toggle("Swiping the volume past the top boosts it", "Up to 200 %, for quiet videos (also ⋯ → 🔊 Volume boost in the player)", Prefs.swipeBoost) { Prefs.swipeBoost = it }
         toggle("Swipe left/right: move back or ahead", "Across the whole video moves up to 2 minutes; it lands where you let go", Prefs.swipeSeek) { Prefs.swipeSeek = it }
         note("When a video is zoomed in, swiping moves the picture instead.")
         choice("Pinch zoom goes up to", Prefs.zoomChoices.map { "${it.toInt()}×" }, Prefs.zoomChoices.indexOfFirst { it == Prefs.maxZoom }.coerceAtLeast(1)) {

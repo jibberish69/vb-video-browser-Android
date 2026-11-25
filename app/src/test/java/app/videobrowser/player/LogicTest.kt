@@ -4,7 +4,9 @@ import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.player.BoostMath
 import app.videobrowser.player.player.Box
+import app.videobrowser.player.player.FrameMath
 import app.videobrowser.player.player.ClipPlan
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.EditPlan.Mark
@@ -392,6 +394,32 @@ class LogicTest {
         assertEquals("Beach Day (edit)", EditPlan.defaultName(va, emptyList()))
         assertEquals("Beach Day (edit 2)", EditPlan.defaultName(va, listOf("beach day (edit)")))
         assertEquals("Beach Day (edit 3)", EditPlan.defaultName(va, listOf("Beach Day (edit)", "Beach Day (edit 2)")))
+    }
+
+    @Test fun volumeBoostGoesUpTo200Percent() {
+        assertEquals(0, BoostMath.gainMb(100))
+        assertEquals("+6 dB", 602, BoostMath.gainMb(200))
+        assertEquals(BoostMath.gainMb(200), BoostMath.gainMb(400))
+        // Swiping up the whole height from 10 of 15: the top, then on into the boost (to 200 %).
+        assertEquals(15 to 200, BoostMath.swipe(10, 100, 15, -1000f, 1000, boostAllowed = true))
+        assertEquals("without the boost, the top is the top", 15 to 100, BoostMath.swipe(10, 100, 15, -1000f, 1000, boostAllowed = false))
+        // From 150 %, down two steps' worth: back to the phone's top volume, no boost.
+        assertEquals(15 to 100, BoostMath.swipe(15, 150, 15, 2000f / 15, 1000, boostAllowed = true))
+        // One step up from the top: 125 %.
+        assertEquals(15 to 125, BoostMath.swipe(15, 100, 15, -1000f / 15, 1000, boostAllowed = true))
+        // Down to silent, and never below.
+        assertEquals(0 to 100, BoostMath.swipe(3, 100, 15, 5000f, 1000, boostAllowed = true))
+    }
+
+    @Test fun aZoomedInFrameKeepsWhatShows() {
+        // 2× in the middle of 1920×1080: the middle 960×540.
+        assertEquals(listOf(480, 270, 1440, 810), FrameMath.crop(1920, 1080, 2f, 0.5f, 0.5f).toList())
+        // 4× in the top-left corner: kept on the frame.
+        assertEquals(listOf(0, 0, 480, 270), FrameMath.crop(1920, 1080, 4f, 0f, 0f).toList())
+        assertEquals("not zoomed: all of it", listOf(0, 0, 640, 360), FrameMath.crop(640, 360, 1f, 0.2f, 0.9f).toList())
+        assertEquals("Beach Day 1-23.jpg", FrameMath.fileName("Beach Day.mp4", 83_400))
+        assertEquals("Concert 1-02-03.jpg", FrameMath.fileName("Concert.mkv", 3_723_000))
+        assertEquals("a b 0-05.jpg", FrameMath.fileName("a/b.mp4", 5_000))
     }
 
     @Test fun exportsFitWithin1080pInEvenNumbers() {

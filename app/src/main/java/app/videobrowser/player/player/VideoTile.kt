@@ -220,6 +220,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var dragTarget = -1L
     private var dragStartLevel = 0f
     private var dragStartVolume = 0
+    private var dragStartBoost = 100
 
     /** Touch and hold: plays fast until the finger lifts. */
     private var holding = false
@@ -791,6 +792,36 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             .setPreferredAudioLanguage(if (Prefs.soundMyLanguage) lang else null)
             .setPreferredTextLanguage(if (Prefs.subsMyLanguage) lang else null)
             .build()
+    }
+
+    /* ---------- 🔊 volume boost ---------- */
+
+    /** Louder than the phone's top volume: 100 (no boost) to 200 %. Stays with the tile until changed. */
+    var boost = 100
+        private set
+    private var enhancer: android.media.audiofx.LoudnessEnhancer? = null
+
+    fun setBoost(percent: Int) {
+        boost = percent.coerceIn(100, BoostMath.MAX)
+        applyBoost()
+    }
+
+    /** For tests: whether Android's loudness effect is on for this tile. */
+    fun boostActive(): Boolean = runCatching { enhancer?.enabled == true }.getOrDefault(false)
+
+    /** Android's loudness effect on this tile's sound (made when first needed). */
+    private fun applyBoost() {
+        if (boost <= 100) {
+            enhancer?.let { e -> runCatching { e.enabled = false } }
+            return
+        }
+        val session = player.audioSessionId
+        if (session == C.AUDIO_SESSION_ID_UNSET) return
+        val e = enhancer ?: runCatching { android.media.audiofx.LoudnessEnhancer(session) }.getOrNull()?.also { enhancer = it } ?: return
+        runCatching {
+            e.setTargetGain(BoostMath.gainMb(boost))
+            e.enabled = true
+        }
     }
 
     /* ---------- 💬 subtitles and 🔈 sound tracks ---------- */
@@ -1577,9 +1608,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                             }
                             Drag.VOLUME -> {
                                 val max = host.volume().second
-                                val v = SwipeMath.volume(dragStartVolume, max, e.y - downY, height)
+                                // ⚙ Past the top, on into the boost (when that's turned on).
+                                val (v, b) = BoostMath.swipe(dragStartVolume, dragStartBoost, max, e.y - downY, height, Prefs.swipeBoost)
                                 host.setVolume(v)
-                                showBubble((if (v == 0) "🔇" else "🔊") + " $v / $max", Gravity.CENTER, keep = true)
+                                if (b != boost) setBoost(b)
+                                showBubble(if (b > 100) "🔊 Boost $b %" else (if (v == 0) "🔇" else "🔊") + " $v / $max", Gravity.CENTER, keep = true)
                             }
                             else -> Unit
                         }
@@ -1611,7 +1644,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         ) {
             SwipeMath.Kind.SEEK -> { dragStartPos = barPosition(); dragTarget = -1; Drag.SEEK }
             SwipeMath.Kind.BRIGHTNESS -> { dragStartLevel = host.brightness(); Drag.BRIGHTNESS }
-            SwipeMath.Kind.VOLUME -> { dragStartVolume = host.volume().first; Drag.VOLUME }
+            SwipeMath.Kind.VOLUME -> { dragStartVolume = host.volume().first; dragStartBoost = boost; Drag.VOLUME }
             SwipeMath.Kind.NONE -> Drag.NONE
         }
         if (drag != Drag.NONE && drag != Drag.PAN) cancelPendingTap()
@@ -1782,6 +1815,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
 
         override fun onPlayerError(error: PlaybackException) = handleError(error)
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            // The effect belongs to the old sound session: make it again on the new one.
+            enhancer?.let { runCatching { it.release() } }
+            enhancer = null
+            applyBoost()
+        }
 
         override fun onCues(cueGroup: CueGroup) {
             // The video's own subtitles (a subtitle file, when there is one, shows instead).
@@ -2009,6 +2049,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         removeCallbacks(startHold)
         removeCallbacks(subsTick)
         cancelPendingTap()
+        enhancer?.let { runCatching { it.release() } }
+        enhancer = null
         player.release()
     }
 

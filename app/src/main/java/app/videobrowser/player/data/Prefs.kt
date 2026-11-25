@@ -136,6 +136,11 @@ object Prefs {
         get() = sp.getBoolean("swipeVolume", true)
         set(v) = sp.edit().putBoolean("swipeVolume", v).apply()
 
+    /** Swiping the volume up past the phone's top volume boosts it (up to 200 %). */
+    var swipeBoost: Boolean
+        get() = sp.getBoolean("swipeBoost", false)
+        set(v) = sp.edit().putBoolean("swipeBoost", v).apply()
+
     /** Swipe left/right across a video to move back or ahead. */
     var swipeSeek: Boolean
         get() = sp.getBoolean("swipeSeek", true)

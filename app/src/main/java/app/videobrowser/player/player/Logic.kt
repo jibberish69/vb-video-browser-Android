@@ -490,6 +490,51 @@ object SwipeMath {
         if (height <= 0 || max <= 0) start else (start - dy / height * max).roundToInt().coerceIn(0, max)
 }
 
+/** 🔊 Volume boost: louder than the phone's top volume. */
+object BoostMath {
+    val choices = intArrayOf(100, 125, 150, 175, 200)
+    const val STEP = 25
+    const val MAX = 200
+
+    /** The loudness gain for a boost, in millibels: 200 % (twice the sound wave) is +6 dB. */
+    fun gainMb(percent: Int): Int = (2000 * kotlin.math.log10(percent.coerceIn(100, MAX) / 100.0)).roundToInt()
+
+    /**
+     * Swiping the volume, as one scale: from silent through the phone's top volume and (when
+     * [boostAllowed]) on into the boost, a step of 25 % for each volume step. Returns the phone's
+     * volume and the boost.
+     */
+    fun swipe(startVolume: Int, startBoost: Int, max: Int, dy: Float, height: Int, boostAllowed: Boolean): Pair<Int, Int> {
+        if (height <= 0 || max <= 0) return startVolume to startBoost
+        val steps = if (boostAllowed) (MAX - 100) / STEP else 0
+        val start = startVolume + if (startVolume >= max && boostAllowed) (startBoost.coerceIn(100, MAX) - 100) / STEP else 0
+        val v = (start - dy / height * max).roundToInt().coerceIn(0, max + steps)
+        return if (v <= max) v to (if (boostAllowed) 100 else startBoost) else max to 100 + (v - max) * STEP
+    }
+}
+
+/** 📷 Saving a frame: what to keep of it when zoomed in. */
+object FrameMath {
+    /** The part of a [w]×[h] frame a zoom shows (left, top, right, bottom), kept on the frame. */
+    fun crop(w: Int, h: Int, s: Float, x: Float, y: Float): IntArray {
+        val k = s.coerceAtLeast(1f)
+        val cw = (w / k).roundToInt().coerceIn(1, w)
+        val ch = (h / k).roundToInt().coerceIn(1, h)
+        val left = (x * w - cw / 2f).roundToInt().coerceIn(0, w - cw)
+        val top = (y * h - ch / 2f).roundToInt().coerceIn(0, h - ch)
+        return intArrayOf(left, top, left + cw, top + ch)
+    }
+
+    /** "Beach Day 1-23.jpg": the video's name and the time in it. */
+    fun fileName(video: String, timeMs: Long): String {
+        val base = video.substringBeforeLast('.').ifBlank { video }.replace(Regex("[\\\\/:*?\"<>|]"), " ").trim().take(80).ifBlank { "Frame" }
+        val s = timeMs.coerceAtLeast(0) / 1000
+        val time = if (s >= 3600) String.format(java.util.Locale.US, "%d-%02d-%02d", s / 3600, s / 60 % 60, s % 60)
+            else String.format(java.util.Locale.US, "%d-%02d", s / 60, s % 60)
+        return "$base $time.jpg"
+    }
+}
+
 /** The ⚙ "Video decoding" choice, applied to the decoders Android offers for a video format. */
 object DecoderOrder {
     const val AUTO = "auto"
