@@ -52,6 +52,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private lateinit var grid: TileGrid
     private lateinit var clipPanel: ClipPanel
     private lateinit var editPanel: EditPanel
+    /** 🧒 Over everything while the screen is locked for kids. */
+    private lateinit var kidsLock: KidsLock
     private lateinit var pickerBox: FrameLayout
     private var picker: LibraryPanel? = null
 
@@ -152,6 +154,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         root.addView(column, flp(MATCH, MATCH))
         pickerBox = FrameLayout(this).apply { visibility = View.GONE }
         root.addView(pickerBox, flp(MATCH, MATCH))
+        kidsLock = KidsLock(this) { setControls(true) }
+        root.addView(kidsLock, flp(MATCH, MATCH))
         setContentView(root)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -170,6 +174,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    // Locked for kids: Back does nothing (but show how to unlock).
+                    kidsLock.locked -> kidsLock.showHint()
                     pickerBox.visibility == View.VISIBLE -> hidePicker()
                     clipPanel.visibility == View.VISIBLE -> hideClips()
                     editPanel.visibility == View.VISIBLE -> hideEdit()
@@ -186,6 +192,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         // Recreated by Android (e.g. after being reclaimed in the background): the videos that were on
         // screen, not the ones first opened. Otherwise what the intent asks for.
         val restored = savedInstanceState?.let { restoreTiles(it) } == true
+        if (savedInstanceState?.getBoolean(STATE_KIDS_LOCK) == true) lockForKids()
         if (!restored && !handleIntent(intent)) {
             Toast.makeText(this, "Nothing to play", Toast.LENGTH_SHORT).show()
             finish()
@@ -194,6 +201,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_KIDS_LOCK, ::kidsLock.isInitialized && kidsLock.locked)
         if (wall != null) return // a clip wall starts afresh
         val tiles = grid.order.mapNotNull { it.saveState() }
         if (tiles.isEmpty()) return
@@ -622,6 +630,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             if (inEdit) m.add(0, 9, 9, "⏮ Back to the start of the edit")
             m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
             m.add(0, 23, 10, if (sleepAt > 0) "⏾ Sleep timer (${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left)" else "⏾ Sleep timer…")
+            m.add(0, 37, 10, "🧒 Lock the screen (for kids)")
             m.add(0, 24, 10, "📺 Show on a TV (cast the screen)…")
             // Pictures go to the phone's gallery, so not from the private area.
             if (!isPrivate) {
@@ -674,6 +683,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     34 -> saveFrame(tile, zoomed = false)
                     35 -> saveFrame(tile, zoomed = true)
                     36 -> chooseBoost(tile)
+                    37 -> lockForKids()
                     33 -> chooseSound(tile)
                     30 -> saveLoopAsEdit(tile)
                     31 -> tile.edit?.let { e -> export.ask(e) }
@@ -760,6 +770,20 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             .setNeutralButton("In step again") { _, _ -> tile.shiftSubtitles(0, reset = true) }
             .show()
     }
+
+    /* ---------- 🧒 kids' lock ---------- */
+
+    /** The videos play on; touches and Back are ignored until the 🔒 button is held. */
+    fun lockForKids() {
+        if (pickerBox.visibility == View.VISIBLE) hidePicker()
+        if (clipPanel.visibility == View.VISIBLE) hideClips()
+        if (editPanel.visibility == View.VISIBLE) hideEdit()
+        setControls(false)
+        kidsLock.lock()
+    }
+
+    /** For tests. */
+    internal fun kidsLocked() = kidsLock.locked
 
     /* ---------- 🔊 volume boost and 📷 frames ---------- */
 
@@ -996,6 +1020,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // Locked for kids: touches go only to the lock (which ignores them, apart from its button).
+        if (::kidsLock.isInitialized && kidsLock.locked) return super.dispatchTouchEvent(ev)
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && pickerBox.visibility != View.VISIBLE) {
             if (!controlsShown) {
                 wakeTap = true
@@ -1130,6 +1156,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         const val EXTRA_EDIT = "edit"
         private const val STATE_TILES = "vbplayer.tiles"
         private const val STATE_AUDIBLE = "vbplayer.audible"
+        private const val STATE_KIDS_LOCK = "vbplayer.kidsLock"
 
         fun intent(context: Context, refs: List<VideoRef>): Intent =
             Intent(context, PlayerActivity::class.java).putParcelableArrayListExtra(EXTRA_REFS, ArrayList(refs))

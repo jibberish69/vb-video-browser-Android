@@ -44,6 +44,7 @@ import app.videobrowser.player.edits.ExportService
 import app.videobrowser.player.edits.Exports
 import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.player.EditPlan.Mark
+import app.videobrowser.player.player.KidsLock
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
@@ -939,6 +940,52 @@ class ScreensTest {
         assertEquals("", t2.subtitleText())
         assertEquals(VideoRecord.SUBS_OFF, Store.subtitles(v.key).first)
         again.finish()
+    }
+
+    @Test fun theKidsLockIgnoresTouchesAndBackUntilItsButtonIsHeld() {
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))))
+        controllers += c
+        c.setup(); idle()
+        val a = c.get()
+        val t = a.tiles[0]
+        a.lockForKids(); idle()
+        assertTrue(a.kidsLocked())
+        val playing = t.player.playWhenReady
+        // A tap in the middle (it would pause) and a double tap on the right (a jump): nothing happens.
+        val at = IntArray(2).also { t.getLocationInWindow(it) }
+        fun tapAt(x: Float, y: Float) {
+            val now = SystemClock.uptimeMillis()
+            a.window.decorView.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0))
+            a.window.decorView.dispatchTouchEvent(MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, x, y, 0))
+        }
+        val pos = t.player.currentPosition
+        tapAt(at[0] + t.width / 2f, at[1] + t.height / 2f); tick(500)
+        tapAt(at[0] + t.width * 0.9f, at[1] + t.height / 2f); tapAt(at[0] + t.width * 0.9f, at[1] + t.height / 2f); tick(500)
+        assertEquals(playing, t.player.playWhenReady)
+        assertEquals(pos, t.player.currentPosition)
+        // Back: still here.
+        a.onBackPressedDispatcher.onBackPressed(); idle()
+        assertTrue(!a.isFinishing)
+        shot(a, "34-kids-lock")
+        // Locked it stays when Android recreates the screen.
+        c.recreate(); idle()
+        val b = c.get()
+        assertTrue(b.kidsLocked())
+        val lock = findView(b.window.decorView, KidsLock::class.java)!!
+        val button = lock.getChildAt(0)
+        fun press(ms: Long) {
+            val now = SystemClock.uptimeMillis()
+            button.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 5f, 5f, 0))
+            tick(ms)
+            if (b.kidsLocked()) button.dispatchTouchEvent(MotionEvent.obtain(now, now + ms, MotionEvent.ACTION_UP, 5f, 5f, 0))
+        }
+        // A short press isn't enough; holding for a moment unlocks.
+        press(600)
+        assertTrue(b.kidsLocked())
+        press(1_700)
+        assertTrue(!b.kidsLocked())
+        b.onBackPressedDispatcher.onBackPressed(); idle()
+        assertTrue("Back works again", b.isFinishing)
     }
 
     @Test fun pausedTilesStayPausedWhenAndroidRecreatesThePlayer() {

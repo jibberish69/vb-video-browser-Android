@@ -218,6 +218,11 @@ object Prefs {
         get() = sp.getString("orientation", "auto") ?: "auto"
         set(v) = sp.edit().putString("orientation", v).apply()
 
+    /** 🧒 The kids' lock also pins the screen (Android's screen pinning: no Home or Recents until unpinned). */
+    var kidsPin: Boolean
+        get() = sp.getBoolean("kidsPin", false)
+        set(v) = sp.edit().putBoolean("kidsPin", v).apply()
+
     /* ---------- clips ---------- */
 
     val quickChoices = intArrayOf(3, 5, 10, 15, 30, 60)
