@@ -215,15 +215,21 @@ class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private v
         if (all.isEmpty()) return null
         if (i >= list.size) { list = order(); i = 0 }
         // Prefer the next clip from a video not already showing.
-        var pick = -1
         for (j in i until list.size) {
-            if (videoOf(list[j]) !in onScreen) { pick = j; break }
+            if (videoOf(list[j]) !in onScreen) {
+                val item = list.removeAt(j)
+                list.add(i, item)
+                i++
+                return item
+            }
         }
-        if (pick < 0) pick = i
-        val item = list.removeAt(pick)
-        list.add(i, item)
-        i++
-        return item
+        // Every clip left this round is from a video on screen (a tile got ahead of the others):
+        // show one of this round's clips again rather than the same video in two tiles.
+        for (j in 0 until i) {
+            if (videoOf(list[j]) !in onScreen) return list[j]
+        }
+        // Nothing avoids the screen (fewer videos than tiles): just the next one.
+        return list[i++]
     }
 
     /** The first clips for [n] tiles, from different videos where possible. */

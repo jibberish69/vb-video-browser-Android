@@ -260,8 +260,9 @@ class DeviceTest {
         val a = player(PlayerActivity.wallIntent(ctx, 0, "", inOrder = false))
         val tiles = main { a.tiles.toList() }
         assertEquals(4, tiles.size)
-        // Checked straight away: 1.5-second clips move on quickly.
-        assertEquals("four different videos at first", 4, tiles.map { main { it.wallClip!!.video.key } }.toSet().size)
+        // Checked straight away, all four in one look: 1.5-second clips move on quickly.
+        val shown = main { tiles.map { it.wallClip!!.video.name } }
+        assertEquals("four different videos at first: $shown", 4, shown.toSet().size)
         val first = tiles.map { main { it.wallClip!!.clip.id } }
         waitFor("wall playing", 30_000) { tiles.all { it.player.isPlaying } }
         waitFor("every tile moved on to another clip", 20_000) { tiles.indices.all { tiles[it].wallClip!!.clip.id != first[it] } }

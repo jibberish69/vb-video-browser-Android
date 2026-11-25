@@ -169,6 +169,19 @@ class LogicTest {
         assertTrue(q.next(setOf("a", "b", "c")) != null)
     }
 
+    @Test fun aTileThatGetsAheadDoesNotDoubleAVideoOnScreen() {
+        // Four videos with two clips each, as on a four-tile wall.
+        val clips = listOf(C(1, "a"), C(2, "a"), C(3, "b"), C(4, "b"), C(5, "c"), C(6, "c"), C(7, "d"), C(8, "d"))
+        val q = WallQueue(clips, { it.video }, shuffle = false)
+        assertEquals(4, q.firstPicks(4).map { it.video }.toSet().size)
+        // The "a" tile runs ahead: both of its clips are used this round while b, c and d still show.
+        assertEquals("a", q.next(setOf("b", "c", "d"))!!.video)
+        // Only b, c and d clips are left this round; it repeats an "a" clip instead of doubling one of them.
+        assertEquals("a", q.next(setOf("b", "c", "d"))!!.video)
+        // The other tiles still get their own videos.
+        assertEquals("b", q.next(setOf("a", "c", "d"))!!.video)
+    }
+
     @Test fun wallFirstPicksComeFromDifferentVideos() {
         val clips = listOf(C(1, "a"), C(2, "a"), C(3, "a"), C(4, "b"), C(5, "c"), C(6, "d"))
         val q = WallQueue(clips, { it.video }, shuffle = true, random = Random(7))
