@@ -774,6 +774,24 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun twoQuickTapsFarApartLeaveOnlyOneWaiting() {
+        val a = player(0)
+        val t = a.tiles[0]
+        val viewport = t.getChildAt(0)
+        val now = SystemClock.uptimeMillis()
+        val mid = viewport.width / 2f
+        // Two taps in the middle, well over 80 dp apart, inside the double-tap wait.
+        for ((i, y) in listOf(viewport.height * 0.15f, viewport.height * 0.85f).withIndex()) {
+            val at = now + i * 100L
+            viewport.dispatchTouchEvent(MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, mid, y, 0))
+            viewport.dispatchTouchEvent(MotionEvent.obtain(at, at + 30, MotionEvent.ACTION_UP, mid, y, 0))
+        }
+        t.pause() // the app goes to the background before either tap counts
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+        assertTrue("still paused", !t.player.playWhenReady)
+        a.finish()
+    }
+
     @Test fun cancellingADeleteStillLocksWhenLeaving() {
         Privacy.setPin("2468")
         Privacy.unlock()

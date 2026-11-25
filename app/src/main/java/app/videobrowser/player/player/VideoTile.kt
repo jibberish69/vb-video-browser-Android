@@ -715,6 +715,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             return
         }
         lastTapT = t; lastTapX = x; lastTapY = y
+        // A second quick tap somewhere else replaces the first, so only one is waiting (and pausing can cancel it).
+        cancelPendingTap()
         val wake = host.consumeWakeTap()
         val r = Runnable {
             pendingTap = null
