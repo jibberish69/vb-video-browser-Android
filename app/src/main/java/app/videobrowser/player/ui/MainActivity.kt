@@ -101,6 +101,11 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
         startActivity(Intent(this, PrivateActivity::class.java))
     }
 
+    override fun onPrivateButton() {
+        // Fingerprint if it's turned on, else the PIN (or setting one up the first time).
+        Unlock.open(this) { onOpenPrivate() }
+    }
+
     override fun onFingerprint(): Boolean {
         if (!Unlock.fingerprintOn(this)) return false
         Unlock.fingerprint(this, "Private area", onOk = { app.videobrowser.player.data.Privacy.unlock(); onOpenPrivate() })

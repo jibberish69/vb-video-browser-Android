@@ -87,6 +87,7 @@ class SettingsActivity : AppCompatActivity() {
             body.addView(pill("Open the private area") {
                 Unlock.open(this) { startActivity(android.content.Intent(this, PrivateActivity::class.java)) }
             }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            toggle("Show 🔒 Private next to Favorites", "Off: no button, only your PIN typed in Search opens it", Prefs.showPrivateButton) { Prefs.showPrivateButton = it }
             if (Unlock.fingerprintReady(this)) {
                 toggle("Unlock with fingerprint", "Long-press the empty search box, then touch the sensor. The PIN still works.", Prefs.fingerprint) { on ->
                     if (on) {

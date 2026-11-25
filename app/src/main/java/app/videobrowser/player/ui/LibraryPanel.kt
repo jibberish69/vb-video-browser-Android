@@ -65,6 +65,8 @@ class LibraryPanel(
         fun onMenu(anchor: View) {}
         fun onRequestAccess() {}
         fun onClips() {}
+        /** The 🔒 Private button next to Favorites: ask for the fingerprint or PIN, then open it. */
+        fun onPrivateButton() {}
         /** The PIN was typed into the search box. */
         fun onOpenPrivate() {}
         /** The private area finished looking for hidden videos. */
@@ -304,6 +306,7 @@ class LibraryPanel(
         val wanted = listOf(
             "all" to (if (privateMode) "All private (${visible().size})" else "All videos (${visible().size})"),
             "fav" to "♥ Favorites",
+        ) + (if (!pickMode && !privateMode && Prefs.showPrivateButton) listOf("private" to "🔒 Private") else emptyList()) + listOf(
             "recent" to "🕘 Recently watched",
             "most" to "🔥 Most viewed",
         ) + (if (!pickMode) listOf("clips" to "✂ My clips") else emptyList()) +
@@ -313,10 +316,11 @@ class LibraryPanel(
             val chip = Chip(context).apply {
                 text = label
                 tag = id
-                isCheckable = id != "clips"
+                isCheckable = id != "clips" && id != "private"
                 isChecked = id == filter
                 setOnClickListener {
                     if (id == "clips") { listener.onClips(); return@setOnClickListener }
+                    if (id == "private") { listener.onPrivateButton(); return@setOnClickListener }
                     filter = id
                     refresh()
                 }

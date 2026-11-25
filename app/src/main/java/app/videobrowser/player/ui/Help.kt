@@ -36,7 +36,7 @@ object Help {
 • <b>▦ Clip wall</b> fills up to four tiles with your clips. When a clip ends, that tile moves on to another, shuffled. ⏭ skips.<br><br>
 
 <b>🔒 Private area</b><br>
-• Set a PIN in ⚙ Settings. To open the private area, type the PIN in the library's search box. With fingerprint unlock on (⚙ Settings), long-press the empty search box and touch the sensor.<br>
+• Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, it asks you to choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button. With fingerprint unlock on (⚙ Settings), long-press the empty search box and touch the sensor.<br>
 • <b>Find hidden videos</b> looks through the phone for videos other apps have hidden (in hidden folders, or renamed). It needs “All files access”, and only reads your files.<br>
 • To hide videos yourself, long-press them in the library, then ⋯ → 🔒 Hide in VB Player. They leave the main library, Recent, Favorites and My clips, and only show in the private area. ⋯ → 🔓 there brings them back. Clips you make from private videos stay private too.<br>
 • No screenshots in the private area, and leaving the app locks it again.<br>

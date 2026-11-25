@@ -72,6 +72,11 @@ object Prefs {
         get() = sp.getString("pinHash", "") ?: ""
         set(v) = sp.edit().putString("pinHash", v).apply()
 
+    /** Show the 🔒 Private button next to Favorites (off: only the PIN in search opens it). */
+    var showPrivateButton: Boolean
+        get() = sp.getBoolean("showPrivateButton", true)
+        set(v) = sp.edit().putBoolean("showPrivateButton", v).apply()
+
     /** Private area: open with a fingerprint (the PIN still works). */
     var fingerprint: Boolean
         get() = sp.getBoolean("fingerprint", false)

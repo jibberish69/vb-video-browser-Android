@@ -580,6 +580,34 @@ class ScreensTest {
         assertTrue(MediaRepo.permissions().contains(android.Manifest.permission.WRITE_EXTERNAL_STORAGE))
     }
 
+    @Test fun privateButtonSitsNextToFavorites() {
+        grant()
+        Privacy.setPin("2468")
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val chips = findAll(home.window.decorView).filterIsInstance<com.google.android.material.chip.Chip>()
+        assertEquals(listOf("all", "fav", "private", "recent"), chips.take(4).map { it.tag })
+        assertEquals("🔒 Private", chips[2].text.toString())
+        shot(home, "02d-library-private-button")
+        // It asks for the PIN, then opens the private area.
+        chips[2].performClick()
+        idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        findAll(d.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText("2468")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle()
+        assertEquals(PrivateActivity::class.java.name, shadowOf(home).nextStartedActivity.component?.className)
+        assertTrue(Privacy.unlocked)
+    }
+
+    @Test fun privateButtonCanBeHidden() {
+        grant()
+        Prefs.showPrivateButton = false
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        assertTrue(findAll(home.window.decorView).filterIsInstance<com.google.android.material.chip.Chip>().none { it.tag == "private" })
+    }
+
     @Test fun privateAreaIsLockedUntilThePinIsGiven() {
         Privacy.resetForTest()
         val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
