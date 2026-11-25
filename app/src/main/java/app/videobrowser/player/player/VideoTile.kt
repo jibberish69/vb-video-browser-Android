@@ -257,6 +257,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         addPlayTime(SystemClock.elapsedRealtime())
         this.ref = ref
         mode = Mode.NORMAL
+        cancelDecoderRetry(); decoderRetries = 0
         wallClip = null
         loop = loopSpec
         countedView = false
@@ -281,6 +282,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         saveProgress()
         addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.WALL
+        cancelDecoderRetry(); decoderRetries = 0
         loop = null
         wallItems.clear()
         message.visibility = GONE
@@ -301,6 +303,22 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** After a clip fails, the wall moves on a moment later (cancelled if playback is paused meanwhile). */
     private val recoverWall = Runnable { if (!released && mode == Mode.WALL) host.nextClip(this)?.let { openWall(it) } }
+
+    /**
+     * A decoder that couldn't start is tried again a moment later (twice at most): with several
+     * videos starting together, another one's decoder is often just being freed.
+     */
+    private var decoderRetries = 0
+    private var retryingAfter: PlaybackException? = null
+    private val retryDecoder = Runnable {
+        retryingAfter = null
+        if (!released && player.playbackState == Player.STATE_IDLE) player.prepare()
+    }
+
+    private fun cancelDecoderRetry() {
+        removeCallbacks(retryDecoder)
+        retryingAfter = null
+    }
 
     private val queueNext = Runnable {
         if (!released && mode == Mode.WALL && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
@@ -428,6 +446,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun paintSound() {
         val audible = host.isAudible(this)
         player.volume = if (audible) 1f else 0f
+        // A muted tile doesn't decode its sound at all: four videos then need five decoders instead
+        // of eight, which phones (and their batteries) may not have to spare.
+        val params = player.trackSelectionParameters
+        if ((C.TRACK_TYPE_AUDIO in params.disabledTrackTypes) == audible) {
+            player.trackSelectionParameters = params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !audible).build()
+        }
         soundButton.setImageResource(if (audible) R.drawable.ic_volume else R.drawable.ic_volume_off)
         soundButton.contentDescription = if (audible) "Mute" else "Sound on this video"
     }
@@ -722,6 +746,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             val now = SystemClock.elapsedRealtime()
             if (isPlaying) {
                 playStartedAt = now
+                decoderRetries = 0
                 if (!countedView && mode == Mode.NORMAL) { ref?.let { Store.addView(it) }; countedView = true }
             } else {
                 addPlayTime(now)
@@ -758,16 +783,31 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             host.onPlayingChanged()
         }
 
-        override fun onPlayerError(error: PlaybackException) {
-            buffering.visibility = GONE
-            message.text = explain(error)
-            message.visibility = VISIBLE
-            if (mode == Mode.WALL) {
-                // Skip a clip that can't play, so the wall keeps going.
-                removeCallbacks(recoverWall)
-                postDelayed(recoverWall, 1500)
-            }
+        override fun onPlayerError(error: PlaybackException) = handleError(error)
+    }
+
+    /** Also called by tests, which can't make a real decoder fail on demand. */
+    internal fun handleError(error: PlaybackException) {
+        if (mode == Mode.NORMAL && error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && decoderRetries < 2) {
+            decoderRetries++
+            retryingAfter = error
+            removeCallbacks(retryDecoder)
+            postDelayed(retryDecoder, 1000L * decoderRetries)
+            return
         }
+        cancelDecoderRetry()
+        showError(error)
+        if (mode == Mode.WALL) {
+            // Skip a clip that can't play, so the wall keeps going.
+            removeCallbacks(recoverWall)
+            postDelayed(recoverWall, 1500)
+        }
+    }
+
+    private fun showError(error: PlaybackException) {
+        buffering.visibility = GONE
+        message.text = explain(error)
+        message.visibility = VISIBLE
     }
 
     private fun explain(e: PlaybackException): String {
@@ -880,6 +920,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun pause() {
         removeCallbacks(recoverWall)
+        // Waiting to try a decoder again: stop waiting, and say why it isn't playing (Play tries again).
+        retryingAfter?.let { showError(it) }
+        cancelDecoderRetry()
         cancelPendingTap()
         player.pause()
         saveProgress()
@@ -893,6 +936,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         removeCallbacks(ticker)
         removeCallbacks(queueNext)
         removeCallbacks(recoverWall)
+        removeCallbacks(retryDecoder)
         removeCallbacks(hideBubble)
         cancelPendingTap()
         player.release()

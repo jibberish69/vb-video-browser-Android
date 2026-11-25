@@ -194,10 +194,34 @@ class ScreensTest {
         // Sound on the first only.
         assertEquals(1f, a.tiles[0].player.volume, 0f)
         assertEquals(0f, a.tiles[1].player.volume, 0f)
+        // The muted one doesn't decode its sound at all (one decoder fewer per muted video).
+        fun soundOff(t: app.videobrowser.player.player.VideoTile) =
+            androidx.media3.common.C.TRACK_TYPE_AUDIO in t.player.trackSelectionParameters.disabledTrackTypes
+        assertTrue(!soundOff(a.tiles[0]) && soundOff(a.tiles[1]))
         a.toggleSound(a.tiles[1])
         assertEquals(0f, a.tiles[0].player.volume, 0f)
         assertEquals(1f, a.tiles[1].player.volume, 0f)
+        assertTrue(soundOff(a.tiles[0]) && !soundOff(a.tiles[1]))
         shot(a, "05-player-two")
+        a.finish()
+    }
+
+    @Test fun aDecoderThatCantStartIsTriedAgainBeforeGivingUp() {
+        val a = player(0, 1)
+        val t = a.tiles[1]
+        val busy = androidx.media3.common.PlaybackException("busy", null, androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)
+        t.handleError(busy)
+        assertEquals("no message while trying again", null, t.messageText())
+        t.handleError(busy)
+        assertEquals(null, t.messageText())
+        t.handleError(busy)
+        assertTrue("gives up after two tries", t.messageText()!!.contains("this many videos"))
+        // Leaving the app while waiting to try again stops waiting and says why it isn't playing.
+        val u = a.tiles[0]
+        u.handleError(busy)
+        assertEquals(null, u.messageText())
+        u.pause()
+        assertTrue(u.messageText()!!.contains("this many videos"))
         a.finish()
     }
 
