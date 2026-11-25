@@ -48,7 +48,10 @@ class DeviceTest {
     private val ctx: Context = inst.targetContext
     private val scenarios = mutableListOf<ActivityScenario<*>>()
     private val inserted = mutableListOf<Uri>()
-    private val colors = mapOf("red.mp4" to Color.RED, "green.mp4" to Color.GREEN, "blue.mp4" to Color.BLUE, "yellow.mp4" to Color.YELLOW)
+    private val colors = mapOf(
+        "red.mp4" to Color.RED, "green.mp4" to Color.GREEN, "blue.mp4" to Color.BLUE, "yellow.mp4" to Color.YELLOW,
+        "purple43.mp4" to Color.rgb(128, 0, 128), // 4:3, so it has black bars to lose in a wide tile
+    )
 
     @get:Rule
     val permissions: GrantPermissionRule =
@@ -177,6 +180,31 @@ class DeviceTest {
         }
         assertTrue(main { a.tiles.toList() } == tiles)
         screenshot("four-wide")
+    }
+
+    @Test fun controlsFadeAndVideosGrowInTwoByTwo() {
+        val names = listOf("purple43.mp4", "green.mp4", "blue.mp4", "yellow.mp4")
+        val a = player(PlayerActivity.intent(ctx, names.map { video(it) }))
+        main { a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        val tiles = main { a.tiles.toList() }
+        waitFor("2×2 and playing", 30_000) { tiles[0].top == tiles[1].top && tiles[0].width > tiles[0].height && tiles.all { playing(it) } }
+        // Keep the controls up while measuring the starting size.
+        main { a.onUserActivity() }
+        val before = main { tiles[0].pictureWidth() }
+        waitFor("controls fade (after 3 s)", 8_000) { tiles.none { it.controlsVisible() } }
+        waitFor("pictures grow", 3_000) { tiles[0].pictureWidth() > before * 1.15f }
+        Thread.sleep(500)
+        val grown = main { tiles[0].pictureWidth() }
+        log("2×2 picture width: $before with controls, $grown without (tile ${main { tiles[0].width }})")
+        screenshot("four-wide-controls-away")
+        // Still the right colour in each tile, and still playing.
+        tiles.forEachIndexed { i, t -> assertTrue("tile $i colour", near(centreColour(t), colors.getValue(names[i]))) }
+        // A touch brings the controls back and the pictures shrink back.
+        val (x, y) = point(tiles[0], 0.5f, 0.5f)
+        tap(x, y)
+        waitFor("controls back", 3_000) { tiles.all { it.controlsVisible() } }
+        waitFor("pictures shrink back", 3_000) { tiles[0].pictureWidth() < grown * 0.95f }
+        assertTrue("first touch only wakes, doesn't pause", main { tiles[0].player.playWhenReady })
     }
 
     @Test fun sideDoubleTapsJumpAndAddUp() {

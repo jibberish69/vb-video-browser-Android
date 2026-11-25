@@ -148,6 +148,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         grid.add(t)
         if (audible == null && grid.order.size == 1 && !Prefs.startMuted) audible = t
         t.setControlsVisible(controlsShown, animate = false)
+        t.setIdle(!controlsShown)
         return t
     }
 
@@ -247,7 +248,13 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             val m = menu
             if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 1, 1, "✂ Clips: mark A and B")
             if (tile.mode == VideoTile.Mode.WALL) m.add(0, 2, 2, "⏭ Next clip")
+            val secs = tile.jumpSecs()
+            m.add(0, 13, 2, "⏪ Jump back $secs s")
+            m.add(0, 14, 2, "⏩ Jump ahead $secs s")
             m.add(0, 3, 3, "⏱ Speed (${fmtSpeed(speed)})")
+            if (grid.order.size == TileMath.MAX_TILES && !isWide()) {
+                m.add(0, 15, 4, if (Prefs.gridUpright) "☰ Show as four rows" else "▦ Show as a 2×2 grid")
+            }
             m.add(0, 4, 4, if (Prefs.fill) "⤡ Fit the whole picture" else "⤢ Fill (crop the edges)")
             if (tile.zoom.k > 1.01f) m.add(0, 5, 5, "↺ Reset the zoom")
             m.add(0, 6, 6, if (wall != null) "＋ Add a clip tile" else "＋ Add a video")
@@ -273,11 +280,22 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     10 -> toggleRotationLock()
                     11 -> onClose(tile)
                     12 -> Help.show(this@PlayerActivity)
+                    13 -> tile.seekBy(-secs * 1000L)
+                    14 -> tile.seekBy(secs * 1000L)
+                    15 -> toggleGridLayout()
                 }
                 true
             }
             show()
         }
+    }
+
+    private fun isWide() = grid.width > grid.height
+
+    /** Four videos on an upright screen: rows or 2×2. */
+    fun toggleGridLayout() {
+        Prefs.gridUpright = !Prefs.gridUpright
+        grid.changed()
     }
 
     private fun fmtSpeed(s: Float) = if (s == s.toInt().toFloat()) "${s.toInt()}×" else "${s}×"
@@ -360,7 +378,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private fun setControls(show: Boolean) {
         controlsShown = show
         grid.order.forEach { it.setControlsVisible(show) }
-        grid.gap = if (show) dp(4) else dp(1)
+        // With the controls away the videos take the room: no gaps, pictures grow to fill.
+        grid.gap = if (show) dp(4) else 1
+        grid.order.forEach { it.setIdle(!show) }
         grid.dividerShown = show
         if (show) scheduleHide() else removeCallbacksHide()
     }

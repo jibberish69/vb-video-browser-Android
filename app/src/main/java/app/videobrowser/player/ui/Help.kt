@@ -13,17 +13,17 @@ object Help {
     private const val GUIDE = """
 <b>Playing</b><br>
 • Tap a tile to play it. It picks up where you left off.<br>
-• Tap the video to pause or play. The controls drop away after a few seconds; touch to bring them back.<br>
+• Tap the video to pause or play. The controls drop away after a few seconds and the videos grow to fill the screen; touch to bring the controls back.<br>
 • <b>Double-tap the right side</b> to jump ahead, the <b>left side</b> to jump back. Keep tapping to jump further. Change the amount in ⚙ Settings.<br>
 • <b>Pinch</b> to zoom into a video, drag to move around, double-tap the middle to zoom in or back out.<br><br>
 
 <b>Up to four videos at once</b><br>
-• In the library, <b>long-press</b> a tile and choose “Pick for split screen”, then tap up to three more and press <b>▦ Play together</b>.<br>
+• In the library, <b>long-press</b> a tile, tap up to three more, then press <b>▦ Play together</b>.<br>
 • Or, while a video plays, tap <b>＋</b> to add another. With four playing, a new one replaces the last.<br>
-• Each video zooms on its own. Only one plays sound: tap 🔇 on the one you want to hear.<br>
+• Each video zooms, jumps (⏪ ⏩ or double-tap its sides), pauses and changes speed on its own. Only one plays sound: tap the speaker on the one you want to hear.<br>
 • With two videos, drag the bar between them to give one more room. Double-tap the bar to even them up.<br>
 • ⤢ Fill crops the edges so there are no black bars. ⇅ moves a video one place. ✕ closes it.<br>
-• Hold the phone sideways for 2×2. ⚙ Settings can also use 2×2 when upright.<br><br>
+• Upright, three or four videos stack in rows. Sideways, four make a 2×2 grid. For 2×2 while upright, use ⋯ → Show as a 2×2 grid.<br><br>
 
 <b>Clips</b><br>
 • In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⟦⟧ Quick: A now, B five seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>

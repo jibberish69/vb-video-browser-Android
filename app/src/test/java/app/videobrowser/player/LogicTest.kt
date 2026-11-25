@@ -85,6 +85,23 @@ class LogicTest {
         assertEquals(500 to 1000, ZoomState.fitted(1000, 1000, 0.5f, fill = false))
     }
 
+    @Test fun picturesGrowWhenTheControlsAreAway() {
+        // A 16:9 video in a wide 2×2 tile (20:9 phone held sideways) fills it: about 22 % bigger.
+        val tileW = 1200; val tileH = 540
+        val fit = ZoomState.picture(tileW, tileH, 16f / 9f, fill = false)
+        val grown = ZoomState.picture(tileW, tileH, 16f / 9f, fill = false, enlarge = 1.4f)
+        assertEquals(960 to 540, fit)
+        assertEquals(tileW, grown.first) // fills the width; never past filling
+        assertTrue(grown.second >= tileH)
+        // In a tall tile, growth stops at 40 %.
+        val tall = ZoomState.picture(1000, 1000, 16f / 9f, fill = false, enlarge = 1.4f)
+        assertEquals(1400, tall.first)
+        // Filling ignores the limit; enlarge below 1 changes nothing.
+        assertEquals(ZoomState.fitted(1000, 1000, 16f / 9f, true), ZoomState.picture(1000, 1000, 16f / 9f, fill = true, enlarge = 1.4f))
+        assertEquals(fit, ZoomState.picture(tileW, tileH, 16f / 9f, fill = false, enlarge = 0.5f))
+        assertEquals(1f, ZoomState.coverRatio(1600, 900, 16f / 9f), 0.001f)
+    }
+
     @Test fun pinchKeepsThePointUnderTheFingers() {
         val z = ZoomState()
         z.setSizes(1000f, 1000f, 1000f, 1000f)

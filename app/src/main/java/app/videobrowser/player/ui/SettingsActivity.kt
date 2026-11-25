@@ -70,7 +70,8 @@ class SettingsActivity : AppCompatActivity() {
             Prefs.hideChoices.map { "${it / 1000} s" },
             Prefs.hideChoices.indexOf(Prefs.hideMs).coerceAtLeast(0),
         ) { Prefs.hideMs = Prefs.hideChoices[it] }
-        toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width", Prefs.gridUpright) { Prefs.gridUpright = it }
+        toggle("Videos grow when the controls drop away", "Fills the tiles, cropping a little off the edges; they shrink back when you touch", Prefs.enlargeIdle) { Prefs.enlargeIdle = it }
+        toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu)", Prefs.gridUpright) { Prefs.gridUpright = it }
         toggle("Fill the tiles", "Crops the edges so there are no black bars", Prefs.fill) { Prefs.fill = it }
         toggle("Pick up where you left off", "Videos start where you stopped them", Prefs.resume) { Prefs.resume = it }
         toggle("Start videos muted", null, Prefs.startMuted) { Prefs.startMuted = it }

@@ -12,6 +12,7 @@ import android.view.ScaleGestureDetector
 import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -109,6 +110,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val playButton: ImageView
     private val soundButton: ImageView
     private val nextButton: ImageView
+    private val jumpBack: ImageView
+    private val jumpAhead: ImageView
     private val time: TextView
     private val seek = SeekBar(context)
     private val buttonsRow = LinearLayout(context)
@@ -122,6 +125,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var lastSeekAt = 0L
     private var controlsShown = true
     private var compact = false
+    /** Controls have dropped away: the picture grows to fill the tile. */
+    private var idle = false
+    private var animating = false
 
     // Gestures
     private val scale = ScaleGestureDetector(context, ScaleListener())
@@ -206,6 +212,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         playButton = context.iconButton(R.drawable.ic_pause, "Play or pause") { togglePlay() }
         soundButton = context.iconButton(R.drawable.ic_volume, "Sound on this video") { host.toggleSound(this) }
         nextButton = context.iconButton(R.drawable.ic_next, "Next clip") { wallNext() }.apply { visibility = GONE }
+        jumpBack = context.iconButton(R.drawable.ic_rewind, "Jump back") { seekBy(-jumpSecs() * 1000L) }.apply { visibility = GONE }
+        jumpAhead = context.iconButton(R.drawable.ic_forward, "Jump ahead") { seekBy(jumpSecs() * 1000L) }.apply { visibility = GONE }
         time = context.text("0:00", 12f, R.color.text).apply { setShadowLayer(3f, 0f, 1f, Color.BLACK) }
         seek.max = SEEK_MAX
         seek.progressTintList = ColorStateList.valueOf(context.color(R.color.accent))
@@ -216,7 +224,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val row1 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            addView(jumpBack)
             addView(playButton)
+            addView(jumpAhead)
             addView(nextButton)
             addView(seek, lp(0, WRAP, 1f))
             addView(time)
@@ -384,6 +394,27 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         favButton.imageTintList = ColorStateList.valueOf(if (fav) context.color(R.color.accent) else Color.WHITE)
     }
 
+    fun controlsVisible() = controlsShown
+
+    /** Seconds the jump buttons and side double-taps move. */
+    fun jumpSecs() = Prefs.skipSecs.takeIf { it > 0 } ?: 10
+
+    /** While the controls are away the picture grows to fill the tile; it shrinks back when they return. */
+    fun setIdle(value: Boolean) {
+        if (idle == value) return
+        idle = value
+        refit(animate = true)
+    }
+
+    /** How much the picture may grow while the controls are away. */
+    private fun enlargeLimit(w: Int, h: Int): Float {
+        if (!idle || !Prefs.enlargeIdle || Prefs.fill) return 1f
+        val cover = ZoomState.coverRatio(w, h, aspect)
+        // Several videos: grow by up to 40 % (crops at most about a quarter of the picture).
+        // One video: only when that fills the screen, as with a phone held sideways.
+        return if (host.tileCount() > 1) IDLE_ENLARGE else if (cover <= 1.3f) cover else 1f
+    }
+
     fun setControlsVisible(show: Boolean, animate: Boolean = true) {
         controlsShown = show
         for (v in listOf(topBar, bottomBar)) {
@@ -413,9 +444,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             compactSlot.addView(soundButton)
             compactSlot.addView(more)
             buttonsRow.visibility = GONE
-            time.visibility = if (width in 1 until dp(260)) GONE else VISIBLE
+            time.visibility = if (width in 1 until dp(330)) GONE else VISIBLE
+            // Jump buttons beside play when the tile is wide enough (double-tapping the sides always works).
+            val jumps = if (width == 0 || width >= dp(320)) VISIBLE else GONE
+            jumpBack.visibility = jumps
+            jumpAhead.visibility = jumps
             return
         }
+        jumpBack.visibility = GONE
+        jumpAhead.visibility = GONE
         time.visibility = VISIBLE
         buttonsRow.visibility = VISIBLE
         val skip = Prefs.skipSecs.takeIf { it > 0 } ?: 10
@@ -446,26 +483,47 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         post {
-            refit()
+            refit(animate = animating)
             buildButtons()
         }
     }
 
-    /** Sizes the picture to the tile (fit or fill), keeping the zoom where it was. */
-    fun refit() {
+    /** Sizes the picture to the tile (fit, fill or enlarged), keeping the zoom where it was. */
+    fun refit(animate: Boolean = false) {
         val w = width; val h = height
         if (w <= 0 || h <= 0) return
         val norm = zoom.normalized()
-        val (cw, ch) = ZoomState.fitted(w, h, aspect, Prefs.fill)
+        // What the picture looks like now, to grow or shrink smoothly from there.
+        val shownW = if (texture.width > 0) texture.width * texture.scaleX else 0f
+        val shownTx = texture.translationX
+        val shownTy = texture.translationY
+        val (cw, ch) = ZoomState.picture(w, h, aspect, Prefs.fill, enlargeLimit(w, h))
         val lpT = texture.layoutParams as LayoutParams
         if (lpT.width != cw || lpT.height != ch) {
             lpT.width = cw; lpT.height = ch; lpT.gravity = Gravity.CENTER
             texture.layoutParams = lpT
         }
         zoom.setSizes(w.toFloat(), h.toFloat(), cw.toFloat(), ch.toFloat())
-        if (pendingZoom != null) applyPendingZoom()
-        else { zoom.applyNormalized(norm.first, norm.second, norm.third); applyZoom() }
+        if (pendingZoom != null) { applyPendingZoom(); return }
+        zoom.applyNormalized(norm.first, norm.second, norm.third)
+        if (animate && shownW > 0f && cw > 0) {
+            texture.animate().cancel()
+            val from = shownW / cw
+            texture.scaleX = from; texture.scaleY = from
+            texture.translationX = shownTx; texture.translationY = shownTy
+            animating = true
+            texture.animate().scaleX(zoom.k).scaleY(zoom.k).translationX(zoom.tx).translationY(zoom.ty)
+                .setDuration(350).setInterpolator(DecelerateInterpolator())
+                .withEndAction { animating = false }
+                .start()
+            paintZoomLabel()
+        } else {
+            applyZoom()
+        }
     }
+
+    /** For tests: the picture's width on screen. */
+    fun pictureWidth(): Float = texture.width * texture.scaleX
 
     /** Starts at a saved zoom (a clip's), once the picture size is known. */
     fun presetZoom(z: Zoom?) {
@@ -481,10 +539,16 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     fun applyZoom() {
+        texture.animate().cancel()
+        animating = false
         texture.scaleX = zoom.k
         texture.scaleY = zoom.k
         texture.translationX = zoom.tx
         texture.translationY = zoom.ty
+        paintZoomLabel()
+    }
+
+    private fun paintZoomLabel() {
         zoomLabel.visibility = if (zoom.k > 1.01f) VISIBLE else GONE
         zoomLabel.text = String.format(java.util.Locale.US, if (zoom.k < 10) "%.1f×" else "%.0f×", zoom.k)
     }
@@ -780,5 +844,6 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         const val SEEK_MAX = 10_000
         const val DOUBLE_TAP_MS = 300L
         const val TAP_MAX_MS = 350L
+        const val IDLE_ENLARGE = 1.4f
     }
 }

@@ -201,6 +201,71 @@ class ScreensTest {
         a.finish()
     }
 
+    private fun setControls(a: PlayerActivity, show: Boolean) {
+        a.javaClass.getDeclaredMethod("setControls", Boolean::class.javaPrimitiveType).apply { isAccessible = true }.invoke(a, show)
+        idle()
+    }
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi")
+    fun controlsAwayVideosGrow() {
+        val a = player(0, 1, 2, 7)
+        val t = a.tiles[0]
+        val shown = t.textureView().layoutParams.width
+        val tileW = t.width
+        setControls(a, false)
+        assertTrue(a.tiles.none { it.controlsVisible() })
+        val grown = t.textureView().layoutParams.width
+        // 16:9 in a wide 2×2 tile: grows to fill the tile's width.
+        assertTrue("picture grows: $shown -> $grown (tile $tileW)", grown > shown * 1.15)
+        assertTrue("fills the tile", grown >= t.width - 2)
+        shot(a, "07b-player-four-wide-controls-away")
+        setControls(a, true)
+        assertTrue(a.tiles.all { it.controlsVisible() })
+        assertTrue("shrinks back", t.textureView().layoutParams.width <= shown + 2)
+        a.finish()
+    }
+
+    @Test fun fourUprightSwitchToTwoByTwo() {
+        val a = player(0, 1, 2, 7)
+        assertTrue("rows first", a.tiles.map { it.top }.distinct().size == 4)
+        a.toggleGridLayout()
+        idle()
+        val t = a.tiles
+        assertEquals(t[0].top, t[1].top)
+        assertTrue(t[2].top > t[0].top)
+        shot(a, "06b-player-four-grid-upright")
+        a.toggleGridLayout()
+        idle()
+        assertTrue("rows again", a.tiles.map { it.top }.distinct().size == 4)
+        a.finish()
+    }
+
+    @Test fun longPressPicksFourToPlayTogether() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick()
+        idle()
+        assertTrue(treeText(home.window.decorView).contains("1 picked"))
+        for (i in 1..3) { grid.getChildAt(i).performClick(); idle() }
+        assertTrue(treeText(home.window.decorView).contains("4 picked"))
+        shot(home, "02c-library-picked")
+        val play = findAll(home.window.decorView).first { it is android.widget.TextView && it.text.toString() == "▦ Play together" }
+        play.performClick()
+        val started = shadowOf(home).nextStartedActivity
+        assertEquals(PlayerActivity::class.java.name, started.component?.className)
+        val refs = androidx.core.content.IntentCompat.getParcelableArrayListExtra(started, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!
+        assertEquals(4, refs.size)
+    }
+
+    private fun findAll(v: View): List<View> =
+        listOf(v) + if (v is android.view.ViewGroup) (0 until v.childCount).flatMap { findAll(v.getChildAt(it)) } else emptyList()
+
+    private fun <T : View> findView(root: View, type: Class<T>): T? = findAll(root).firstOrNull { type.isInstance(it) }?.let { type.cast(it) }
+
+    private fun treeText(v: View): String = findAll(v).filterIsInstance<android.widget.TextView>().joinToString(" ") { it.text.toString() }
+
     @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi")
     fun twoVideosWide() {
         val a = player(3, 6)

@@ -28,6 +28,11 @@ object Prefs {
         get() = sp.getBoolean("fill", false)
         set(v) = sp.edit().putBoolean("fill", v).apply()
 
+    /** When the controls drop away, the videos grow to fill their tiles (cropping a little). */
+    var enlargeIdle: Boolean
+        get() = sp.getBoolean("enlargeIdle", true)
+        set(v) = sp.edit().putBoolean("enlargeIdle", v).apply()
+
     /** Four videos on an upright screen: 2×2 grid instead of four rows. */
     var gridUpright: Boolean
         get() = sp.getBoolean("gridUpright", false)

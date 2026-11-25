@@ -24,14 +24,16 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 **Player**
 - Picks up where you left off (Settings can turn this off). Near the end counts as finished.
-- Tap the video to pause or play. The controls drop away after 3 seconds (2, 3, 5 or 8 in Settings); the first touch only wakes them.
+- Tap the video to pause or play. The controls drop away after 3 seconds (2, 3, 5 or 8 in Settings) and the videos **grow to fill their tiles** (up to 40 % bigger, cropping a little off the edges; a single video only when that fills the screen, as when held sideways). The first touch brings the controls back and the pictures shrink back smoothly. Settings can turn the growing off.
 - **Double-tap the right or left third** to jump ahead or back (off, 5, 10, 15, 30 s or 1 min in Settings). Keep tapping the same side to add more; a bubble shows the total ("+30 s").
 - **Pinch to zoom** (up to 8×), drag to move around, double-tap the middle for 2.5× or back. Each video zooms on its own.
 - Speed 0.25× to 2×, ⤢ Fill (crop edges, no black bars), rotation lock, favorite ♥.
 
 **Up to four videos at once**
-- In the library, long-press a tile → "Pick for split screen", tap up to three more, then ▦ Play together. Or tap ＋ in the player; with four playing, a new one replaces the last.
-- Upright: two share the screen at a divider you can drag (double-tap it to even them); three or four are rows (or 2×2 if chosen in Settings). Sideways: side by side, three across, or 2×2.
+- In the library, long-press a tile, tap up to three more, then ▦ Play together (♡ in the same bar adds them to favorites). Or tap ＋ in the player; with four playing, a new one replaces the last.
+- Sideways: two side by side, three across, four in a **2×2 grid**.
+- Upright: two share the screen at a divider you can drag (double-tap it to even them); **three or four stack in rows**, each the full width. ⋯ → "Show as a 2×2 grid" switches four to 2×2 while upright (and back).
+- Each video zooms, jumps (⏪ ⏩ beside play when the tile is wide enough, or double-tap its sides), pauses, and changes speed on its own.
 - One video plays sound at a time: tap the speaker on the one you want to hear.
 - ⇅ moves a video one place, ⛶ keeps only that one, ✕ closes it. Buttons that don't fit a small tile are in ⋯.
 

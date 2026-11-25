@@ -180,6 +180,7 @@ class LibraryPanel(
             setBackgroundColor(context.color(R.color.surface))
             addView(selectLabel, lp(0, WRAP, 1f))
             addView(context.pill("▦ Play together", primary = true) { playSelected() })
+            addView(context.iconButton(R.drawable.ic_fav_border, "Add the picked videos to favorites (or remove them)") { favSelected() })
             addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); paintSelection() })
             visibility = GONE
         }
@@ -337,7 +338,7 @@ class LibraryPanel(
             shown.isEmpty() && loaded -> {
                 message.text = when {
                     query.isNotEmpty() -> "No videos match “$query”."
-                    filter == "fav" -> "No favorites yet. Long-press a tile and tap ♥, or tap ♡ in the player."
+                    filter == "fav" -> "No favorites yet. Long-press a tile and tap ♡ in the bar below, or tap ♡ in the player."
                     filter == "recent" || filter == "most" -> "Nothing watched yet."
                     else -> "No videos found on this phone."
                 }
@@ -354,9 +355,21 @@ class LibraryPanel(
             selectBar.visibility = GONE
         } else {
             selectBar.visibility = VISIBLE
-            selectLabel.text = if (selected.size == 1) "1 picked: pick up to 3 more" else "${selected.size} picked"
+            selectLabel.text = when (selected.size) {
+                1 -> "1 picked. Tap up to 3 more"
+                4 -> "4 picked"
+                else -> "${selected.size} picked. Tap up to ${4 - selected.size} more"
+            }
         }
         adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
+    }
+
+    private fun favSelected() {
+        val pool = (shown + all).associateBy { it.uri }
+        val refs = selected.mapNotNull { pool[it] }
+        val makeFav = !refs.all { Store.isFavorite(it.key) }
+        refs.forEach { Store.setFavorite(it, makeFav) }
+        android.widget.Toast.makeText(context, if (makeFav) "Added to ♥ Favorites" else "Removed from Favorites", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun playSelected() {
@@ -386,25 +399,11 @@ class LibraryPanel(
         }
     }
 
+    /** Long-press picks videos to play together (up to four); tapping then adds more. */
+    @Suppress("UNUSED_PARAMETER")
     private fun onTileLongPress(ref: VideoRef, anchor: View) {
         if (pickMode) { listener.onPick(ref); return }
-        if (selected.isNotEmpty()) { toggleSelect(ref); return }
-        PopupMenu(context, anchor).apply {
-            menu.add(0, 1, 1, "▶ Play")
-            menu.add(0, 2, 2, "▦ Pick for split screen")
-            menu.add(0, 3, 3, if (Store.isFavorite(ref.key)) "♡ Remove from favorites" else "♥ Add to favorites")
-            if (Store.position(ref.key) > 0) menu.add(0, 4, 4, "⏮ Play from the start")
-            setOnMenuItemClickListener {
-                when (it.itemId) {
-                    1 -> listener.onPlay(listOf(ref))
-                    2 -> toggleSelect(ref)
-                    3 -> Store.setFavorite(ref, !Store.isFavorite(ref.key))
-                    4 -> { Store.savePosition(ref, 0, ref.durationMs); listener.onPlay(listOf(ref)) }
-                }
-                true
-            }
-            show()
-        }
+        toggleSelect(ref)
     }
 
     /* ---------- tiles ---------- */

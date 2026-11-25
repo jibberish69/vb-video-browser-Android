@@ -171,14 +171,30 @@ class ZoomState {
     companion object {
         const val MAX = 8f
 
-        /** Fitted (or filled) picture size inside a tile. */
-        fun fitted(viewW: Int, viewH: Int, aspect: Float, fill: Boolean): Pair<Int, Int> {
+        /** How much this picture would have to grow from fitting the tile to filling it (1 = already fills). */
+        fun coverRatio(viewW: Int, viewH: Int, aspect: Float): Float {
+            if (viewW <= 0 || viewH <= 0 || aspect <= 0f) return 1f
+            val viewAspect = viewW.toFloat() / viewH
+            return if (aspect > viewAspect) aspect / viewAspect else viewAspect / aspect
+        }
+
+        /**
+         * Picture size inside a tile: fitted (whole picture showing), filled (no black bars, edges
+         * cropped), or fitted and then enlarged by up to [enlarge] times, never past filling.
+         */
+        fun picture(viewW: Int, viewH: Int, aspect: Float, fill: Boolean, enlarge: Float = 1f): Pair<Int, Int> {
             if (viewW <= 0 || viewH <= 0 || aspect <= 0f) return viewW to viewH
             val viewAspect = viewW.toFloat() / viewH
-            val widthBound = if (fill) aspect < viewAspect else aspect > viewAspect
-            return if (widthBound) viewW to (viewW / aspect).roundToInt()
-            else (viewH * aspect).roundToInt() to viewH
+            val fitW: Float
+            val fitH: Float
+            if (aspect > viewAspect) { fitW = viewW.toFloat(); fitH = viewW / aspect } else { fitH = viewH.toFloat(); fitW = viewH * aspect }
+            val cover = coverRatio(viewW, viewH, aspect)
+            val s = if (fill) cover else min(cover, max(1f, enlarge))
+            return (fitW * s).roundToInt() to (fitH * s).roundToInt()
         }
+
+        /** Fitted (or filled) picture size inside a tile. */
+        fun fitted(viewW: Int, viewH: Int, aspect: Float, fill: Boolean): Pair<Int, Int> = picture(viewW, viewH, aspect, fill)
     }
 }
 
