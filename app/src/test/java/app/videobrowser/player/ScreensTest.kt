@@ -25,6 +25,7 @@ import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.clips.ClipsActivity
+import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
@@ -671,6 +672,23 @@ class ScreensTest {
         assertEquals(listOf(ref(0).name, ref(2).name), b.tiles[0].playlist.map { it.name })
         assertEquals(ref(1).name, b.tiles[1].ref?.name)
         assertTrue("sound stays on the second", b.isAudible(b.tiles[1]))
+    }
+
+    @Test fun aLoopingClipComesBackLoopingWhenAndroidRecreatesThePlayer() {
+        seedHistory() // ref(0): 12–17.5 s, saved at 2× zoom
+        val clip = Store.clips(ref(0).key).first { it.start == 12_000L }
+        val c = Robolectric.buildActivity(PlayerActivity::class.java,
+            PlayerActivity.clipIntent(app, ClipRef(ref(0), clip), -1))
+        controllers += c
+        c.setup(); idle()
+        assertEquals(12_000L, c.get().tiles[0].loop?.start)
+        c.recreate(); idle()
+        val t = c.get().tiles.single()
+        assertEquals(VideoTile.Mode.NORMAL, t.mode)
+        assertEquals("still looping the clip", 12_000L, t.loop?.start)
+        assertEquals(17_500L, t.loop?.end)
+        assertEquals("until stopped", -1, t.loop?.remaining)
+        assertEquals("with its framing", 2f, t.zoom.k, 0.05f)
     }
 
     @Test fun libraryLoopsThePickedVideosClips() {

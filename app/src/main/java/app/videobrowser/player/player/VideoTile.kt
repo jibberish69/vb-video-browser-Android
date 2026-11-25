@@ -610,6 +610,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 putString("mode", "normal")
                 putParcelableArrayList("videos", arrayListOf(r))
                 putLong("pos", player.currentPosition)
+                // A clip or A–B section looping, with how many times are left, and the framing.
+                loop?.let { l ->
+                    putLong("loopStart", l.start); putLong("loopEnd", l.end)
+                    putInt("loopLeft", l.remaining); putString("loopLabel", l.label)
+                }
+                val z = currentZoom()
+                if (z.isZoomed) { putFloat("zs", z.s); putFloat("zx", z.x); putFloat("zy", z.y) }
             }
         }
         Mode.CLIPS -> android.os.Bundle().apply {
@@ -630,7 +637,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             player.seekTo(i, pos)
             partItems[player.getMediaItemAt(i).mediaId]?.let { showPart(it) }
         } else {
-            open(videos[0], startMs = pos)
+            val loopEnd = b.getLong("loopEnd", -1)
+            if (loopEnd > 0) {
+                val l = Loop(b.getLong("loopStart"), loopEnd, b.getInt("loopLeft", -1), b.getString("loopLabel") ?: "A–B")
+                open(videos[0], loopSpec = l)
+                if (pos in l.start..l.end) player.seekTo(pos)
+            } else {
+                open(videos[0], startMs = pos)
+            }
+            if (b.containsKey("zs")) presetZoom(Zoom(b.getFloat("zs"), b.getFloat("zx"), b.getFloat("zy")))
         }
     }
 
