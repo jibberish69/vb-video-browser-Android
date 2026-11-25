@@ -399,7 +399,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             player.play()
             return
         }
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (player.playbackState == Player.STATE_IDLE) {
+            // After an error (or a paused retry): Play means try again and play, whatever the player held before.
+            cancelDecoderRetry()
+            player.prepare()
+            player.play()
+            return
+        }
         player.playWhenReady = !player.playWhenReady
     }
 

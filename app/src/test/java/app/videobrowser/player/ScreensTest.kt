@@ -206,6 +206,19 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun playAfterAnErrorTriesAgainAndPlays() {
+        val a = player(0)
+        val t = a.tiles[0]
+        // A failed video sits idle while the player still holds "play" from before.
+        t.player.stop()
+        assertEquals(androidx.media3.common.Player.STATE_IDLE, t.player.playbackState)
+        assertTrue(t.player.playWhenReady)
+        t.togglePlay()
+        assertTrue("one tap plays again", t.player.playWhenReady)
+        assertTrue(t.player.playbackState != androidx.media3.common.Player.STATE_IDLE)
+        a.finish()
+    }
+
     @Test fun aDecoderThatCantStartIsTriedAgainBeforeGivingUp() {
         val a = player(0, 1)
         val t = a.tiles[1]
