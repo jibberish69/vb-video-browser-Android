@@ -290,6 +290,10 @@ object Store {
     @Synchronized
     fun isPrivate(key: String) = key in privateKeys
 
+    /** Is the video at this address one that's private (whatever name or size it's given)? */
+    @Synchronized
+    fun isPrivateUri(uri: String): Boolean = records.values.any { it.ref.uri == uri && it.ref.key in privateKeys }
+
     /** Moves videos into (or out of) the private area. */
     fun setPrivate(refs: Collection<VideoRef>, private: Boolean) {
         var any = false

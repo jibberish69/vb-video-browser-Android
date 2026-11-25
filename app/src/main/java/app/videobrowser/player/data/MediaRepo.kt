@@ -97,6 +97,10 @@ object MediaRepo {
                 }
             }
         }
+        if (uri.scheme == "file") {
+            // A file named by its path: its real size, so it's recognised as the video it is.
+            runCatching { uri.path?.let { java.io.File(it) }?.takeIf { it.isFile }?.let { size = it.length() } }
+        }
         if (name.isNullOrBlank()) name = nameFromPath(uri)
         return VideoRef(uri = uri.toString(), name = name ?: "video", size = size, folder = if (uri.scheme?.startsWith("http") == true) "From the PC" else "")
     }

@@ -242,7 +242,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (isPrivate) return true
         val u = Uri.parse(ref.uri)
         val shared = u.scheme == "content" && u.authority == "$packageName.files"
-        return !shared && !Store.isPrivate(ref.key) && !app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, ref.uri)
+        return !shared && !Store.isPrivate(ref.key) && !Store.isPrivateUri(ref.uri) &&
+            !app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, ref.uri)
     }
 
     private fun refusePrivate() {
@@ -318,6 +319,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     runOnUiThread {
                         // Skipped if the tile closed, or was given another video meanwhile (Add with four showing).
                         if (!isDestroyed && tile.parent != null && tile.opens == asked) {
+                            // Now that it's known which video this is: one hidden in VB Player stays in the private area.
+                            if (!allowed(sized)) {
+                                Toast.makeText(this, "That video is in VB Player's private area. Open it there.", Toast.LENGTH_LONG).show()
+                                onClose(tile)
+                                return@runOnUiThread
+                            }
                             if (whole) tile.open(sized) else openRemembered(tile, sized)
                             // Left the app while asking the PC: open it, but don't start playing in the background.
                             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) tile.pause()
@@ -683,7 +690,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 m.add(0, 34, 10, "📷 Save this frame")
                 if (tile.zoom.k > 1.01f) m.add(0, 35, 10, "📷 Save what's showing (zoomed in)")
             }
-            val shareable = tile.ref?.let { it.isRemote || it.uri.startsWith("content://") || app.videobrowser.player.edits.VideoFiles.isPrivateFile(this@PlayerActivity, it.uri) } == true
+            val shareable = tile.ref?.let { it.isRemote || it.uri.startsWith("content://") || it.uri.startsWith("file://") } == true
             if (shareable) m.add(0, 25, 10, "↗ Share or save (Drive, …)")
             m.add(0, 22, 10, if (statsOn) "✓ 📊 Playback stats" else "📊 Playback stats")
             m.add(0, 16, 10, "ⓘ Info")
@@ -980,11 +987,15 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val send = if (ref.isRemote) {
             Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ref.uri)
         } else {
-            // A private video VB Player made lives in its own storage: handed over through its file provider.
-            val stream = if (app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, ref.uri)) {
-                androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", java.io.File(Uri.parse(ref.uri).path!!))
+            // A file named by its path (a private video VB Player made, one found among hidden files,
+            // one saved on Android 8 or 9) is handed over through VB Player's file provider: other apps
+            // may not be given file paths, and couldn't read some of them anyway.
+            val u = Uri.parse(ref.uri)
+            val stream = if (u.scheme == "file") {
+                runCatching { androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", java.io.File(u.path!!)) }.getOrNull()
+                    ?: run { Toast.makeText(this, "VB Player can't hand this file to other apps", Toast.LENGTH_SHORT).show(); return }
             } else {
-                Uri.parse(ref.uri)
+                u
             }
             Intent(Intent.ACTION_SEND).setType("video/*")
                 .putExtra(Intent.EXTRA_STREAM, stream)

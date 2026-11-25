@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Private videos VB Player made, shared on request (↗ Share or save) from the private area. -->
+<!-- Files handed to other apps on request (↗ Share or save): private videos VB Player made (from
+     the private area), and videos on the phone's storage named by their path (hidden files found by
+     "Find hidden videos", videos saved on Android 8 and 9). Only the file shared is readable to the
+     app it is shared with. -->
 <paths>
     <files-path name="private" path="private-videos/" />
+    <external-path name="phone" path="." />
 </paths>

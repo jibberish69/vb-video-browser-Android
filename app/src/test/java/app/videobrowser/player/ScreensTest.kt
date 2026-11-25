@@ -103,6 +103,9 @@ class ScreensTest {
         val png = java.io.ByteArrayOutputStream().also { warm.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
         android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size)
         android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(png)))
+        // Android's file provider remembers its folders for the whole process; each test has fresh ones.
+        androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }
+            .let { (it.get(null) as java.util.HashMap<*, *>).clear() }
         FakeMedia.refs = names.indices.map { ref(it) }
         Robolectric.setupContentProvider(FakeMedia::class.java, "media")
         Store.resetForTest()
@@ -1128,6 +1131,80 @@ class ScreensTest {
         // ⏹ Stop saving it takes it off the list.
         Exports.cancel(list, e.id); idle()
         assertTrue(Exports.job(e.id) == null)
+    }
+
+    @Test fun aHiddenFileOpenedByItsPathFromAnotherAppStaysPrivate() {
+        // A file on the phone's storage, hidden in VB Player under its name and real size.
+        val dir = File(android.os.Environment.getExternalStorageDirectory(), ".hidden").apply { mkdirs() }
+        val f = File(dir, "Secret.mp4").apply { writeBytes(ByteArray(8192)) }
+        Store.setPrivate(listOf(VideoRef(android.net.Uri.fromFile(f).toString(), f.name, f.length())), true)
+        // A file manager's "Open with": only the file's path.
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java,
+            Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.fromFile(f), "video/mp4").setClass(app, PlayerActivity::class.java)))
+        idle()
+        assertTrue(a.isFinishing && a.tiles.isEmpty())
+    }
+
+    @Test fun aHiddenPcVideoOpenedByAFreshLinkStaysPrivate() {
+        val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        Thread {
+            runCatching {
+                while (true) {
+                    server.accept().use { sock ->
+                        sock.getInputStream().bufferedReader().readLine()
+                        sock.getOutputStream().apply {
+                            write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/7340032\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".toByteArray())
+                            flush()
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            // Hidden in VB Player when it was opened by yesterday's link (play links change; name and size don't).
+            Store.setPrivate(listOf(VideoRef("http://127.0.0.1:${server.localPort}/play/old/Holiday%20Movie.mp4", "Holiday Movie.mp4", 7_340_032)), true)
+            val link = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(android.net.Uri.parse("http://127.0.0.1:${server.localPort}/play/new/Holiday%20Movie.mp4"), "video/mp4")
+                .setClass(app, PlayerActivity::class.java)
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, link))
+            // Once the PC says its size, it's known to be the hidden video: it doesn't play here.
+            val until = System.currentTimeMillis() + 10_000
+            while (!a.isFinishing && System.currentTimeMillis() < until) idle(2)
+            assertTrue(a.isFinishing)
+            assertTrue(a.tiles.isEmpty())
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test fun aSubtitleFileStillBeingReadDoesNotUndoANewerChoice() {
+        val v = longRef("Lecture.mp4")
+        val f = File(app.cacheDir, "Lecture-${System.nanoTime()}.srt").apply { writeText("1\n00:00:00,000 --> 00:00:30,000\nWelcome\n") }
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        t.player.seekTo(1_000); idle()
+        t.loadSubtitleFile(android.net.Uri.fromFile(f), f.name) {}
+        // Turned off before the file has been read (the answer waits for the screen's thread).
+        t.subtitlesOff()
+        repeat(40) { Thread.sleep(20); idle(1) }
+        tick(100)
+        assertEquals("", t.subtitleText())
+        assertEquals(null, t.subtitleFile())
+        assertEquals(VideoRecord.SUBS_OFF, Store.subtitles(v.key).first)
+    }
+
+    @Test fun videosNamedByTheirPathCanBeShared() {
+        val f = File(android.os.Environment.getExternalStorageDirectory(), "Movies/VB Player/Saved.mp4").apply { parentFile!!.mkdirs(); writeBytes(ByteArray(4096)) }
+        val v = VideoRef(android.net.Uri.fromFile(f).toString(), f.name, f.length(), durationMs = 5_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        a.javaClass.getDeclaredMethod("share", VideoRef::class.java).apply { isAccessible = true }.invoke(a, v)
+        val chooser = shadowOf(a).nextStartedActivity
+        val send = androidx.core.content.IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent::class.java)!!
+        val stream = androidx.core.content.IntentCompat.getParcelableExtra(send, Intent.EXTRA_STREAM, android.net.Uri::class.java)!!
+        assertEquals("content", stream.scheme)
+        assertEquals("${app.packageName}.files", stream.authority)
     }
 
     @Test fun aSaveWaitingForAPermissionAnswerSurvivesTheScreenBeingRecreated() {

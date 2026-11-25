@@ -171,6 +171,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var extName: String? = null
     private var extFor: String? = null
     private var extShiftMs = 0L
+    /** Which subtitle choice is the latest: a file read that finishes after a newer choice is dropped. */
+    private var subsChoice = 0
     private val texture = TextureView(context)
     val zoom = ZoomState()
     private var aspect = 16f / 9f
@@ -954,6 +956,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         extShiftMs = shift
         when {
             subs.isEmpty() || subs == VideoRecord.SUBS_OFF -> {
+                subsChoice++
                 setExternal(null, null, null)
                 setTextTracksOff(subs == VideoRecord.SUBS_OFF)
             }
@@ -964,6 +967,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** Reads a subtitle file in the background; [done] gets null when it's showing, else why not. */
     private fun readSubtitles(r: VideoRef, uri: String, name: String?, done: ((String?) -> Unit)?) {
+        val choice = ++subsChoice
         readCache[uri]?.let { (track, shown) -> setExternal(track, uri, r.key, name ?: shown); done?.invoke(null); return }
         val app = context.applicationContext
         val asked = r.key
@@ -989,7 +993,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 SubtitleFiles.parse(bytes, shown)?.let { it to shown }
             }
             post {
-                if (released || ref?.key != asked) return@post
+                // Another video since, or another choice (off, the video's own, another file): not this one.
+                if (released || ref?.key != asked || choice != subsChoice) return@post
                 val read = result.getOrNull()
                 when {
                     result.isFailure -> done?.invoke("VB Player can't read that file")
@@ -1056,6 +1061,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** One of the video's own subtitle tracks (instead of a file, and remembered as "the video's own"). */
     fun chooseSubtitles(c: TrackChoice) {
+        subsChoice++
         ref?.let { Store.setSubtitles(it, "", 0) }
         setExternal(null, null, null)
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -1065,6 +1071,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** No subtitles on this video (remembered for it). */
     fun subtitlesOff() {
+        subsChoice++
         ref?.let { Store.setSubtitles(it, VideoRecord.SUBS_OFF, 0) }
         setExternal(null, null, null)
         setTextTracksOff(true)
