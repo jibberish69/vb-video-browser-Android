@@ -685,6 +685,23 @@ class ScreensTest {
         assertTrue(!Store.isPrivate(r.key))
     }
 
+    @Test fun hiddenLinksAndOpenedFilesStayInAllPrivateAfterClearingHistory() {
+        val doc = android.net.Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fbeach.mp4")
+        app.contentResolver.takePersistableUriPermission(doc, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val file = VideoRef(doc.toString(), "beach.mp4", 5_000_000)
+        val link = VideoRef("http://192.168.1.10:8787/play/abc123/Trip.mp4", "Trip.mp4", 9_000_000)
+        val gone = VideoRef("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fold.mp4", "old.mp4", 4_000_000)
+        Privacy.setPin("2468")
+        Store.setPrivate(listOf(file, link, gone), true)
+        Store.clearHistory()
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val grid = findView(priv.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        assertEquals("the link and the readable file, not the one VB Player lost access to", 2, grid.adapter!!.itemCount)
+        assertTrue(Store.isPrivate(file.key) && Store.isPrivate(link.key))
+    }
+
     @Test fun privateAreaIsLockedUntilThePinIsGiven() {
         Privacy.resetForTest()
         val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
@@ -711,13 +728,38 @@ class ScreensTest {
     }
 
     @Test fun openWithFromAnotherApp() {
-        val link = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("http://192.168.1.10:8787/play/abc123/Holiday%20Movie.mp4"), "video/mp4")
-            .setClass(app, PlayerActivity::class.java)
-        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, link))
-        idle()
-        assertEquals("Holiday Movie.mp4", a.tiles[0].ref?.name)
-        assertTrue(a.tiles[0].ref!!.isRemote)
-        a.finish()
+        // A stand-in for Video Browser on the PC, so the size check gets a quick answer on any machine
+        // (an unreachable address can take the whole connect timeout on one machine and fail at once on another).
+        val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        Thread {
+            runCatching {
+                while (true) {
+                    server.accept().use { sock ->
+                        sock.getInputStream().bufferedReader().readLine()
+                        sock.getOutputStream().apply {
+                            write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/7340032\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".toByteArray())
+                            flush()
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val link = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(Uri.parse("http://127.0.0.1:${server.localPort}/play/abc123/Holiday%20Movie.mp4"), "video/mp4")
+                .setClass(app, PlayerActivity::class.java)
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, link))
+            // The tile opens once the size check (on its own thread) is back.
+            val until = System.currentTimeMillis() + 10_000
+            while (a.tiles.firstOrNull()?.ref == null && System.currentTimeMillis() < until) idle(2)
+            val ref = a.tiles[0].ref
+            assertEquals("Holiday Movie.mp4", ref?.name)
+            assertTrue(ref!!.isRemote)
+            assertEquals("size from the PC, so saved data stays apart for same-named videos", 7_340_032L, ref.size)
+            a.finish()
+        } finally {
+            server.close()
+        }
     }
 
     @Test fun settings() {

@@ -288,7 +288,14 @@ class LibraryPanel(
                 spinner.visibility = GONE
                 // Hidden files belong to the private area, so they never show up anywhere else.
                 Store.setPrivate(hidden.videos, true)
-                all = (hidden.videos + phone.filter { Store.isPrivate(it.key) }).distinctBy { it.uri }
+                val found = (hidden.videos + phone.filter { Store.isPrivate(it.key) }).distinctBy { it.uri }
+                // PC links and opened files hidden in VB Player aren't in any folder or the phone library,
+                // so they come from their saved records (while VB Player can still play them).
+                val keys = found.mapTo(HashSet()) { it.key }
+                val readable = readableUris()
+                val saved = Store.all(private = true).map { it.ref }
+                    .filter { it.key !in keys && (it.isRemote || it.uri in readable) }
+                all = (found + saved).distinctBy { it.uri }
                 loaded = true
                 buildChips()
                 refresh()
@@ -296,6 +303,11 @@ class LibraryPanel(
             }
         }
     }
+
+    /** Files VB Player was given lasting access to ("Open a file"). */
+    private fun readableUris(): Set<String> =
+        runCatching { context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.mapTo(HashSet()) { it.uri.toString() } }
+            .getOrDefault(emptySet())
 
     /** What the library shows: private videos stay out of the main library. */
     private fun visible(): List<VideoRef> = if (privateMode) all else all.filterNot { Store.isPrivate(it.key) }
@@ -337,8 +349,7 @@ class LibraryPanel(
         val byKey = all.associateBy { it.key }
         // Lists can hold links from the PC as well as phone files; a phone file that is gone is left out.
         // Files opened with "Open a file" stay in the lists while VB Player can still read them.
-        val readable = runCatching { context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet() }
-            .getOrDefault(emptySet())
+        val readable = readableUris()
         fun saved(r: app.videobrowser.player.data.VideoRecord): VideoRef? =
             byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote || it.uri in readable }
         fun fromRecords(sel: (app.videobrowser.player.data.VideoRecord) -> Boolean) = records.filter(sel).mapNotNull { saved(it) }
