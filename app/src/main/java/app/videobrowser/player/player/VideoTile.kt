@@ -253,6 +253,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** Plays a whole video, from where it was left (unless [startMs] says otherwise). */
     fun open(ref: VideoRef, startMs: Long = -1, loopSpec: Loop? = null) {
         saveProgress()
+        // The old video's watch time goes to the old video, before the tile switches.
+        addPlayTime(SystemClock.elapsedRealtime())
         this.ref = ref
         mode = Mode.NORMAL
         wallClip = null
@@ -277,6 +279,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** Clip wall: plays clips one after another, asking the host for each next one. */
     fun openWall(first: ClipRef) {
         saveProgress()
+        addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.WALL
         loop = null
         wallItems.clear()
@@ -330,6 +333,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     private fun showWallClip(c: ClipRef) {
+        // Watch time so far belongs to the clip that just ended; a new interval starts for this one.
+        val now = SystemClock.elapsedRealtime()
+        addPlayTime(now)
+        if (player.isPlaying) playStartedAt = now
         wallClip = c
         ref = c.video
         title.text = c.video.name

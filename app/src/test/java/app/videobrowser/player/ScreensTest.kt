@@ -24,6 +24,7 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.clips.ClipsActivity
+import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.ui.LibraryPanel
@@ -75,6 +76,9 @@ class ScreensTest {
     )
 
     @Before fun setUp() {
+        // Load the native graphics engine on this (main) thread first. If its first use is on a
+        // background thread (thumbnails, info), it can't find its classes and aborts the test JVM.
+        Canvas(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)).drawColor(Color.BLACK)
         FakeMedia.refs = names.indices.map { ref(it) }
         Robolectric.setupContentProvider(FakeMedia::class.java, "media")
         Store.resetForTest()
@@ -550,6 +554,30 @@ class ScreensTest {
         idle()
         assertEquals(1f, t.zoom.k, 0.01f)
         a.finish()
+    }
+
+    @Test fun filesOpenedFromThePickerStayInTheLists() {
+        // No library access: only a file opened with "Open a file" (its read access kept).
+        val doc = android.net.Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fparty.mp4")
+        app.contentResolver.takePersistableUriPermission(doc, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val r = VideoRef(doc.toString(), "party.mp4", 7_000_000)
+        Store.setFavorite(r, true)
+        val gone = VideoRef("content://com.android.externalstorage.documents/document/primary%3Aold.mp4", "old.mp4", 1_000)
+        Store.setFavorite(gone, true) // no access kept: left out
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(30)
+        // As after Android's permission dialog is answered "Don't allow".
+        findView(home.window.decorView, LibraryPanel::class.java)!!.reload()
+        idle(30)
+        findAll(home.window.decorView).filterIsInstance<com.google.android.material.chip.Chip>().first { it.tag == "fav" }.performClick()
+        idle()
+        val text = treeText(home.window.decorView)
+        assertTrue(text, text.contains("party.mp4") && !text.contains("old.mp4"))
+    }
+
+    @Test @Config(sdk = [28])
+    fun android9AsksForWriteAccessToDelete() {
+        assertTrue(MediaRepo.permissions().contains(android.Manifest.permission.WRITE_EXTERNAL_STORAGE))
     }
 
     @Test fun privateAreaIsLockedUntilThePinIsGiven() {

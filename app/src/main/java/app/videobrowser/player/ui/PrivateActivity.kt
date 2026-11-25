@@ -45,7 +45,9 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) {
-            runCatching { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            // Keep reading and writing (deleting) after a restart; fall back to reading only if writing wasn't offered.
+            runCatching { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+                .onFailure { runCatching { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
             Prefs.privateFolders = Prefs.privateFolders + tree.toString()
             reportNextScan = true
             library.reload()

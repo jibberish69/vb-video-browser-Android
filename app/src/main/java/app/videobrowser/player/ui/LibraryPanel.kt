@@ -332,14 +332,18 @@ class LibraryPanel(
         val all = visible()
         val byKey = all.associateBy { it.key }
         // Lists can hold links from the PC as well as phone files; a phone file that is gone is left out.
-        fun fromRecords(sel: (app.videobrowser.player.data.VideoRecord) -> Boolean) =
-            records.filter(sel).mapNotNull { r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote } }
+        // Files opened with "Open a file" stay in the lists while VB Player can still read them.
+        val readable = runCatching { context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet() }
+            .getOrDefault(emptySet())
+        fun saved(r: app.videobrowser.player.data.VideoRecord): VideoRef? =
+            byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote || it.uri in readable }
+        fun fromRecords(sel: (app.videobrowser.player.data.VideoRecord) -> Boolean) = records.filter(sel).mapNotNull { saved(it) }
         var list: List<VideoRef> = when {
             filter == "fav" -> fromRecords { it.fav }
             filter == "recent" -> records.filter { it.last > 0 }.sortedByDescending { it.last }
-                .mapNotNull { r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote } }
+                .mapNotNull { saved(it) }
             filter == "most" -> records.filter { it.views > 0 }.sortedByDescending { it.views }
-                .mapNotNull { r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote } }
+                .mapNotNull { saved(it) }
             filter.startsWith("folder:") -> all.filter { it.folder == filter.removePrefix("folder:") }
             else -> all
         }
