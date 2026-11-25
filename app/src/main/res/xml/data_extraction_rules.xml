@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer: private videos VB Player made stay out of Google's cloud backup.
+     Moving to a new phone (cable or Wi-Fi, phone to phone) still takes them along. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="private-videos/" />
+    </cloud-backup>
+</data-extraction-rules>

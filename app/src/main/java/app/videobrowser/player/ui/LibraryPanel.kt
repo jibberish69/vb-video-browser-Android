@@ -24,6 +24,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.videobrowser.player.R
 import app.videobrowser.player.data.HiddenRepo
+import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Prefs
@@ -288,12 +289,17 @@ class LibraryPanel(
         val app = context.applicationContext
         io.execute {
             val hidden = HiddenRepo.load(app)
+            // Private videos VB Player made from private edits, in its own storage.
+            val made = VideoFiles.privateVideos(app) { f ->
+                Store.get(VideoRef.keyOf(f.name, f.length()))?.ref?.durationMs ?: 0
+            }
             val phone = if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList()
             main.post {
                 spinner.visibility = GONE
                 // Hidden files belong to the private area, so they never show up anywhere else.
                 Store.setPrivate(hidden.videos, true)
-                val found = (hidden.videos + phone.filter { Store.isPrivate(it.key) }).distinctBy { it.uri }
+                Store.setPrivate(made, true)
+                val found = (hidden.videos + made + phone.filter { Store.isPrivate(it.key) }).distinctBy { it.uri }
                 // PC links and opened files hidden in VB Player aren't in any folder or the phone library,
                 // so they come from their saved records (while VB Player can still play them).
                 val keys = found.mapTo(HashSet()) { it.key }

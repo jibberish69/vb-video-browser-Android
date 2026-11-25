@@ -1,0 +1,277 @@
+package app.videobrowser.player.edits
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.ExportResult
+import app.videobrowser.player.R
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.player.ExportPlan
+import app.videobrowser.player.player.PlayerActivity
+import app.videobrowser.player.ui.PrivateActivity
+import java.io.File
+
+/**
+ * ⬇ Saves edits as video files, one at a time, in the foreground: a notification shows how far
+ * it has got (with Cancel), and it carries on while you use other apps. A private edit's
+ * notification doesn't name it, and isn't shown on the lock screen.
+ */
+@OptIn(UnstableApi::class)
+class ExportService : Service() {
+    private val main = Handler(Looper.getMainLooper())
+    private var exporter: Exporter? = null
+    private var wake: PowerManager.WakeLock? = null
+    /** A job is being prepared, made or saved. */
+    private var working = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            val job = Exports.current ?: return
+            val p = exporter?.progress() ?: -1
+            if (p != job.progress) {
+                job.progress = p
+                Exports.changed()
+                post(NOTE_PROGRESS, progressNote(job))
+            }
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        Prefs.init(this)
+        Store.init(this)
+        if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL, "Saving edits as videos", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Progress and results of ⬇ Save as a video file"
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                },
+            )
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // In the foreground at once: Android requires it within seconds of being asked to start.
+        val type = when {
+            Build.VERSION.SDK_INT >= 35 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            Build.VERSION.SDK_INT >= 29 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            else -> 0
+        }
+        ServiceCompat.startForeground(this, NOTE_PROGRESS, progressNote(Exports.current), type)
+        if (intent?.action == ACTION_CANCEL) cancelCurrent()
+        if (!working) startNext()
+        return START_NOT_STICKY
+    }
+
+    private fun startNext() {
+        val job = Exports.next()
+        if (job == null) {
+            stopAll()
+            return
+        }
+        val e = Store.edit(job.editId)
+        if (e == null) {
+            finish(job, null, "the edit was deleted")
+            return
+        }
+        working = true
+        Exports.current = job
+        Exports.changed()
+        holdWake()
+        post(NOTE_PROGRESS, progressNote(job))
+        val app = applicationContext
+        // The first part's picture decides the file's size. Reading it can take a moment (a link to the PC).
+        Thread {
+            val first = e.parts.first().video
+            val shown = Exporter.shownSize(app, first.uri).takeIf { it.first > 0 } ?: (first.width to first.height)
+            val size = ExportPlan.outputSize(shown.first, shown.second)
+            main.post {
+                if (Exports.current !== job) return@post // cancelled meanwhile
+                val out = madeFile(job)
+                val ex = Exporter(app)
+                exporter = ex
+                ex.start(e, size, out, object : Exporter.Listener {
+                    override fun onDone(result: ExportResult) = save(job, out, result)
+                    override fun onError(message: String) = finish(job, null, message)
+                })
+                main.removeCallbacks(tick)
+                main.post(tick)
+            }
+        }.start()
+    }
+
+    private fun madeFile(job: Exports.Job) = File(cacheDir, "export-${job.editId}.mp4")
+
+    /** Puts the made file in its place: Movies/VB Player, or (private) VB Player's own storage. */
+    private fun save(job: Exports.Job, made: File, r: ExportResult) {
+        main.removeCallbacks(tick)
+        exporter = null
+        val app = applicationContext
+        Thread {
+            val saved = runCatching {
+                val name = ExportPlan.fileName(job.name)
+                if (job.private) VideoFiles.keepPrivate(app, made, name, r.durationMs, r.width, r.height)
+                else VideoFiles.publish(app, made, name, r.durationMs, r.width, r.height)
+            }
+            main.post {
+                saved.onSuccess { ref ->
+                    // A private one belongs to the private area, so it never shows anywhere else.
+                    if (job.private) Store.setPrivate(listOf(ref), true)
+                    finish(job, ref, null)
+                }.onFailure {
+                    made.delete()
+                    finish(job, null, "the file couldn't be saved (${it.message ?: it.javaClass.simpleName})")
+                }
+            }
+        }.start()
+    }
+
+    private fun finish(job: Exports.Job, video: VideoRef?, error: String?) {
+        // Cancelled while it was being put in place: the cancel already moved on to the next one.
+        if (job.cancelled) return
+        main.removeCallbacks(tick)
+        exporter = null
+        working = false
+        if (Exports.current === job) Exports.current = null
+        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error)
+        Exports.changed()
+        post(NOTE_DONE, doneNote(job, video, error))
+        startNext()
+    }
+
+    private fun cancelCurrent() {
+        val job = Exports.current ?: return
+        job.cancelled = true
+        exporter?.cancel()
+        exporter = null
+        main.removeCallbacks(tick)
+        madeFile(job).delete()
+        working = false
+        Exports.current = null
+        Exports.last = Exports.Done(job.editId, job.name, job.private, null, Exports.CANCELLED)
+        Exports.changed()
+    }
+
+    private fun stopAll() {
+        main.removeCallbacks(tick)
+        wake?.let { if (it.isHeld) it.release() }
+        wake = null
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    /** Keeps the processor awake while making the file, even with the screen off. */
+    private fun holdWake() {
+        if (wake?.isHeld == true) return
+        wake = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VBPlayer:export")
+            .apply { acquire(3 * 60 * 60 * 1000L) }
+    }
+
+    /** Android 15 limits how long this kind of work may run each day: stop cleanly when told. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        cancelCurrent()
+        while (Exports.next() != null) Unit
+        Exports.changed()
+        stopAll()
+    }
+
+    override fun onTimeout(startId: Int) = onTimeout(startId, 0)
+
+    override fun onDestroy() {
+        main.removeCallbacks(tick)
+        exporter?.cancel()
+        wake?.let { if (it.isHeld) it.release() }
+        super.onDestroy()
+    }
+
+    /* ---------- notifications ---------- */
+
+    private fun post(id: Int, n: Notification) {
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return
+        try {
+            NotificationManagerCompat.from(this).notify(id, n)
+        } catch (_: SecurityException) {
+            // Notifications not allowed: the export still runs, and My edits shows how it's going.
+        }
+    }
+
+    private fun pending(i: Intent, code: Int) =
+        PendingIntent.getActivity(this, code, i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    /** Where tapping a notification goes: the edits list, or (private) the locked private area. */
+    private fun openList(private: Boolean): Intent =
+        if (private) Intent(this, PrivateActivity::class.java) else EditsActivity.intent(this)
+
+    private fun progressNote(job: Exports.Job?): Notification {
+        val cancel = PendingIntent.getService(
+            this, 1, Intent(this, ExportService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val p = job?.progress ?: -1
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_cut)
+            .setContentTitle(
+                when {
+                    job == null -> "Saving edits as videos"
+                    job.private -> "Saving a private video"
+                    else -> "Saving “${job.name}” as a video"
+                },
+            )
+            .setContentText(if (p >= 0) "$p %" else "Getting ready…")
+            .setProgress(100, p.coerceAtLeast(0), p < 0)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(if (job?.private == true) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(pending(openList(job?.private == true), 2))
+            .apply { if (job != null) addAction(0, "Cancel", cancel) }
+            .build()
+    }
+
+    private fun doneNote(job: Exports.Job, video: VideoRef?, error: String?): Notification {
+        val b = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_cut)
+            .setAutoCancel(true)
+            .setVisibility(if (job.private) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+        when {
+            video == null -> b.setContentTitle(if (job.private) "A private video couldn't be saved" else "“${job.name}” couldn't be saved")
+                .setContentText(error ?: "Something went wrong")
+                .setStyle(NotificationCompat.BigTextStyle().bigText(error ?: "Something went wrong"))
+                .setContentIntent(pending(openList(job.private), 3))
+            job.private -> b.setContentTitle("Private video saved")
+                .setContentText("It's in the private area, under Made in VB Player")
+                .setContentIntent(pending(openList(true), 3))
+            else -> b.setContentTitle("Saved: ${video.name}")
+                .setContentText("In Movies/${VideoFiles.FOLDER}. Tap to play it.")
+                .setContentIntent(pending(PlayerActivity.intent(this, listOf(video)), 3))
+        }
+        return b.build()
+    }
+
+    companion object {
+        const val ACTION_START = "app.videobrowser.player.export.START"
+        const val ACTION_CANCEL = "app.videobrowser.player.export.CANCEL"
+        private const val CHANNEL = "exports"
+        private const val NOTE_PROGRESS = 41
+        private const val NOTE_DONE = 42
+    }
+}

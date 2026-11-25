@@ -39,6 +39,9 @@ import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.edits.EditsActivity
+import app.videobrowser.player.edits.ExportService
+import app.videobrowser.player.edits.Exports
+import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.player.EditPlan.Mark
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
@@ -115,6 +118,8 @@ class ScreensTest {
     @After fun tearDown() {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
         Store.resetForTest()
+        Exports.resetForTest()
+        VideoFiles.privateDir(app).deleteRecursively()
     }
 
     private fun idle(rounds: Int = 30) {
@@ -872,6 +877,78 @@ class ScreensTest {
         assertEquals(e.id, t.edit?.id)
         assertEquals(1, t.editIndex())
         assertEquals(1_000L, t.player.currentPosition)
+    }
+
+    private fun askToExport(a: android.app.Activity, e: Edit) {
+        val starter = a.javaClass.getDeclaredField("export").apply { isAccessible = true }.get(a) as app.videobrowser.player.edits.ExportStarter
+        starter.ask(e)
+        idle()
+    }
+
+    @Test fun savingAnEditAsAVideoFileStartsTheExport() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000), EditPart(ref(2), 3_000, 9_000))))
+        val list = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app)))
+        idle(30)
+        askToExport(list, e)
+        val dialog = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val says = (dialog.findViewById<android.widget.TextView>(android.R.id.message))!!.text.toString()
+        assertTrue(says, says.contains("Movies/VB Player") && says.contains("its 2 parts"))
+        shot(list, "32-save-as-video")
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle()
+        val started = shadowOf(app).nextStartedService
+        assertEquals(ExportService::class.java.name, started?.component?.className)
+        assertEquals(ExportService.ACTION_START, started?.action)
+        assertTrue(Exports.isWaiting(e.id))
+        assertTrue("shown on the edit", treeText(list.window.decorView).contains("⬇ waiting"))
+        // ⏹ Stop saving it takes it off the list.
+        Exports.cancel(list, e.id); idle()
+        assertTrue(Exports.job(e.id) == null)
+    }
+
+    @Test fun aPrivateEditIsSavedPrivately() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        Store.setPrivate(listOf(ref(1)), true)
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Secret", listOf(EditPart(ref(1), 0, 5_000))))
+        Privacy.unlock()
+        val list = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app, private = true)))
+        idle(30)
+        askToExport(list, e)
+        val dialog = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val says = (dialog.findViewById<android.widget.TextView>(android.R.id.message))!!.text.toString()
+        assertTrue(says, says.contains("stays private") && !says.contains("Movies/"))
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle()
+        assertTrue(Exports.job(e.id)?.private == true)
+    }
+
+    @Test fun privateVideosMadeFromEditsShowOnlyInThePrivateArea() {
+        val f = File(VideoFiles.privateDir(app).apply { mkdirs() }, "Secret (edit).mp4").apply { writeBytes(ByteArray(4096)) }
+        val made = VideoRef(android.net.Uri.fromFile(f).toString(), f.name, f.length(), durationMs = 42_000)
+        Store.setPrivate(listOf(made), true)
+        assertTrue(VideoFiles.isPrivateFile(app, made.uri))
+        assertTrue(!VideoFiles.isPrivateFile(app, android.net.Uri.fromFile(File(app.filesDir, "videos.json")).toString()))
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val text = treeText(priv.window.decorView)
+        assertTrue(text, text.contains("Secret (edit)") && text.contains("Made in VB Player"))
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        assertTrue(!treeText(home.window.decorView).contains("Secret (edit)"))
+        // From the private area's player it can be shared (through VB Player's file provider).
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java,
+            PlayerActivity.intent(app, listOf(made)).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
+        idle()
+        a.javaClass.getDeclaredMethod("share", VideoRef::class.java).apply { isAccessible = true }.invoke(a, made)
+        val chooser = shadowOf(a).nextStartedActivity
+        val send = androidx.core.content.IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent::class.java)!!
+        val stream = androidx.core.content.IntentCompat.getParcelableExtra(send, Intent.EXTRA_STREAM, android.net.Uri::class.java)!!
+        assertEquals("content", stream.scheme)
+        assertEquals("${app.packageName}.files", stream.authority)
     }
 
     @Test fun libraryLoopsThePickedVideosClips() {

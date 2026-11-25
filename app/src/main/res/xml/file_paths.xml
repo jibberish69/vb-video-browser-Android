@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Private videos VB Player made, shared on request (↗ Share or save) from the private area. -->
+<paths>
+    <files-path name="private" path="private-videos/" />
+</paths>

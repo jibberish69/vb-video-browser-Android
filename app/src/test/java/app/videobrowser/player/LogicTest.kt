@@ -8,6 +8,7 @@ import app.videobrowser.player.player.Box
 import app.videobrowser.player.player.ClipPlan
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.EditPlan.Mark
+import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.player.SkipRun
 import app.videobrowser.player.player.TapMath
 import app.videobrowser.player.player.TileMath
@@ -391,5 +392,37 @@ class LogicTest {
         assertEquals("Beach Day (edit)", EditPlan.defaultName(va, emptyList()))
         assertEquals("Beach Day (edit 2)", EditPlan.defaultName(va, listOf("beach day (edit)")))
         assertEquals("Beach Day (edit 3)", EditPlan.defaultName(va, listOf("Beach Day (edit)", "Beach Day (edit 2)")))
+    }
+
+    @Test fun exportsFitWithin1080pInEvenNumbers() {
+        assertEquals(1920 to 1080, ExportPlan.outputSize(3840, 2160))
+        assertEquals(1080 to 1920, ExportPlan.outputSize(2160, 3840))
+        assertEquals("smaller ones stay as they are", 1280 to 720, ExportPlan.outputSize(1280, 720))
+        assertEquals(640 to 480, ExportPlan.outputSize(640, 480))
+        assertEquals("odd sizes made even", 852 to 480, ExportPlan.outputSize(853, 480))
+        assertEquals("ultra-wide", 1920 to 818, ExportPlan.outputSize(2560, 1090))
+        assertEquals("unknown", 1920 to 1080, ExportPlan.outputSize(0, 0))
+    }
+
+    @Test fun aPartsZoomBecomesACropThatStaysOnThePicture() {
+        fun near(want: FloatArray, got: FloatArray) = want.indices.forEach { assertEquals(want[it], got[it], 0.001f) }
+        // 2× in the middle: the middle half each way.
+        near(floatArrayOf(-0.5f, 0.5f, -0.5f, 0.5f), ExportPlan.crop(Zoom(2f, 0.5f, 0.5f)))
+        // 2× at the top-left corner: kept on the picture (left −1, top +1).
+        near(floatArrayOf(-1f, 0f, 0f, 1f), ExportPlan.crop(Zoom(2f, 0f, 0f)))
+        // 4× a quarter in from the right, near the bottom.
+        near(floatArrayOf(0.25f, 0.75f, -0.75f, -0.25f), ExportPlan.crop(Zoom(4f, 0.75f, 0.75f)))
+        // No zoom: the whole picture.
+        near(floatArrayOf(-1f, 1f, -1f, 1f), ExportPlan.crop(Zoom(1f, 0.3f, 0.9f)))
+    }
+
+    @Test fun exportFileNamesAreSafeAndFree() {
+        assertEquals("Beach Day (edit).mp4", ExportPlan.fileName("Beach Day (edit)"))
+        assertEquals("a b c d.mp4", ExportPlan.fileName("a/b:c*d"))
+        assertEquals("secret.mp4", ExportPlan.fileName("..secret"))
+        assertEquals("Edit.mp4", ExportPlan.fileName(" ?? "))
+        val taken = setOf("x.mp4", "x (2).mp4")
+        assertEquals("x (3).mp4", ExportPlan.unique("x.mp4") { it in taken })
+        assertEquals("y.mp4", ExportPlan.unique("y.mp4") { it in taken })
     }
 }

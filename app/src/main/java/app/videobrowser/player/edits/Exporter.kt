@@ -1,0 +1,147 @@
+package app.videobrowser.player.edits
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Crop
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.player.EditPlan
+import app.videobrowser.player.player.ExportPlan
+import java.io.File
+
+/**
+ * ⬇ Makes a video file from an edit with Media3's Transformer: each part clipped from its video,
+ * at its speed and with its framing, every part fitted to one picture size, one after another,
+ * as H.264 video and AAC sound in an MP4 (the kind every phone, TV and Google Drive plays).
+ * Use from the main thread: Transformer reports there.
+ */
+@OptIn(UnstableApi::class)
+class Exporter(private val context: Context) {
+    interface Listener {
+        fun onDone(result: ExportResult)
+        fun onError(message: String)
+    }
+
+    private var transformer: Transformer? = null
+    private val holder = ProgressHolder()
+
+    /** Starts making [out] from [e], at [size] (from [ExportPlan.outputSize]). */
+    fun start(e: Edit, size: Pair<Int, Int>, out: File, listener: Listener) {
+        out.parentFile?.mkdirs()
+        out.delete()
+        val t = Transformer.Builder(context)
+            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    transformer = null
+                    listener.onDone(exportResult)
+                }
+
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    transformer = null
+                    out.delete()
+                    listener.onError(explain(exportException))
+                }
+            })
+            .build()
+        transformer = t
+        t.start(composition(e, size), out.path)
+    }
+
+    /** How far it has got, 0–100, or −1 while that isn't known. */
+    fun progress(): Int {
+        val t = transformer ?: return -1
+        return if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) holder.progress else -1
+    }
+
+    fun cancel() {
+        transformer?.cancel()
+        transformer = null
+    }
+
+    private fun composition(e: Edit, size: Pair<Int, Int>): Composition {
+        val items = e.parts.map { item(it, size) }
+        return Composition.Builder(EditedMediaItemSequence(items))
+            // Parts without sound get silence, so the file has sound all the way through.
+            .experimentalSetForceAudioTrack(true)
+            // HDR videos (newer phones film in HDR) are turned into ordinary colour for H.264.
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build()
+    }
+
+    private fun item(p: EditPart, size: Pair<Int, Int>): EditedMediaItem {
+        val media = MediaItem.Builder()
+            .setUri(Uri.parse(p.video.uri))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(p.start)
+                    .setEndPositionMs(maxOf(p.end, p.start + EditPlan.MIN_PART_MS))
+                    .build(),
+            )
+            .build()
+        val audio = ArrayList<AudioProcessor>()
+        val video = ArrayList<Effect>()
+        if (p.speed != 1f) {
+            audio += SonicAudioProcessor().apply { setSpeed(p.speed); setPitch(1f) }
+            video += SpeedChangeEffect(p.speed)
+        }
+        p.zoom?.takeIf { it.isZoomed }?.let { z ->
+            val c = ExportPlan.crop(z)
+            video += Crop(c[0], c[1], c[2], c[3])
+        }
+        // Every part the same size: fitted in, with black bars if its shape differs from the first.
+        video += Presentation.createForWidthAndHeight(size.first, size.second, Presentation.LAYOUT_SCALE_TO_FIT)
+        return EditedMediaItem.Builder(media).setEffects(Effects(audio, video)).build()
+    }
+
+    private fun explain(e: ExportException): String = when (e.errorCode) {
+        ExportException.ERROR_CODE_IO_FILE_NOT_FOUND, ExportException.ERROR_CODE_IO_NO_PERMISSION ->
+            "a video in the edit can't be read (moved or deleted?)"
+        ExportException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, ExportException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        ExportException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            "a video from the PC couldn't be reached (is the PC on, and the phone on the home Wi-Fi?)"
+        ExportException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED, ExportException.ERROR_CODE_DECODING_FAILED ->
+            "this phone can't decode a video in the edit"
+        ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED, ExportException.ERROR_CODE_ENCODING_FAILED ->
+            "this phone's video encoder refused (try again with fewer apps open)"
+        else -> "${e.errorCodeName} (${e.message ?: "no details"})"
+    }
+
+    companion object {
+        /** The shown picture size of a video (turned upright as it plays), or 0×0 if it can't be read. */
+        fun shownSize(context: Context, uri: String): Pair<Int, Int> {
+            val r = MediaMetadataRetriever()
+            return try {
+                val u = Uri.parse(uri)
+                if (u.scheme == "http" || u.scheme == "https") r.setDataSource(uri, HashMap()) else r.setDataSource(context, u)
+                val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rot == 90 || rot == 270) h to w else w to h
+            } catch (_: Exception) {
+                0 to 0
+            } finally {
+                runCatching { r.release() }
+            }
+        }
+    }
+}

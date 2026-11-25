@@ -85,6 +85,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     /** Opened from the private area: private videos only, no screenshots, locks when you leave. */
     private val isPrivate by lazy { intent.getBooleanExtra(EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
+    private val export = app.videobrowser.player.edits.ExportStarter(this) { if (isPrivate) guard.expectReturn() }
 
     /** Delete and info. A deleted video's tile closes, and it leaves any clips loop it was queued in. */
     private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }) { gone ->
@@ -512,6 +513,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 if (tile.editParts.size > 1) m.add(0, 2, 1, "⏭ Next part")
                 m.add(0, 27, 1, if (tile.edit?.loop == true) "✓ 🔁 Loop the edit" else "🔁 Loop the edit")
                 m.add(0, 28, 1, "▶ Play this video normally (leave the edit)")
+                // A draft is still just the video; once changed (and saved), it can be made into a file.
+                if (!tile.editDraft) m.add(0, 31, 1, "⬇ Save the edit as a video file…")
             }
             if (tile.mode != VideoTile.Mode.WALL) m.add(0, 19, 1, if (inEdit) "⏬ Add a video to this edit…" else "⏬ Play next (after this one)…")
             if (tile.mode == VideoTile.Mode.WALL) {
@@ -539,7 +542,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
             m.add(0, 23, 10, if (sleepAt > 0) "⏾ Sleep timer (${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left)" else "⏾ Sleep timer…")
             m.add(0, 24, 10, "📺 Show on a TV (cast the screen)…")
-            if (tile.ref?.let { it.isRemote || it.uri.startsWith("content://") } == true) m.add(0, 25, 10, "↗ Share or save (Drive, …)")
+            val shareable = tile.ref?.let { it.isRemote || it.uri.startsWith("content://") || app.videobrowser.player.edits.VideoFiles.isPrivateFile(this@PlayerActivity, it.uri) } == true
+            if (shareable) m.add(0, 25, 10, "↗ Share or save (Drive, …)")
             m.add(0, 22, 10, if (statsOn) "✓ 📊 Playback stats" else "📊 Playback stats")
             m.add(0, 16, 10, "ⓘ Info")
             if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(0, 17, 11, "🗑 Delete from the phone…")
@@ -581,6 +585,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     28 -> tile.stopEdit()
                     29 -> makeEdit(tile)
                     30 -> saveLoopAsEdit(tile)
+                    31 -> tile.edit?.let { e -> export.ask(e) }
                     23 -> chooseSleep()
                     24 -> castScreen()
                     25 -> tile.ref?.let { share(it) }
@@ -666,8 +671,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val send = if (ref.isRemote) {
             Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ref.uri)
         } else {
+            // A private video VB Player made lives in its own storage: handed over through its file provider.
+            val stream = if (app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, ref.uri)) {
+                androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", java.io.File(Uri.parse(ref.uri).path!!))
+            } else {
+                Uri.parse(ref.uri)
+            }
             Intent(Intent.ACTION_SEND).setType("video/*")
-                .putExtra(Intent.EXTRA_STREAM, Uri.parse(ref.uri))
+                .putExtra(Intent.EXTRA_STREAM, stream)
                 .putExtra(Intent.EXTRA_TITLE, ref.name)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

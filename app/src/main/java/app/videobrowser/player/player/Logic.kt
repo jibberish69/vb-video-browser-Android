@@ -3,6 +3,7 @@ package app.videobrowser.player.player
 import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.data.Zoom
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -406,6 +407,53 @@ object EditPlan {
             if (name.lowercase() !in names) return name
             n++
         }
+    }
+}
+
+/** ⬇ The plain parts of saving an edit as a video file. */
+object ExportPlan {
+    /**
+     * The picture size of the file: the first part's ([w]×[h], as shown), made to fit within
+     * 1920×1080 (or 1080×1920 upright) without growing, in even numbers as video encoders need.
+     * Every part is fitted into this size.
+     */
+    fun outputSize(w: Int, h: Int, maxLong: Int = 1920, maxShort: Int = 1080): Pair<Int, Int> {
+        if (w <= 0 || h <= 0) return maxLong to maxShort
+        val wide = w >= h
+        val (limW, limH) = if (wide) maxLong to maxShort else maxShort to maxLong
+        val k = minOf(1.0, limW.toDouble() / w, limH.toDouble() / h)
+        fun even(v: Double) = (v.roundToInt() / 2 * 2).coerceAtLeast(2)
+        return even(w * k) to even(h * k)
+    }
+
+    /**
+     * A part's zoom as the stretch of the picture to keep, in the −1..1 coordinates Media3's Crop
+     * takes: left, right, bottom, top (y up). [Zoom.x], [Zoom.y] are the picture point at the middle
+     * of the view, as shares from the left and the top; the window never runs off the picture.
+     */
+    fun crop(z: Zoom): FloatArray {
+        val s = z.s.coerceAtLeast(1f)
+        val half = 1f / s
+        val cx = (2f * z.x - 1f).coerceIn(-1f + half, 1f - half)
+        val cy = (1f - 2f * z.y).coerceIn(-1f + half, 1f - half)
+        return floatArrayOf(cx - half, cx + half, cy - half, cy + half)
+    }
+
+    /** A file name from the edit's name: without characters file systems reject, ending in .mp4. */
+    fun fileName(name: String): String {
+        val clean = name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), " ").replace(Regex("\\s+"), " ").trim().trimStart('.')
+        val base = clean.take(100).ifBlank { "Edit" }
+        return "$base.mp4"
+    }
+
+    /** [fileName], or "name (2).mp4", "name (3).mp4"… when [taken]. */
+    fun unique(fileName: String, taken: (String) -> Boolean): String {
+        if (!taken(fileName)) return fileName
+        val base = fileName.substringBeforeLast('.')
+        val ext = fileName.substringAfterLast('.', "mp4")
+        var n = 2
+        while (taken("$base ($n).$ext")) n++
+        return "$base ($n).$ext"
     }
 }
 

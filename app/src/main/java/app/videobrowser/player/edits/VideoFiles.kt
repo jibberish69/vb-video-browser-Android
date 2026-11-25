@@ -1,0 +1,107 @@
+package app.videobrowser.player.edits
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.player.ExportPlan
+import java.io.File
+
+/** Where saved edits go. */
+object VideoFiles {
+    /** The folder, under the phone's Movies, that saved edits go in. */
+    const val FOLDER = "VB Player"
+
+    /**
+     * Private videos VB Player makes stay in its own storage: never in Android's media library, the
+     * gallery or other apps, and not in Android's cloud backup. Uninstalling VB Player deletes them.
+     */
+    fun privateDir(context: Context) = File(context.filesDir, "private-videos")
+
+    fun isPrivateFile(context: Context, uri: String): Boolean {
+        val u = Uri.parse(uri)
+        if (u.scheme != "file") return false
+        val path = u.path ?: return false
+        return File(path).canonicalPath.startsWith(privateDir(context).canonicalPath + File.separator)
+    }
+
+    /** The private videos VB Player has made, as library entries (newest first). */
+    fun privateVideos(context: Context, lengthOf: (File) -> Long): List<VideoRef> =
+        (privateDir(context).listFiles() ?: emptyArray())
+            .filter { it.isFile && it.name.endsWith(".mp4") && it.length() > 0 }
+            .sortedByDescending { it.lastModified() }
+            .map { f ->
+                VideoRef(
+                    uri = Uri.fromFile(f).toString(), name = f.name, size = f.length(), durationMs = lengthOf(f),
+                    folder = "Made in VB Player", modified = f.lastModified(),
+                )
+            }
+
+    /** Moves a made video into the private folder as [fileName] (or a free name like it). */
+    fun keepPrivate(context: Context, made: File, fileName: String, durationMs: Long, w: Int, h: Int): VideoRef {
+        val dir = privateDir(context).apply { mkdirs() }
+        val name = ExportPlan.unique(fileName) { File(dir, it).exists() }
+        val f = File(dir, name)
+        if (!made.renameTo(f)) {
+            made.copyTo(f, overwrite = true)
+            made.delete()
+        }
+        return VideoRef(
+            uri = Uri.fromFile(f).toString(), name = f.name, size = f.length(), durationMs = durationMs,
+            width = w, height = h, folder = "Made in VB Player", modified = f.lastModified(),
+        )
+    }
+
+    /**
+     * Puts a made video in the phone's Movies/VB Player folder, in Android's media library, so the
+     * library, the gallery and other apps (Drive, a TV app…) see it. Android 8 and 9 need the
+     * storage permission for this (asked for before exporting).
+     */
+    fun publish(context: Context, made: File, fileName: String, durationMs: Long, w: Int, h: Int): VideoRef {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + FOLDER)
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: throw IllegalStateException("Android didn't make room for the video")
+            try {
+                resolver.openOutputStream(uri)?.use { out -> made.inputStream().use { it.copyTo(out) } }
+                    ?: throw IllegalStateException("Android didn't open the new video for writing")
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+            // Android may have renamed it ("name (1).mp4") if the name was taken.
+            val shown = resolver.query(uri, arrayOf(MediaStore.Video.Media.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            } ?: fileName
+            val size = made.length()
+            made.delete()
+            return VideoRef(
+                uri = uri.toString(), name = shown, size = size, durationMs = durationMs, width = w, height = h,
+                folder = FOLDER, modified = System.currentTimeMillis(), mediaId = ContentUris.parseId(uri),
+            )
+        }
+        @Suppress("DEPRECATION")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), FOLDER).apply { mkdirs() }
+        val name = ExportPlan.unique(fileName) { File(dir, it).exists() }
+        val f = File(dir, name)
+        made.copyTo(f, overwrite = true)
+        made.delete()
+        MediaScannerConnection.scanFile(context, arrayOf(f.path), arrayOf("video/mp4"), null)
+        return VideoRef(
+            uri = Uri.fromFile(f).toString(), name = f.name, size = f.length(), durationMs = durationMs,
+            width = w, height = h, folder = FOLDER, modified = f.lastModified(),
+        )
+    }
+}

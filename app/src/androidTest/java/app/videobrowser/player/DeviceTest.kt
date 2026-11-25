@@ -25,6 +25,12 @@ import androidx.test.rule.GrantPermissionRule
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.edits.EditsActivity
+import app.videobrowser.player.edits.Exporter
+import app.videobrowser.player.edits.Exports
+import app.videobrowser.player.edits.VideoFiles
+import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.PlayerActivity
@@ -64,6 +70,7 @@ class DeviceTest {
         else GrantPermissionRule.grant(Manifest.permission.READ_EXTERNAL_STORAGE)
 
     @Before fun setUp() {
+        inst.runOnMainSync { Exports.resetForTest() }
         ctx.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).commit()
         Store.resetForTest()
         File(ctx.filesDir, "videos.json").delete()
@@ -365,6 +372,96 @@ class DeviceTest {
         // The middle part (2 s of video at 2×) takes about a second; the last about 2 s.
         assertTrue("middle part at 2×: ${gaps[1]} ms", gaps[1] in 600..2_200)
         assertTrue("last part: ${gaps[2]} ms", gaps[2] in 1_400..3_500)
+    }
+
+    /** Makes a video file from [e] with the exporter itself, and waits for it. */
+    private fun exportNow(e: Edit, size: Pair<Int, Int>): Pair<File, androidx.media3.transformer.ExportResult> {
+        val out = File(ctx.cacheDir, "test-export.mp4").also { made += it }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val got = arrayOfNulls<androidx.media3.transformer.ExportResult>(1)
+        val error = arrayOfNulls<String>(1)
+        // Kept until it has finished.
+        val exporter = main { Exporter(ctx) }
+        main {
+            exporter.start(e, size, out, object : Exporter.Listener {
+                override fun onDone(result: androidx.media3.transformer.ExportResult) { got[0] = result; done.countDown() }
+                override fun onError(message: String) { error[0] = message; done.countDown() }
+            })
+        }
+        assertTrue("export finished in time", done.await(180, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, error[0])
+        return out to got[0]!!
+    }
+
+    @Test fun anEditIsSavedAsAVideoFile() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        val blue = video("blue.mp4")
+        val e = Edit(Store.newEditId(), "Saved", listOf(
+            EditPart(red, 1_000, 4_000),                                 // 3 s
+            EditPart(green, 5_000, 9_000, speed = 2f),                   // 4 s at 2×: 2 s
+            EditPart(blue, 2_000, 4_000, zoom = Zoom(2f, 0.5f, 0.5f)),   // 2 s, zoomed in
+        ))
+        val (out, r) = exportNow(e, ExportPlan.outputSize(320, 180))
+        log("export: ${r.durationMs} ms, ${r.width}x${r.height}, ${r.fileSizeBytes} bytes, video ${r.videoEncoderName}, audio ${r.audioEncoderName}")
+        assertEquals("3 s + 2 s + 2 s", 7_000.0, r.durationMs.toDouble(), 400.0)
+        val m = android.media.MediaMetadataRetriever()
+        try {
+            m.setDataSource(out.path)
+            assertEquals("yes", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
+            assertEquals("sound all the way", "yes", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            assertEquals("320", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
+            assertEquals("180", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT))
+            fun colourAt(ms: Long): Int {
+                val b = m.getFrameAtTime(ms * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!
+                return b.getPixel(b.width / 2, b.height / 2)
+            }
+            val seen = listOf(1_500L, 4_000L, 6_000L).map { hex(colourAt(it)) }
+            log("export colours at 1.5 s, 4 s, 6 s: $seen")
+            assertTrue("red first: $seen", near(colourAt(1_500), colors.getValue("red.mp4")))
+            assertTrue("then green: $seen", near(colourAt(4_000), colors.getValue("green.mp4")))
+            assertTrue("then blue: $seen", near(colourAt(6_000), colors.getValue("blue.mp4")))
+        } finally {
+            m.release()
+        }
+    }
+
+    @Test fun savedEditsGoToMoviesAndPrivateOnesStayPrivate() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        Store.setPrivate(listOf(green), true)
+        val normal = Store.saveEdit(Edit(Store.newEditId(), "VB test edit", listOf(EditPart(red, 0, 2_000))))
+        val secret = Store.saveEdit(Edit(Store.newEditId(), "VB test secret", listOf(EditPart(green, 0, 2_000))))
+        val results = java.util.concurrent.ConcurrentHashMap<String, Exports.Done>()
+        // From a screen of the app, as with the menu (an app in the background may not start this kind of work).
+        val s = ActivityScenario.launch<EditsActivity>(EditsActivity.intent(ctx))
+        scenarios += s
+        main {
+            Exports.addListener { Exports.last?.let { results[it.editId] = it } }
+            Exports.start(ctx, normal)
+            Exports.start(ctx, secret)
+        }
+        waitFor("both saved", 180_000) { results.size == 2 }
+        val n = results.getValue(normal.id)
+        val p = results.getValue(secret.id)
+        log("saved: ${n.video} / ${p.video}, errors ${n.error} / ${p.error}")
+        assertEquals(null, n.error)
+        assertEquals(null, p.error)
+        // The normal one is in the phone's Movies/VB Player, in Android's media library.
+        val uri = Uri.parse(n.video!!.uri)
+        inserted += uri
+        assertEquals("content", uri.scheme)
+        ctx.contentResolver.query(uri, arrayOf(MediaStore.Video.Media.RELATIVE_PATH, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION), null, null, null)!!.use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("Movies/VB Player/", c.getString(0))
+            assertTrue(c.getString(1), c.getString(1).startsWith("VB test edit"))
+        }
+        // The private one is in VB Player's own storage, and private.
+        val f = File(Uri.parse(p.video!!.uri).path!!)
+        made += f
+        assertTrue(f.isFile && f.length() > 0)
+        assertTrue(VideoFiles.isPrivateFile(ctx, p.video!!.uri))
+        assertTrue(main { Store.isPrivate(p.video!!.key) })
     }
 
     @Test fun clipWallMovesOnToOtherClips() {

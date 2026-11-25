@@ -1,0 +1,67 @@
+package app.videobrowser.player.edits
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+
+/**
+ * ⬇ Edits being saved as video files: the one being made, the ones waiting, and how the last one
+ * went. The work itself runs in [ExportService]. Use from the main thread.
+ */
+object Exports {
+    class Job(val editId: String, val name: String, val private: Boolean) {
+        /** How far it has got, 0–100, or −1 while that isn't known. */
+        var progress = -1
+        internal var cancelled = false
+    }
+
+    /** A finished export: the new video, or why there isn't one ([CANCELLED] if it was stopped). */
+    data class Done(val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?)
+
+    const val CANCELLED = "cancelled"
+
+    private val waiting = ArrayDeque<Job>()
+    var current: Job? = null
+        internal set
+    var last: Done? = null
+        internal set
+    private val listeners = LinkedHashSet<() -> Unit>()
+
+    fun addListener(l: () -> Unit) { listeners += l }
+    fun removeListener(l: () -> Unit) { listeners -= l }
+    internal fun changed() = listeners.toList().forEach { it() }
+
+    /** The export of this edit, being made or waiting. */
+    fun job(editId: String): Job? = current?.takeIf { it.editId == editId } ?: waiting.firstOrNull { it.editId == editId }
+
+    fun isWaiting(editId: String) = waiting.any { it.editId == editId }
+
+    internal fun next(): Job? = waiting.removeFirstOrNull()
+
+    /** Saves [e] as a video file, after any already waiting, in the background with a notification. */
+    fun start(context: Context, e: Edit) {
+        if (job(e.id) != null) return
+        waiting.addLast(Job(e.id, e.name, Store.isPrivateEdit(e)))
+        changed()
+        ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+    }
+
+    /** Stops the export of this edit (or takes it off the waiting list). */
+    fun cancel(context: Context, editId: String) {
+        if (waiting.removeAll { it.editId == editId }) changed()
+        if (current?.editId == editId) {
+            context.startService(Intent(context, ExportService::class.java).setAction(ExportService.ACTION_CANCEL))
+        }
+    }
+
+    /** For tests. */
+    fun resetForTest() {
+        waiting.clear()
+        current = null
+        last = null
+        listeners.clear()
+    }
+}

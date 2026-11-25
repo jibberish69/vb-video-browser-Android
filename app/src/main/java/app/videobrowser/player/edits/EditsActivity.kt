@@ -46,6 +46,11 @@ class EditsActivity : AppCompatActivity() {
 
     private fun Intent.keepPrivate(): Intent = if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
 
+    private val export = ExportStarter(this) { if (isPrivate) guard.expectReturn() }
+    /** The finished export already reported on this screen. */
+    private var reported: Exports.Done? = null
+    private val exportsChanged: () -> Unit = { onExportsChanged() }
+
     private var shown: List<Edit> = emptyList()
     private lateinit var title: TextView
     private lateinit var empty: TextView
@@ -98,14 +103,33 @@ class EditsActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        // A result from while this screen was away isn't news on coming back.
+        reported = Exports.last
+        Exports.addListener(exportsChanged)
         if (isPrivate && !guard.start()) return
         refresh()
     }
 
     override fun onStop() {
         super.onStop()
+        Exports.removeListener(exportsChanged)
         if (isPrivate) guard.stop()
         Store.flush()
+    }
+
+    /** An export moved on: show its progress on its edit, and say how a finished one went. */
+    private fun onExportsChanged() {
+        adapter.notifyDataSetChanged()
+        val done = Exports.last ?: return
+        if (done == reported) return
+        reported = done
+        if (done.private != isPrivate || done.error == Exports.CANCELLED) return
+        val msg = when {
+            done.error != null -> "“${done.name}” couldn't be saved: ${done.error}"
+            done.private -> "Saved: ${done.video?.name}. It's in the private area, under Made in VB Player."
+            else -> "Saved: ${done.video?.name}, in Movies/${VideoFiles.FOLDER}"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -132,6 +156,8 @@ class EditsActivity : AppCompatActivity() {
     private fun menuFor(e: Edit, anchor: View) {
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 1, "▶ Play")
+            if (Exports.job(e.id) != null) menu.add(0, 7, 1, "⏹ Stop saving it as a video")
+            else menu.add(0, 6, 1, "⬇ Save as a video file…")
             menu.add(0, 2, 2, if (e.loop) "✓ 🔁 Starts again after the last part" else "🔁 Start again after the last part")
             menu.add(0, 3, 3, "✏ Rename")
             menu.add(0, 4, 4, "⧉ Make a copy")
@@ -139,6 +165,8 @@ class EditsActivity : AppCompatActivity() {
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> play(e)
+                    6 -> export.ask(e)
+                    7 -> { Exports.cancel(this@EditsActivity, e.id); refresh() }
                     2 -> { Store.saveEdit(e.copy(loop = !e.loop)); refresh() }
                     3 -> rename(e)
                     4 -> {
@@ -193,6 +221,13 @@ class EditsActivity : AppCompatActivity() {
                 Format.dur(EditPlan.totalMs(e.parts)),
                 if (videos > 1) "$videos videos" else "",
                 if (e.loop) "🔁" else "",
+                Exports.job(e.id)?.let { j ->
+                    when {
+                        Exports.isWaiting(e.id) -> "⬇ waiting"
+                        j.progress >= 0 -> "⬇ ${j.progress} %"
+                        else -> "⬇ saving…"
+                    }
+                } ?: "",
             ).filter { it.isNotEmpty() }.joinToString(" · ")
             ThumbLoader.load(h.tile.image, first.video, first.start)
             h.tile.setOnClickListener { play(e) }
