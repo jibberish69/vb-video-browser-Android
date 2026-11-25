@@ -494,6 +494,24 @@ class ScreensTest {
         shot(d.window!!.decorView, "15-info")
     }
 
+    @Test fun infoForAScreenTurnedWhileReadingIsNotShownOnTheOldScreen() {
+        grant()
+        seedHistory()
+        val c = Robolectric.buildActivity(MainActivity::class.java)
+        controllers += c
+        c.setup()
+        idle(60)
+        val panel = findView(c.get().window.decorView, LibraryPanel::class.java)!!
+        val grid = findView(c.get().window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        val before = ShadowDialog.getLatestDialog()
+        panel.onSelectionAction(LibraryPanel.MENU_INFO)
+        // Turning the phone destroys this screen before the file has been read.
+        c.saveInstanceState(android.os.Bundle()).pause().stop().destroy()
+        idle(40)
+        assertTrue("no dialog on the destroyed screen", ShadowDialog.getLatestDialog() === before)
+    }
+
     @Test fun changingThePinNeedsTheCurrentOne() {
         Privacy.setPin("2468")
         val a = open(Robolectric.buildActivity(SettingsActivity::class.java))

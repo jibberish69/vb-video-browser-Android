@@ -102,6 +102,9 @@ class VideoActions(
             } finally {
                 // Whatever happened, report it, so deleted videos are always forgotten.
                 main.post {
+                    // The screen was recreated (turned) while deleting: its launcher and views are gone.
+                    // Keep the saved data tidy; the new screen reloads its list, and the rest can be deleted again.
+                    if (activity.isDestroyed) { if (done.isNotEmpty()) Store.forget(done); return@post }
                     if (needAsk.isNotEmpty()) askToDelete(needAsk)
                     if (done.isNotEmpty() || failed.isNotEmpty()) finished(done, failed)
                 }
@@ -194,7 +197,8 @@ class VideoActions(
         io.execute {
             val rows = infoRows(ref, app)
             main.post {
-                if (activity.isFinishing) return@post
+                // Closed, or recreated (turned) while reading the file: there's no window to show it on.
+                if (activity.isFinishing || activity.isDestroyed) return@post
                 val html = rows.joinToString("<br>") { (k, v) -> "<b>${esc(k)}</b>: ${esc(v)}" }
                 val tv = activity.text("", 15f, R.color.text).apply {
                     text = Html.fromHtml(html, Html.FROM_HTML_MODE_COMPACT)
