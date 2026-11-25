@@ -308,7 +308,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var released = false
 
     /** After a clip fails, the wall moves on a moment later (cancelled if playback is paused meanwhile). */
-    private val recoverWall = Runnable { if (!released && mode == Mode.WALL) host.nextClip(this)?.let { openWall(it) } }
+    private val recoverWall = Runnable { if (!released && mode == Mode.WALL && player.playWhenReady) host.nextClip(this)?.let { openWall(it) } }
 
     /**
      * A decoder that couldn't start is tried again a moment later (twice at most): with several
@@ -811,8 +811,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         cancelDecoderRetry()
         showError(error)
-        if (mode == Mode.WALL) {
-            // Skip a clip that can't play, so the wall keeps going.
+        // Skip a clip that can't play, so the wall keeps going; not when it was paused (left the app),
+        // since moving on starts playing. Play on the paused tile tries the clip again.
+        if (mode == Mode.WALL && player.playWhenReady) {
             removeCallbacks(recoverWall)
             postDelayed(recoverWall, 1500)
         }

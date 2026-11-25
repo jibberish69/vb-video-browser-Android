@@ -222,10 +222,13 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     override fun toggleSound(tile: VideoTile) {
         audible = if (audible === tile) null else tile
         paintAllSound()
-        syncFocus()
     }
 
-    private fun paintAllSound() = grid.order.forEach { it.paintSound() }
+    /** Shows who has the sound, and asks Android for it whenever a playing video has it (it may have just moved). */
+    private fun paintAllSound() {
+        grid.order.forEach { it.paintSound() }
+        syncFocus()
+    }
 
     override fun onBack() = finish()
 
@@ -468,7 +471,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (audible?.isPlaying() != true || requestFocus()) return
         android.util.Log.w("VBPlayer", "audio focus refused: playing muted")
         audible = null
-        paintAllSound()
+        grid.order.forEach { it.paintSound() }
         Toast.makeText(this, "Another app is using the sound (a call?), so the videos are muted. Turn a video's sound on to try again.", Toast.LENGTH_LONG).show()
     }
 

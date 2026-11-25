@@ -417,6 +417,36 @@ class ScreensTest {
         wall.finish()
     }
 
+    @Test fun aWallClipFailingAfterLeavingDoesNotRestartTheWall() {
+        seedHistory()
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle()
+        val t = wall.tiles[0]
+        val clip = t.wallClip
+        t.pause() // the app goes to the background
+        // The clip's loading fails afterwards (a PC link that stopped answering, say).
+        t.handleError(androidx.media3.common.PlaybackException("gone", null, androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2_000))
+        assertTrue("still paused", !t.player.playWhenReady)
+        assertTrue("didn't move on in the background", t.wallClip === clip)
+        wall.finish()
+    }
+
+    @Test fun onlyThisVideoAsksForTheSoundItGets() {
+        Prefs.startMuted = true
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        val a = player(0, 1)
+        idle()
+        // Another app holds the sound (a call, say) when the muted second video becomes the only one.
+        shadowOf(am).setNextFocusRequestResponse(android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        val t = a.tiles[1]
+        a.onSolo(t)
+        // Straight away: a player that is already playing may not report anything that would ask later.
+        assertTrue("asked for the sound", shadowOf(am).lastAudioFocusRequest != null)
+        assertEquals("refused, so it stays muted", 0f, t.player.volume, 0f)
+        a.finish()
+    }
+
     /* ---------- private area ---------- */
 
     @Test fun typingThePinInSearchOpensThePrivateArea() {
