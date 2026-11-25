@@ -532,6 +532,28 @@ class ScreensTest {
         assertEquals("no record brought back by the closing tile", null, Store.get(r.key))
     }
 
+    @Test fun aPickThatBecamePrivateIsDroppedFromTheMainLibrary() {
+        grant()
+        seedHistory()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        val picked = panel.javaClass.getDeclaredField("selectedRefs").apply { isAccessible = true }
+            .get(panel).let { @Suppress("UNCHECKED_CAST") (it as Map<String, VideoRef>).values.single() }
+        // Its folder is added to the private area meanwhile; back in the main library the list is refreshed.
+        Privacy.setPin("2468")
+        Store.setPrivate(listOf(picked), true)
+        panel.refresh(keepScroll = true)
+        idle()
+        assertTrue("selection bar gone", findAll(home.window.decorView).none { it is android.widget.TextView && it.text.toString().contains("picked") && it.isShown })
+        // Play together has nothing left to open in an unlocked player.
+        findAll(home.window.decorView).filterIsInstance<android.widget.TextView>().firstOrNull { it.text.toString().contains("Play together") }?.performClick()
+        idle()
+        assertEquals(null, shadowOf(home).nextStartedActivity)
+    }
+
     @Test fun infoShowsTheDetails() {
         grant()
         seedHistory()

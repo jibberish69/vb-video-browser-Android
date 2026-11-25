@@ -349,6 +349,7 @@ class LibraryPanel(
 
     /** Applies the list, search and sort. */
     fun refresh(keepScroll: Boolean = false) {
+        dropMisplacedPicks()
         val records = Store.all(private = privateMode)
         val all = visible()
         val byKey = all.associateBy { it.key }
@@ -457,7 +458,16 @@ class LibraryPanel(
         adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
     }
 
-    private fun pickedRefs(): List<VideoRef> = selected.mapNotNull { selectedRefs[it] }
+    /** Only picks that still belong here: one moved into (or out of) the private area meanwhile is left out. */
+    private fun pickedRefs(): List<VideoRef> = selected.mapNotNull { selectedRefs[it] }.filter { belongsHere(it) }
+
+    private fun belongsHere(r: VideoRef) = Store.isPrivate(r.key) == privateMode
+
+    /** Drops picks that have moved into (or out of) the private area since they were picked. */
+    private fun dropMisplacedPicks() {
+        val stale = selectedRefs.filterValues { !belongsHere(it) }.keys.toList()
+        stale.forEach { selected.remove(it); selectedRefs.remove(it) }
+    }
 
     /** ⋯ on the selection bar. Ids are public so tests can press them. */
     fun selectionMenu(anchor: View) {
