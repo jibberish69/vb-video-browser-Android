@@ -172,6 +172,17 @@ object Store {
         changed()
     }
 
+    /** ⬚ How a video's picture is shown. */
+    fun look(key: String): Look = synchronized(this) { records[key]?.look ?: Look() }
+
+    fun setLook(ref: VideoRef, look: Look) {
+        synchronized(this) {
+            if (look.isPlain && records[ref.key] == null) return
+            touch(ref).look = look
+        }
+        changed()
+    }
+
     /** 💬 The subtitles chosen for a video (see [VideoRecord.subs]) and the file's shift. */
     fun subtitles(key: String): Pair<String, Long> = synchronized(this) {
         records[key]?.let { it.subs to it.subsShiftMs } ?: ("" to 0L)
@@ -298,7 +309,7 @@ object Store {
             while (it.hasNext()) {
                 val r = it.next()
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0
-                if (!r.fav && r.clips.isEmpty() && r.subs.isEmpty() && r.ref.key !in privateKeys) it.remove()
+                if (!r.fav && r.clips.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.ref.key !in privateKeys) it.remove()
             }
         }
         changed()
@@ -357,6 +368,7 @@ object Store {
                 o.put("playMs", r.playMs)
                 if (r.loopClips) o.put("loopClips", true)
                 if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
+                if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
                 val clips = JSONArray()
                 for (c in r.clips) {
                     val co = JSONObject()
@@ -459,6 +471,7 @@ object Store {
                     loopClips = o.optBoolean("loopClips"),
                     subs = o.optString("subs"),
                     subsShiftMs = o.optLong("subsShift"),
+                    look = o.optJSONObject("look")?.let { l -> Look(l.optString("shape"), l.optInt("turn"), l.optBoolean("mirror")) } ?: Look(),
                 )
             }
             return out

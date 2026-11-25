@@ -2,6 +2,7 @@ package app.videobrowser.player.player
 
 import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import kotlin.math.abs
@@ -488,6 +489,39 @@ object SwipeMath {
     /** Volume steps: a swipe up the whole height goes from silent to full. */
     fun volume(start: Int, max: Int, dy: Float, height: Int): Int =
         if (height <= 0 || max <= 0) start else (start - dy / height * max).roundToInt().coerceIn(0, max)
+}
+
+/** ⬚ A video's [Look] in numbers: the picture's shape on screen and its size. */
+object LookMath {
+    /** The shapes to choose from, with their names. */
+    val shapes = listOf(
+        "" to "As filmed", "16:9" to "16:9 (wide)", "4:3" to "4:3", "21:9" to "21:9 (cinema)",
+        "1:1" to "1:1 (square)", "stretch" to "Stretch to fill the tile",
+    )
+
+    private fun forced(shape: String): Float? = when (shape) {
+        "16:9" -> 16f / 9f
+        "4:3" -> 4f / 3f
+        "21:9" -> 21f / 9f
+        "1:1" -> 1f
+        else -> null
+    }
+
+    /** The picture's shape on screen (width / height), or null to stretch it over the whole tile. */
+    fun aspect(videoAspect: Float, look: Look): Float? {
+        if (look.shape == "stretch") return null
+        val a = forced(look.shape) ?: videoAspect
+        return if (look.sideways) 1f / a else a
+    }
+
+    /** A [w]×[h] picture as shown: in its forced shape (same height), turned. */
+    fun shownSize(w: Int, h: Int, look: Look): Pair<Int, Int> {
+        val a = forced(look.shape)
+        val sw = if (a != null && h > 0) (h * a).roundToInt() else w
+        return if (look.sideways) h to sw else sw to h
+    }
+
+    fun nextTurn(turn: Int): Int = ((turn / 90 + 1) % 4) * 90
 }
 
 /** 🔊 Volume boost: louder than the phone's top volume. */

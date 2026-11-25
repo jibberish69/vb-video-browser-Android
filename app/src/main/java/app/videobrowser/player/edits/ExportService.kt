@@ -23,6 +23,7 @@ import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.ExportPlan
+import app.videobrowser.player.player.LookMath
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.PrivateActivity
 import java.io.File
@@ -104,7 +105,9 @@ class ExportService : Service() {
         // The first part's picture decides the file's size. Reading it can take a moment (a link to the PC).
         Thread {
             val first = e.parts.first().video
-            val shown = Exporter.shownSize(app, first.uri).takeIf { it.first > 0 } ?: (first.width to first.height)
+            val filmed = Exporter.shownSize(app, first.uri).takeIf { it.first > 0 } ?: (first.width to first.height)
+            // ⬚ As VB Player shows it (its shape forced, turned).
+            val shown = LookMath.shownSize(filmed.first, filmed.second, Store.look(first.key))
             val size = ExportPlan.outputSize(shown.first, shown.second)
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile

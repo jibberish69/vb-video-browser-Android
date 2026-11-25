@@ -28,6 +28,7 @@ import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
@@ -939,6 +940,42 @@ class ScreensTest {
         t2.subtitlesOff(); tick(100)
         assertEquals("", t2.subtitleText())
         assertEquals(VideoRecord.SUBS_OFF, Store.subtitles(v.key).first)
+        again.finish()
+    }
+
+    @Test fun aPictureCanBeReshapedTurnedAndMirroredAndIsRememberedThatWay() {
+        val a = player(0) // 1920×1080
+        val t = a.tiles[0]
+        val texture = t.textureView()
+        val wideW = texture.layoutParams.width
+        val wideH = texture.layoutParams.height
+        assertTrue("wide as filmed", wideW > wideH)
+        // ⟳ A quarter turn: the picture view is laid out the other way round, and turned.
+        t.setLook(Look(turn = 90)); idle()
+        assertEquals(90f, texture.rotation, 0.01f)
+        // Still laid out in the video's own (wide) shape; turned, its height is the width shown.
+        assertTrue("laid out wide", texture.layoutParams.width > texture.layoutParams.height)
+        assertEquals(texture.layoutParams.height.toFloat(), t.pictureWidth(), 1f)
+        assertTrue("shown upright, so it fills the upright screen's width", texture.layoutParams.height >= wideW - 1)
+        // ⇋ Mirrored: turned sideways, that's the picture's own up-down.
+        t.setLook(t.look.copy(mirror = true)); idle()
+        assertTrue(texture.scaleY < 0 && texture.scaleX > 0)
+        shot(a, "35-picture-turned")
+        // Remembered: the video opens turned and mirrored.
+        a.finish()
+        val again = player(0)
+        val t2 = again.tiles[0]
+        assertEquals(Look(turn = 90, mirror = true), t2.look)
+        assertEquals(90f, t2.textureView().rotation, 0.01f)
+        // Stretched: the picture covers the whole tile.
+        t2.setLook(Look(shape = "stretch")); idle()
+        assertEquals(t2.width, t2.textureView().layoutParams.width)
+        assertEquals(t2.height, t2.textureView().layoutParams.height)
+        assertEquals(0f, t2.textureView().rotation, 0.01f)
+        // 4:3: narrower than as filmed.
+        t2.setLook(Look(shape = "4:3")); idle()
+        val lp = t2.textureView().layoutParams
+        assertEquals(4f / 3f, lp.width.toFloat() / lp.height, 0.02f)
         again.finish()
     }
 

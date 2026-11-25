@@ -531,6 +531,59 @@ class DeviceTest {
         }
     }
 
+    /** The colour on screen at a point of a view (as Android composes the screen). */
+    private fun screenColour(v: View, fx: Float, fy: Float): Int {
+        val at = IntArray(2)
+        main { v.getLocationOnScreen(at) }
+        val shot = inst.uiAutomation.takeScreenshot()
+        return shot.getPixel((at[0] + v.width * fx).toInt(), (at[1] + v.height * fy).toInt())
+    }
+
+    @Test fun aTurnedPictureTurnsOnScreenInSavedFramesAndInSavedEdits() {
+        // A video red on its left half and blue on its right: a quarter turn clockwise puts red on top.
+        val r = video("halves.mp4").copy(durationMs = 10_000)
+        Store.setLook(r, app.videobrowser.player.data.Look(turn = 90))
+        val a = player(PlayerActivity.intent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { playing(t) }
+        main { a.lockForKids() } // the controls out of the way
+        Thread.sleep(800)
+        val top = screenColour(t, 0.5f, 0.35f)
+        val bottom = screenColour(t, 0.5f, 0.65f)
+        log("turned on screen: above ${hex(top)}, below ${hex(bottom)}")
+        assertTrue("red above: ${hex(top)}", near(top, Color.RED))
+        assertTrue("blue below: ${hex(bottom)}", near(bottom, Color.BLUE))
+        // 📷 A saved frame is turned the same way.
+        if (Build.VERSION.SDK_INT >= 29) {
+            var saved: Uri? = null
+            var answered = false
+            main { a.saveFrame(t, zoomed = false) { saved = it; answered = true } }
+            waitFor("saved", 30_000) { answered }
+            inserted += saved!!
+            val bmp = ctx.contentResolver.openInputStream(saved!!)!!.use { android.graphics.BitmapFactory.decodeStream(it) }
+            log("turned frame: ${bmp.width}x${bmp.height}, top ${hex(bmp.getPixel(bmp.width / 2, bmp.height / 4))}")
+            assertEquals(180, bmp.width)
+            assertEquals(320, bmp.height)
+            assertTrue(near(bmp.getPixel(bmp.width / 2, bmp.height / 4), Color.RED))
+            assertTrue(near(bmp.getPixel(bmp.width / 2, bmp.height * 3 / 4), Color.BLUE))
+        }
+        // ⬇ A saved edit is turned the same way too, and upright in size.
+        val e = Edit(Store.newEditId(), "Turned", listOf(EditPart(r, 1_000, 3_000)))
+        val (out, res) = exportNow(e, ExportPlan.outputSize(180, 320))
+        log("turned export: ${res.width}x${res.height}")
+        val m = android.media.MediaMetadataRetriever()
+        try {
+            m.setDataSource(out.path)
+            val f = m.getFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!
+            log("turned export frame: ${f.width}x${f.height}, top ${hex(f.getPixel(f.width / 2, f.height / 4))}, bottom ${hex(f.getPixel(f.width / 2, f.height * 3 / 4))}")
+            assertTrue("upright", f.height > f.width)
+            assertTrue("red on top", near(f.getPixel(f.width / 2, f.height / 4), Color.RED))
+            assertTrue("blue below", near(f.getPixel(f.width / 2, f.height * 3 / 4), Color.BLUE))
+        } finally {
+            m.release()
+        }
+    }
+
     @Test fun clipWallMovesOnToOtherClips() {
         // With "Repeat each clip" off, tiles move on by themselves.
         app.videobrowser.player.data.Prefs.wallRepeat = false

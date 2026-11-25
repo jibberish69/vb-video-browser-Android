@@ -3,12 +3,14 @@ package app.videobrowser.player.player
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.Zoom
 import java.io.File
 
@@ -31,6 +33,26 @@ object Frames {
         } finally {
             runCatching { r.release() }
         }
+    }
+
+    /**
+     * ⬚ The frame as the video's [look] shows it: in its forced shape ([shape]: false for a picture
+     * already in that shape, as taken from the screen), turned and mirrored.
+     */
+    fun applyLook(b: Bitmap, look: Look, shape: Boolean = true): Bitmap {
+        if (look.isPlain) return b
+        var out = b
+        if (shape) {
+            val (w, _) = LookMath.shownSize(b.width, b.height, look.copy(turn = 0))
+            if (w != b.width && w > 0) out = Bitmap.createScaledBitmap(out, w, out.height, true)
+        }
+        if (look.turn % 360 != 0 || look.mirror) {
+            val m = Matrix()
+            m.postRotate(look.turn.toFloat())
+            if (look.mirror) m.postScale(-1f, 1f)
+            out = Bitmap.createBitmap(out, 0, 0, out.width, out.height, m, true)
+        }
+        return out
     }
 
     /** Only the part a zoom shows. */

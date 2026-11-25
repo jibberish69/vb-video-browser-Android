@@ -43,6 +43,7 @@ import app.videobrowser.player.R
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRecord
@@ -172,6 +173,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val texture = TextureView(context)
     val zoom = ZoomState()
     private var aspect = 16f / 9f
+    /** ⬚ How the picture of the video showing is shown (remembered per video). */
+    var look = Look()
+        private set
+    /** The picture's box as it shows (turned), at fit or fill, before zooming. */
+    private var boxW = 0
+    private var boxH = 0
     private var pendingZoom: Zoom? = null
 
     private val topBar = LinearLayout(context)
@@ -845,9 +852,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun placeSubtitles() {
         val w = width; val h = height
         if (w <= 0 || h <= 0) return
-        val lpT = texture.layoutParams as LayoutParams
-        val sw = if (lpT.width > 0) minOf(lpT.width, w) else w
-        val sh = if (lpT.height > 0) minOf(lpT.height, h) else h
+        val sw = if (boxW > 0) minOf(boxW, w) else w
+        val sh = if (boxH > 0) minOf(boxH, h) else h
         val lpS = subtitleView.layoutParams as LayoutParams
         if (lpS.width != sw || lpS.height != sh || lpS.gravity != Gravity.CENTER) {
             lpS.width = sw; lpS.height = sh; lpS.gravity = Gravity.CENTER
@@ -913,9 +919,23 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
     }
 
+    /** ⬚ Shows the picture this way, remembered for the video. */
+    fun setLook(l: Look) {
+        look = l
+        ref?.let { Store.setLook(it, l) }
+        refit()
+        LookMath.aspect(aspect, look)?.let { host.onVideoAspect(this, it) }
+    }
+
     /** The subtitles chosen for the video now showing: a file (read once), none, or the video's own. */
     private fun syncSubtitles() {
         val r = ref ?: return
+        // And how its picture is shown.
+        val l = Store.look(r.key)
+        if (l != look) {
+            look = l
+            refit()
+        }
         val (subs, shift) = Store.subtitles(r.key)
         extShiftMs = shift
         when {
@@ -1386,9 +1406,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     /** How much the picture may grow while the controls are away. */
-    private fun enlargeLimit(w: Int, h: Int): Float {
+    private fun enlargeLimit(w: Int, h: Int, shown: Float): Float {
         if (!idle || !Prefs.enlargeIdle || Prefs.fill) return 1f
-        val cover = ZoomState.coverRatio(w, h, aspect)
+        val cover = ZoomState.coverRatio(w, h, shown)
         // Several videos: grow by up to 40 % (crops at most about a quarter of the picture).
         // One video: only when that fills the screen, as with a phone held sideways.
         return if (host.tileCount() > 1) IDLE_ENLARGE else if (cover <= 1.3f) cover else 1f
@@ -1477,26 +1497,35 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (w <= 0 || h <= 0) return
         val norm = zoom.normalized()
         // What the picture looks like now, to grow or shrink smoothly from there.
-        val shownW = if (texture.width > 0) texture.width * texture.scaleX else 0f
+        val shownScale = if (texture.width > 0) kotlin.math.abs(texture.scaleX) else 0f
+        val shownW = if (texture.width > 0) boxW * shownScale else 0f
         val shownTx = texture.translationX
         val shownTy = texture.translationY
-        val (cw, ch) = ZoomState.picture(w, h, aspect, Prefs.fill, enlargeLimit(w, h))
+        // ⬚ The picture's shape on screen (its own, forced, turned), or stretched over the tile.
+        val shown = LookMath.aspect(aspect, look)
+        val (bw, bh) = if (shown == null) w to h else ZoomState.picture(w, h, shown, Prefs.fill, enlargeLimit(w, h, shown))
+        boxW = bw; boxH = bh
+        // The picture view is laid out unturned: turned sideways, its width and height swap.
+        val (cw, ch) = if (look.sideways) bh to bw else bw to bh
         val lpT = texture.layoutParams as LayoutParams
         if (lpT.width != cw || lpT.height != ch) {
             lpT.width = cw; lpT.height = ch; lpT.gravity = Gravity.CENTER
             texture.layoutParams = lpT
         }
-        zoom.setSizes(w.toFloat(), h.toFloat(), cw.toFloat(), ch.toFloat())
+        // Zooming works on the picture as it shows.
+        zoom.setSizes(w.toFloat(), h.toFloat(), bw.toFloat(), bh.toFloat())
         placeSubtitles()
         if (pendingZoom != null) { applyPendingZoom(); return }
         zoom.applyNormalized(norm.first, norm.second, norm.third)
-        if (animate && shownW > 0f && cw > 0) {
+        if (animate && shownW > 0f && bw > 0) {
             texture.animate().cancel()
-            val from = shownW / cw
-            texture.scaleX = from; texture.scaleY = from
+            val from = shownW / bw
+            val (fx, fy) = flips()
+            texture.rotation = look.turn.toFloat()
+            texture.scaleX = from * fx; texture.scaleY = from * fy
             texture.translationX = shownTx; texture.translationY = shownTy
             animating = true
-            texture.animate().scaleX(zoom.k).scaleY(zoom.k).translationX(zoom.tx).translationY(zoom.ty)
+            texture.animate().scaleX(zoom.k * fx).scaleY(zoom.k * fy).translationX(zoom.tx).translationY(zoom.ty)
                 .setDuration(350).setInterpolator(DecelerateInterpolator())
                 .withEndAction { animating = false }
                 .start()
@@ -1507,7 +1536,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     /** For tests: the picture's width on screen. */
-    fun pictureWidth(): Float = texture.width * texture.scaleX
+    fun pictureWidth(): Float = boxW * kotlin.math.abs(texture.scaleX)
 
     /** Back to the whole picture, for good (a clip's saved zoom doesn't come back when the controls fade). */
     fun resetZoom() {
@@ -1529,11 +1558,22 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         applyZoom()
     }
 
+    /**
+     * ⬚ The signs of the picture view's scale: mirrored left to right on screen, which for a
+     * picture turned sideways is its own up-down.
+     */
+    private fun flips(): Pair<Float, Float> {
+        val m = if (look.mirror) -1f else 1f
+        return if (look.sideways) 1f to m else m to 1f
+    }
+
     fun applyZoom() {
         texture.animate().cancel()
         animating = false
-        texture.scaleX = zoom.k
-        texture.scaleY = zoom.k
+        val (fx, fy) = flips()
+        texture.rotation = look.turn.toFloat()
+        texture.scaleX = zoom.k * fx
+        texture.scaleY = zoom.k * fy
         texture.translationX = zoom.tx
         texture.translationY = zoom.ty
         paintZoomLabel()
@@ -1757,7 +1797,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             if (videoSize.width > 0 && videoSize.height > 0) {
                 aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
                 refit()
-                host.onVideoAspect(this@VideoTile, aspect)
+                LookMath.aspect(aspect, look)?.let { host.onVideoAspect(this@VideoTile, it) }
             }
         }
 

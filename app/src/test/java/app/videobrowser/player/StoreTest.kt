@@ -222,6 +222,22 @@ class StoreTest {
         assertEquals("Moved", Store.edit(e.id)?.parts?.single()?.video?.folder)
     }
 
+    @Test fun aVideosLookAndSubtitlesAreKept() {
+        val look = app.videobrowser.player.data.Look(shape = "4:3", turn = 90, mirror = true)
+        Store.setLook(ref, look)
+        Store.setSubtitles(ref, "content://subs/1", -1_500)
+        val back = Store.Codec.decode(Store.Codec.encode(Store.all().associateBy { it.ref.key }))[ref.key]!!
+        assertEquals(look, back.look)
+        assertEquals("content://subs/1", back.subs)
+        assertEquals(-1_500L, back.subsShiftMs)
+        // Clearing the history keeps them (they're how the video is watched, not where you were).
+        Store.clearHistory()
+        assertEquals(look, Store.look(ref.key))
+        // Back to plain: nothing new is stored for a video without a record.
+        Store.setLook(other, app.videobrowser.player.data.Look())
+        assertNull(Store.get(other.key))
+    }
+
     @Test fun clearingTheHistoryKeepsEdits() {
         val e = Store.saveEdit(anEdit(EditPart(ref, 0, 5_000)))
         Store.clearHistory()

@@ -12,6 +12,7 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Crop
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -23,8 +24,10 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.data.Store
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.ExportPlan
+import app.videobrowser.player.player.LookMath
 import java.io.File
 
 /**
@@ -104,6 +107,17 @@ class Exporter(private val context: Context) {
             audio += SonicAudioProcessor().apply { setSpeed(p.speed); setPitch(1f) }
             video += SpeedChangeEffect(p.speed)
         }
+        // ⬚ The video's picture as VB Player shows it: in its forced shape, turned, mirrored
+        // (the zoom below is of the picture as shown).
+        val look = Store.look(p.video.key)
+        LookMath.aspect(1f, look.copy(turn = 0)).takeIf { look.shape.isNotEmpty() && look.shape != "stretch" }?.let { a ->
+            video += Presentation.createForAspectRatio(a, Presentation.LAYOUT_STRETCH_TO_FIT)
+        }
+        if (look.turn % 360 != 0) {
+            // Media3 turns counterclockwise; the look turns clockwise.
+            video += ScaleAndRotateTransformation.Builder().setRotationDegrees(-look.turn.toFloat()).build()
+        }
+        if (look.mirror) video += ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build()
         p.zoom?.takeIf { it.isZoomed }?.let { z ->
             val c = ExportPlan.crop(z)
             video += Crop(c[0], c[1], c[2], c[3])

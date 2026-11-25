@@ -31,6 +31,17 @@ data class Zoom(val s: Float, val x: Float, val y: Float) {
     val isZoomed: Boolean get() = s > 1.001f
 }
 
+/**
+ * ⬚ How a video's picture is shown: its [shape] forced ("16:9", "4:3", "21:9", "1:1", "stretch"
+ * to fill the tile, or "" as filmed), [turn]ed clockwise by quarter turns, and [mirror]ed left to
+ * right. Remembered per video (for one filmed sideways without saying so, say).
+ */
+data class Look(val shape: String = "", val turn: Int = 0, val mirror: Boolean = false) {
+    val isPlain: Boolean get() = shape.isEmpty() && turn % 360 == 0 && !mirror
+    /** Turned sideways (a quarter or three quarters of a turn). */
+    val sideways: Boolean get() = (turn / 90) % 2 != 0
+}
+
 /** A saved clip (an A–B loop), times in milliseconds. */
 data class Clip(
     val id: String,
@@ -94,6 +105,8 @@ class VideoRecord(
     var subs: String = "",
     /** How far the subtitle file is moved (ms; more = later). */
     var subsShiftMs: Long = 0,
+    /** ⬚ How its picture is shown. */
+    var look: Look = Look(),
 ) {
     companion object {
         const val SUBS_OFF = "off"

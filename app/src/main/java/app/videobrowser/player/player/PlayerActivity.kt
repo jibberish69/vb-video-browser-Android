@@ -619,6 +619,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 m.add(0, 15, 4, if (Prefs.gridUpright) "☰ Show as four rows" else "▦ Show as a 2×2 grid")
             }
             m.add(0, 4, 4, if (Prefs.fill) "⤡ Fit the whole picture" else "⤢ Fill (crop the edges)")
+            m.add(0, 38, 4, if (tile.look.isPlain) "⬚ Picture: shape, turn, mirror…" else "⬚ Picture (changed)…")
             if (tile.zoom.k > 1.01f) m.add(0, 5, 5, "↺ Reset the zoom")
             m.add(0, 6, 6, if (wall != null) "＋ Add a clip tile" else "＋ Add a video")
             if (many) {
@@ -684,6 +685,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     35 -> saveFrame(tile, zoomed = true)
                     36 -> chooseBoost(tile)
                     37 -> lockForKids()
+                    38 -> choosePicture(tile)
                     33 -> chooseSound(tile)
                     30 -> saveLoopAsEdit(tile)
                     31 -> tile.edit?.let { e -> export.ask(e) }
@@ -771,6 +773,35 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             .show()
     }
 
+    /* ---------- ⬚ picture: shape, turn, mirror ---------- */
+
+    private fun choosePicture(tile: VideoTile) {
+        val l = tile.look
+        val shape = LookMath.shapes.firstOrNull { it.first == l.shape }?.second ?: "As filmed"
+        val labels = ArrayList<String>()
+        val acts = ArrayList<() -> Unit>()
+        fun item(label: String, act: () -> Unit) { labels += label; acts += act }
+        item("Shape: $shape ▸") { chooseShape(tile) }
+        item("⟳ Turn a quarter clockwise" + if (l.turn % 360 != 0) " (now ${l.turn}°)" else "") { tile.setLook(l.copy(turn = LookMath.nextTurn(l.turn))) }
+        item(if (l.mirror) "✓ ⇋ Mirrored left to right" else "⇋ Mirror left to right") { tile.setLook(l.copy(mirror = !l.mirror)) }
+        if (!l.isPlain) item("↺ As filmed again") { tile.setLook(app.videobrowser.player.data.Look()) }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("⬚ Picture (remembered for this video)")
+            .setItems(labels.toTypedArray()) { _, i -> acts[i]() }
+            .show()
+    }
+
+    private fun chooseShape(tile: VideoTile) {
+        val shapes = LookMath.shapes
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Shape of the picture")
+            .setSingleChoiceItems(shapes.map { it.second }.toTypedArray(), shapes.indexOfFirst { it.first == tile.look.shape }.coerceAtLeast(0)) { d, i ->
+                tile.setLook(tile.look.copy(shape = shapes[i].first))
+                d.dismiss()
+            }
+            .show()
+    }
+
     /* ---------- 🧒 kids' lock ---------- */
 
     /** The videos play on; touches and Back are ignored until the 🔒 button is held. */
@@ -803,13 +834,16 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val r = tile.ref ?: return
         val at = tile.videoTime()
         val z = tile.currentZoom()
+        val look = tile.look
         // What shows now, in case the video's own frame can't be read (taken here, on the screen's thread).
         val shown = runCatching { tile.textureView().bitmap }.getOrNull()
         val go = {
             val app = applicationContext
             Thread {
                 val result = runCatching {
-                    val full = Frames.exact(app, r.uri, at) ?: shown ?: throw IllegalStateException("no picture to save")
+                    // ⬚ Shaped, turned and mirrored as it shows (the screen's copy already has its shape).
+                    val exact = Frames.exact(app, r.uri, at)?.let { Frames.applyLook(it, look) }
+                    val full = exact ?: shown?.let { Frames.applyLook(it, look, shape = false) } ?: throw IllegalStateException("no picture to save")
                     Frames.save(app, if (zoomed) Frames.crop(full, z) else full, FrameMath.fileName(r.name, at))
                 }
                 runOnUiThread {

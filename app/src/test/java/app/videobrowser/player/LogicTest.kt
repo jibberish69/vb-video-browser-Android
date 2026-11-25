@@ -2,11 +2,13 @@ package app.videobrowser.player
 
 import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.player.BoostMath
 import app.videobrowser.player.player.Box
 import app.videobrowser.player.player.FrameMath
+import app.videobrowser.player.player.LookMath
 import app.videobrowser.player.player.ClipPlan
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.EditPlan.Mark
@@ -394,6 +396,21 @@ class LogicTest {
         assertEquals("Beach Day (edit)", EditPlan.defaultName(va, emptyList()))
         assertEquals("Beach Day (edit 2)", EditPlan.defaultName(va, listOf("beach day (edit)")))
         assertEquals("Beach Day (edit 3)", EditPlan.defaultName(va, listOf("Beach Day (edit)", "Beach Day (edit 2)")))
+    }
+
+    @Test fun aPicturesShapeTurnAndMirror() {
+        val wide = 16f / 9f
+        assertEquals(wide, LookMath.aspect(wide, Look())!!, 0.001f)
+        assertEquals("forced 4:3", 4f / 3f, LookMath.aspect(wide, Look(shape = "4:3"))!!, 0.001f)
+        assertEquals("turned sideways: upright", 9f / 16f, LookMath.aspect(wide, Look(turn = 90))!!, 0.001f)
+        assertEquals(wide, LookMath.aspect(wide, Look(turn = 180))!!, 0.001f)
+        assertEquals("forced, then turned", 3f / 4f, LookMath.aspect(wide, Look(shape = "4:3", turn = 270))!!, 0.001f)
+        assertEquals("stretched over the tile", null, LookMath.aspect(wide, Look(shape = "stretch")))
+        assertEquals(1920 to 1080, LookMath.shownSize(1920, 1080, Look()))
+        assertEquals(1080 to 1920, LookMath.shownSize(1920, 1080, Look(turn = 90)))
+        assertEquals("4:3 keeps the height", 1440 to 1080, LookMath.shownSize(1920, 1080, Look(shape = "4:3")))
+        assertEquals(listOf(90, 180, 270, 0), listOf(0, 90, 180, 270).map { LookMath.nextTurn(it) })
+        assertTrue(Look().isPlain && !Look(mirror = true).isPlain && Look(turn = 270).sideways && !Look(turn = 180).sideways)
     }
 
     @Test fun volumeBoostGoesUpTo200Percent() {
