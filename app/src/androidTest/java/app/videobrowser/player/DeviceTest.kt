@@ -308,7 +308,13 @@ class DeviceTest {
         assertEquals("four different videos at first: $shown", 4, shown.toSet().size)
         val first = tiles.map { main { it.wallClip!!.clip.id } }
         waitFor("wall playing", 30_000) { tiles.all { it.player.isPlaying } }
-        waitFor("every tile moved on to another clip", 20_000) { tiles.indices.all { tiles[it].wallClip!!.clip.id != first[it] } }
+        // Each tile has moved on at some point. (Not all at the same instant: each alternates between its
+        // video's two clips, and tiles that started a moment apart may never all be off their first at once.)
+        val movedOn = BooleanArray(tiles.size)
+        waitFor("every tile moved on to another clip", 20_000) {
+            tiles.forEachIndexed { i, t -> if (t.wallClip!!.clip.id != first[i]) movedOn[i] = true }
+            movedOn.all { it }
+        }
         tiles.forEachIndexed { i, t -> log("wall tile $i: ${main { t.wallClip?.video?.name }} ${main { t.wallClip?.clip?.start }}") }
         screenshot("clip-wall")
     }
