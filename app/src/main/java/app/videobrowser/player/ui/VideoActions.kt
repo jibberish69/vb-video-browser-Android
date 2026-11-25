@@ -32,7 +32,12 @@ import java.util.concurrent.Executors
  * Deleting videos and showing their details. Create one per screen as a field (it registers
  * for the system's "allow deleting" answer, which has to happen before the screen starts).
  */
-class VideoActions(private val activity: AppCompatActivity, private val onDeleted: (List<VideoRef>) -> Unit) {
+class VideoActions(
+    private val activity: AppCompatActivity,
+    /** Runs just before Android's own "allow deleting" screen opens (the private area must not lock for it). */
+    private val beforeSystemPrompt: () -> Unit = {},
+    private val onDeleted: (List<VideoRef>) -> Unit,
+) {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var waiting: List<VideoRef> = emptyList()
@@ -148,6 +153,7 @@ class VideoActions(private val activity: AppCompatActivity, private val onDelete
         }.getOrNull()
         if (sender == null) { finished(emptyList(), refs); return }
         waiting = refs
+        beforeSystemPrompt()
         askSystem.launch(IntentSenderRequest.Builder(sender).build())
     }
 

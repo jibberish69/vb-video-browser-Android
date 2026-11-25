@@ -78,7 +78,17 @@ class ScreensTest {
     @Before fun setUp() {
         // Load the native graphics engine on this (main) thread first. If its first use is on a
         // background thread (thumbnails, info), it can't find its classes and aborts the test JVM.
-        Canvas(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)).drawColor(Color.BLACK)
+        val warm = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        Canvas(warm).drawColor(Color.BLACK)
+        // Also its Java-buffer bridge (where the abort happened: "Class not found: java/nio/FloatBuffer"),
+        // which is set up lazily and not safely from several thumbnail threads at once.
+        val buf = java.nio.ByteBuffer.allocate(warm.byteCount)
+        warm.copyPixelsToBuffer(buf)
+        buf.rewind()
+        warm.copyPixelsFromBuffer(buf)
+        val png = java.io.ByteArrayOutputStream().also { warm.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size)
+        android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(png)))
         FakeMedia.refs = names.indices.map { ref(it) }
         Robolectric.setupContentProvider(FakeMedia::class.java, "media")
         Store.resetForTest()
@@ -639,6 +649,40 @@ class ScreensTest {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500))
         assertTrue("still paused", !t.player.playWhenReady)
         a.finish()
+    }
+
+    @Test fun cancellingADeleteStillLocksWhenLeaving() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val c = Robolectric.buildActivity(PrivateActivity::class.java)
+        controllers += c
+        c.setup()
+        idle(30)
+        c.get().onDelete(listOf(VideoRef(android.net.Uri.fromFile(File(app.cacheDir, "x.mp4")).toString(), "x.mp4", 10)))
+        idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        d.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick() // Keep
+        idle()
+        c.pause().stop() // home button
+        assertTrue("locked after leaving", !Privacy.unlocked)
+    }
+
+    @Test fun openedFilesHiddenByTheUserCanComeBackOut() {
+        val doc = android.net.Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fparty.mp4")
+        app.contentResolver.takePersistableUriPermission(doc, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val r = VideoRef(doc.toString(), "party.mp4", 7_000_000)
+        Store.setFavorite(r, true)
+        Privacy.setPin("2468")
+        Store.setPrivate(listOf(r), true)
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        findAll(priv.window.decorView).filterIsInstance<com.google.android.material.chip.Chip>().first { it.tag == "fav" }.performClick(); idle()
+        val grid = findView(priv.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        findView(priv.window.decorView, LibraryPanel::class.java)!!.onSelectionAction(LibraryPanel.MENU_PRIVATE)
+        idle()
+        assertTrue(!Store.isPrivate(r.key))
     }
 
     @Test fun privateAreaIsLockedUntilThePinIsGiven() {

@@ -69,7 +69,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private val guard = Privacy.Guard(this)
 
     /** Delete and info. A deleted video's tile closes. */
-    private val actions = app.videobrowser.player.ui.VideoActions(this) { gone ->
+    private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }) { gone ->
         val keys = gone.map { it.key }.toSet()
         grid.order.filter { it.ref?.key in keys && it.mode == VideoTile.Mode.NORMAL }.forEach { onClose(it) }
     }
@@ -321,7 +321,6 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     16 -> (tile.wallClip?.video ?: tile.ref)?.let { actions.showInfo(it) }
                     17 -> tile.ref?.let { r ->
                         tile.pause()
-                        if (isPrivate) guard.expectReturn()
                         actions.confirmDelete(listOf(r))
                     }
                 }

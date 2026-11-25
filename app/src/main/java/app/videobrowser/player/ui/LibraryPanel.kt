@@ -488,7 +488,7 @@ class LibraryPanel(
         if (private && !Privacy.hasPin()) { PinDialogs.setPin(context) { privateSelected(true) }; return }
         val refs = pickedRefs()
         // Files another app hid can only be shown here; phone-library videos and PC links can come back out.
-        val movable = if (private) refs else refs.filter { it.uri.startsWith("content://media/") || it.isRemote }
+        val movable = if (private) refs else refs.filterNot { foundHidden(it) }
         if (movable.isEmpty()) {
             android.widget.Toast.makeText(context, "These are hidden by another app, so VB Player can only show them here", android.widget.Toast.LENGTH_LONG).show()
             return
@@ -503,6 +503,12 @@ class LibraryPanel(
             if (private) "${movable.size} hidden in VB Player. Type your PIN in Search to see them." else "${movable.size} back in the main library",
             android.widget.Toast.LENGTH_LONG,
         ).show()
+    }
+
+    /** Found by "Find hidden videos" (a file path) or in a folder added to the private area (a tree document). */
+    private fun foundHidden(r: VideoRef): Boolean {
+        val u = android.net.Uri.parse(r.uri)
+        return u.scheme == "file" || (u.scheme == "content" && u.pathSegments.firstOrNull() == "tree")
     }
 
     private fun playSelected() {
