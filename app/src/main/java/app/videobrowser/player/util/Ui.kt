@@ -1,0 +1,107 @@
+package app.videobrowser.player.util
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import app.videobrowser.player.R
+import com.google.android.material.button.MaterialButton
+
+/** Small helpers for building screens in code. */
+fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+fun View.dp(v: Int): Int = context.dp(v)
+fun Context.color(id: Int): Int = ContextCompat.getColor(this, id)
+
+const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
+fun flp(w: Int, h: Int, gravity: Int = Gravity.NO_GRAVITY) = FrameLayout.LayoutParams(w, h, gravity)
+
+fun Context.text(s: CharSequence = "", sizeSp: Float = 14f, colorRes: Int = R.color.text, bold: Boolean = false): TextView =
+    TextView(this).apply {
+        text = s
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        setTextColor(color(colorRes))
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+/** A flat button with a short label: the kind used on the player bars. */
+fun Context.barButton(label: String, desc: String, onClick: (View) -> Unit): TextView =
+    TextView(this).apply {
+        text = label
+        contentDescription = desc
+        tooltipText = desc
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+        gravity = Gravity.CENTER
+        minWidth = dp(40)
+        minHeight = dp(40)
+        setPadding(dp(8), 0, dp(8), 0)
+        val out = TypedValue()
+        context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, out, true)
+        setBackgroundResource(out.resourceId)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener(onClick)
+    }
+
+/** An icon button (white, 44dp touch target) for bars. */
+fun Context.iconButton(res: Int, desc: String, onClick: (View) -> Unit): ImageView =
+    ImageView(this).apply {
+        setImageResource(res)
+        contentDescription = desc
+        tooltipText = desc
+        imageTintList = ColorStateList.valueOf(Color.WHITE)
+        scaleType = ImageView.ScaleType.CENTER
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        minimumWidth = dp(44)
+        minimumHeight = dp(44)
+        val out = TypedValue()
+        context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, out, true)
+        setBackgroundResource(out.resourceId)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener(onClick)
+    }
+
+/** A rounded Material button. */
+fun Context.pill(label: String, primary: Boolean = false, onClick: (View) -> Unit): MaterialButton =
+    MaterialButton(this, null, if (primary) com.google.android.material.R.attr.materialButtonStyle else com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = label
+        isAllCaps = false
+        insetTop = 0
+        insetBottom = 0
+        minHeight = dp(40)
+        minimumHeight = dp(40)
+        setPadding(dp(14), 0, dp(14), 0)
+        if (!primary) {
+            setTextColor(color(R.color.text))
+            strokeColor = ColorStateList.valueOf(color(R.color.surface2))
+        }
+        setOnClickListener(onClick)
+    }
+
+fun Context.row(vararg views: View, gravity: Int = Gravity.CENTER_VERTICAL): LinearLayout =
+    LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        this.gravity = gravity
+        views.forEach { addView(it) }
+    }
+
+fun Context.column(vararg views: View): LinearLayout =
+    LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        views.forEach { addView(it) }
+    }
+
+fun View.spacer(w: Int): View = View(context).apply { layoutParams = lp(w, 1) }

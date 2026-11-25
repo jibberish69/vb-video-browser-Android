@@ -1,0 +1,87 @@
+# VB Player
+
+A video player for Android phones, built around the parts of **Video Browser** that work best on a phone: up to four videos at once, zoom on each video separately, double-tap the sides to jump, controls that get out of the way, and A–B clips with a clip wall.
+
+It plays the videos **stored on the phone**, so it works away from home and without the PC. It also opens links from **Video Browser on the PC** (its "↗ Play in another app" button) while the phone is on the home Wi-Fi.
+
+- Package: `app.videobrowser.player` (installs next to the Video Browser app, `app.videobrowser.home`)
+- Android 8.0 (API 26) and newer
+- Kotlin, AndroidX Media3 ExoPlayer 1.5.1, no other player libraries
+
+## Install on the phone
+
+1. Copy `VB Player 1.0.apk` to the phone (Google Drive, a USB cable, or download it).
+2. Open it. Android asks to allow installing from that app (Files, Drive or Chrome) the first time; allow it.
+3. Open VB Player and allow access to videos. On Android 14 you can pick "Allow all" or only some videos.
+
+## What it does
+
+**Library**
+- Every video on the phone as picture tiles: length, resolution, size, date, a red bar showing where you stopped, ✂ clip count and ♥.
+- Lists: All videos, ♥ Favorites, 🕘 Recently watched, 🔥 Most viewed, ✂ My clips, and one chip per folder.
+- Search, sort (newest, oldest, name, largest, longest, most viewed, shuffle) and three tile sizes.
+- ⋮ menu: My clips, Open a file, Open a link, Video Browser on your PC, Settings, How to.
+
+**Player**
+- Picks up where you left off (Settings can turn this off). Near the end counts as finished.
+- Tap the video to pause or play. The controls drop away after 3 seconds (2, 3, 5 or 8 in Settings); the first touch only wakes them.
+- **Double-tap the right or left third** to jump ahead or back (off, 5, 10, 15, 30 s or 1 min in Settings). Keep tapping the same side to add more; a bubble shows the total ("+30 s").
+- **Pinch to zoom** (up to 8×), drag to move around, double-tap the middle for 2.5× or back. Each video zooms on its own.
+- Speed 0.25× to 2×, ⤢ Fill (crop edges, no black bars), rotation lock, favorite ♥.
+
+**Up to four videos at once**
+- In the library, long-press a tile → "Pick for split screen", tap up to three more, then ▦ Play together. Or tap ＋ in the player; with four playing, a new one replaces the last.
+- Upright: two share the screen at a divider you can drag (double-tap it to even them); three or four are rows (or 2×2 if chosen in Settings). Sideways: side by side, three across, or 2×2.
+- One video plays sound at a time: tap the speaker on the one you want to hear.
+- ⇅ moves a video one place, ⛶ keeps only that one, ✕ closes it. Buttons that don't fit a small tile are in ⋯.
+
+**Clips (✂)**
+- Set A and B (or ⟦⟧ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), ▶ Preview A–B to loop it, then ★ Save clip with stars, a repeat count and the current zoom.
+- Each saved clip: ▶ play (its repeat count), 🔁 loop, ★ stars, and ⋯ (trim by loading A and B, turn off, use the current zoom, delete).
+- **✂ My clips**: every clip from every video, filtered by stars and search. Tap one to loop it at its saved zoom.
+- **▦ Clip wall**: up to four tiles of your clips. When a clip ends, that tile moves on to another one, shuffled, every clip once before repeats, avoiding videos already on screen. ⏭ skips. "▶ Play these in order" plays them one after another in one tile.
+
+**Videos from the PC**
+- In the Video Browser app, "↗ Play in another app" → VB Player. If VB Player isn't in that list (it depends on how Video Browser hands the link over, which hasn't been tried yet), use ⋮ → Open a link and paste a play link. The PC must be on and the phone on the home Wi-Fi; Video Browser's play links last 12 hours.
+- Plain `http://` is allowed because Video Browser serves the home network without HTTPS.
+
+## What it doesn't do (yet)
+
+- It does **not** convert formats. Whatever the phone's own decoders can't play (often WMV, some AVI) shows a clear message; use Video Browser, which converts on the PC.
+- Clips, favorites and history are kept **on the phone** in VB Player's own storage. They are not synced with Video Browser's clips on the PC. Uninstalling VB Player deletes them.
+- Phones have a limited number of hardware video decoders. Four 4K videos at once may be too many on some phones; the tile says so and you can close one or pick smaller files.
+
+## Build
+
+Needs JDK 17+ and the Android SDK (platform 35, build-tools 35).
+
+```
+./gradlew assembleRelease        # app/build/outputs/apk/release/app-release.apk
+./gradlew testDebugUnitTest      # unit tests + Robolectric screen tests
+./gradlew lintDebug
+```
+
+**Signing.** The key is never in this repository. Release builds read a `keystore.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) from the path in the `VBPLAYER_SIGNING` environment variable, or from `keystore.properties` next to `settings.gradle.kts` (git-ignored). Without one, release builds fall back to the debug key. Android only installs an update over an existing install when it is signed with the same key, so keep using the key that signed 1.0.
+
+## Tests
+
+- `LogicTest`: tile layouts (1 to 4, upright and sideways, divider), tap sides, side-tap jump totals, zoom (pinch keeps the point under the fingers, no empty edges, saved zoom round trip), clip wall order, formats.
+- `StoreTest`: resume, clips, favorites, clearing history, the JSON file round trip.
+- `ScreensTest` (Robolectric): opens every screen with a stand-in media library, checks behaviour (sound on one tile, replacing the fourth video, side double-taps, clip wall picks four different videos, open-with links), and saves a picture of each screen to `app/build/screens/`.
+
+Robolectric cannot decode video, so the screen pictures show a white box where the picture goes. Real playback has to be checked on a phone.
+
+## Code map (`app/src/main/java/app/videobrowser/player/`)
+
+| File | Role |
+|---|---|
+| `ui/MainActivity.kt` | Home: permissions, the library, the ⋮ menu (open a file or link, Video Browser, settings, help). |
+| `ui/LibraryPanel.kt` | The library grid; also used over the player to add a video (pick mode). |
+| `ui/ThumbLoader.kt` | Thumbnails from Android's media index; real frames for clips. |
+| `ui/SettingsActivity.kt`, `ui/Help.kt` | ⚙ Settings and the ❓ How to guide. |
+| `player/PlayerActivity.kt` | One to four tiles, adding and closing, sound, controls that drop away, audio focus, clip wall. |
+| `player/VideoTile.kt` | One video: its ExoPlayer, zoom, gestures, controls, loops, resume. |
+| `player/TileGrid.kt` | Lays out the tiles and the draggable divider without moving playing videos between parents. |
+| `player/Logic.kt` | The plain math: layouts, tap sides, jump totals, zoom, clip wall order. |
+| `clips/ClipPanel.kt`, `clips/ClipsActivity.kt` | ✂ clip tools in the player, and ✂ My clips. |
+| `data/` | `MediaRepo` (videos on the phone), `Store` (per-video JSON: resume, views, ♥, clips), `Prefs` (settings), models. |

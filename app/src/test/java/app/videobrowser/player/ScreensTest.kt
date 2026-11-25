@@ -1,0 +1,363 @@
+package app.videobrowser.player
+
+import android.Manifest
+import android.app.Activity
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Intent
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.net.Uri
+import android.os.Bundle
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import androidx.test.core.app.ApplicationProvider
+import app.videobrowser.player.clips.ClipsActivity
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.player.PlayerActivity
+import app.videobrowser.player.player.VideoTile
+import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.ui.SettingsActivity
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.shadows.ShadowDialog
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * Opens every screen the way the phone would, checks the behaviour that can be checked
+ * without real video decoding, and saves a picture of each screen to build/screens/.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
+class ScreensTest {
+
+    private val app: Application get() = ApplicationProvider.getApplicationContext()
+    private val names = listOf(
+        "Beach Day 2026.mp4", "Concert - Front Row.mp4", "Kids Soccer Final.mp4", "Lake Sunset.mov",
+        "Road Trip Part 2.mp4", "Birthday Cake.mp4", "Snowboarding GoPro.mp4", "Fireworks 4K.mp4",
+    )
+    private val folders = listOf("Camera", "Camera", "Camera", "Downloads", "Movies", "Camera", "GoPro", "Movies")
+
+    private fun ref(i: Int) = VideoRef(
+        uri = "content://media/external/video/media/${i + 1}", name = names[i], size = 50_000_000L * (i + 1),
+        durationMs = 60_000L * (i + 3), width = if (i == 7) 3840 else 1920, height = if (i == 7) 2160 else 1080,
+        folder = folders[i], modified = 1_790_000_000_000 - i * 86_400_000L, mediaId = (i + 1).toLong(),
+    )
+
+    @Before fun setUp() {
+        FakeMedia.refs = names.indices.map { ref(it) }
+        Robolectric.setupContentProvider(FakeMedia::class.java, "media")
+        Store.resetForTest()
+        Store.init(app)
+        Prefs.init(app)
+        app.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).commit()
+    }
+
+    private val controllers = mutableListOf<ActivityController<*>>()
+
+    private fun <T : Activity> open(c: ActivityController<T>): T {
+        controllers += c
+        return c.setup().get()
+    }
+
+    @After fun tearDown() {
+        controllers.forEach { runCatching { it.pause().stop().destroy() } }
+        Store.resetForTest()
+    }
+
+    private fun idle(rounds: Int = 30) {
+        repeat(rounds) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun shot(view: View, name: String) {
+        idle(10)
+        val dir = File(System.getProperty("user.dir"), "build/screens").apply { mkdirs() }
+        val bmp = Bitmap.createBitmap(maxOf(1, view.width), maxOf(1, view.height), Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bmp))
+        FileOutputStream(File(dir, "$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun shot(a: Activity, name: String) = shot(a.window.decorView, name)
+
+    private fun grant() = shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
+
+    private fun seedHistory() {
+        val r0 = ref(0); val r1 = ref(1); val r7 = ref(7)
+        Store.setFavorite(r1, true)
+        Store.savePosition(r0, 70_000, r0.durationMs)
+        Store.addView(r0)
+        Store.addClip(r0, 12_000, 17_500, 1, 4, Zoom(2f, 0.4f, 0.5f))
+        Store.addClip(r0, 40_000, 44_000, 2, 3, null)
+        Store.addClip(r1, 5_000, 9_000, 1, 5, null)
+        Store.addClip(r7, 30_000, 36_000, 1, 2, Zoom(3f, 0.6f, 0.4f))
+        Store.addClip(ref(3), 2_000, 6_000, 1, 0, null)
+    }
+
+    @Test fun libraryWithoutAccess() {
+        val a = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle()
+        shot(a, "01-library-no-access")
+    }
+
+    @Test fun library() {
+        grant()
+        seedHistory()
+        val a = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        shot(a, "02-library")
+    }
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi")
+    fun libraryWide() {
+        grant()
+        val a = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        shot(a, "02b-library-wide")
+    }
+
+    @Test fun helpOnFirstRun() {
+        app.getSharedPreferences("prefs", 0).edit().putBoolean("helpSeen", false).commit()
+        grant()
+        open(Robolectric.buildActivity(MainActivity::class.java))
+        idle()
+        val d = ShadowDialog.getLatestDialog()
+        assertTrue(d.isShowing)
+        shot(d.window!!.decorView, "03-how-to")
+    }
+
+    private fun player(vararg idx: Int): PlayerActivity {
+        val intent = PlayerActivity.intent(app, idx.map { ref(it) })
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, intent))
+        idle()
+        return a
+    }
+
+    @Test fun oneVideo() {
+        val a = player(0)
+        assertEquals(1, a.tiles.size)
+        shot(a, "04-player-one")
+        a.finish()
+    }
+
+    @Test fun twoVideos() {
+        val a = player(0, 1)
+        assertEquals(2, a.tiles.size)
+        // Sound on the first only.
+        assertEquals(1f, a.tiles[0].player.volume, 0f)
+        assertEquals(0f, a.tiles[1].player.volume, 0f)
+        a.toggleSound(a.tiles[1])
+        assertEquals(0f, a.tiles[0].player.volume, 0f)
+        assertEquals(1f, a.tiles[1].player.volume, 0f)
+        shot(a, "05-player-two")
+        a.finish()
+    }
+
+    @Test fun fourVideosUprightAndWide() {
+        val a = player(0, 1, 2, 7)
+        assertEquals(4, a.tiles.size)
+        assertTrue(a.tiles.all { it.describe().endsWith("compact") })
+        shot(a, "06-player-four")
+        a.finish()
+    }
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi")
+    fun fourVideosWide() {
+        val a = player(0, 1, 2, 7)
+        shot(a, "07-player-four-wide")
+        // 2×2 when wide: two tiles side by side in the top row.
+        val t = a.tiles
+        assertEquals(t[0].top, t[1].top)
+        assertTrue(t[2].top > t[0].top)
+        a.finish()
+    }
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi")
+    fun twoVideosWide() {
+        val a = player(3, 6)
+        shot(a, "05b-player-two-wide")
+        assertEquals(a.tiles[0].top, a.tiles[1].top)
+        a.finish()
+    }
+
+    @Test fun addingAFifthReplacesTheLast() {
+        val a = player(0, 1, 2, 3)
+        a.onAdd(a.tiles[0])
+        idle(40)
+        shot(a, "11-add-a-video")
+        val pick = a.javaClass.getDeclaredMethod("picked", VideoRef::class.java).apply { isAccessible = true }
+        pick.invoke(a, ref(6))
+        idle()
+        assertEquals(4, a.tiles.size)
+        assertEquals(ref(6).name, a.tiles.last().ref?.name)
+        a.onClose(a.tiles[0])
+        assertEquals(3, a.tiles.size)
+        a.onSolo(a.tiles[0])
+        assertEquals(1, a.tiles.size)
+        a.onClose(a.tiles[0])
+        assertTrue(a.isFinishing)
+    }
+
+    @Test fun sideDoubleTapJumps() {
+        Prefs.skipSecs = 10
+        val a = player(0)
+        val tile = a.tiles[0]
+        val viewport = tile.getChildAt(0)
+        fun tap(x: Float, at: Long) {
+            val y = viewport.height / 2f
+            viewport.dispatchTouchEvent(MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, x, y, 0))
+            viewport.dispatchTouchEvent(MotionEvent.obtain(at, at + 40, MotionEvent.ACTION_UP, x, y, 0))
+        }
+        val t0 = SystemClock.uptimeMillis()
+        val right = viewport.width * 0.9f
+        tap(right, t0)
+        tap(right, t0 + 150)
+        assertEquals("+10 s", tile.bubbleText())
+        tap(right, t0 + 400)
+        tap(right, t0 + 700)
+        assertEquals("+30 s", tile.bubbleText())
+        tap(viewport.width * 0.1f, t0 + 3000)
+        tap(viewport.width * 0.1f, t0 + 3150)
+        assertEquals("−10 s", tile.bubbleText())
+        shot(a, "04b-player-jump")
+        // Middle double-tap zooms instead.
+        val mid = viewport.width / 2f
+        tap(mid, t0 + 6000)
+        tap(mid, t0 + 6150)
+        assertEquals(2.5f, tile.zoom.k, 0.01f)
+        a.finish()
+    }
+
+    @Test fun clipTools() {
+        seedHistory()
+        val a = player(0)
+        a.onClips(a.tiles[0])
+        idle()
+        shot(a, "08-clip-tools")
+        a.finish()
+    }
+
+    @Test fun myClipsAndWall() {
+        seedHistory()
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle(60)
+        shot(clips, "09-my-clips")
+
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle()
+        assertEquals(4, wall.tiles.size)
+        assertTrue(wall.tiles.all { it.mode == VideoTile.Mode.WALL })
+        // Four different videos have clips, so the four tiles show four different videos.
+        assertEquals(4, wall.tiles.mapNotNull { it.wallClip?.video?.key }.toSet().size)
+        shot(wall, "12-clip-wall")
+        wall.finish()
+
+        val starred = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 4, "", inOrder = false)))
+        idle()
+        assertEquals(2, starred.tiles.size) // only the 4★ and 5★ clips
+        starred.finish()
+    }
+
+    @Test fun emptyWallClosesWithAMessage() {
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        assertTrue(wall.isFinishing)
+    }
+
+    @Test fun openWithFromAnotherApp() {
+        val link = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("http://192.168.1.10:8787/play/abc123/Holiday%20Movie.mp4"), "video/mp4")
+            .setClass(app, PlayerActivity::class.java)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, link))
+        idle()
+        assertEquals("Holiday Movie.mp4", a.tiles[0].ref?.name)
+        assertTrue(a.tiles[0].ref!!.isRemote)
+        a.finish()
+    }
+
+    @Test fun settings() {
+        val a = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        shot(a, "10-settings")
+    }
+
+    /** A stand-in for Android's media index, with made-up pictures for thumbnails. */
+    class FakeMedia : ContentProvider() {
+        companion object { var refs: List<VideoRef> = emptyList() }
+
+        override fun onCreate() = true
+
+        override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+            val cols = projection ?: arrayOf("_id")
+            val c = MatrixCursor(cols)
+            for (r in refs) {
+                c.addRow(cols.map { col ->
+                    when (col) {
+                        "_id" -> r.mediaId
+                        "_display_name" -> r.name
+                        "bucket_display_name" -> r.folder
+                        "duration" -> r.durationMs
+                        "_size" -> r.size
+                        "date_modified" -> r.modified / 1000
+                        "width" -> r.width
+                        "height" -> r.height
+                        else -> null
+                    }
+                }.toTypedArray())
+            }
+            return c
+        }
+
+        override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?): AssetFileDescriptor? {
+            val id = uri.lastPathSegment?.toIntOrNull() ?: return null
+            val f = File(context!!.cacheDir, "thumb$id.png")
+            // Several thumbnail threads can ask at once: write whole files only (a half-written
+            // file makes Robolectric's native image decoder abort the test process).
+            synchronized(FakeMedia::class.java) { if (!f.exists()) {
+                val bmp = Bitmap.createBitmap(384, 216, Bitmap.Config.ARGB_8888)
+                val hue = (id * 47) % 360f
+                val p = Paint().apply {
+                    shader = LinearGradient(0f, 0f, 384f, 216f,
+                        Color.HSVToColor(floatArrayOf(hue, 0.55f, 0.85f)), Color.HSVToColor(floatArrayOf((hue + 60) % 360, 0.7f, 0.35f)), Shader.TileMode.CLAMP)
+                }
+                Canvas(bmp).drawRect(0f, 0f, 384f, 216f, p)
+                val tmp = File(f.path + ".tmp")
+                FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                tmp.renameTo(f)
+            } }
+            return AssetFileDescriptor(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY), 0, f.length())
+        }
+
+        override fun getType(uri: Uri): String = "video/mp4"
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+    }
+}

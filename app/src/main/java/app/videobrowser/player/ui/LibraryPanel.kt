@@ -1,0 +1,520 @@
+package app.videobrowser.player.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import app.videobrowser.player.R
+import app.videobrowser.player.data.MediaRepo
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.util.Format
+import app.videobrowser.player.util.MATCH
+import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.barButton
+import app.videobrowser.player.util.color
+import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.flp
+import app.videobrowser.player.util.iconButton
+import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.pill
+import app.videobrowser.player.util.text
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import java.util.concurrent.Executors
+
+/**
+ * The library: every video on the phone as picture tiles, with lists (favorites, recent,
+ * most viewed), folders, search and sort. Used as the home screen and, in [pickMode],
+ * over the player to add another video.
+ */
+@SuppressLint("ViewConstructor")
+class LibraryPanel(
+    context: Context,
+    private val pickMode: Boolean,
+    private val listener: Listener,
+) : LinearLayout(context) {
+
+    interface Listener {
+        fun onPlay(refs: List<VideoRef>)
+        fun onPick(ref: VideoRef) {}
+        fun onBack() {}
+        fun onMenu(anchor: View) {}
+        fun onRequestAccess() {}
+        fun onClips() {}
+    }
+
+    private var all: List<VideoRef> = emptyList()
+    private var shown: List<VideoRef> = emptyList()
+    private var filter = "all" // all | fav | recent | most | folder:<name>
+    private var query = ""
+    private val selected = LinkedHashSet<String>() // uris, in the order picked
+    private var loaded = false
+
+    private val search: EditText
+    private val chips: ChipGroup
+    private val grid: RecyclerView
+    private val message: TextView
+    private val messageButton: TextView
+    private val messageBox: LinearLayout
+    private val spinner: ProgressBar
+    private val selectBar: LinearLayout
+    private val selectLabel: TextView
+    private val adapter = TileAdapter()
+    private val main = Handler(Looper.getMainLooper())
+    private var dirty = false
+    private var shuffleSeed = System.nanoTime()
+    // Saved data changes every few seconds while videos play; only redraw when the library is on screen.
+    private val storeListener = {
+        if (loaded) {
+            if (isShown && windowVisibility == VISIBLE) refresh(keepScroll = true) else dirty = true
+        }
+    }
+
+    init {
+        orientation = VERTICAL
+        setBackgroundColor(context.color(R.color.bg))
+
+        // Top bar
+        val top = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(2))
+        }
+        if (pickMode) {
+            top.addView(context.iconButton(R.drawable.ic_back, "Back to the videos") { listener.onBack() })
+        }
+        search = EditText(context).apply {
+            hint = if (pickMode) "Pick a video to add" else "Search videos"
+            setSingleLine()
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setTextColor(context.color(R.color.text))
+            setHintTextColor(context.color(R.color.muted))
+            textSize = 15f
+            background = null
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(context.color(R.color.surface))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    query = s?.toString()?.trim() ?: ""
+                    refresh()
+                }
+            })
+            setOnEditorActionListener { v, _, _ ->
+                (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
+                true
+            }
+        }
+        top.addView(search, lp(0, WRAP, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
+        top.addView(context.iconButton(R.drawable.ic_sort, "Sort") { showSort(it) })
+        top.addView(context.iconButton(R.drawable.ic_grid, "Tile size") { cycleColumns() })
+        if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, "More: My clips, open a file or link, settings, how to") { listener.onMenu(it) })
+        addView(top, lp(MATCH, WRAP))
+
+        // Lists and folders
+        chips = ChipGroup(context).apply {
+            isSingleSelection = true
+            isSingleLine = true
+            isSelectionRequired = true
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        val scroller = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }
+        addView(scroller, lp(MATCH, WRAP))
+
+        // Message (no access yet, nothing found…)
+        message = context.text("", 15f, R.color.muted).apply { gravity = Gravity.CENTER }
+        messageButton = context.pill("Allow access", primary = true) { listener.onRequestAccess() }
+        messageBox = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(40), dp(24), dp(24))
+            addView(message, lp(MATCH, WRAP))
+            addView(messageButton, lp(WRAP, WRAP).apply { topMargin = dp(16) })
+            visibility = GONE
+        }
+        spinner = ProgressBar(context).apply { visibility = GONE }
+
+        grid = RecyclerView(context).apply {
+            layoutManager = GridLayoutManager(context, columns())
+            adapter = this@LibraryPanel.adapter
+            clipToPadding = false
+            setPadding(dp(6), dp(4), dp(6), dp(24))
+            setHasFixedSize(true)
+        }
+        val body = FrameLayout(context)
+        body.addView(grid, flp(MATCH, MATCH))
+        body.addView(messageBox, flp(MATCH, WRAP))
+        body.addView(spinner, flp(WRAP, WRAP, Gravity.CENTER))
+        addView(body, lp(MATCH, 0, 1f))
+
+        // Selection bar: long-press tiles to pick up to four, then play them together.
+        selectLabel = context.text("", 15f, R.color.text, bold = true)
+        selectBar = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(8), dp(8))
+            setBackgroundColor(context.color(R.color.surface))
+            addView(selectLabel, lp(0, WRAP, 1f))
+            addView(context.pill("▦ Play together", primary = true) { playSelected() })
+            addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); paintSelection() })
+            visibility = GONE
+        }
+        addView(selectBar, lp(MATCH, WRAP))
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        Store.addListener(storeListener)
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE && dirty && loaded) {
+            dirty = false
+            refresh(keepScroll = true)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        Store.removeListener(storeListener)
+        super.onDetachedFromWindow()
+    }
+
+    private fun columns(): Int {
+        val wide = resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
+        return (Prefs.columns + if (wide) 1 else 0).coerceIn(1, 5)
+    }
+
+    private fun cycleColumns() {
+        Prefs.columns = if (Prefs.columns >= 3) 1 else Prefs.columns + 1
+        (grid.layoutManager as GridLayoutManager).spanCount = columns()
+        adapter.notifyDataSetChanged()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        (grid.layoutManager as GridLayoutManager).spanCount = columns()
+    }
+
+    /** Loads (or reloads) the phone's videos. */
+    fun reload() {
+        val access = MediaRepo.access(context)
+        if (access == MediaRepo.Access.NONE) {
+            all = emptyList()
+            loaded = true
+            buildChips()
+            refresh()
+            return
+        }
+        spinner.visibility = VISIBLE
+        val app = context.applicationContext
+        io.execute {
+            val list = MediaRepo.load(app)
+            main.post {
+                spinner.visibility = GONE
+                all = list
+                loaded = true
+                buildChips()
+                refresh()
+            }
+        }
+    }
+
+    private fun buildChips() {
+        val folders = all.groupingBy { it.folder }.eachCount().filterKeys { it.isNotBlank() }
+            .toList().sortedBy { it.first.lowercase() }
+        val wanted = listOf(
+            "all" to "All videos (${all.size})",
+            "fav" to "♥ Favorites",
+            "recent" to "🕘 Recently watched",
+            "most" to "🔥 Most viewed",
+        ) + (if (!pickMode) listOf("clips" to "✂ My clips") else emptyList()) +
+            folders.map { (f, n) -> "folder:$f" to "📁 $f ($n)" }
+        chips.removeAllViews()
+        for ((id, label) in wanted) {
+            val chip = Chip(context).apply {
+                text = label
+                tag = id
+                isCheckable = id != "clips"
+                isChecked = id == filter
+                setOnClickListener {
+                    if (id == "clips") { listener.onClips(); return@setOnClickListener }
+                    filter = id
+                    refresh()
+                }
+            }
+            chips.addView(chip)
+        }
+        if (chips.findViewWithTag<View>(filter) == null) { filter = "all"; (chips.findViewWithTag<Chip>("all"))?.isChecked = true }
+    }
+
+    /** Applies the list, search and sort. */
+    fun refresh(keepScroll: Boolean = false) {
+        val records = Store.all()
+        val byKey = all.associateBy { it.key }
+        // Lists can hold links from the PC as well as phone files; a phone file that is gone is left out.
+        fun fromRecords(sel: (app.videobrowser.player.data.VideoRecord) -> Boolean) =
+            records.filter(sel).mapNotNull { r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote } }
+        var list: List<VideoRef> = when {
+            filter == "fav" -> fromRecords { it.fav }
+            filter == "recent" -> records.filter { it.last > 0 }.sortedByDescending { it.last }
+                .mapNotNull { r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote } }
+            filter == "most" -> records.filter { it.views > 0 }.sortedByDescending { it.views }
+                .mapNotNull { r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote } }
+            filter.startsWith("folder:") -> all.filter { it.folder == filter.removePrefix("folder:") }
+            else -> all
+        }
+        if (query.isNotEmpty()) {
+            val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            list = list.filter { v -> val n = v.name.lowercase(); words.all { it in n } }
+        }
+        if (filter != "recent" && filter != "most") list = sorted(list)
+        shown = list
+        adapter.notifyDataSetChanged()
+        if (!keepScroll) grid.scrollToPosition(0)
+        paintMessage()
+        paintSelection()
+    }
+
+    private fun sorted(list: List<VideoRef>): List<VideoRef> = when (Prefs.sort) {
+        "oldest" -> list.sortedBy { it.modified }
+        "name" -> list.sortedBy { it.name.lowercase() }
+        "largest" -> list.sortedByDescending { it.size }
+        "longest" -> list.sortedByDescending { it.durationMs }
+        "views" -> list.sortedByDescending { Store.get(it.key)?.views ?: 0 }
+        "shuffle" -> list.sortedBy { it.uri }.shuffled(java.util.Random(shuffleSeed)) // stable until Shuffle is picked again
+        else -> list.sortedByDescending { it.modified }
+    }
+
+    private fun showSort(anchor: View) {
+        val opts = listOf("newest" to "Newest first", "oldest" to "Oldest first", "name" to "Name", "largest" to "Largest", "longest" to "Longest", "views" to "Most viewed", "shuffle" to "Shuffle")
+        PopupMenu(context, anchor).apply {
+            opts.forEachIndexed { i, (id, label) -> menu.add(0, i, i, (if (Prefs.sort == id) "✓ " else "") + label) }
+            setOnMenuItemClickListener { item ->
+                Prefs.sort = opts[item.itemId].first
+                shuffleSeed = System.nanoTime()
+                refresh()
+                true
+            }
+            show()
+        }
+    }
+
+    private fun paintMessage() {
+        val access = MediaRepo.access(context)
+        when {
+            access == MediaRepo.Access.NONE && (filter == "all" || filter.startsWith("folder:")) -> {
+                message.text = "To show the videos on this phone, VB Player needs permission to see them." +
+                    if (pickMode) "" else "\n\nYou can still open a single video with ⋮ → Open a file."
+                messageButton.text = "Allow access"
+                messageButton.visibility = VISIBLE
+                messageBox.visibility = VISIBLE
+            }
+            shown.isEmpty() && loaded -> {
+                message.text = when {
+                    query.isNotEmpty() -> "No videos match “$query”."
+                    filter == "fav" -> "No favorites yet. Long-press a tile and tap ♥, or tap ♡ in the player."
+                    filter == "recent" || filter == "most" -> "Nothing watched yet."
+                    else -> "No videos found on this phone."
+                }
+                messageButton.visibility = if (access == MediaRepo.Access.SOME) VISIBLE else GONE
+                messageButton.text = "Allow more videos"
+                messageBox.visibility = VISIBLE
+            }
+            else -> messageBox.visibility = GONE
+        }
+    }
+
+    private fun paintSelection() {
+        if (pickMode || selected.isEmpty()) {
+            selectBar.visibility = GONE
+        } else {
+            selectBar.visibility = VISIBLE
+            selectLabel.text = if (selected.size == 1) "1 picked: pick up to 3 more" else "${selected.size} picked"
+        }
+        adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
+    }
+
+    private fun playSelected() {
+        val pool = (shown + all).associateBy { it.uri }
+        val refs = selected.mapNotNull { pool[it] }
+        selected.clear()
+        paintSelection()
+        if (refs.isNotEmpty()) listener.onPlay(refs)
+    }
+
+    private fun toggleSelect(ref: VideoRef) {
+        if (!selected.remove(ref.uri)) {
+            if (selected.size >= 4) {
+                android.widget.Toast.makeText(context, "Up to four videos at once", android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            selected += ref.uri
+        }
+        paintSelection()
+    }
+
+    private fun onTileTap(ref: VideoRef) {
+        when {
+            pickMode -> listener.onPick(ref)
+            selected.isNotEmpty() -> toggleSelect(ref)
+            else -> listener.onPlay(listOf(ref))
+        }
+    }
+
+    private fun onTileLongPress(ref: VideoRef, anchor: View) {
+        if (pickMode) { listener.onPick(ref); return }
+        if (selected.isNotEmpty()) { toggleSelect(ref); return }
+        PopupMenu(context, anchor).apply {
+            menu.add(0, 1, 1, "▶ Play")
+            menu.add(0, 2, 2, "▦ Pick for split screen")
+            menu.add(0, 3, 3, if (Store.isFavorite(ref.key)) "♡ Remove from favorites" else "♥ Add to favorites")
+            if (Store.position(ref.key) > 0) menu.add(0, 4, 4, "⏮ Play from the start")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> listener.onPlay(listOf(ref))
+                    2 -> toggleSelect(ref)
+                    3 -> Store.setFavorite(ref, !Store.isFavorite(ref.key))
+                    4 -> { Store.savePosition(ref, 0, ref.durationMs); listener.onPlay(listOf(ref)) }
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    /* ---------- tiles ---------- */
+
+    private inner class TileAdapter : RecyclerView.Adapter<TileHolder>() {
+        override fun getItemCount() = shown.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = TileHolder(TileView(parent.context))
+        override fun onBindViewHolder(holder: TileHolder, position: Int) = holder.bind(shown[position])
+        override fun onBindViewHolder(holder: TileHolder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_SELECTION }) holder.paintSelected(shown[position])
+            else holder.bind(shown[position])
+        }
+    }
+
+    private inner class TileHolder(val tile: TileView) : RecyclerView.ViewHolder(tile) {
+        fun bind(ref: VideoRef) {
+            val rec = Store.get(ref.key)
+            tile.title.text = ref.name
+            tile.info.text = listOf(
+                Format.res(ref.width, ref.height),
+                Format.size(ref.size),
+                if (ref.isRemote) "from the PC" else Format.date(ref.modified),
+            ).filter { it.isNotEmpty() }.joinToString(" · ")
+            tile.duration.text = if (ref.durationMs > 0) Format.dur(ref.durationMs) else ""
+            tile.duration.visibility = if (ref.durationMs > 0) VISIBLE else GONE
+            val nClips = rec?.clips?.count { it.on } ?: 0
+            tile.clips.text = "✂ $nClips"
+            tile.clips.visibility = if (nClips > 0) VISIBLE else GONE
+            tile.fav.visibility = if (rec?.fav == true) VISIBLE else GONE
+            val pos = rec?.pos ?: 0
+            val dur = maxOf(ref.durationMs, rec?.ref?.durationMs ?: 0)
+            if (pos > 0 && dur > 0) {
+                tile.progress.visibility = VISIBLE
+                tile.progress.progress = ((pos * 1000) / dur).toInt()
+            } else tile.progress.visibility = GONE
+            ThumbLoader.load(tile.image, ref)
+            tile.setOnClickListener { onTileTap(ref) }
+            tile.setOnLongClickListener { onTileLongPress(ref, tile); true }
+            paintSelected(ref)
+        }
+
+        fun paintSelected(ref: VideoRef) {
+            val i = selected.indexOf(ref.uri)
+            tile.check.visibility = if (i >= 0) VISIBLE else GONE
+            tile.check.text = String.format(java.util.Locale.getDefault(), "%d", i + 1)
+            tile.frame.foreground = if (i >= 0) androidx.appcompat.content.res.AppCompatResources.getDrawable(tile.context, R.drawable.tile_selected) else null
+        }
+    }
+
+    @SuppressLint("ViewConstructor")
+    private class TileView(context: Context) : LinearLayout(context) {
+        val frame = AspectFrame(context, 16f / 9f)
+        val image = ImageView(context)
+        val duration: TextView
+        val clips: TextView
+        val fav: TextView
+        val check: TextView
+        val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
+        val title: TextView
+        val info: TextView
+
+        init {
+            orientation = VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(8))
+            val out = android.util.TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+            setBackgroundResource(out.resourceId)
+
+            image.scaleType = ImageView.ScaleType.CENTER_CROP
+            image.setBackgroundColor(context.color(R.color.surface))
+            frame.addView(image, flp(MATCH, MATCH))
+            fun badge(gravity: Int) = context.text("", 12f, R.color.text, bold = true).apply {
+                setBackgroundResource(R.drawable.badge_bg)
+                setPadding(dp(5), dp(1), dp(5), dp(1))
+                layoutParams = flp(WRAP, WRAP, gravity).apply { setMargins(dp(5), dp(5), dp(5), dp(7)) }
+            }
+            duration = badge(Gravity.BOTTOM or Gravity.END)
+            clips = badge(Gravity.TOP or Gravity.START)
+            fav = badge(Gravity.TOP or Gravity.END).apply { text = "♥"; setTextColor(context.color(R.color.accent)) }
+            check = badge(Gravity.CENTER).apply {
+                textSize = 20f
+                setBackgroundColor(context.color(R.color.accent))
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+            }
+            frame.addView(duration); frame.addView(clips); frame.addView(fav); frame.addView(check)
+            progress.max = 1000
+            progress.progressTintList = android.content.res.ColorStateList.valueOf(context.color(R.color.accent))
+            progress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.argb(120, 0, 0, 0))
+            frame.addView(progress, flp(MATCH, dp(4), Gravity.BOTTOM))
+            addView(frame, lp(MATCH, WRAP))
+
+            title = context.text("", 13f, R.color.text).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), dp(4), dp(2), 0) }
+            info = context.text("", 11f, R.color.muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), dp(1), dp(2), 0) }
+            addView(title, lp(MATCH, WRAP))
+            addView(info, lp(MATCH, WRAP))
+        }
+    }
+
+    companion object {
+        private const val PAYLOAD_SELECTION = "sel"
+        private val io = Executors.newSingleThreadExecutor()
+    }
+}
+
+/** A frame that keeps a fixed shape (16:9 for video tiles). */
+@SuppressLint("ViewConstructor")
+class AspectFrame(context: Context, private val ratio: Float) : FrameLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = (w / ratio).toInt()
+        super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+    }
+}
