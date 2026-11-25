@@ -461,12 +461,15 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     /**
      * Sound is about to play: ask other apps to stop theirs. If Android says no (a call, say), the
-     * videos pause rather than talk over it. Muted videos don't ask, so they leave other apps' sound alone.
+     * videos go on playing muted rather than talk over it; giving one sound asks again. Muted videos
+     * don't ask, so they leave other apps' sound alone.
      */
     private fun syncFocus() {
         if (audible?.isPlaying() != true || requestFocus()) return
-        grid.order.forEach { it.pause() }
-        Toast.makeText(this, "Another app is using the sound (a call?), so the videos paused", Toast.LENGTH_LONG).show()
+        android.util.Log.w("VBPlayer", "audio focus refused: playing muted")
+        audible = null
+        paintAllSound()
+        Toast.makeText(this, "Another app is using the sound (a call?), so the videos are muted. Turn a video's sound on to try again.", Toast.LENGTH_LONG).show()
     }
 
     private fun requestFocus(): Boolean {

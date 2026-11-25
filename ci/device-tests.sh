@@ -21,7 +21,7 @@ kill $LOGCAT_PID 2>/dev/null || true
 adb pull /sdcard/Android/data/$PKG/files/test-output out/test-output || true
 
 echo "===== Test log lines ====="
-grep -E "VBPlayerTest|AndroidRuntime|FATAL|ANR in|ExoPlayerImplInternal|MediaCodec.*rror" out/logcat.txt | tail -150 || true
+grep -E "VBPlayer|AndroidRuntime|FATAL|ANR in|ExoPlayerImplInternal|MediaCodec.*rror" out/logcat.txt | tail -150 || true
 echo "===== Window in front at the end ====="
 adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true
 echo "===== Result ====="

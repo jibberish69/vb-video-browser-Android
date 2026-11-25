@@ -904,14 +904,21 @@ class ScreensTest {
         }
     }
 
-    @Test fun soundRefusedByAndroidPausesTheVideos() {
+    @Test fun soundRefusedByAndroidMutesTheVideos() {
         val am = app.getSystemService(android.media.AudioManager::class.java)
         // Another app holds the sound (a call, say).
         shadowOf(am).setNextFocusRequestResponse(android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         val a = player(0)
         idle()
+        val t = a.tiles[0]
         assertTrue("asked for the sound", shadowOf(am).lastAudioFocusRequest != null)
-        assertTrue("paused rather than play over it", !a.tiles[0].player.playWhenReady)
+        assertEquals("muted rather than play over it", 0f, t.player.volume, 0f)
+        assertTrue("still playing", t.player.playWhenReady)
+        // Giving it sound again asks again; this time Android says yes.
+        shadowOf(am).setNextFocusRequestResponse(android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        a.toggleSound(t)
+        idle()
+        assertEquals(1f, t.player.volume, 0f)
         a.finish()
     }
 
