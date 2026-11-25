@@ -153,6 +153,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** The tile may have switched video (＋ replaces the last one). */
     fun onTileChanged() {
         val t = tile ?: return
+        // Marks work on a whole video; a tile that became a clips loop (Play next) has clipped media.
+        if (t.mode != VideoTile.Mode.NORMAL) { activity.hideClips(); return }
         if (videoKey != t.ref?.key) bind(t)
     }
 

@@ -82,10 +82,20 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private val isPrivate by lazy { intent.getBooleanExtra(EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
 
-    /** Delete and info. A deleted video's tile closes. */
+    /** Delete and info. A deleted video's tile closes, and it leaves any clips loop it was queued in. */
     private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }) { gone ->
+        onVideosDeleted(gone)
+    }
+
+    internal fun onVideosDeleted(gone: List<VideoRef>) {
         val keys = gone.map { it.key }.toSet()
-        grid.order.filter { it.ref?.key in keys && it.mode != VideoTile.Mode.WALL }.forEach { onClose(it) }
+        grid.order.toList().forEach { t ->
+            when (t.mode) {
+                VideoTile.Mode.CLIPS -> if (!t.dropFromPlaylist(keys)) onClose(t)
+                VideoTile.Mode.NORMAL -> if (t.ref?.key in keys) onClose(t)
+                VideoTile.Mode.WALL -> Unit
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -131,10 +141,31 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             }
         })
 
-        if (!handleIntent(intent)) {
+        // Recreated by Android (e.g. after being reclaimed in the background): the videos that were on
+        // screen, not the ones first opened. Otherwise what the intent asks for.
+        val restored = savedInstanceState?.let { restoreTiles(it) } == true
+        if (!restored && !handleIntent(intent)) {
             Toast.makeText(this, "Nothing to play", Toast.LENGTH_SHORT).show()
             finish()
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (wall != null) return // a clip wall starts afresh
+        val tiles = grid.order.mapNotNull { it.saveState() }
+        if (tiles.isEmpty()) return
+        outState.putParcelableArrayList(STATE_TILES, ArrayList(tiles))
+        outState.putInt(STATE_AUDIBLE, grid.order.indexOf(audible))
+    }
+
+    private fun restoreTiles(b: Bundle): Boolean {
+        val tiles = androidx.core.os.BundleCompat.getParcelableArrayList(b, STATE_TILES, Bundle::class.java)
+        if (tiles.isNullOrEmpty()) return false
+        for (t in tiles.take(TileMath.MAX_TILES)) addTile().restoreState(t)
+        audible = grid.order.getOrNull(b.getInt(STATE_AUDIBLE, -1))
+        paintAllSound()
+        return true
     }
 
     /** Opens what the intent asks for; false if there was nothing. */
@@ -172,11 +203,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             paintAllSound()
             return true
         }
-        openRefs(refs)
+        openRefs(refs, whole = i.getBooleanExtra(EXTRA_WHOLE, false))
         return true
     }
 
-    private fun openRefs(refs: List<VideoRef>) {
+    /** [whole]: play the whole videos even if they're set to loop their clips (My clips → Play the whole video). */
+    private fun openRefs(refs: List<VideoRef>, whole: Boolean = false) {
         for (r in refs.take(TileMath.MAX_TILES)) {
             val tile = addTile()
             if (r.isRemote && r.size < 0) {
@@ -187,14 +219,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     runOnUiThread {
                         // Skipped if the tile closed, or was given another video meanwhile (Add with four showing).
                         if (!isDestroyed && tile.parent != null && tile.opens == asked) {
-                            openRemembered(tile, sized)
+                            if (whole) tile.open(sized) else openRemembered(tile, sized)
                             // Left the app while asking the PC: open it, but don't start playing in the background.
                             if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) tile.pause()
                             paintAllSound()
                         }
                     }
                 }.start()
-            } else openRemembered(tile, r)
+            } else if (whole) tile.open(r) else openRemembered(tile, r)
         }
         paintAllSound()
     }
@@ -589,6 +621,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private fun picked(ref: VideoRef) {
         val queueOn = pickFor?.takeIf { it in grid.order }
         hidePicker()
+        // The clip tools mark times in a whole video; the tile is about to become a clips loop.
+        if (queueOn != null && clipPanel.tile === queueOn) hideClips()
         if (queueOn != null) {
             queueOn.playNext(ref)
             Toast.makeText(this, "Plays next: ${ref.name}", Toast.LENGTH_SHORT).show()
@@ -744,6 +778,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         const val EXTRA_ZOOM_X = "zoomX"
         const val EXTRA_ZOOM_Y = "zoomY"
         const val EXTRA_LOOP_CLIPS = "loopClips"
+        const val EXTRA_WHOLE = "whole"
+        private const val STATE_TILES = "vbplayer.tiles"
+        private const val STATE_AUDIBLE = "vbplayer.audible"
 
         fun intent(context: Context, refs: List<VideoRef>): Intent =
             Intent(context, PlayerActivity::class.java).putParcelableArrayListExtra(EXTRA_REFS, ArrayList(refs))

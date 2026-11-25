@@ -111,11 +111,16 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val wallItems = HashMap<String, ClipRef>()
     private var wallSerial = 0
 
-    /** Clips loop: one part of the playlist, and which video of [playlist] it belongs to. */
+    /** Clips loop: one video of the playlist (an id, so a video queued twice is two entries). */
+    private data class Entry(val id: Int, val video: VideoRef)
+    /** Clips loop: one part of the playlist, and the id of the entry it belongs to. */
     private data class Part(val seg: Segment, val entry: Int)
-    private val playlistVideos = mutableListOf<VideoRef>()
+    private val entries = mutableListOf<Entry>()
+    private var entrySerial = 0
+    /** Entries counted as viewed in this loop (each video once, however often it comes round). */
+    private val viewedEntries = HashSet<Int>()
     /** Clips loop: the videos this tile plays one after another, each as its clips (or whole). */
-    val playlist: List<VideoRef> get() = playlistVideos
+    val playlist: List<VideoRef> get() = entries.map { it.video }
     /** Clips loop: the part playing now. */
     var segment: Segment? = null
         private set
@@ -494,8 +499,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         countedView = false
         message.visibility = GONE
         clearClipsLoop()
-        playlistVideos += videos
-        val items = videos.withIndex().flatMap { (i, v) -> partsOf(v, i) }.map { partItem(it) }
+        entries += videos.map { Entry(entrySerial++, it) }
+        val items = entries.flatMap { partsOf(it) }.map { partItem(it) }
         val (index, offset) = ClipPlan.startAt(parts.map { it.seg }, fromMs)
         player.repeatMode = Player.REPEAT_MODE_ALL
         startSettings()
@@ -510,8 +515,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun playNext(next: VideoRef) {
         when (mode) {
             Mode.CLIPS -> {
-                playlistVideos += next
-                player.addMediaItems(partsOf(next, playlistVideos.size - 1).map { partItem(it) })
+                val e = Entry(entrySerial++, next)
+                entries += e
+                player.addMediaItems(partsOf(e).map { partItem(it) })
                 paintLoop()
             }
             Mode.NORMAL -> {
@@ -558,15 +564,75 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     private fun clearClipsLoop() {
-        playlistVideos.clear()
+        entries.clear()
+        viewedEntries.clear()
         parts.clear()
         partItems.clear()
         segment = null
         entry = 0
     }
 
-    private fun partsOf(v: VideoRef, entryIndex: Int): List<Part> =
-        ClipPlan.segments(listOf(v)) { Store.clips(it.key) }.map { Part(it, entryIndex) }.also { parts += it }
+    private fun partsOf(e: Entry): List<Part> =
+        ClipPlan.segments(listOf(e.video)) { Store.clips(it.key) }.map { Part(it, e.id) }.also { parts += it }
+
+    /** Deleted videos leave the clips loop; false when nothing is left to play. */
+    fun dropFromPlaylist(keys: Set<String>): Boolean {
+        if (mode != Mode.CLIPS) return ref?.key !in keys
+        for (i in player.mediaItemCount - 1 downTo 0) {
+            val id = player.getMediaItemAt(i).mediaId
+            val p = partItems[id] ?: continue
+            if (p.seg.video.key in keys) {
+                player.removeMediaItem(i)
+                partItems.remove(id)
+                parts.remove(p)
+            }
+        }
+        entries.removeAll { it.video.key in keys }
+        if (player.mediaItemCount == 0) return false
+        partItems[player.currentMediaItem?.mediaId]?.let { showPart(it) }
+        return true
+    }
+
+    /** A view for this video: once per opening, and in a clips loop once per video in it. */
+    private fun countView() {
+        when (mode) {
+            Mode.WALL -> Unit
+            Mode.CLIPS -> if (viewedEntries.add(entry)) ref?.let { Store.addView(it) }
+            Mode.NORMAL -> if (!countedView) { ref?.let { Store.addView(it) }; countedView = true }
+        }
+    }
+
+    /** The screen as it is, so it comes back the same when Android recreates the player (not the clip wall). */
+    fun saveState(): android.os.Bundle? = when (mode) {
+        Mode.WALL -> null
+        Mode.NORMAL -> ref?.let { r ->
+            android.os.Bundle().apply {
+                putString("mode", "normal")
+                putParcelableArrayList("videos", arrayListOf(r))
+                putLong("pos", player.currentPosition)
+            }
+        }
+        Mode.CLIPS -> android.os.Bundle().apply {
+            putString("mode", "clips")
+            putParcelableArrayList("videos", ArrayList(playlist))
+            putInt("index", player.currentMediaItemIndex)
+            putLong("pos", player.currentPosition)
+        }
+    }
+
+    fun restoreState(b: android.os.Bundle) {
+        val videos = androidx.core.os.BundleCompat.getParcelableArrayList(b, "videos", VideoRef::class.java) ?: return
+        if (videos.isEmpty()) return
+        val pos = b.getLong("pos")
+        if (b.getString("mode") == "clips") {
+            openClips(videos)
+            val i = b.getInt("index").coerceIn(0, player.mediaItemCount - 1)
+            player.seekTo(i, pos)
+            partItems[player.getMediaItemAt(i).mediaId]?.let { showPart(it) }
+        } else {
+            open(videos[0], startMs = pos)
+        }
+    }
 
     private fun partItem(p: Part): MediaItem {
         val id = "c${wallSerial++}"
@@ -591,6 +657,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         segment = p.seg
         entry = p.entry
         ref = p.seg.video
+        // A video coming round in a playing loop counts as watched (once per video in the loop; a paused
+        // one counts when Play is pressed).
+        if (player.playWhenReady) countView()
         title.text = p.seg.video.name
         // Each clip with its saved framing; a whole video with the whole picture.
         pendingZoom = p.seg.clip?.zoom ?: Zoom(1f, 0.5f, 0.5f)
@@ -607,7 +676,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             val mine = parts.filter { it.entry == entry && it.seg.clip != null }.map { it.seg.clip!!.id }.distinct()
             "Clip ${mine.indexOf(c.id) + 1}/${mine.size}"
         }
-        return what + if (playlistVideos.size > 1) " · video ${entry + 1}/${playlistVideos.size}" else ""
+        val n = entries.indexOfFirst { it.id == entry } + 1
+        return what + if (entries.size > 1) " · video $n/${entries.size}" else ""
     }
 
     /** A part that can't play is skipped a moment later (not while paused); gives up once every part has failed. */
@@ -1127,7 +1197,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 playStartedAt = now
                 decoderRetries = 0
                 clipFailures = 0
-                if (!countedView && mode != Mode.WALL) { ref?.let { Store.addView(it) }; countedView = true }
+                countView()
             } else {
                 addPlayTime(now)
                 saveProgress()

@@ -23,6 +23,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
+import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
@@ -589,6 +590,87 @@ class ScreensTest {
         assertEquals(3, t.playlist.size)
         assertEquals("ref(1)'s one clip", 5, t.player.mediaItemCount)
         a.finish()
+    }
+
+    private fun pick(a: PlayerActivity, r: VideoRef) =
+        a.javaClass.getDeclaredMethod("picked", VideoRef::class.java).apply { isAccessible = true }.invoke(a, r)
+
+    @Test fun eachVideoInAQueueCountsAsWatchedOnce() {
+        seedHistory() // ref(0): two clips (three parts); ref(2): no clips, plays whole
+        val a = player(0)
+        val t = a.tiles[0]
+        t.playNext(ref(2)); idle()
+        fun toRef2() = repeat(6) { if (t.segment?.video?.key != ref(2).key) { t.next(); idle() } }
+        toRef2()
+        assertEquals(ref(2).key, t.segment?.video?.key)
+        assertEquals("counted when the loop came to it", 1, Store.get(ref(2).key)?.views)
+        assertTrue("now in Recently watched", (Store.get(ref(2).key)?.last ?: 0) > 0)
+        // Coming round again doesn't count it twice.
+        t.next(); idle()
+        toRef2()
+        assertEquals(1, Store.get(ref(2).key)?.views)
+        a.finish()
+    }
+
+    @Test fun playNextClosesTheClipTools() {
+        seedHistory()
+        val a = player(0)
+        val t = a.tiles[0]
+        a.onClips(t); idle()
+        val panel = findView(a.window.decorView, ClipPanel::class.java)!!
+        assertEquals(View.VISIBLE, panel.visibility)
+        a.pickNext(t); idle()
+        pick(a, ref(2)); idle()
+        assertEquals(VideoTile.Mode.CLIPS, t.mode)
+        assertEquals("marks would be clip-relative in a loop", View.GONE, panel.visibility)
+        a.finish()
+    }
+
+    @Test fun aDeletedVideoLeavesTheQueues() {
+        seedHistory()
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.loopIntent(app, listOf(ref(0), ref(2)))))
+        idle()
+        val t = a.tiles[0]
+        a.onVideosDeleted(listOf(ref(2)))
+        assertEquals("the tile stays", 1, a.tiles.size)
+        assertEquals(listOf(ref(0).name), t.playlist.map { it.name })
+        assertEquals("only ref(0)'s three parts", 3, t.player.mediaItemCount)
+        // With nothing left to play, the tile closes.
+        a.onVideosDeleted(listOf(ref(0)))
+        assertTrue(a.isFinishing)
+    }
+
+    @Test fun playTheWholeVideoOverridesItsRememberedLoop() {
+        seedHistory()
+        Store.setLoopClips(ref(0), true)
+        val looped = player(0)
+        assertEquals(VideoTile.Mode.CLIPS, looped.tiles[0].mode)
+        looped.finish()
+        val whole = open(Robolectric.buildActivity(PlayerActivity::class.java,
+            PlayerActivity.intent(app, listOf(ref(0))).putExtra(PlayerActivity.EXTRA_WHOLE, true)))
+        idle()
+        assertEquals(VideoTile.Mode.NORMAL, whole.tiles[0].mode)
+        assertTrue("the remembered loop is kept for next time", Store.loopsClips(ref(0).key))
+        whole.finish()
+    }
+
+    @Test fun theScreenComesBackAsItWasWhenAndroidRecreatesIt() {
+        seedHistory()
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))))
+        controllers += c
+        c.setup(); idle()
+        val a = c.get()
+        pick(a, ref(1)); idle()          // a second video
+        a.tiles[0].playNext(ref(2)); idle() // and one queued after the first
+        a.toggleSound(a.tiles[1])
+        c.recreate(); idle()
+        val b = c.get()
+        assertTrue(b !== a)
+        assertEquals(2, b.tiles.size)
+        assertEquals(VideoTile.Mode.CLIPS, b.tiles[0].mode)
+        assertEquals(listOf(ref(0).name, ref(2).name), b.tiles[0].playlist.map { it.name })
+        assertEquals(ref(1).name, b.tiles[1].ref?.name)
+        assertTrue("sound stays on the second", b.isAudible(b.tiles[1]))
     }
 
     @Test fun libraryLoopsThePickedVideosClips() {

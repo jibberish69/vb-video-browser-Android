@@ -184,7 +184,7 @@ class ClipsActivity : AppCompatActivity() {
                 when (it.itemId) {
                     1 -> play(c, maxOf(1, c.clip.repeat))
                     2 -> play(c, -1)
-                    3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).keepPrivate())
+                    3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).putExtra(PlayerActivity.EXTRA_WHOLE, true).keepPrivate())
                     6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).keepPrivate())
                     4 -> {
                         val labels = arrayOf("No stars", "★", "★★", "★★★", "★★★★", "★★★★★")
