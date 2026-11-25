@@ -95,6 +95,10 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
         startActivity(PlayerActivity.intent(this, refs))
     }
 
+    override fun onOpenPrivate() {
+        startActivity(Intent(this, PrivateActivity::class.java))
+    }
+
     override fun onClips() {
         startActivity(Intent(this, ClipsActivity::class.java))
     }

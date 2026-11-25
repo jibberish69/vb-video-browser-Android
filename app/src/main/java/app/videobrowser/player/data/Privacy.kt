@@ -1,0 +1,87 @@
+package app.videobrowser.player.data
+
+import android.app.Activity
+import android.util.Base64
+import android.view.WindowManager
+import java.security.SecureRandom
+import java.security.MessageDigest
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+
+/**
+ * The private area's lock: a PIN (kept only as a salted hash) and an "unlocked" session that
+ * ends as soon as no private screen is showing (leaving the app, or the screen turning off).
+ */
+object Privacy {
+    private const val ITERATIONS = 20_000
+
+    fun hasPin(): Boolean = Prefs.pinHash.isNotEmpty()
+
+    /** 4 to 8 digits. */
+    fun isValidPin(pin: String) = pin.length in 4..8 && pin.all { it in '0'..'9' }
+
+    fun setPin(pin: String) {
+        require(isValidPin(pin))
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        Prefs.pinSalt = Base64.encodeToString(salt, Base64.NO_WRAP)
+        Prefs.pinHash = Base64.encodeToString(hash(pin, salt), Base64.NO_WRAP)
+    }
+
+    fun check(pin: String): Boolean {
+        if (!hasPin() || !isValidPin(pin)) return false
+        val salt = runCatching { Base64.decode(Prefs.pinSalt, Base64.NO_WRAP) }.getOrNull() ?: return false
+        val want = runCatching { Base64.decode(Prefs.pinHash, Base64.NO_WRAP) }.getOrNull() ?: return false
+        return MessageDigest.isEqual(hash(pin, salt), want)
+    }
+
+    private fun hash(pin: String, salt: ByteArray): ByteArray =
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, 256)).encoded
+
+    /* ---------- the unlocked session ---------- */
+
+    var unlocked = false
+        private set
+    private var showing = 0
+
+    fun unlock() { unlocked = true }
+
+    fun lock() {
+        unlocked = false
+    }
+
+    /**
+     * For each private screen. [start] returns false (and closes the screen) when the area is
+     * locked; [stop] locks it once no private screen is left showing.
+     */
+    class Guard(private val activity: Activity) {
+        private var counted = false
+        private var expectReturn = false
+
+        /** Leaving for a moment on purpose (Android settings, the folder picker): don't lock. */
+        fun expectReturn() { expectReturn = true }
+
+        fun create() {
+            // No screenshots, and a blank preview in the recent-apps list.
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+
+        fun start(): Boolean {
+            expectReturn = false
+            if (!unlocked) {
+                activity.finish()
+                return false
+            }
+            if (!counted) { counted = true; showing++ }
+            return true
+        }
+
+        fun stop() {
+            if (counted) { counted = false; showing = maxOf(0, showing - 1) }
+            if (showing == 0 && !activity.isChangingConfigurations && !expectReturn) lock()
+        }
+    }
+
+    /** For tests. */
+    fun resetForTest() { unlocked = false; showing = 0 }
+}

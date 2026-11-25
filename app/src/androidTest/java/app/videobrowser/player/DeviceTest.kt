@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
@@ -48,6 +49,7 @@ class DeviceTest {
     private val ctx: Context = inst.targetContext
     private val scenarios = mutableListOf<ActivityScenario<*>>()
     private val inserted = mutableListOf<Uri>()
+    private val made = mutableListOf<File>()
     private val colors = mapOf(
         // ffmpeg's colour names: its "green" is #008000, not #00FF00.
         "red.mp4" to Color.RED, "green.mp4" to Color.rgb(0, 128, 0), "blue.mp4" to Color.BLUE, "yellow.mp4" to Color.YELLOW,
@@ -70,6 +72,8 @@ class DeviceTest {
     @After fun tearDown() {
         scenarios.forEach { runCatching { it.close() } }
         inserted.forEach { runCatching { ctx.contentResolver.delete(it, null, null) } }
+        made.forEach { runCatching { it.deleteRecursively() } }
+        app.videobrowser.player.data.Privacy.lock()
     }
 
     /* ---------- helpers ---------- */
@@ -318,6 +322,45 @@ class DeviceTest {
         val t = main { p!!.tiles.single() }
         waitFor("phone video playing") { playing(t) }
         log("library video playing: ${main { t.ref?.name }} ${main { t.ref?.uri }}")
+        main { p!!.finish() }
+    }
+
+    @Test fun privateAreaFindsHiddenVideosAndPlaysThem() {
+        // ci/device-tests.sh grants "All files access", as the user does on the phone.
+        assertTrue("All files access", Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager())
+        @Suppress("DEPRECATION") val root = Environment.getExternalStorageDirectory()
+        // The two common ways hide apps hide a video: a dot folder, and a disguised name.
+        val hiddenDir = File(root, ".vbtest_hidden").apply { mkdirs() }.also { made += it }
+        val disguisedDir = File(root, "Documents/vbtest").apply { mkdirs() }.also { made += it }
+        inst.context.assets.open("blue.mp4").use { i -> File(hiddenDir, "blue.mp4").outputStream().use { i.copyTo(it) } }
+        inst.context.assets.open("red.mp4").use { i -> File(disguisedDir, "red.dat").outputStream().use { i.copyTo(it) } }
+
+        app.videobrowser.player.data.Prefs.privateScanAll = true
+        app.videobrowser.player.data.Privacy.unlock()
+        val monitor = inst.addMonitor(PlayerActivity::class.java.name, null, false)
+        val s = ActivityScenario.launch(app.videobrowser.player.ui.PrivateActivity::class.java)
+        scenarios += s
+        var area: Activity? = null
+        s.onActivity { area = it }
+        fun grid(): RecyclerView? = findView(area!!.window.decorView, RecyclerView::class.java)
+        waitFor("private area lists both hidden videos", 90_000) {
+            val text = grid()?.let { treeText(it) } ?: ""
+            text.contains("blue.mp4") && text.contains("red.dat")
+        }
+        assertTrue("no screenshots", main { area!!.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE } != 0)
+        screenshot("private-area")
+        main {
+            val g = grid()!!
+            (0 until g.childCount).map { g.getChildAt(it) }.first { treeText(it).contains("red.dat") }.performClick()
+        }
+        val p = inst.waitForMonitorWithTimeout(monitor, 10_000) as PlayerActivity?
+        assertNotNull("player opened", p)
+        val t = main { p!!.tiles.single() }
+        waitFor("disguised video playing") { playing(t) }
+        Thread.sleep(500)
+        val c = centreColour(t)
+        log("private: red.dat playing, centre ${hex(c)}")
+        assertTrue("picture should be red, was ${hex(c)}", near(c, Color.RED))
         main { p!!.finish() }
     }
 

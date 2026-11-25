@@ -23,7 +23,9 @@ import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.videobrowser.player.R
+import app.videobrowser.player.data.HiddenRepo
 import app.videobrowser.player.data.MediaRepo
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
@@ -52,6 +54,8 @@ class LibraryPanel(
     context: Context,
     private val pickMode: Boolean,
     private val listener: Listener,
+    /** The private area: hidden videos and videos hidden in VB Player, and nothing else. */
+    private val privateMode: Boolean = false,
 ) : LinearLayout(context) {
 
     interface Listener {
@@ -61,6 +65,10 @@ class LibraryPanel(
         fun onMenu(anchor: View) {}
         fun onRequestAccess() {}
         fun onClips() {}
+        /** The PIN was typed into the search box. */
+        fun onOpenPrivate() {}
+        /** The private area finished looking for hidden videos. */
+        fun onScanned(result: HiddenRepo.Result) {}
     }
 
     private var all: List<VideoRef> = emptyList()
@@ -104,7 +112,11 @@ class LibraryPanel(
             top.addView(context.iconButton(R.drawable.ic_back, "Back to the videos") { listener.onBack() })
         }
         search = EditText(context).apply {
-            hint = if (pickMode) "Pick a video to add" else "Search videos"
+            hint = when {
+                pickMode -> "Pick a video to add"
+                privateMode -> "Search private videos"
+                else -> "Search videos"
+            }
             setSingleLine()
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setTextColor(context.color(R.color.text))
@@ -118,6 +130,14 @@ class LibraryPanel(
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     query = s?.toString()?.trim() ?: ""
+                    // The way into the private area: type its PIN here.
+                    if (!privateMode && !pickMode && Privacy.isValidPin(query) && Privacy.check(query)) {
+                        Privacy.unlock()
+                        setText("")
+                        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
+                        listener.onOpenPrivate()
+                        return
+                    }
                     refresh()
                 }
             })
@@ -129,7 +149,7 @@ class LibraryPanel(
         top.addView(search, lp(0, WRAP, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
         top.addView(context.iconButton(R.drawable.ic_sort, "Sort") { showSort(it) })
         top.addView(context.iconButton(R.drawable.ic_grid, "Tile size") { cycleColumns() })
-        if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, "More: My clips, open a file or link, settings, how to") { listener.onMenu(it) })
+        if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, if (privateMode) "More: find hidden videos, add a folder, PIN, lock" else "More: My clips, open a file or link, settings, how to") { listener.onMenu(it) })
         addView(top, lp(MATCH, WRAP))
 
         // Lists and folders
@@ -181,6 +201,10 @@ class LibraryPanel(
             addView(selectLabel, lp(0, WRAP, 1f))
             addView(context.pill("▦ Play together", primary = true) { playSelected() })
             addView(context.iconButton(R.drawable.ic_fav_border, "Add the picked videos to favorites (or remove them)") { favSelected() })
+            addView(
+                if (privateMode) context.iconButton(R.drawable.ic_lock_open, "Show the picked videos in the main library again") { privateSelected(false) }
+                else context.iconButton(R.drawable.ic_lock, "Hide the picked videos in VB Player (move them to the private area)") { privateSelected(true) },
+            )
             addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); paintSelection() })
             visibility = GONE
         }
@@ -223,6 +247,7 @@ class LibraryPanel(
 
     /** Loads (or reloads) the phone's videos. */
     fun reload() {
+        if (privateMode) { reloadPrivate(); return }
         val access = MediaRepo.access(context)
         if (access == MediaRepo.Access.NONE) {
             all = emptyList()
@@ -246,11 +271,34 @@ class LibraryPanel(
         }
     }
 
+    /** The private area: hidden files found on the phone, plus phone videos hidden in VB Player. */
+    private fun reloadPrivate() {
+        spinner.visibility = VISIBLE
+        val app = context.applicationContext
+        io.execute {
+            val hidden = HiddenRepo.load(app)
+            val phone = if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList()
+            main.post {
+                spinner.visibility = GONE
+                // Hidden files belong to the private area, so they never show up anywhere else.
+                Store.setPrivate(hidden.videos, true)
+                all = (hidden.videos + phone.filter { Store.isPrivate(it.key) }).distinctBy { it.uri }
+                loaded = true
+                buildChips()
+                refresh()
+                listener.onScanned(hidden)
+            }
+        }
+    }
+
+    /** What the library shows: private videos stay out of the main library. */
+    private fun visible(): List<VideoRef> = if (privateMode) all else all.filterNot { Store.isPrivate(it.key) }
+
     private fun buildChips() {
-        val folders = all.groupingBy { it.folder }.eachCount().filterKeys { it.isNotBlank() }
+        val folders = visible().groupingBy { it.folder }.eachCount().filterKeys { it.isNotBlank() }
             .toList().sortedBy { it.first.lowercase() }
         val wanted = listOf(
-            "all" to "All videos (${all.size})",
+            "all" to (if (privateMode) "All private (${visible().size})" else "All videos (${visible().size})"),
             "fav" to "♥ Favorites",
             "recent" to "🕘 Recently watched",
             "most" to "🔥 Most viewed",
@@ -276,7 +324,8 @@ class LibraryPanel(
 
     /** Applies the list, search and sort. */
     fun refresh(keepScroll: Boolean = false) {
-        val records = Store.all()
+        val records = Store.all(private = privateMode)
+        val all = visible()
         val byKey = all.associateBy { it.key }
         // Lists can hold links from the PC as well as phone files; a phone file that is gone is left out.
         fun fromRecords(sel: (app.videobrowser.player.data.VideoRecord) -> Boolean) =
@@ -328,6 +377,21 @@ class LibraryPanel(
 
     private fun paintMessage() {
         val access = MediaRepo.access(context)
+        if (privateMode) {
+            if (shown.isEmpty() && loaded) {
+                message.text = when {
+                    query.isNotEmpty() -> "No private videos match “$query”."
+                    filter == "fav" -> "No private favorites yet."
+                    filter == "recent" || filter == "most" -> "Nothing watched here yet."
+                    else -> "No private videos yet.\n\nFind the videos other apps have hidden on this phone, or add a folder with ⋮. " +
+                        "You can also hide videos from the main library: long-press them there and tap the lock."
+                }
+                messageButton.text = "Find hidden videos"
+                messageButton.visibility = if (filter == "all" && query.isEmpty()) VISIBLE else GONE
+                messageBox.visibility = VISIBLE
+            } else messageBox.visibility = GONE
+            return
+        }
         when {
             access == MediaRepo.Access.NONE && (filter == "all" || filter.startsWith("folder:")) -> {
                 message.text = "To show the videos on this phone, VB Player needs permission to see them." +
@@ -371,6 +435,29 @@ class LibraryPanel(
         val makeFav = !refs.all { Store.isFavorite(it.key) }
         refs.forEach { Store.setFavorite(it, makeFav) }
         android.widget.Toast.makeText(context, if (makeFav) "Added to ♥ Favorites" else "Removed from Favorites", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun privateSelected(private: Boolean) {
+        // Hiding needs a PIN first, or the videos would have nowhere to be seen again.
+        if (private && !Privacy.hasPin()) { PinDialogs.setPin(context) { privateSelected(true) }; return }
+        val pool = (shown + all).associateBy { it.uri }
+        val refs = selected.mapNotNull { pool[it] }
+        // Files another app hid can only be shown here; only phone-library videos can come back out.
+        val movable = if (private) refs else refs.filter { it.uri.startsWith("content://media/") }
+        if (movable.isEmpty()) {
+            android.widget.Toast.makeText(context, "These are hidden by another app, so VB Player can only show them here", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        Store.setPrivate(movable, private)
+        selected.clear()
+        if (!private) all = all.filterNot { r -> movable.any { it.uri == r.uri } }
+        buildChips()
+        refresh(keepScroll = true)
+        android.widget.Toast.makeText(
+            context,
+            if (private) "${movable.size} hidden in VB Player. Type your PIN in Search to see them." else "${movable.size} back in the main library",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
     }
 
     private fun playSelected() {

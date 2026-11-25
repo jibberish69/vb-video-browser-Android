@@ -43,6 +43,14 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - **✂ My clips**: every clip from every video, filtered by stars and search. Tap one to loop it at its saved zoom.
 - **▦ Clip wall**: up to four tiles of your clips. When a clip ends, that tile moves on to another one, shuffled, every clip once before repeats, avoiding videos already on screen. ⏭ skips. "▶ Play these in order" plays them one after another in one tile.
 
+**🔒 Private area**
+- Set a PIN in ⚙ Settings; open the area by typing the PIN in the library's search box (there is no visible button), or from Settings.
+- **Find hidden videos** looks through the phone for videos other apps have hidden: files in folders whose names start with a dot, in folders with a `.nomedia` file, files whose names start with a dot, and videos renamed to another extension (recognised by their first bytes). It needs Android's "All files access", asked for only when you tap it; it only reads. Or add a specific folder with the system folder picker.
+- **Hide in VB Player**: long-press videos in the library, then the lock. They leave the main library, Recent, Favorites, My clips and the clip wall, and show only in the private area (the open lock there brings them back). The files themselves are not moved.
+- Private videos keep their own favorites, history and clips (✂ Private clips, private clip wall). Screenshots and the recent-apps preview are blocked, and leaving the app locks the area.
+- Not possible: videos a hide app has encrypted, or keeps inside its own app storage. Android lets no other app read those.
+- The PIN is stored only as a salted hash. Forgetting it means clearing VB Player's storage in Android settings (which also clears clips and history).
+
 **Videos from the PC**
 - In the Video Browser app, "↗ Play in another app" → VB Player. If VB Player isn't in that list (it depends on how Video Browser hands the link over, which hasn't been tried yet), use ⋮ → Open a link and paste a play link. The PC must be on and the phone on the home Wi-Fi; Video Browser's play links last 12 hours.
 - Plain `http://` is allowed because Video Browser serves the home network without HTTPS.

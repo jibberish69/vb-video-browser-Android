@@ -8,6 +8,8 @@ mkdir -p out
 adb wait-for-device
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# The private area's "Find hidden videos" needs All files access (the user turns it on in Settings).
+adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
 adb logcat -c
 adb logcat -v time > out/logcat.txt 2>&1 &
 LOGCAT_PID=$!

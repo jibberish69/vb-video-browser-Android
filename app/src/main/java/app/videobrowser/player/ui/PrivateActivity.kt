@@ -1,0 +1,201 @@
+package app.videobrowser.player.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import app.videobrowser.player.R
+import app.videobrowser.player.clips.ClipsActivity
+import app.videobrowser.player.data.HiddenRepo
+import app.videobrowser.player.data.MediaRepo
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Privacy
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.player.PlayerActivity
+import app.videobrowser.player.util.MATCH
+import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.color
+import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.iconButton
+import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.text
+
+/**
+ * 🔒 The private area: videos other apps have hidden on the phone, and videos hidden in
+ * VB Player. Opened with the PIN; closes itself as soon as you leave the app.
+ */
+class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
+    private val guard = Privacy.Guard(this)
+    private lateinit var library: LibraryPanel
+    private var waitingForFilesAccess = false
+    private var reportNextScan = false
+
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) {
+            runCatching { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            Prefs.privateFolders = Prefs.privateFolders + tree.toString()
+            reportNextScan = true
+            library.reload()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Prefs.init(this)
+        Store.init(this)
+        guard.create()
+        library = LibraryPanel(this, pickMode = false, listener = this, privateMode = true)
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(8), 0)
+            setBackgroundColor(color(R.color.bg))
+            addView(iconButton(R.drawable.ic_back, "Leave the private area") { finish() })
+            addView(text("🔒 Private", 17f, R.color.text, bold = true), lp(0, WRAP, 1f))
+            addView(iconButton(R.drawable.ic_lock, "Lock now") { Privacy.lock(); finish() })
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(color(R.color.bg))
+            addView(banner, lp(MATCH, WRAP))
+            addView(library, lp(MATCH, 0, 1f))
+        }
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        library.reload()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        guard.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from Android's "All files access" screen.
+        if (waitingForFilesAccess) {
+            waitingForFilesAccess = false
+            if (HiddenRepo.canSearchPhone(this)) startPhoneSearch()
+            else Toast.makeText(this, "VB Player can't look through the phone without “All files access”", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Store.flush()
+        guard.stop()
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        library.refresh(keepScroll = true)
+    }
+
+    /* ---------- library ---------- */
+
+    override fun onPlay(refs: List<VideoRef>) {
+        startActivity(PlayerActivity.intent(this, refs).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+    }
+
+    override fun onClips() {
+        startActivity(Intent(this, ClipsActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+    }
+
+    override fun onRequestAccess() = findHidden()
+
+    override fun onScanned(result: HiddenRepo.Result) {
+        if (!reportNextScan) return
+        reportNextScan = false
+        val lines = result.folders.entries.sortedByDescending { it.value }.take(12)
+            .joinToString("\n") { (f, n) -> "• $f: $n" }
+        AlertDialog.Builder(this)
+            .setTitle(if (result.videos.isEmpty()) "No hidden videos found" else "Found ${result.videos.size} hidden videos")
+            .setMessage(
+                if (result.videos.isEmpty()) {
+                    "VB Player looked ${if (result.searchedPhone) "through the whole phone" else "in the folders you added"} and found no hidden videos.\n\n" +
+                        "Some hide apps encrypt videos or keep them inside their own app storage. Android doesn't let any other app read those, so only that app can play them."
+                } else "Where they are:\n$lines"
+            )
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    override fun onMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(0, 1, 1, "🔍 Find hidden videos on the phone")
+            menu.add(0, 2, 2, "📂 Add a folder…")
+            if (Prefs.privateFolders.isNotEmpty()) menu.add(0, 3, 3, "Forget the added folders")
+            menu.add(0, 4, 4, "✂ Private clips")
+            menu.add(0, 5, 5, "Change the PIN")
+            menu.add(0, 6, 6, "🔒 Lock now")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> findHidden()
+                    2 -> addFolder()
+                    3 -> { Prefs.privateFolders = emptySet(); library.reload() }
+                    4 -> onClips()
+                    5 -> PinDialogs.setPin(this@PrivateActivity)
+                    6 -> { Privacy.lock(); finish() }
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    /** Looking through the whole phone needs Android's "All files access" (asked for only now). */
+    private fun findHidden() {
+        if (HiddenRepo.canSearchPhone(this)) { startPhoneSearch(); return }
+        if (Build.VERSION.SDK_INT >= 30) {
+            AlertDialog.Builder(this)
+                .setTitle("Allow “All files access”")
+                .setMessage(
+                    "Hidden videos sit in folders Android keeps out of the normal video list, so VB Player needs " +
+                        "“All files access” to look for them. It only reads: it never moves, changes or deletes your files.\n\n" +
+                        "On the next screen, turn on “Allow access to manage all files”, then come back."
+                )
+                .setPositiveButton("Continue") { _, _ ->
+                    waitingForFilesAccess = true
+                    guard.expectReturn()
+                    val exact = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+                    runCatching { startActivity(exact) }.onFailure { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                }
+                .setNegativeButton("Add a folder instead") { _, _ -> addFolder() }
+                .show()
+        } else {
+            askStorage.launch(MediaRepo.permissions())
+        }
+    }
+
+    private val askStorage = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (HiddenRepo.canSearchPhone(this)) startPhoneSearch()
+    }
+
+    private fun addFolder() {
+        guard.expectReturn()
+        pickFolder.launch(null)
+    }
+
+    private fun startPhoneSearch() {
+        Prefs.privateScanAll = true
+        reportNextScan = true
+        Toast.makeText(this, "Looking for hidden videos…", Toast.LENGTH_SHORT).show()
+        library.reload()
+    }
+}

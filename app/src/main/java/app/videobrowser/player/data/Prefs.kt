@@ -63,6 +63,25 @@ object Prefs {
         get() = sp.getInt("clipMinStars", 0)
         set(v) = sp.edit().putInt("clipMinStars", v).apply()
 
+    /** Private area PIN: salted hash only (never the PIN itself). */
+    var pinSalt: String
+        get() = sp.getString("pinSalt", "") ?: ""
+        set(v) = sp.edit().putString("pinSalt", v).apply()
+
+    var pinHash: String
+        get() = sp.getString("pinHash", "") ?: ""
+        set(v) = sp.edit().putString("pinHash", v).apply()
+
+    /** Private area: look through the whole phone for hidden videos (needs All files access). */
+    var privateScanAll: Boolean
+        get() = sp.getBoolean("privateScanAll", false)
+        set(v) = sp.edit().putBoolean("privateScanAll", v).apply()
+
+    /** Private area: folders picked by the user (document-tree addresses). */
+    var privateFolders: Set<String>
+        get() = sp.getStringSet("privateFolders", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("privateFolders", v).apply()
+
     var helpSeen: Boolean
         get() = sp.getBoolean("helpSeen", false)
         set(v) = sp.edit().putBoolean("helpSeen", v).apply()

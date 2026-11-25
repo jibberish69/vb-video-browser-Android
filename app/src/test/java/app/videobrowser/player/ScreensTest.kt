@@ -25,6 +25,8 @@ import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Privacy
+import app.videobrowser.player.ui.PrivateActivity
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
@@ -77,6 +79,7 @@ class ScreensTest {
         Store.init(app)
         Prefs.init(app)
         app.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).commit()
+        Privacy.resetForTest()
     }
 
     private val controllers = mutableListOf<ActivityController<*>>()
@@ -359,6 +362,78 @@ class ScreensTest {
         idle()
         assertTrue(wall.tiles.all { it.player.volume == 0f })
         wall.finish()
+    }
+
+    /* ---------- private area ---------- */
+
+    @Test fun typingThePinInSearchOpensThePrivateArea() {
+        grant()
+        Privacy.resetForTest()
+        Privacy.setPin("2468")
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val search = findAll(home.window.decorView).filterIsInstance<android.widget.EditText>().first()
+        search.setText("246")
+        idle()
+        assertEquals(null, shadowOf(home).nextStartedActivity) // not yet
+        search.setText("2468")
+        idle()
+        val started = shadowOf(home).nextStartedActivity
+        assertEquals(PrivateActivity::class.java.name, started.component?.className)
+        assertTrue(Privacy.unlocked)
+        assertEquals("", search.text.toString()) // the PIN doesn't stay on screen
+    }
+
+    @Test fun hiddenVideosLeaveTheLibraryAndShowInThePrivateArea() {
+        grant()
+        seedHistory() // ref(0) watched, ref(1) favorite, clips on several
+        Privacy.resetForTest()
+        Privacy.setPin("2468")
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        assertEquals(8, grid.adapter!!.itemCount)
+        // Pick "Beach Day" (newest, first) and "Concert", then the lock.
+        grid.getChildAt(0).performLongClick(); idle()
+        grid.getChildAt(1).performClick(); idle()
+        findAll(home.window.decorView).first { it.contentDescription?.startsWith("Hide the picked") == true }.performClick()
+        idle(20)
+        assertEquals(6, grid.adapter!!.itemCount)
+        assertTrue(!treeText(home.window.decorView).contains("Beach Day 2026.mp4"))
+        // Their clips leave My clips, and they leave Recent and Favorites.
+        assertTrue(Store.allClips().none { it.video.name == "Beach Day 2026.mp4" || it.video.name == "Concert - Front Row.mp4" })
+        assertTrue(Store.all().none { it.ref.name == "Beach Day 2026.mp4" })
+        assertEquals(3, Store.allClips(private = true).size)
+
+        // The private area: only those two.
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(80)
+        val pgrid = findView(priv.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        assertEquals(2, pgrid.adapter!!.itemCount)
+        assertTrue(treeText(priv.window.decorView).contains("Beach Day 2026.mp4"))
+        assertTrue("no screenshots", priv.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+        shot(priv, "13-private-area")
+    }
+
+    @Test fun privateAreaIsLockedUntilThePinIsGiven() {
+        Privacy.resetForTest()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        assertTrue("closes when locked", priv.isFinishing)
+    }
+
+    @Test fun leavingTheAppLocksThePrivateArea() {
+        Privacy.resetForTest()
+        Privacy.unlock()
+        val c = Robolectric.buildActivity(PrivateActivity::class.java)
+        controllers += c
+        c.setup()
+        idle()
+        assertTrue(Privacy.unlocked)
+        c.pause().stop() // home button, or the screen turning off
+        assertTrue(!Privacy.unlocked)
+        c.restart().start()
+        assertTrue("asks for the PIN again", c.get().isFinishing)
     }
 
     @Test fun emptyWallClosesWithAMessage() {

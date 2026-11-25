@@ -286,8 +286,21 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         player.playWhenReady = true
         showWallClip(first)
         paintLoop(); paintFav(); paintSound(); buildButtons()
-        // Queue the next clip once every tile has its first one, so the choice can avoid them all.
-        post { if (mode == Mode.WALL && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) } }
+        queueNextSoon()
+    }
+
+    /**
+     * Queues the clip after this one, a moment later: the player reports a new clip at once (even
+     * while the wall is still giving the other tiles their first clips), and the choice has to
+     * see every tile to avoid the videos they show or are about to show.
+     */
+    private val queueNext = Runnable {
+        if (mode == Mode.WALL && !player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
+    }
+
+    private fun queueNextSoon() {
+        removeCallbacks(queueNext)
+        post(queueNext)
     }
 
     /** Clip wall: the clip queued to play next in this tile, if any. */
@@ -722,7 +735,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 for (i in 0 until idx) wallItems.remove(player.getMediaItemAt(i).mediaId)
                 player.removeMediaItems(0, idx)
             }
-            if (!player.hasNextMediaItem()) host.nextClip(this@VideoTile)?.let { player.addMediaItem(wallItem(it)) }
+            queueNextSoon()
             host.onPlayingChanged()
         }
 

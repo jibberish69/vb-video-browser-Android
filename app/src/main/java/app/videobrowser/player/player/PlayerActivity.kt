@@ -26,6 +26,7 @@ import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
@@ -63,10 +64,15 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     val tiles: List<VideoTile> get() = grid.order
 
+    /** Opened from the private area: private videos only, no screenshots, locks when you leave. */
+    private val isPrivate by lazy { intent.getBooleanExtra(EXTRA_PRIVATE, false) }
+    private val guard = Privacy.Guard(this)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
+        if (isPrivate) guard.create()
 
         root = FrameLayout(this)
         grid = TileGrid(this) { onUserActivity() }
@@ -161,7 +167,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     private fun startWall(minStars: Int, query: String, inOrder: Boolean): Boolean {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val clips = Store.allClips().filter { c ->
+        val clips = Store.allClips(private = isPrivate).filter { c ->
             c.clip.rating >= minStars && words.all { it in c.video.name.lowercase() }
         }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
         if (clips.isEmpty()) {
@@ -323,7 +329,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     /* ---------- adding a video while others play ---------- */
 
     private fun showPicker() {
-        val p = picker ?: LibraryPanel(this, pickMode = true, listener = object : LibraryPanel.Listener {
+        val p = picker ?: LibraryPanel(this, pickMode = true, privateMode = isPrivate, listener = object : LibraryPanel.Listener {
             override fun onPlay(refs: List<VideoRef>) { refs.firstOrNull()?.let { picked(it) } }
             override fun onPick(ref: VideoRef) = picked(ref)
             override fun onBack() = hidePicker()
@@ -443,8 +449,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (isPrivate) guard.start()
+    }
+
     override fun onStop() {
         super.onStop()
+        if (isPrivate) guard.stop()
         if (!isChangingConfigurations) grid.order.forEach { it.pause() }
         Store.flush()
         abandonFocus()
@@ -459,6 +471,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     companion object {
         const val EXTRA_REFS = "refs"
+        const val EXTRA_PRIVATE = "private"
         const val EXTRA_MODE = "mode"
         const val MODE_WALL = "wall"
         const val EXTRA_MIN_STARS = "minStars"

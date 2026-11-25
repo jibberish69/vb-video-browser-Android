@@ -31,6 +31,13 @@ object Help {
 • <b>✂ My clips</b> (in the library) shows every clip. Tap one to loop it.<br>
 • <b>▦ Clip wall</b> fills up to four tiles with your clips. When a clip ends, that tile moves on to another, shuffled. ⏭ skips.<br><br>
 
+<b>🔒 Private area</b><br>
+• Set a PIN in ⚙ Settings. To open the private area, type the PIN in the library's search box.<br>
+• <b>Find hidden videos</b> looks through the phone for videos other apps have hidden (in hidden folders, or renamed). It needs “All files access”, and only reads your files.<br>
+• To hide videos yourself, long-press them in the library, then tap the lock. They leave the main library, Recent, Favorites and My clips, and only show in the private area. The lock there brings them back.<br>
+• No screenshots in the private area, and leaving the app locks it again.<br>
+• Videos a hide app has encrypted, or keeps inside its own storage, can only be played by that app.<br><br>
+
 <b>Videos from your PC</b><br>
 • In Video Browser on your phone, use <b>↗ Play in another app</b> and choose VB Player. The PC must be on and you must be on the home Wi-Fi.<br>
 • If VB Player isn't in that list, use ⋮ → <b>Open a link</b> and paste a play link from Video Browser.<br>

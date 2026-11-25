@@ -2,6 +2,7 @@ package app.videobrowser.player.clips
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -23,6 +24,7 @@ import androidx.recyclerview.widget.RecyclerView
 import app.videobrowser.player.R
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.AspectFrame
@@ -43,6 +45,12 @@ import com.google.android.material.chip.ChipGroup
 
 /** ✂ My clips: every saved clip from every video, the clip wall, and play-all. */
 class ClipsActivity : AppCompatActivity() {
+    /** Opened from the private area: only private clips, and the same lock. */
+    private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
+    private val guard = Privacy.Guard(this)
+
+    private fun Intent.keepPrivate(): Intent = if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
+
     private var all: List<ClipRef> = emptyList()
     private var shown: List<ClipRef> = emptyList()
     private var query = ""
@@ -55,6 +63,7 @@ class ClipsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
+        if (isPrivate) guard.create()
 
         title = text("✂ My clips", 18f, R.color.text, bold = true)
         val top = LinearLayout(this).apply {
@@ -97,10 +106,10 @@ class ClipsActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(2), dp(10), dp(4))
             addView(pill("▦ Clip wall", primary = true) {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = false))
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = false).keepPrivate())
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(pill("▶ Play these in order") {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true))
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true).keepPrivate())
             })
         }
         empty = text("", 15f, R.color.muted).apply {
@@ -137,6 +146,7 @@ class ClipsActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (isPrivate && !guard.start()) return
         refresh()
     }
 
@@ -151,16 +161,16 @@ class ClipsActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
-        all = Store.allClips()
+        all = Store.allClips(private = isPrivate)
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         shown = all.filter { c -> c.clip.rating >= Prefs.clipMinStars && words.all { it in c.video.name.lowercase() } }
-        title.text = "✂ My clips (${shown.size})"
+        title.text = (if (isPrivate) "🔒 Private clips" else "✂ My clips") + " (${shown.size})"
         empty.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
         empty.text = if (all.isEmpty()) "No clips yet.\n\nIn the player, tap ✂, set A and B, then ★ Save clip." else "No clips match."
         adapter.notifyDataSetChanged()
     }
 
-    private fun play(c: ClipRef, times: Int) = startActivity(PlayerActivity.clipIntent(this, c, times))
+    private fun play(c: ClipRef, times: Int) = startActivity(PlayerActivity.clipIntent(this, c, times).keepPrivate())
 
     private fun menuFor(c: ClipRef, anchor: View) {
         PopupMenu(this, anchor).apply {
@@ -173,7 +183,7 @@ class ClipsActivity : AppCompatActivity() {
                 when (it.itemId) {
                     1 -> play(c, maxOf(1, c.clip.repeat))
                     2 -> play(c, -1)
-                    3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)))
+                    3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).keepPrivate())
                     4 -> {
                         val labels = arrayOf("No stars", "★", "★★", "★★★", "★★★★", "★★★★★")
                         AlertDialog.Builder(this@ClipsActivity)
@@ -197,6 +207,7 @@ class ClipsActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (isPrivate) guard.stop()
         Store.flush()
     }
 

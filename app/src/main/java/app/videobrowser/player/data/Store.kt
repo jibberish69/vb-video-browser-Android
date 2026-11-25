@@ -17,6 +17,8 @@ import java.util.concurrent.Executors
 object Store {
     private const val FILE = "videos.json"
     private val records = LinkedHashMap<String, VideoRecord>()
+    /** Videos that belong to the private area: hidden everywhere else. */
+    private val privateKeys = LinkedHashSet<String>()
     private var file: File? = null
     private val writer = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -29,7 +31,9 @@ object Store {
         val f = File(context.filesDir, FILE)
         file = f
         if (f.isFile) {
-            runCatching { Codec.decode(f.readText()) }.getOrNull()?.let { records.putAll(it) }
+            val text = runCatching { f.readText() }.getOrNull() ?: return
+            runCatching { Codec.decode(text) }.getOrNull()?.let { records.putAll(it) }
+            runCatching { Codec.decodePrivate(text) }.getOrNull()?.let { privateKeys.addAll(it) }
         }
     }
 
@@ -50,7 +54,7 @@ object Store {
 
     private fun writeNow() {
         val target = file ?: return
-        val text = synchronized(this) { Codec.encode(records) }
+        val text = synchronized(this) { Codec.encode(records, privateKeys) }
         writer.execute {
             runCatching {
                 val tmp = File(target.parentFile, "$FILE.tmp")
@@ -159,13 +163,31 @@ object Store {
         changed()
     }
 
+    /** Clips from normal videos, or (private = true) only from private ones. */
     @Synchronized
-    fun allClips(): List<ClipRef> =
-        records.values.flatMap { r -> r.clips.filter { it.on }.map { ClipRef(r.ref, it) } }
+    fun allClips(private: Boolean = false): List<ClipRef> =
+        records.values.filter { (it.ref.key in privateKeys) == private }
+            .flatMap { r -> r.clips.filter { it.on }.map { ClipRef(r.ref, it) } }
             .sortedByDescending { it.clip.created }
 
+    /** Records of normal videos, or (private = true) only of private ones. */
     @Synchronized
-    fun all(): List<VideoRecord> = records.values.toList()
+    fun all(private: Boolean = false): List<VideoRecord> = records.values.filter { (it.ref.key in privateKeys) == private }
+
+    @Synchronized
+    fun isPrivate(key: String) = key in privateKeys
+
+    /** Moves videos into (or out of) the private area. */
+    fun setPrivate(refs: Collection<VideoRef>, private: Boolean) {
+        var any = false
+        synchronized(this) {
+            for (r in refs) {
+                any = if (private) privateKeys.add(r.key) or any else privateKeys.remove(r.key) or any
+                if (private) touch(r)
+            }
+        }
+        if (any) changed()
+    }
 
     /** Forgets resume points, views and play time; keeps favorites and clips. */
     fun clearHistory() {
@@ -174,7 +196,7 @@ object Store {
             while (it.hasNext()) {
                 val r = it.next()
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0
-                if (!r.fav && r.clips.isEmpty()) it.remove()
+                if (!r.fav && r.clips.isEmpty() && r.ref.key !in privateKeys) it.remove()
             }
         }
         changed()
@@ -184,12 +206,13 @@ object Store {
     @Synchronized
     fun resetForTest() {
         records.clear()
+        privateKeys.clear()
         file = null
     }
 
     /** JSON in and out, kept apart so it can be tested on its own. */
     object Codec {
-        fun encode(records: Map<String, VideoRecord>): String {
+        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet()): String {
             val vids = JSONObject()
             for ((key, r) in records) {
                 val o = JSONObject()
@@ -223,7 +246,12 @@ object Store {
                 o.put("clips", clips)
                 vids.put(key, o)
             }
-            return JSONObject().put("version", 1).put("videos", vids).toString()
+            return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList())).toString()
+        }
+
+        fun decodePrivate(text: String): Set<String> {
+            val arr = JSONObject(text).optJSONArray("private") ?: return emptySet()
+            return (0 until arr.length()).map { arr.getString(it) }.toSet()
         }
 
         fun decode(text: String): Map<String, VideoRecord> {

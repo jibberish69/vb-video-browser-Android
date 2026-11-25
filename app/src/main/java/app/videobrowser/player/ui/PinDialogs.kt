@@ -1,0 +1,64 @@
+package app.videobrowser.player.ui
+
+import android.content.Context
+import android.text.InputType
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import app.videobrowser.player.data.Privacy
+import app.videobrowser.player.util.dp
+
+/** Setting and asking for the private area's PIN. */
+object PinDialogs {
+    private fun pinField(context: Context, hint: String) = EditText(context).apply {
+        this.hint = hint
+        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        setSingleLine()
+    }
+
+    private fun box(context: Context, vararg fields: EditText) = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(context.dp(22), context.dp(8), context.dp(22), 0)
+        fields.forEach { addView(it) }
+    }
+
+    /** Choose a new PIN (typed twice). [onDone] runs once it is set. */
+    fun setPin(context: Context, onDone: () -> Unit = {}) {
+        val a = pinField(context, "New PIN (4 to 8 digits)")
+        val b = pinField(context, "The same PIN again")
+        AlertDialog.Builder(context)
+            .setTitle(if (Privacy.hasPin()) "Change the PIN" else "Set a PIN for the private area")
+            .setMessage("To open the private area, type this PIN in the library's search box. If you forget it, the only way back in is to clear VB Player's storage in Android settings, which also forgets your clips and history.")
+            .setView(box(context, a, b))
+            .setPositiveButton("Save") { _, _ ->
+                val p = a.text.toString()
+                when {
+                    !Privacy.isValidPin(p) -> Toast.makeText(context, "Use 4 to 8 digits", Toast.LENGTH_LONG).show()
+                    p != b.text.toString() -> Toast.makeText(context, "The two PINs were different", Toast.LENGTH_LONG).show()
+                    else -> {
+                        Privacy.setPin(p)
+                        Toast.makeText(context, "PIN saved. Type it in the library's search box to open the private area.", Toast.LENGTH_LONG).show()
+                        onDone()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Asks for the PIN, then unlocks and runs [onOk]. */
+    fun askPin(context: Context, onOk: () -> Unit) {
+        if (!Privacy.hasPin()) { setPin(context) { Privacy.unlock(); onOk() }; return }
+        val a = pinField(context, "PIN")
+        AlertDialog.Builder(context)
+            .setTitle("Private area")
+            .setView(box(context, a))
+            .setPositiveButton("Open") { _, _ ->
+                if (Privacy.check(a.text.toString())) { Privacy.unlock(); onOk() }
+                else Toast.makeText(context, "Wrong PIN", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+}

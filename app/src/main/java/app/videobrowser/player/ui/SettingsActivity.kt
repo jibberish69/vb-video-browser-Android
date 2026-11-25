@@ -76,6 +76,22 @@ class SettingsActivity : AppCompatActivity() {
         toggle("Pick up where you left off", "Videos start where you stopped them", Prefs.resume) { Prefs.resume = it }
         toggle("Start videos muted", null, Prefs.startMuted) { Prefs.startMuted = it }
 
+        body.addView(text("🔒 Private area", 13f, R.color.muted).apply { setPadding(0, dp(24), 0, dp(6)) })
+        body.addView(text(
+            if (app.videobrowser.player.data.Privacy.hasPin())
+                "Type your PIN in the library's search box to open it. It shows videos other apps have hidden, and videos you hide here (long-press in the library, then the lock)."
+            else "A PIN-locked place for hidden videos: ones other apps have hidden, and ones you hide in VB Player.",
+            13f, R.color.muted,
+        ))
+        if (app.videobrowser.player.data.Privacy.hasPin()) {
+            body.addView(pill("Open the private area") {
+                PinDialogs.askPin(this) { startActivity(android.content.Intent(this, PrivateActivity::class.java)) }
+            }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            body.addView(pill("Change the PIN") { PinDialogs.setPin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        } else {
+            body.addView(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        }
+
         body.addView(text("History", 13f, R.color.muted).apply { setPadding(0, dp(24), 0, dp(6)) })
         body.addView(pill("Clear watch history") {
             AlertDialog.Builder(this)
