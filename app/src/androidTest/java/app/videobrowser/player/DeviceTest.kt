@@ -349,29 +349,33 @@ class DeviceTest {
         val a = player(PlayerActivity.editIntent(ctx, e.id))
         val t = main { a.tiles.single() }
         waitFor("edit playing") { t.player.isPlaying }
-        // Which part plays, when each one starts, and the picture and speed during the middle one.
-        val order = mutableListOf<Int>()
-        val startedAt = mutableListOf<Long>()
+        // Snapshots of which part plays, where in it, and at what speed, each taken at one moment.
+        data class Snap(val at: Long, val part: Int, val pos: Long, val playing: Boolean, val speed: Float)
+        val snaps = mutableListOf<Snap>()
         var greenSeen = false
-        var speedInGreen = 0f
         val end = SystemClock.uptimeMillis() + 25_000
-        while (SystemClock.uptimeMillis() < end && order.size < 4) {
-            val i = main { t.editIndex() }
-            if (order.lastOrNull() != i) { order += i; startedAt += SystemClock.uptimeMillis() }
-            if (i == 1 && main { t.player.isPlaying && t.player.currentPosition > 300 }) {
-                if (near(centreColour(t), colors.getValue("green.mp4"))) greenSeen = true
-                speedInGreen = main { t.player.playbackParameters.speed }
-            }
-            Thread.sleep(50)
+        while (SystemClock.uptimeMillis() < end) {
+            val s = main { Snap(SystemClock.uptimeMillis(), t.editIndex(), t.player.currentPosition, t.player.isPlaying, t.player.playbackParameters.speed) }
+            snaps += s
+            if (!greenSeen && s.part == 1 && s.pos in 300..1_500) greenSeen = near(centreColour(t), colors.getValue("green.mp4"))
+            // Done once it has come round to the first part after the last.
+            if (s.part == 0 && snaps.any { it.part == 2 }) break
+            Thread.sleep(40)
         }
-        val gaps = startedAt.zipWithNext { x, y -> y - x }
-        log("edit: parts $order, part lengths $gaps ms, green=$greenSeen, speed=$speedInGreen")
+        val order = snaps.map { it.part }.fold(mutableListOf<Int>()) { acc, i -> if (acc.lastOrNull() != i) acc += i; acc }
+        // How fast the video's own time goes by in a part, against the clock (2.0 = twice as fast).
+        fun rate(part: Int): Double {
+            val inside = snaps.filter { it.part == part && it.playing && it.pos in 250..1_750 }
+            if (inside.size < 3) return -1.0
+            return (inside.last().pos - inside.first().pos).toDouble() / (inside.last().at - inside.first().at)
+        }
+        val middle = snaps.filter { it.part == 1 && it.playing && it.pos in 250..1_750 }
+        log("edit: parts $order, middle speeds ${middle.map { it.speed }.distinct()}, rates ${rate(1)} / ${rate(2)}, green=$greenSeen")
         assertEquals("in order, then round again", listOf(0, 1, 2, 0), order.take(4))
         assertTrue("the middle part shows the green video", greenSeen)
-        assertEquals(2f, speedInGreen, 0.01f)
-        // The middle part (2 s of video at 2×) takes about a second; the last about 2 s.
-        assertTrue("middle part at 2×: ${gaps[1]} ms", gaps[1] in 600..2_200)
-        assertTrue("last part: ${gaps[2]} ms", gaps[2] in 1_400..3_500)
+        assertTrue("the middle part is set to 2×: ${middle.map { it.speed }}", middle.isNotEmpty() && middle.all { it.speed == 2f })
+        assertEquals("the middle part plays twice as fast", 2.0, rate(1), 0.5)
+        assertEquals("the last part at its own speed", 1.0, rate(2), 0.35)
     }
 
     /** Makes a video file from [e] with the exporter itself, and waits for it. */

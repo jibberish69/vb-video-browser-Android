@@ -1645,6 +1645,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     private fun tick() {
         val pos = player.currentPosition
+        // An edit plays each part at its own speed, held to should anything else change it (not while
+        // touch and hold plays fast).
+        if (mode == Mode.EDIT && !holding) {
+            editParts.getOrNull(editIndex())?.let { p -> if (player.playbackParameters.speed != p.speed) player.setPlaybackSpeed(p.speed) }
+        }
         val l = loop
         if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) loopAround(l)
         if (!seeking && controlsShown && mode == Mode.EDIT) {
