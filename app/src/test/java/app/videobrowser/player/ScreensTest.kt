@@ -608,6 +608,39 @@ class ScreensTest {
         assertTrue(findAll(home.window.decorView).filterIsInstance<com.google.android.material.chip.Chip>().none { it.tag == "private" })
     }
 
+    @Test fun deletionsWaitingForAndroidSurviveTheScreenBeingRecreated() {
+        grant()
+        val c = Robolectric.buildActivity(MainActivity::class.java)
+        controllers += c
+        c.setup()
+        idle(20)
+        val actions = c.get().javaClass.getDeclaredField("actions").apply { isAccessible = true }.get(c.get()) as VideoActions
+        val waitingField = VideoActions::class.java.getDeclaredField("waiting").apply { isAccessible = true }
+        waitingField.set(actions, listOf(ref(4)))
+        val saved = android.os.Bundle()
+        c.saveInstanceState(saved).pause().stop().destroy()
+        val again = Robolectric.buildActivity(MainActivity::class.java)
+        controllers += again
+        again.setup(saved)
+        val actions2 = again.get().javaClass.getDeclaredField("actions").apply { isAccessible = true }.get(again.get()) as VideoActions
+        @Suppress("UNCHECKED_CAST")
+        assertEquals(listOf(ref(4)), waitingField.get(actions2) as List<VideoRef>)
+    }
+
+    @Test fun pausingCancelsATapThatWouldRestartPlay() {
+        val a = player(0)
+        val t = a.tiles[0]
+        val viewport = t.getChildAt(0)
+        val now = SystemClock.uptimeMillis()
+        val mid = viewport.width / 2f; val y = viewport.height / 2f
+        viewport.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, mid, y, 0))
+        viewport.dispatchTouchEvent(MotionEvent.obtain(now, now + 30, MotionEvent.ACTION_UP, mid, y, 0))
+        t.pause() // the app goes to the background within the double-tap wait
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500))
+        assertTrue("still paused", !t.player.playWhenReady)
+        a.finish()
+    }
+
     @Test fun privateAreaIsLockedUntilThePinIsGiven() {
         Privacy.resetForTest()
         val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))

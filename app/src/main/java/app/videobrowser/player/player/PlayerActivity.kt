@@ -162,7 +162,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 // Saved data follows name and size; a link doesn't say its size, so ask the PC first.
                 Thread {
                     val sized = MediaRepo.withRemoteSize(r)
-                    runOnUiThread { if (!isDestroyed && tile.parent != null) { tile.open(sized); paintAllSound() } }
+                    runOnUiThread {
+                        if (!isDestroyed && tile.parent != null) {
+                            tile.open(sized)
+                            // Left the app while asking the PC: open it, but don't start playing in the background.
+                            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) tile.pause()
+                            paintAllSound()
+                        }
+                    }
                 }.start()
             } else tile.open(r)
         }

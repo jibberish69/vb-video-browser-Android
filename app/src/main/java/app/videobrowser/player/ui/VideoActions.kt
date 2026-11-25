@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -35,6 +36,22 @@ class VideoActions(private val activity: AppCompatActivity, private val onDelete
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var waiting: List<VideoRef> = emptyList()
+
+    init {
+        // Android's "allow deleting" screen may outlive this one (rotation, low memory): remember
+        // which videos were waiting, so they're forgotten (or retried) when the answer comes back.
+        val registry = activity.savedStateRegistry
+        registry.registerSavedStateProvider(STATE_KEY) {
+            Bundle().apply { putParcelableArrayList("waiting", ArrayList(waiting)) }
+        }
+        activity.lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onCreate(owner: androidx.lifecycle.LifecycleOwner) {
+                registry.consumeRestoredStateForKey(STATE_KEY)?.let { b ->
+                    androidx.core.os.BundleCompat.getParcelableArrayList(b, "waiting", VideoRef::class.java)?.let { waiting = it }
+                }
+            }
+        })
+    }
 
     private val askSystem = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val refs = waiting
@@ -148,6 +165,10 @@ class VideoActions(private val activity: AppCompatActivity, private val onDelete
     }
 
     /** Android 10's way of asking to delete another app's video. */
+    private companion object {
+        const val STATE_KEY = "vbplayer.videoActions"
+    }
+
     @androidx.annotation.RequiresApi(29)
     private object Android10 {
         fun isRecoverable(e: SecurityException) = e is RecoverableSecurityException

@@ -880,6 +880,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun pause() {
         removeCallbacks(recoverWall)
+        cancelPendingTap()
         player.pause()
         saveProgress()
     }

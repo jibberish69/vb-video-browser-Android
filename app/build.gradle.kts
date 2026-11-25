@@ -55,6 +55,9 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // Robolectric's screen tests (native graphics, several Android versions) need more than
+        // Gradle's default 512 MB; with less, the test process can abort while they start up.
+        unitTests.all { it.maxHeapSize = "2g" }
     }
     lint {
         abortOnError = true
