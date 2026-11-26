@@ -89,8 +89,19 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
         guard.start()
     }
 
+    override fun onPause() {
+        Walkthroughs.detach(this)
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        Walkthroughs.attach(this)
+        library.postDelayed({
+            if (!isFinishing && !isDestroyed) Tips.show(this, "private", listOf(
+                Tips.Step("lib:menu", "⋮ → Find hidden videos looks through the phone for videos other apps have hidden. Private clips and edits are there too."),
+            ))
+        }, 900)
         // Back from Android's "All files access" screen.
         if (waitingForFilesAccess) {
             waitingForFilesAccess = false
@@ -156,6 +167,7 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
             menu.add(0, 7, 4, "🎬 Private edits")
             menu.add(0, 5, 5, "Change the PIN")
             menu.add(0, 6, 6, "🔒 Lock now")
+            menu.add(0, 8, 8, "❓ Help")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> findHidden()
@@ -165,6 +177,7 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
                     7 -> startActivity(app.videobrowser.player.edits.EditsActivity.intent(this@PrivateActivity, private = true))
                     5 -> PinDialogs.setPin(this@PrivateActivity)
                     6 -> { Privacy.lock(); finish() }
+                    8 -> Help.show(this@PrivateActivity, "private", tutorials = false)
                 }
                 true
             }

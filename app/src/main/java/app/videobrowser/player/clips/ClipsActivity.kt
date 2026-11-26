@@ -42,6 +42,7 @@ import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.flp
 import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.named
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.text
 import com.google.android.material.chip.Chip
@@ -62,6 +63,16 @@ class ClipsActivity : AppCompatActivity() {
     private lateinit var empty: TextView
     private lateinit var grid: RecyclerView
     private val adapter = ClipAdapter()
+
+    override fun onResume() {
+        super.onResume()
+        if (!isPrivate) app.videobrowser.player.ui.Walkthroughs.attach(this)
+    }
+
+    override fun onPause() {
+        app.videobrowser.player.ui.Walkthroughs.detach(this)
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,11 +122,12 @@ class ClipsActivity : AppCompatActivity() {
             setPadding(dp(10), dp(2), dp(10), dp(4))
             addView(pill("▦ Clip wall", primary = true) {
                 startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = false).keepPrivate())
-            }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            }.named("clips:wall"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(pill("▶ Play these in order") {
                 startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true).keepPrivate())
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
-            addView(pill("🎬 Edits") { startActivity(EditsActivity.intent(this@ClipsActivity, isPrivate)) })
+            // The private area has no tabs: its edits are reached from here.
+            if (isPrivate) addView(pill("🎬 Edits") { startActivity(EditsActivity.intent(this@ClipsActivity, isPrivate)) })
         }
         empty = text("", 15f, R.color.muted).apply {
             gravity = Gravity.CENTER
@@ -140,6 +152,7 @@ class ClipsActivity : AppCompatActivity() {
             addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(stars) }, lp(MATCH, WRAP))
             addView(actions, lp(MATCH, WRAP))
             addView(body, lp(MATCH, 0, 1f))
+            if (!isPrivate) addView(app.videobrowser.player.ui.NavBar(this@ClipsActivity, app.videobrowser.player.ui.NavBar.Tab.CLIPS), lp(MATCH, WRAP))
         }
         setContentView(rootView)
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
@@ -217,7 +230,7 @@ class ClipsActivity : AppCompatActivity() {
     /** 🎬 Adds the clip at the end of an edit (with its framing), or starts a new edit with it. */
     private fun addToEdit(c: ClipRef) {
         val edits = Store.edits(private = isPrivate)
-        val labels = arrayOf("＋ New edit") + edits.map { it.name }.toTypedArray()
+        val labels = arrayOf("➕ New edit") + edits.map { it.name }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Add this clip to an edit")
             .setItems(labels) { _, which ->

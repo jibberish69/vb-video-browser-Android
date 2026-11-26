@@ -105,3 +105,14 @@ fun Context.column(vararg views: View): LinearLayout =
     }
 
 fun View.spacer(w: Int): View = View(context).apply { layoutParams = lp(w, 1) }
+
+/** Names a view for tips and walkthroughs, which point at it (see Coach.find). */
+fun <T : View> T.named(name: String): T = apply { setTag(R.id.guide_tag, name) }
+
+/** The view named [name] under this one (shown ones only), if any. */
+fun View.findNamed(name: String): View? {
+    if (visibility != View.VISIBLE) return null
+    if (getTag(R.id.guide_tag) == name) return this
+    if (this is ViewGroup) for (i in 0 until childCount) getChildAt(i).findNamed(name)?.let { return it }
+    return null
+}

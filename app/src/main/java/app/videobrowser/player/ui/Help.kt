@@ -1,86 +1,230 @@
 package app.videobrowser.player.ui
 
+import android.app.Activity
 import android.content.Context
+import android.text.Editable
 import android.text.Html
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
 import app.videobrowser.player.R
+import app.videobrowser.player.util.MATCH
+import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.named
+import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.text
 
-/** The "❓ How to" guide: short, plain words. */
+/**
+ * ❓ Help: short pages by topic, with a search box, and the tutorials (the welcome cards, the
+ * gesture practice, and the step-by-step walkthroughs). A "?" on a screen opens that screen's page.
+ */
 object Help {
-    private const val GUIDE = """
-<b>Playing</b><br>
-• Tap a tile to play it. It picks up where you left off.<br>
-• Tap the video to pause or play. The controls drop away after a few seconds and the videos grow to fill the screen; tap to bring the controls back.<br>
-• <b>Double-tap the right side</b> to jump ahead, the <b>left side</b> to jump back. Keep tapping to jump further. Set each amount in ⚙ Settings.<br>
-• <b>Swipe left or right</b> to move back or ahead, <b>up or down on the right</b> for volume, <b>on the left</b> for brightness.<br>
-• <b>Touch and hold</b> to play fast (2×) until you let go.<br>
-• <b>Pinch</b> to zoom into a video, drag to move around, double-tap the middle to zoom in or back out.<br>
-• Part of the picture cut off (⤢ Fill, or grown while the controls are away)? <b>Drag it</b> to see the rest, no zooming needed: sideways when its sides are cut off, up or down when its top and bottom are. The controls stay away while you do.<br>
-• Tap the time to switch between the length and the time left. ⋯ has the speed, a ⏾ sleep timer, 📊 playback stats, 📺 show on a TV and ↗ share or save (Google Drive and other apps).<br>
-• ⋯ → <b>💬 Subtitles</b>: the video's own, or a subtitle file from the phone (.srt, .vtt, .ass). Out of step? <b>⏱ Timing</b> moves them earlier or later. ⋯ → <b>🔈 Sound track</b> picks another language when a video has several. Both are remembered for the video.<br>
-• ⋯ → <b>🔊 Volume boost</b>: up to 200 % for quiet videos. ⚙ Settings can also let the volume swipe go on past the top.<br>
-• ⋯ → <b>⬚ Picture</b>: force its shape (16:9, 4:3, 21:9, square, stretch), turn it a quarter at a time (for a video filmed sideways), or mirror it. Remembered for the video.<br>
+    class Topic(val id: String, val glyph: String, val title: String, val body: String) {
+        /** Its words without the markup, lower case, to search. */
+        val words: String by lazy { (title + " " + body.replace(Regex("<[^>]+>"), " ")).lowercase() }
+    }
+
+    val topics = listOf(
+        Topic("start", "🎞", "Getting started", """
+• Tap a video to play it. It picks up where you left off.<br>
+• The tabs at the bottom: <b>Videos</b>, <b>Clips</b> (the parts you saved, and the clip wall) and <b>Edits</b> (videos with the boring parts cut out).<br>
+• Above the videos: search, sort, the size of the tiles, and <b>All videos</b>, <b>Favorites</b>, <b>Private</b>, <b>Recent</b> and your folders.<br>
+• <b>Long-press</b> a video to pick it, tap more to pick several, then <b>▦ Play together</b> or ⋯ for favorites, hiding, info and deleting.<br>
+• ⋮ has Open a file, Open a link, ⚙ Settings and this help.<br>
+• When a video ends it plays again. ⚙ Settings → Playback can make it stop instead.
+"""),
+        Topic("gestures", "👆", "Gestures on the video", """
+• <b>Tap</b> to pause or play. The controls drop away after a few seconds; a tap brings them back.<br>
+• <b>Double-tap the right side</b> to jump ahead, the <b>left side</b> to jump back. Keep tapping to jump further.<br>
+• <b>Swipe left or right</b> to move back or ahead.<br>
+• <b>Swipe up or down on the right</b> for volume, <b>on the left</b> for brightness.<br>
+• <b>Touch and hold</b> to play fast until you let go.<br>
+• <b>Pinch</b> to zoom in, <b>drag</b> to move around, <b>double-tap the middle</b> to zoom in or back out.<br>
+• ⚙ Settings → Gestures sets every amount, and turns any of them off.<br>
+• <b>Practice the gestures</b> (below, under Tutorials) lets you try each one on a practice video.
+"""),
+        Topic("more", "⋯", "The ⋯ menu in the player", """
+• <b>⋯</b> on a video opens everything else for it, in groups: <b>Clips and edits</b>, <b>Playback</b>, <b>Picture</b>, <b>Videos on screen</b>, <b>Share and more</b>.<br>
+• The names along the top jump to a group. Each row shows how it's set now (Speed 1.5×, Subtitles On).<br>
+• Long-press any button in the player to see its name.
+"""),
+        Topic("picture", "🖼", "Zoom and picture", """
+• <b>Pinch</b> to zoom into a video (each video zooms on its own), drag to move, and tap the zoom number to go back.<br>
+• Part of the picture cut off (Fill is on, or it grew while the controls were away)? <b>Drag it</b> to see the rest, no zooming needed. The controls stay away while you do.<br>
+• ⋯ → <b>Fill the tiles</b> crops the edges so there are no black bars.<br>
+• ⋯ → <b>🖼 Shape, turn, mirror</b>: force the shape (16:9, 4:3, 21:9, square, stretch), turn it a quarter at a time (for a video filmed sideways), or mirror it. Remembered for the video.<br>
 • ⋯ → <b>📷 Save this frame</b> keeps the picture, full size, in Pictures/VB Player. Zoomed in, <b>Save what's showing</b> keeps just that part.<br>
-• ⋯ → <b>🧒 Lock the screen</b> for kids: the video plays on, but touches and Back do nothing. Hold 🔒 at the top for a moment to unlock. ⚙ Settings can also pin the screen.<br>
-• ⚙ Settings → <b>Keep playing the sound when you leave</b>: the video's sound plays on, with play, pause and skip in the notification, on the lock screen and on your headphones.<br>
-• ⚙ Settings has every option: gestures and amounts, start speed, repeat, precise jumps, picture-in-picture, hardware or software decoding, screen rotation, privacy.<br><br>
-
-<b>Up to four videos at once</b><br>
-• In the library, <b>long-press</b> a tile, tap up to three more, then press <b>▦ Play together</b>.<br>
+• ⋯ → <b>🔄 Lock the rotation</b> keeps the screen as it is when you turn the phone.
+"""),
+        Topic("sound", "💬", "Speed, subtitles and sound", """
+• ⋯ → <b>⏱ Speed</b>: 0.25× to 3×.<br>
+• ⋯ → <b>💬 Subtitles</b>: the video's own, or a subtitle file from the phone (.srt, .vtt, .ass). Out of step? <b>⏱ Timing</b> there moves them earlier or later.<br>
+• ⋯ → <b>🔈 Sound track</b> picks another language when a video has several.<br>
+• ⋯ → <b>🔊 Volume boost</b>: up to 200 % for quiet videos.<br>
+• Subtitles, the sound track and the picture's shape are remembered for each video.<br>
+• Only one video plays sound: tap the speaker on the one you want to hear.
+"""),
+        Topic("several", "▦", "Up to four videos at once", """
+• In the library, <b>long-press</b> a video, tap up to three more, then <b>▦ Play together</b>.<br>
 • Or, while a video plays, tap <b>＋</b> to add another. With four playing, a new one replaces the last.<br>
-• Each video zooms, jumps (⏪ ⏩ or double-tap its sides), pauses and changes speed on its own. Only one plays sound: tap the speaker on the one you want to hear.<br>
+• Each video zooms, jumps, pauses and changes speed on its own.<br>
 • With two videos, drag the bar between them to give one more room. Double-tap the bar to even them up.<br>
-• ⤢ Fill crops the edges so there are no black bars. ⇅ moves a video one place. ✕ closes it.<br>
-• Upright, three or four videos stack in rows. Sideways, four make a 2×2 grid. For 2×2 while upright, use ⋯ → Show as a 2×2 grid.<br><br>
-
-<b>Info and deleting</b><br>
-• Long-press a video, then ⋯ → <b>ⓘ Info</b> for where it is, its size, length, picture, sound and bit rate. In the player: ⋯ → ⓘ Info.<br>
-• ⋯ → <b>🗑 Delete from the phone</b> deletes the file (after asking), with its clips and history. Android may ask once more to allow it.<br><br>
-
-<b>Clips</b><br>
-• In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⟦⟧ Quick: A now, B five seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>
-• <b>🔁 Loop A–B</b> repeats that part until you tap ✕. <b>★ Save clip</b> keeps it, with your zoom, stars and repeat count. Save as many parts of a video as you like: A–B, C–D, and so on.<br>
-• <b>🔁 Loop all saved clips</b> plays them in order, then starts again, until you tap ✕ on the loop. The video remembers this and opens that way next time; ⋯ → ▶ Play normally stops it.<br>
-• <b>⏬ Play next</b> (⋯) queues another video after this one. Each plays its own clips (or the whole video if it has none), then the next, round and round. ⏭ goes to the next clip.<br>
+• ⋯ → <b>Videos on screen</b>: move a video one place, show only this one, or close it.<br>
+• Upright, three or four videos stack in rows. Sideways, four make a 2×2 grid. For 2×2 while upright: ⋯ → Picture → Four videos as a 2×2 grid.
+"""),
+        Topic("clips", "✂", "Clips: save the best parts", """
+• In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⚡ Quick: A now, B a few seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>
+• <b>🔁 Loop A–B</b> repeats that part until you tap ✕. <b>★ Save clip</b> keeps it, with your zoom and stars.<br>
+• Save as many parts of a video as you like: A–B, C–D, and so on.<br>
+• A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
+• The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.
+"""),
+        Topic("loops", "🔁", "Clip loops and the clip wall", """
+• <b>🔁 Loop all saved clips</b> (in ✂, or ⋯ → Clips and edits) plays a video's clips in order, then starts again. The video remembers this and opens that way next time; ⋯ → ▶ Play normally stops it.<br>
+• ⋯ → <b>⏬ Play next</b> queues another video after this one. Each plays its clips (or all of it, if it has none), round and round. ⏭ goes to the next clip.<br>
 • In the library, long-press videos, then ⋯ → <b>🔁 Loop their clips</b> to play them like that one after another.<br>
-• <b>✂ My clips</b> (in the library) shows every clip. Tap one to loop it.<br>
-• <b>▦ Clip wall</b> fills up to four tiles with your clips. Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.<br><br>
-
-<b>🎬 Edits: cut out the boring parts</b><br>
-• In the player, ⋯ → <b>🎬 Cut out boring parts</b>. Set <b>A</b> where a boring stretch starts and <b>B</b> where it ends, then <b>✂ Cut A–B</b>. It plays on without that stretch, as one video. Cut as many as you like; <b>↶ Undo</b> takes a change back.<br>
-• <b>⟦ Start here</b> and <b>End here ⟧</b> trim the part playing, such as an intro or an ending.<br>
-• An edit can mix videos: <b>⏬ Add a video</b> puts one at the end (its clips, or all of it). Move parts with ↑ ↓, and give each one its own speed and zoom (zoom in, then ⋯ on the part → Keep the current zoom).<br>
-• A clips loop can become an edit too: ⋯ → <b>🎬 Save this loop as an edit</b>. In My clips, ⋯ on a clip → 🎬 Add to an edit.<br>
-• Edits save as you go, in <b>🎬 My edits</b> (⋮ in the library). They play straight from your videos, so they take no space and the videos stay as they are. One seek bar covers the whole edit.<br>
-• <b>⬇ Save as a video file</b> (⋯ on an edit in My edits, or ⋯ in the player) makes a real MP4 of the edit, up to 1080p, in Movies/VB Player, to share, put on Google Drive or play on a TV. It runs in the background with a notification, and takes a few minutes.<br>
-• Edits with private videos stay in the private area (⋮ → 🎬 Private edits), and their video files are kept privately inside VB Player.<br><br>
-
-<b>🔒 Private area</b><br>
-• Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, it asks you to choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button. With fingerprint unlock on (⚙ Settings, after your PIN), long-press the empty search box and touch the sensor. Any fingerprint set up on the phone can then open it.<br>
-• <b>Find hidden videos</b> looks through the phone for videos other apps have hidden (in hidden folders, or renamed). It needs “All files access”, and only reads your files.<br>
-• To hide videos yourself, long-press them in the library, then ⋯ → 🔒 Hide in VB Player. They leave the main library, Recent, Favorites and My clips, and only show in the private area. ⋯ → 🔓 there brings them back. Clips you make from private videos stay private too.<br>
+• <b>▦ Clip wall</b> (Clips tab) fills up to four tiles with your clips. Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
+"""),
+        Topic("edits", "🎬", "Edits: cut out the boring parts", """
+• In the player, ⋯ → <b>🎬 Cut out boring parts</b>. Set <b>A</b> where a boring stretch starts and <b>B</b> where it ends, then <b>✂ Cut A–B</b>. It plays on without that stretch, as one video. Cut as many as you like; <b>↩ Undo</b> brings the last one back.<br>
+• <b>[ Start here</b> and <b>End here ]</b> trim the part playing, such as an intro or an ending.<br>
+• An edit can mix videos: <b>⏬ Add a video</b> puts one at the end. Move parts with ↑ ↓, and give each one its own speed and zoom.<br>
+• A clips loop can become an edit too: ⋯ → <b>🎬 Save this loop as an edit</b>.<br>
+• Edits save as you go, in the <b>Edits</b> tab. They play straight from your videos, so they take no space and the videos stay as they are.
+"""),
+        Topic("export", "⬇", "Save an edit as a video file", """
+• ⋯ on an edit in the Edits tab, or ⋯ → Clips and edits in the player: <b>⬇ Save the edit as a video file</b>.<br>
+• It makes a real MP4 of the edit, up to 1080p, in Movies/VB Player, to share, put on Google Drive or play on a TV.<br>
+• It runs in the background with a notification (Cancel is there) and takes a few minutes.<br>
+• Edits with private videos are saved privately, inside VB Player.
+"""),
+        Topic("private", "🔒", "Private area", """
+• Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, you choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
+• To hide videos, long-press them in the library, then ⋯ → <b>🔒 Hide in VB Player</b>. They leave the library, Recent, Favorites and Clips, and only show here. ⋯ → 🔓 here brings them back.<br>
+• <b>⋮ → Find hidden videos</b> looks through the phone for videos other apps have hidden. It needs “All files access”, and only reads your files.<br>
 • No screenshots in the private area, and leaving the app locks it again.<br>
-• Videos a hide app has encrypted, or keeps inside its own storage, can only be played by that app.<br><br>
-
-<b>Videos from your PC</b><br>
+• A video you hide stops playing anywhere outside the private area.<br>
+• Videos a hide app has encrypted, or keeps inside its own storage, can only be played by that app.
+"""),
+        Topic("extras", "🧒", "Kids' lock, sleep timer, TV, background sound", """
+• ⋯ → <b>🧒 Lock the screen</b>: the video plays on, but touches and Back do nothing. Hold 🔒 at the top for a moment to unlock. ⚙ Settings can also pin the screen.<br>
+• ⋯ → <b>🌙 Sleep timer</b> pauses everything after a while.<br>
+• ⋯ → <b>📺 Show on a TV</b> opens Android's Cast screen, for a Chromecast or a TV with Google Cast.<br>
+• ⚙ Settings → <b>Keep playing the sound when you leave</b>: the sound plays on, with play and pause in the notification, on the lock screen and on your headphones.<br>
+• ⋯ → <b>📊 Playback stats</b> shows the decoder, picture size, frame rate and dropped frames.
+"""),
+        Topic("files", "ℹ️", "Info, sharing and deleting", """
+• ⋯ → <b>ℹ️ Info</b> (in the player, or after a long-press in the library): where the video is, its size, length, picture, sound and bit rate.<br>
+• ⋯ → <b>↗ Share or save</b> sends the video to another app, such as Google Drive.<br>
+• ⋯ → <b>🗑 Delete from the phone</b> deletes the file (after asking), with its clips and history. Android may ask once more to allow it.
+"""),
+        Topic("pc", "🖥", "Videos from your PC", """
 • In Video Browser on your phone, use <b>↗ Play in another app</b> and choose VB Player. The PC must be on and you must be on the home Wi-Fi.<br>
-• If VB Player isn't in that list, use ⋮ → <b>Open a link</b> and paste a play link from Video Browser.<br>
-• Formats this phone can't play (often WMV) still need Video Browser, which converts them on the PC.<br>
-"""
+• If VB Player isn't in that list, use ⋮ → <b>Open a link</b> in the library and paste a play link from Video Browser.<br>
+• Formats this phone can't play (often WMV) still need Video Browser, which converts them on the PC.
+"""),
+        Topic("settings", "⚙", "Settings and tips", """
+• ⚙ Settings (⋮ in the library) has every option. The names along the top jump to a group, and the search box finds a setting by its words.<br>
+• <b>Reset settings to defaults</b> (at the bottom) puts the gestures, playback, subtitle, screen and clip settings back. Your videos, clips, edits and the private area stay as they are.<br>
+• A <b>tip</b> shows the first time you use each screen. ⚙ Settings → Help and tips turns them off, or shows them all again.
+"""),
+    )
 
-    fun show(context: Context) {
-        val tv = context.text("", 15f, R.color.text).apply {
-            text = Html.fromHtml(GUIDE.trimIndent(), Html.FROM_HTML_MODE_COMPACT)
-            setPadding(dp(22), dp(12), dp(22), dp(8))
-            setLineSpacing(0f, 1.15f)
+    fun topic(id: String): Topic? = topics.firstOrNull { it.id == id }
+
+    /** The topics that have all of [query]'s words, the ones with them in the title first. */
+    fun search(query: String): List<Topic> {
+        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return topics
+        return topics.filter { t -> words.all { it in t.words } }
+            .sortedByDescending { t -> words.count { it in t.title.lowercase() } }
+    }
+
+    /**
+     * Opens help: all topics, or straight at [topicId] (a screen's "?"). [tutorials] off where
+     * they can't start (the private area, where nothing leaves the screen).
+     */
+    fun show(context: Context, topicId: String? = null, tutorials: Boolean = true): AlertDialog {
+        val box = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(8)) }
+        val search = EditText(context).apply {
+            hint = "Search help"
+            setSingleLine()
+            textSize = 15f
+            setTextColor(context.color(R.color.text))
+            setHintTextColor(context.color(R.color.muted))
+            setBackgroundColor(context.color(R.color.surface2))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
         }
-        AlertDialog.Builder(context)
-            .setTitle("❓ How to")
-            .setView(ScrollView(context).apply { addView(tv) })
-            .setPositiveButton("Got it", null)
-            .show()
+        val dialog = AlertDialog.Builder(context)
+            .setTitle("❓ Help")
+            .setView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(search, lp(MATCH, WRAP).apply { setMargins(dp(16), dp(8), dp(16), dp(4)) })
+                addView(ScrollView(context).apply { addView(box) }, lp(MATCH, 0, 1f))
+            })
+            .setPositiveButton("Close", null)
+            .create()
+        val activity = context as? Activity
+
+        fun row(glyph: String, label: String, name: String, onClick: () -> Unit) = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(44)
+            val out = android.util.TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+            setBackgroundResource(out.resourceId)
+            addView(context.text(glyph, 18f).apply { gravity = Gravity.CENTER }, lp(dp(36), WRAP))
+            addView(context.text(label, 15f), lp(0, WRAP, 1f))
+            contentDescription = label
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+            named(name)
+        }
+
+        fun heading(t: String) = context.text(t, 14f, R.color.accent, bold = true).apply { setPadding(0, dp(12), 0, dp(2)) }
+
+        lateinit var showList: (String) -> Unit
+        fun showTopic(t: Topic) {
+            box.removeAllViews()
+            search.visibility = View.GONE
+            box.addView(context.pill("← All topics") { search.visibility = View.VISIBLE; showList(search.text.toString()) }.named("help:back"), lp(WRAP, WRAP))
+            box.addView(context.text("${t.glyph} ${t.title}", 17f, R.color.text, bold = true).apply { setPadding(0, dp(10), 0, dp(6)) })
+            box.addView(context.text("", 15f).apply {
+                text = Html.fromHtml(t.body.trim(), Html.FROM_HTML_MODE_COMPACT)
+                setLineSpacing(0f, 1.15f)
+            })
+        }
+        showList = { q ->
+            box.removeAllViews()
+            val found = search(q)
+            if (q.isBlank() && tutorials && activity != null) {
+                box.addView(heading("🎓 Tutorials"))
+                box.addView(row("👋", "Welcome: what VB Player does", "help:welcome") { dialog.dismiss(); Welcome.show(activity) })
+                box.addView(row("👆", "Practice the gestures", "help:practice") { dialog.dismiss(); Tutorials.practice(activity) })
+                for (g in Walkthroughs.guides) {
+                    box.addView(row("👣", "Show me how: ${g.title}", "help:guide:${g.id}") { dialog.dismiss(); Walkthroughs.start(activity, g.id) })
+                }
+                box.addView(heading("📖 Topics"))
+            }
+            for (t in found) box.addView(row(t.glyph, t.title, "help:${t.id}") { showTopic(t) })
+            if (found.isEmpty()) box.addView(context.text("No help page has those words.", 14f, R.color.muted).apply { setPadding(0, dp(16), 0, 0) })
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = showList(s?.toString() ?: "")
+        })
+        val t = topicId?.let { topic(it) }
+        if (t != null) showTopic(t) else showList("")
+        dialog.show()
+        return dialog
     }
 }

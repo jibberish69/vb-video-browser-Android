@@ -126,8 +126,11 @@ object Store {
     /** ⚙ Privacy → Don't keep watch history: no resume points, views or play time. */
     private fun keepHistory() = !(Prefs.ready && Prefs.incognito)
 
+    /** VB Player's own practice video (it isn't one of yours, so it leaves no history). */
+    private fun builtIn(ref: VideoRef) = ref.uri.startsWith("android.resource:")
+
     fun savePosition(ref: VideoRef, pos: Long, durationMs: Long) {
-        if (!keepHistory()) return
+        if (!keepHistory() || builtIn(ref)) return
         val r = touch(ref)
         // Near the end counts as finished, so the next play starts at the beginning.
         r.pos = if (durationMs > 0 && pos > durationMs - 10_000) 0 else pos
@@ -136,7 +139,7 @@ object Store {
     }
 
     fun addView(ref: VideoRef) {
-        if (!keepHistory()) return
+        if (!keepHistory() || builtIn(ref)) return
         val r = touch(ref)
         r.views++
         r.last = System.currentTimeMillis()
@@ -144,7 +147,7 @@ object Store {
     }
 
     fun addPlayTime(ref: VideoRef, ms: Long) {
-        if (ms <= 0 || !keepHistory()) return
+        if (ms <= 0 || !keepHistory() || builtIn(ref)) return
         touch(ref).playMs += ms
         changed()
     }
@@ -172,7 +175,7 @@ object Store {
         changed()
     }
 
-    /** ⬚ How a video's picture is shown. */
+    /** 🖼 How a video's picture is shown. */
     fun look(key: String): Look = synchronized(this) { records[key]?.look ?: Look() }
 
     fun setLook(ref: VideoRef, look: Look) {

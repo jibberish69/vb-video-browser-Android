@@ -27,6 +27,16 @@ import com.google.android.material.materialswitch.MaterialSwitch
 /** ⚙ Settings for this phone. */
 class SettingsActivity : AppCompatActivity() {
     private lateinit var body: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var jumps: LinearLayout
+    private lateinit var nothing: android.widget.TextView
+    private var query = ""
+
+    /** One setting on the screen: its view, its words (to search), and the heading it's under. */
+    private class Block(val view: android.view.View, val words: String, val header: android.view.View?)
+    private val blocks = ArrayList<Block>()
+    private val headers = ArrayList<android.view.View>()
+    private var header: android.view.View? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,11 +54,32 @@ class SettingsActivity : AppCompatActivity() {
             addView(iconButton(R.drawable.ic_back, "Back") { finish() })
             addView(text("⚙ Settings", 18f, R.color.text, bold = true), lp(0, WRAP, 1f))
         }
+        val search = android.widget.EditText(this).apply {
+            hint = "Search settings"
+            setSingleLine()
+            textSize = 15f
+            setTextColor(color(R.color.text))
+            setHintTextColor(color(R.color.muted))
+            setBackgroundColor(color(R.color.surface))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { query = s?.toString()?.trim()?.lowercase() ?: ""; filter() }
+            })
+        }
+        // The headings, to jump to.
+        jumps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(10), 0, dp(10), dp(2)) }
+        nothing = text("No setting has those words.", 14f, R.color.muted).apply { setPadding(dp(16), dp(24), dp(16), 0); visibility = android.view.View.GONE }
+        scroll = ScrollView(this).apply { addView(body) }
         val rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(color(R.color.bg))
             addView(top, lp(MATCH, WRAP))
-            addView(ScrollView(this@SettingsActivity).apply { addView(body) }, lp(MATCH, 0, 1f))
+            addView(search, lp(MATCH, WRAP).apply { setMargins(dp(12), dp(2), dp(12), dp(6)) })
+            addView(android.widget.HorizontalScrollView(this@SettingsActivity).apply { isHorizontalScrollBarEnabled = false; addView(jumps) }, lp(MATCH, WRAP))
+            addView(nothing, lp(MATCH, WRAP))
+            addView(scroll, lp(MATCH, 0, 1f))
         }
         setContentView(rootView)
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
@@ -59,8 +90,33 @@ class SettingsActivity : AppCompatActivity() {
         build()
     }
 
+    /** With words in the search box: only the settings that have them, under their headings. */
+    private fun filter() {
+        val words = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        var any = false
+        for (b in blocks) {
+            val show = words.all { it in b.words }
+            b.view.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
+            any = any || show
+        }
+        for (h in headers) h.visibility = if (blocks.any { it.header === h && it.view.visibility == android.view.View.VISIBLE }) android.view.View.VISIBLE else android.view.View.GONE
+        nothing.visibility = if (any) android.view.View.GONE else android.view.View.VISIBLE
+    }
+
+    /** Adds one setting (or a button, or a line of explanation) under the current heading. */
+    private fun add(view: android.view.View, words: String, params: LinearLayout.LayoutParams = lp(MATCH, WRAP)) {
+        body.addView(view, params)
+        blocks += Block(view, words.lowercase(), header)
+    }
+
+    /** For tests: the settings showing (their words), and the headings. */
+    internal fun shownSettings(): List<String> = blocks.filter { it.view.visibility == android.view.View.VISIBLE }.map { it.words }
+    internal fun shownHeadings(): Int = headers.count { it.visibility == android.view.View.VISIBLE }
+
     private fun build() {
         body.removeAllViews()
+        jumps.removeAllViews()
+        blocks.clear(); headers.clear(); header = null
         fun secs(v: Int) = when { v == 0 -> "Off"; v % 60 == 0 -> "${v / 60} min"; v > 60 -> "${v / 60} min ${v % 60} s"; else -> "$v s" }
         fun speeds(a: FloatArray) = a.map { if (it == 0f) "Off" else app.videobrowser.player.util.Format.speed(it) }
 
@@ -94,8 +150,8 @@ class SettingsActivity : AppCompatActivity() {
         choice("Start at speed", speeds(Prefs.speedChoices), Prefs.speedChoices.indexOfFirst { it == Prefs.defaultSpeed }.coerceAtLeast(3)) {
             Prefs.defaultSpeed = Prefs.speedChoices[it]
         }
-        val ends = listOf("stop" to "Stop", "repeat" to "Play it again")
-        choice("When a video ends", ends.map { it.second }, ends.indexOfFirst { it.first == Prefs.atEnd }.coerceAtLeast(0)) { Prefs.atEnd = ends[it].first }
+        val ends = listOf("repeat" to "Play it again", "stop" to "Stop")
+        choice("When a video or clip ends", ends.map { it.second }, ends.indexOfFirst { it.first == Prefs.atEnd }.coerceAtLeast(0)) { Prefs.atEnd = ends[it].first }
         toggle("Precise jumps", "On: jumps land on the exact frame. Off: on the nearest key frame, which is quicker on long or large files", Prefs.exactJumps) { Prefs.exactJumps = it }
         toggle("Keep playing in a small window when you leave", "Picture-in-picture, when you go home or switch apps (never for the private area)", Prefs.pipOnLeave) { Prefs.pipOnLeave = it }
         toggle("Keep playing the sound when you leave", "The video with sound plays on, sound only, with play, pause and skip in the notification, on the lock screen and on headphones (never for the private area)", Prefs.backgroundSound) { Prefs.backgroundSound = it }
@@ -131,7 +187,7 @@ class SettingsActivity : AppCompatActivity() {
         toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu)", Prefs.gridUpright) { Prefs.gridUpright = it }
 
         section("✂ Clips")
-        choice("⟦⟧ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
+        choice("⚡ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
             Prefs.quickClipSecs = Prefs.quickChoices[it]
         }
         toggle("Clip wall: repeat each clip until ⏭", "Off: each tile moves on by itself when its clip ends", Prefs.wallRepeat) { Prefs.wallRepeat = it }
@@ -143,40 +199,58 @@ class SettingsActivity : AppCompatActivity() {
             Secure.apply(this)
         }
 
-        body.addView(text("🔒 Private area", 15f, R.color.text, bold = true).apply { setPadding(0, dp(18), 0, dp(6)) })
-        body.addView(text(
+        add(text("🔒 Private area", 15f, R.color.text, bold = true).apply { setPadding(0, dp(18), 0, dp(6)) }, "private area pin hidden")
+        add(text(
             if (app.videobrowser.player.data.Privacy.hasPin())
                 "Type your PIN in the library's search box to open it. It shows videos other apps have hidden, and videos you hide here (long-press in the library, then the lock)."
             else "A PIN-locked place for hidden videos: ones other apps have hidden, and ones you hide in VB Player.",
             13f, R.color.muted,
-        ))
+        ), "private area pin hidden")
         if (app.videobrowser.player.data.Privacy.hasPin()) {
-            body.addView(pill("Open the private area") {
+            add(pill("Open the private area") {
                 Unlock.open(this) { startActivity(android.content.Intent(this, PrivateActivity::class.java)) }
-            }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            }, "open the private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
             toggle("Show 🔒 Private next to Favorites", "Off: no button, only your PIN typed in Search opens it", Prefs.showPrivateButton) { Prefs.showPrivateButton = it }
             if (Unlock.fingerprintReady(this)) {
                 toggle("Unlock with fingerprint", "Long-press the empty search box, then touch the sensor. The PIN still works.", Prefs.fingerprint) { on ->
                     if (on) { turnOnFingerprint(); build() } else Prefs.fingerprint = false
                 }
             }
-            body.addView(pill("Change the PIN") { PinDialogs.changePin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            add(pill("Change the PIN") { PinDialogs.changePin(this) { build() } }, "change the pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         } else {
-            body.addView(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            add(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, "set a pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         }
 
-        section("🕘 History")
-        body.addView(pill("Clear watch history") {
+        section("💡 Help and tips")
+        toggle("Show a tip on each screen the first time", "A highlight on a button with a sentence about it", Prefs.tips) { Prefs.tips = it }
+        add(pill("Show the tips again") {
+            Prefs.tipsSeen = emptySet()
+            Prefs.tips = true
+            android.widget.Toast.makeText(this, "Tips will show again on each screen", android.widget.Toast.LENGTH_SHORT).show()
+            build()
+        }, "show the tips again", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("❓ Help and tutorials") { Help.show(this) }, "help how to tutorials practice welcome", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
+        section("🕘 History and reset")
+        add(pill("Clear watch history") {
             AlertDialog.Builder(this)
                 .setMessage("Forget where you stopped, views and play time? Favorites and clips stay.")
                 .setPositiveButton("Clear") { _, _ -> Store.clearHistory() }
                 .setNegativeButton("Cancel", null)
                 .show()
-        }, lp(WRAP, WRAP))
-        body.addView(pill("❓ How to") { Help.show(this) }, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        }, "clear watch history", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("Reset settings to defaults") {
+            AlertDialog.Builder(this)
+                .setTitle("Reset settings to defaults?")
+                .setMessage("Gestures, playback, subtitles, screen and clip settings go back to how VB Player came. Your videos, clips, edits, favorites and history stay, and so do the private area, its PIN and the privacy settings.")
+                .setPositiveButton("Reset") { _, _ -> Prefs.resetSettings(); build() }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }, "reset settings to defaults", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
         body.addView(text("VB Player $version", 12f, R.color.muted).apply { setPadding(0, dp(28), 0, 0) })
+        filter()
     }
 
     /**
@@ -193,15 +267,18 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun section(title: String) {
-        body.addView(text(title, 16f, R.color.accent, bold = true).apply { setPadding(0, dp(26), 0, dp(2)) })
+        val h = text(title, 16f, R.color.accent, bold = true).apply { setPadding(0, dp(26), 0, dp(2)) }
+        body.addView(h)
+        headers += h
+        header = h
+        jumps.addView(pill(title) { scroll.smoothScrollTo(0, h.top) }, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
     }
 
     private fun note(t: String) {
-        body.addView(text(t, 12f, R.color.muted).apply { setPadding(0, dp(4), 0, 0) })
+        add(text(t, 12f, R.color.muted).apply { setPadding(0, dp(4), 0, 0) }, t)
     }
 
     private fun choice(label: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
-        body.addView(text(label, 15f, R.color.text).apply { setPadding(0, dp(18), 0, dp(6)) })
         val group = ChipGroup(this).apply { isSingleSelection = true; isSelectionRequired = true }
         options.forEachIndexed { i, o ->
             group.addView(Chip(this).apply {
@@ -211,7 +288,11 @@ class SettingsActivity : AppCompatActivity() {
                 setOnClickListener { onPick(i) }
             })
         }
-        body.addView(group, lp(MATCH, WRAP))
+        add(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text(label, 15f, R.color.text).apply { setPadding(0, dp(18), 0, dp(6)) })
+            addView(group, lp(MATCH, WRAP))
+        }, label + " " + options.joinToString(" "))
     }
 
     private fun toggle(label: String, hint: String?, value: Boolean, onChange: (Boolean) -> Unit) {
@@ -232,6 +313,6 @@ class SettingsActivity : AppCompatActivity() {
             addView(sw)
             setOnClickListener { sw.toggle() }
         }
-        body.addView(row, lp(MATCH, WRAP))
+        add(row, label + " " + (hint ?: ""))
     }
 }

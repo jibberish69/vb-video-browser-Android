@@ -108,7 +108,7 @@ class ExportService : Service() {
         Thread {
             val first = e.parts.first().video
             val filmed = Exporter.shownSize(app, first.uri).takeIf { it.first > 0 } ?: (first.width to first.height)
-            // ⬚ As VB Player shows it (its shape forced, turned).
+            // 🖼 As VB Player shows it (its shape forced, turned).
             val shown = LookMath.shownSize(filmed.first, filmed.second, Store.look(first.key))
             val size = ExportPlan.outputSize(shown.first, shown.second)
             main.post {

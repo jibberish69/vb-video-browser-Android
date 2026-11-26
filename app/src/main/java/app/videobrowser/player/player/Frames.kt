@@ -36,7 +36,7 @@ object Frames {
     }
 
     /**
-     * ⬚ The frame as the video's [look] shows it: in its forced shape ([shape]: false for a picture
+     * 🖼 The frame as the video's [look] shows it: in its forced shape ([shape]: false for a picture
      * already in that shape, as taken from the screen), turned and mirrored.
      */
     fun applyLook(b: Bitmap, look: Look, shape: Boolean = true): Bitmap {

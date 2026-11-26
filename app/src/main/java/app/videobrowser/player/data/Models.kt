@@ -32,7 +32,7 @@ data class Zoom(val s: Float, val x: Float, val y: Float) {
 }
 
 /**
- * ⬚ How a video's picture is shown: its [shape] forced ("16:9", "4:3", "21:9", "1:1", "stretch"
+ * 🖼 How a video's picture is shown: its [shape] forced ("16:9", "4:3", "21:9", "1:1", "stretch"
  * to fill the tile, or "" as filmed), [turn]ed clockwise by quarter turns, and [mirror]ed left to
  * right. Remembered per video (for one filmed sideways without saying so, say).
  */
@@ -105,7 +105,7 @@ class VideoRecord(
     var subs: String = "",
     /** How far the subtitle file is moved (ms; more = later). */
     var subsShiftMs: Long = 0,
-    /** ⬚ How its picture is shown. */
+    /** 🖼 How its picture is shown. */
     var look: Look = Look(),
     /** 🔈 The sound track chosen for it: its place among the video's sound tracks (1 = first), or 0 for the player's own choice. */
     var sound: Int = 0,

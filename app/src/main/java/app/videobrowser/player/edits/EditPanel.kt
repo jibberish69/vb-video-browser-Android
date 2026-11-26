@@ -29,13 +29,14 @@ import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.named
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.text
 
 /**
  * 🎬 Edit tools for a tile playing an edit: mark where a boring stretch starts (A) and ends (B)
  * and cut it out, start or end the part playing here, and change the parts: order, speed,
- * framing. Every change is saved at once; ↶ Undo takes it back.
+ * framing. Every change is saved at once; ↩ Undo takes it back.
  */
 @SuppressLint("ViewConstructor")
 @OptIn(UnstableApi::class)
@@ -45,6 +46,9 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
     private var editId: String? = null
     private var a: Mark? = null
     private var b: Mark? = null
+
+    /** Which of A and B are set. */
+    fun marksSet() = (a != null) to (b != null)
     private var target = 'A'
     /** What the part list shows, so it is only rebuilt when that changes. */
     private var painted: Pair<Edit?, Int>? = null
@@ -72,7 +76,7 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
             gravity = Gravity.CENTER_VERTICAL
             addView(header, lp(0, WRAP, 1f))
             addView(context.barButton("✏", "Rename the edit") { rename() })
-            addView(context.iconButton(R.drawable.ic_help, "How edits work") { app.videobrowser.player.ui.Help.show(context) })
+            addView(context.iconButton(R.drawable.ic_help, "How edits work") { app.videobrowser.player.ui.Help.show(context, "edits", tutorials = !activity.isPrivateScreen()) })
             addView(context.iconButton(R.drawable.ic_close, "Close the edit tools") { activity.hideEdit() })
         }, lp(MATCH, WRAP))
 
@@ -82,9 +86,9 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(aLabel, lp(0, WRAP, 1f))
-            addView(context.pill("Set A") { setMark('A') }, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(context.pill("Set A") { setMark('A') }.named("edit:a"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(bLabel, lp(0, WRAP, 1f))
-            addView(context.pill("Set B") { setMark('B') }, lp(WRAP, WRAP))
+            addView(context.pill("Set B") { setMark('B') }.named("edit:b"), lp(WRAP, WRAP))
         }, lp(MATCH, WRAP))
 
         targetLabel = context.text("", 13f, R.color.muted)
@@ -100,14 +104,14 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(context.pill("✂ Cut A–B", primary = true) { cut() }, lp(0, WRAP, 1.2f).apply { marginEnd = dp(6) })
+            addView(context.pill("✂ Cut A–B", primary = true) { cut() }.named("edit:cut"), lp(0, WRAP, 1.2f).apply { marginEnd = dp(6) })
             // The part playing: start it or end it here (cutting what comes before or after, in that part).
-            addView(context.pill("⟦ Start here") { startHere() }.apply { contentDescription = "Start this part here" }, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
-            addView(context.pill("End here ⟧") { endHere() }.apply { contentDescription = "End this part here" }, lp(0, WRAP, 1f))
+            addView(context.pill("[ Start here") { startHere() }.apply { contentDescription = "Start this part here" }, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            addView(context.pill("End here ]") { endHere() }.apply { contentDescription = "End this part here" }, lp(0, WRAP, 1f))
         }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
 
         listTitle = context.text("", 13f, R.color.muted).apply { setPadding(0, dp(8), 0, dp(2)) }
-        undoButton = context.barButton("↶ Undo", "Undo the last change") { tile?.undoEdit(); paint(force = true) }.apply { textSize = 14f }
+        undoButton = context.barButton("↩ Undo", "Undo the last change") { tile?.undoEdit(); paint(force = true) }.apply { textSize = 14f }
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -254,7 +258,7 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
             return
         }
         val parts = e.parts.toMutableList().also { it.removeAt(i) }
-        change(e.copy(parts = parts), EditPlan.startOf(parts, i.coerceAtMost(parts.lastIndex)), "Part removed (↶ Undo brings it back)")
+        change(e.copy(parts = parts), EditPlan.startOf(parts, i.coerceAtMost(parts.lastIndex)), "Part removed (↩ Undo brings it back)")
     }
 
     private fun setZoom(i: Int, z: Zoom?) {
@@ -313,7 +317,7 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
             menu.add(0, 2, 2, "⬆ Earlier")
             menu.add(0, 3, 3, "⬇ Later")
             menu.add(0, 4, 4, "🔍 Keep the current zoom for this part")
-            if (p.zoom != null) menu.add(0, 5, 5, "↺ Whole picture for this part")
+            if (p.zoom != null) menu.add(0, 5, 5, "↩ Whole picture for this part")
             menu.add(0, 6, 6, "🗑 Remove this part")
             setOnMenuItemClickListener {
                 when (it.itemId) {

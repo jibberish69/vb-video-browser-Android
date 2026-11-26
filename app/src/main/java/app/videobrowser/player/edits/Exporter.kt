@@ -107,7 +107,7 @@ class Exporter(private val context: Context) {
             audio += SonicAudioProcessor().apply { setSpeed(p.speed); setPitch(1f) }
             video += SpeedChangeEffect(p.speed)
         }
-        // ⬚ The video's picture as VB Player shows it: in its forced shape, turned, mirrored
+        // 🖼 The video's picture as VB Player shows it: in its forced shape, turned, mirrored
         // (the zoom below is of the picture as shown).
         val look = Store.look(p.video.key)
         LookMath.aspect(1f, look.copy(turn = 0)).takeIf { look.shape.isNotEmpty() && look.shape != "stretch" }?.let { a ->

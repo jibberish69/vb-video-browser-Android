@@ -209,7 +209,7 @@ class VideoActions(
                     setTextIsSelectable(true)
                 }
                 AlertDialog.Builder(activity)
-                    .setTitle("ⓘ ${ref.name}")
+                    .setTitle("ℹ️ ${ref.name}")
                     .setView(ScrollView(activity).apply { addView(tv) })
                     .setPositiveButton("OK", null)
                     .show()

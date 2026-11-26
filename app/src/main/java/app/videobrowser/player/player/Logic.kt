@@ -511,7 +511,7 @@ object SwipeMath {
         if (height <= 0 || max <= 0) start else (start - dy / height * max).roundToInt().coerceIn(0, max)
 }
 
-/** ⬚ A video's [Look] in numbers: the picture's shape on screen and its size. */
+/** 🖼 A video's [Look] in numbers: the picture's shape on screen and its size. */
 object LookMath {
     /** The shapes to choose from, with their names. */
     val shapes = listOf(
@@ -606,5 +606,30 @@ object DecoderOrder {
             SOFTWARE -> decoders.sortedBy { if (softwareOnly(it)) 0 else 1 }
             else -> decoders
         }
+    }
+}
+
+/** 👆 The things done on a video with fingers, as the gesture practice names them. */
+enum class Gesture { PAUSE, PLAY, SKIP_AHEAD, SKIP_BACK, SEEK, VOLUME, BRIGHTNESS, HOLD, ZOOM, PAN, WHOLE }
+
+/** 👆 Gesture practice: what it asks for, in order. Gestures turned off in ⚙ Settings are left out. */
+object PracticePlan {
+    class Step(val gesture: Gesture, val text: String)
+
+    fun steps(
+        skipBackSecs: Int, skipFwdSecs: Int, swipeSeek: Boolean, swipeVolume: Boolean, swipeBrightness: Boolean,
+        holdSpeed: Float, middleDoubleTapZooms: Boolean,
+    ): List<Step> = buildList {
+        add(Step(Gesture.PAUSE, "Tap the video to pause it."))
+        add(Step(Gesture.PLAY, "Tap it again to play."))
+        if (skipFwdSecs > 0) add(Step(Gesture.SKIP_AHEAD, "Double-tap the right side to jump ahead $skipFwdSecs seconds."))
+        if (skipBackSecs > 0) add(Step(Gesture.SKIP_BACK, "Double-tap the left side to jump back $skipBackSecs seconds."))
+        if (swipeSeek) add(Step(Gesture.SEEK, "Swipe sideways across the video to move back or ahead."))
+        if (swipeVolume) add(Step(Gesture.VOLUME, "Swipe up or down on the right half to change the volume."))
+        if (swipeBrightness) add(Step(Gesture.BRIGHTNESS, "Swipe up or down on the left half to change the brightness."))
+        if (holdSpeed > 0f) add(Step(Gesture.HOLD, "Touch and hold the video to play fast. Let go to stop."))
+        add(Step(Gesture.ZOOM, "Pinch out with two fingers to zoom in."))
+        add(Step(Gesture.PAN, "Drag with one finger to move the zoomed picture."))
+        add(Step(Gesture.WHOLE, if (middleDoubleTapZooms) "Double-tap the middle to see the whole picture again." else "Tap the zoom number at the top to see the whole picture again."))
     }
 }

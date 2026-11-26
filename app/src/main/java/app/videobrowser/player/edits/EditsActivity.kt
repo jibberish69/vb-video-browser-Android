@@ -57,6 +57,16 @@ class EditsActivity : AppCompatActivity() {
     private lateinit var grid: RecyclerView
     private val adapter = EditAdapter()
 
+    override fun onResume() {
+        super.onResume()
+        if (!isPrivate) app.videobrowser.player.ui.Walkthroughs.attach(this)
+    }
+
+    override fun onPause() {
+        app.videobrowser.player.ui.Walkthroughs.detach(this)
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
@@ -70,7 +80,7 @@ class EditsActivity : AppCompatActivity() {
             setPadding(dp(4), dp(6), dp(8), dp(2))
             addView(iconButton(R.drawable.ic_back, "Back") { finish() })
             addView(title, lp(0, WRAP, 1f))
-            addView(iconButton(R.drawable.ic_help, "How edits work") { app.videobrowser.player.ui.Help.show(this@EditsActivity) })
+            addView(iconButton(R.drawable.ic_help, "How edits work") { app.videobrowser.player.ui.Help.show(this@EditsActivity, "edits", tutorials = !isPrivate) })
         }
         empty = text("", 15f, R.color.muted).apply {
             gravity = Gravity.CENTER
@@ -92,6 +102,7 @@ class EditsActivity : AppCompatActivity() {
             setBackgroundColor(color(R.color.bg))
             addView(top, lp(MATCH, WRAP))
             addView(body, lp(MATCH, 0, 1f))
+            if (!isPrivate) addView(app.videobrowser.player.ui.NavBar(this@EditsActivity, app.videobrowser.player.ui.NavBar.Tab.EDITS), lp(MATCH, WRAP))
         }
         setContentView(rootView)
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->

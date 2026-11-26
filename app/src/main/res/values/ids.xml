@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A view's name for tips and walkthroughs (see Coach). -->
+    <item name="guide_tag" type="id" />
+</resources>

@@ -50,6 +50,14 @@ import app.videobrowser.player.player.PlaybackService
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.player.Gesture
+import app.videobrowser.player.player.PracticePlan
+import app.videobrowser.player.ui.Walkthroughs
+import app.videobrowser.player.ui.Tips
+import app.videobrowser.player.ui.Coach
+import app.videobrowser.player.ui.Welcome
+import app.videobrowser.player.ui.Help
+import app.videobrowser.player.util.findNamed
 import app.videobrowser.player.ui.SettingsActivity
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -111,7 +119,8 @@ class ScreensTest {
         Store.resetForTest()
         Store.init(app)
         Prefs.init(app)
-        app.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).commit()
+        app.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).putBoolean("tips", false).commit()
+        Walkthroughs.stop()
         Privacy.resetForTest()
     }
 
@@ -384,6 +393,293 @@ class ScreensTest {
         a.finish()
     }
 
+    /* ---------- 2.3: organised menus, tabs, settings search, help, tips, tutorials ---------- */
+
+    private fun named(a: Activity, name: String): View? = a.window.decorView.findNamed(name)
+
+    @Test fun theMoreMenuIsInGroupsAndShowsHowThingsAreSet() {
+        val a = player(0)
+        val t = a.tiles[0]
+        named(a, "tile:more")!!.performClick(); idle()
+        assertTrue(a.moreShowing())
+        val labels = a.morePanelLabels()
+        val groups = labels.filter { it.startsWith("# ") }
+        assertEquals(listOf("# ✂ Clips and edits", "# ▶ Playback", "# 🖼 Picture", "# ▦ Videos on screen", "# ↗ Share and more", "# ❓ Help"), groups)
+        assertTrue("$labels", "Speed [1×]" in labels && "Playback stats [Off]" in labels && "Fill the tiles (crop the edges) [Off]" in labels)
+        // Speed is in Playback, Fill in Picture.
+        assertTrue(labels.indexOf("Speed [1×]") in labels.indexOf("# ▶ Playback")..labels.indexOf("# 🖼 Picture"))
+        assertTrue(labels.indexOf("Fill the tiles (crop the edges) [Off]") > labels.indexOf("# 🖼 Picture"))
+        shot(a, "40-more-panel")
+        // A row does its thing and the panel closes.
+        named(a, "more:22")!!.performClick(); idle()
+        assertTrue(!a.moreShowing())
+        assertTrue("stats on", t.statsText() != null)
+        // Open again: it says so. Back closes it.
+        a.onMore(t, t); idle()
+        assertTrue("Playback stats [On]" in a.morePanelLabels())
+        a.onBackPressedDispatcher.onBackPressed(); idle()
+        assertTrue(!a.moreShowing() && !a.isFinishing)
+        a.finish()
+    }
+
+    @Test fun theLibraryHasTabsForVideosClipsAndEdits() {
+        grant()
+        seedHistory()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        shot(home, "41-library-tabs")
+        assertTrue(named(home, "tab:videos")!!.isSelected)
+        named(home, "tab:clips")!!.performClick()
+        assertEquals(ClipsActivity::class.java.name, shadowOf(home).nextStartedActivity.component?.className)
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        assertTrue(named(clips, "tab:clips")!!.isSelected)
+        shot(clips, "41b-clips-tab")
+        // To Edits: this screen makes way, so Back from Edits goes to Videos.
+        named(clips, "tab:edits")!!.performClick()
+        assertEquals(EditsActivity::class.java.name, shadowOf(clips).nextStartedActivity.component?.className)
+        assertTrue(clips.isFinishing)
+        val edits = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app)))
+        idle()
+        named(edits, "tab:videos")!!.performClick()
+        assertTrue(edits.isFinishing)
+        // The private area's lists have no tabs.
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(ClipsActivity::class.java, Intent(app, ClipsActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
+        idle()
+        assertTrue(named(priv, "tab:clips") == null)
+    }
+
+    @Test fun settingsCanBeSearchedAndReset() {
+        val s = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        val all = s.shownSettings().size
+        assertTrue("$all settings", all > 35)
+        val search = findAll(s.window.decorView).filterIsInstance<android.widget.EditText>().first()
+        search.setText("volume"); idle()
+        val found = s.shownSettings()
+        assertTrue("$found", found.isNotEmpty() && found.size < 6 && found.all { "volume" in it })
+        assertTrue("only the headings with a match", s.shownHeadings() in 1..2)
+        shot(s, "42-settings-search")
+        search.setText("zzzz"); idle()
+        assertTrue(s.shownSettings().isEmpty() && treeText(s.window.decorView).contains("No setting has those words"))
+        search.setText(""); idle()
+        assertEquals(all, s.shownSettings().size)
+        // Reset: the settings go back, privacy and what's saved stay.
+        Prefs.skipFwdSecs = 30; Prefs.atEnd = "stop"; Prefs.incognito = true
+        Store.setFavorite(ref(1), true)
+        click(s.window.decorView, "Reset settings to defaults"); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(10, Prefs.skipFwdSecs)
+        assertEquals("repeat", Prefs.atEnd)
+        assertTrue("privacy settings are left alone", Prefs.incognito)
+        assertTrue(Store.isFavorite(ref(1).key))
+    }
+
+    @Test fun helpIsByTopicWithSearchAndEachScreensOwnPage() {
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle()
+        val d = Help.show(home); idle()
+        val view = d.window!!.decorView
+        // Tutorials first, then every topic.
+        assertTrue(view.findNamed("help:practice") != null && view.findNamed("help:guide:clip") != null)
+        assertTrue(Help.topics.all { view.findNamed("help:${it.id}") != null })
+        shot(view, "43-help-topics")
+        // A topic opens in place, and goes back.
+        view.findNamed("help:clips")!!.performClick(); idle()
+        assertTrue(treeText(view).contains("Set A") && view.findNamed("help:private") == null)
+        shot(view, "43b-help-topic")
+        view.findNamed("help:back")!!.performClick(); idle()
+        assertTrue(view.findNamed("help:private") != null)
+        // Searching finds pages by their words.
+        assertEquals("private", Help.search("pin fingerprint").first().id)
+        assertTrue(Help.search("subtitle").any { it.id == "sound" })
+        assertTrue(Help.search("zzzz").isEmpty())
+        d.dismiss()
+        // A screen's "?" opens its own page; the private area's has no tutorials.
+        val clipsPage = Help.show(home, "clips"); idle()
+        assertTrue(treeText(clipsPage.window!!.decorView).contains("Save clip"))
+        clipsPage.dismiss()
+        val priv = Help.show(home, tutorials = false); idle()
+        assertTrue(priv.window!!.decorView.findNamed("help:practice") == null)
+        priv.dismiss()
+    }
+
+    @Test fun theFirstStartShowsWelcomeCards() {
+        app.getSharedPreferences("prefs", 0).edit().putBoolean("helpSeen", false).commit()
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(30)
+        val d = ShadowDialog.getLatestDialog()
+        val v = d.window!!.decorView
+        assertTrue(d.isShowing && v.findNamed("welcome") != null)
+        assertTrue(treeText(v).contains(Welcome.cards[0].title))
+        for (i in 1..Welcome.cards.lastIndex) {
+            shot(v, "44-welcome-$i")
+            v.findNamed("welcome:next")!!.performClick(); idle()
+            assertTrue(treeText(v).contains(Welcome.cards[i].title))
+        }
+        shot(v, "44-welcome-${Welcome.cards.size}")
+        // The last card offers the gesture practice, and Start closes the cards.
+        assertTrue(v.findNamed("welcome:practice") != null)
+        v.findNamed("welcome:next")!!.performClick(); idle()
+        assertTrue(!d.isShowing && Prefs.helpSeen)
+        // Not again next time.
+        val again = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(10)
+        assertTrue(ShadowDialog.getLatestDialog() === d)
+        again.finish(); home.finish()
+    }
+
+    @Test fun eachScreenShowsItsTipsOnce() {
+        Prefs.tips = true
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40); tick(1_000); idle()
+        val c = Coach.of(home)!!
+        assertTrue(c.blocking)
+        assertTrue(c.text(), c.text().contains("Tap a video to play it"))
+        assertEquals("lib:first", c.target())
+        shot(home, "45-tip-library")
+        // Next, next… until they're done (a tap anywhere does the same).
+        var seen = 1
+        while (Coach.of(home) != null && seen < 10) { if (!c.press("Next")) c.press("Got it"); idle(); seen++ }
+        assertTrue("several tips, then gone: $seen", seen in 3..5 && Coach.of(home) == null)
+        // The library's are done; the player has its own, the first time.
+        val a = player(0)
+        tick(1_000); idle()
+        val pc = Coach.of(a)!!
+        assertEquals("tile:more", pc.target())
+        shot(a, "45b-tip-player")
+        // "No more tips" turns them all off.
+        pc.press("No more tips"); idle()
+        assertTrue(Coach.of(a) == null && !Prefs.tips)
+        a.onClips(a.tiles[0]); idle()
+        assertTrue("none for the clip tools now", Coach.of(a) == null)
+        a.finish()
+        // Shown once each: the library's don't come back.
+        Prefs.tips = true
+        val home2 = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40); tick(1_000); idle()
+        assertTrue(Coach.of(home2) == null)
+        // ⚙ "Show the tips again" forgets which were shown.
+        val s = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        click(s.window.decorView, "Show the tips again"); idle()
+        assertTrue(Prefs.tipsSeen.isEmpty())
+    }
+
+    @Test fun theGesturePracticeTicksOffEachGesture() {
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.practiceIntent(app)))
+        idle()
+        val card = a.practiceCard()!!
+        val t = a.tiles.single()
+        assertEquals(Gesture.PAUSE, card.asking())
+        shot(a, "46-gesture-practice")
+        val viewport = t.getChildAt(0)
+        val w = viewport.width.toFloat(); val h = viewport.height.toFloat()
+        // A tap waits a moment (it may become a double-tap), and the tick shows for a moment more.
+        fun settle() { tick(1_600); idle() }
+        // The wrong gesture doesn't count.
+        drag(viewport::dispatchTouchEvent, w * 0.2f, h / 2, w * 0.8f, h / 2); settle()
+        assertEquals(Gesture.PAUSE, card.asking())
+        // Tap to pause, tap to play (each tap waits a moment in case it's a double-tap).
+        tapAt(viewport::dispatchTouchEvent, w / 2, h / 2); settle()
+        assertEquals(Gesture.PLAY, card.asking())
+        tapAt(viewport::dispatchTouchEvent, w / 2, h / 2); settle()
+        assertEquals(Gesture.SKIP_AHEAD, card.asking())
+        // Double-tap the right side, then the left.
+        tapAt(viewport::dispatchTouchEvent, w * 0.9f, h / 2); tapAt(viewport::dispatchTouchEvent, w * 0.9f, h / 2); settle()
+        assertEquals(Gesture.SKIP_BACK, card.asking())
+        tapAt(viewport::dispatchTouchEvent, w * 0.1f, h / 2); tapAt(viewport::dispatchTouchEvent, w * 0.1f, h / 2); settle()
+        assertEquals(Gesture.SEEK, card.asking())
+        // Swipes: sideways, up on the right, up on the left.
+        drag(viewport::dispatchTouchEvent, w * 0.2f, h / 2, w * 0.8f, h / 2); settle()
+        assertEquals(Gesture.VOLUME, card.asking())
+        drag(viewport::dispatchTouchEvent, w * 0.8f, h * 0.8f, w * 0.8f, h * 0.4f); settle()
+        assertEquals(Gesture.BRIGHTNESS, card.asking())
+        drag(viewport::dispatchTouchEvent, w * 0.2f, h * 0.8f, w * 0.2f, h * 0.4f); settle()
+        assertEquals(Gesture.HOLD, card.asking())
+        // "Skip this one" moves on without doing it; the rest are done on the video.
+        named(a, "practice:skip")!!.performClick(); idle()
+        assertEquals(Gesture.ZOOM, card.asking())
+        t.presetZoom(Zoom(2f, 0.5f, 0.5f)); t.onGesture?.invoke(Gesture.ZOOM); settle()
+        assertEquals(Gesture.PAN, card.asking())
+        drag(viewport::dispatchTouchEvent, w * 0.5f, h / 2, w * 0.3f, h / 2); settle()
+        assertEquals(Gesture.WHOLE, card.asking())
+        t.resetZoom(); settle()
+        assertTrue(card.finished && card.text().startsWith("✓"))
+        // The practice video isn't one of yours: it leaves nothing in the history.
+        assertTrue(Store.all().none { it.ref.name == "Gesture practice" })
+        named(a, "practice:end")!!.performClick()
+        assertTrue(a.isFinishing)
+    }
+
+    @Test fun gesturesTurnedOffAreLeftOutOfThePractice() {
+        val all = PracticePlan.steps(10, 10, true, true, true, 2f, true)
+        assertEquals(11, all.size)
+        val few = PracticePlan.steps(0, 0, false, false, false, 0f, false)
+        assertEquals(listOf("PAUSE", "PLAY", "ZOOM", "PAN", "WHOLE"), few.map { it.gesture.name })
+        assertTrue(few.last().text.contains("zoom number"))
+    }
+
+    @Test fun showMeHowWalksThroughSavingAClipAcrossScreens() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        Walkthroughs.start(home, "clip"); idle()
+        val first = Coach.of(home)!!
+        assertTrue(!first.blocking)
+        assertTrue(first.text().contains("Tap a video to play it"))
+        assertEquals("lib:first", first.target())
+        shot(home, "47-walkthrough-library")
+        // In the player, it carries on by itself: ✂ next.
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Trip.mp4")))))
+        idle(); tick(700); idle()
+        fun now() = Coach.of(a)!!
+        assertEquals("tile:clips", now().target())
+        named(a, "tile:clips")!!.performClick(); idle(); tick(700); idle()
+        assertEquals("clip:a", now().target())
+        shot(a, "47b-walkthrough-clip-tools")
+        val t = a.tiles[0]
+        t.player.seekTo(10_000); idle()
+        named(a, "clip:a")!!.performClick(); idle(); tick(700); idle()
+        assertEquals("clip:b", now().target())
+        t.player.seekTo(20_000); idle()
+        named(a, "clip:b")!!.performClick(); idle(); tick(700); idle()
+        assertEquals("clip:save", now().target())
+        named(a, "clip:save")!!.performClick(); idle(); tick(700); idle()
+        assertEquals(1, Store.clips(t.ref!!.key).size)
+        assertTrue(now().text(), now().text().startsWith("Saved."))
+        assertTrue(now().press("Done"))
+        assertTrue(Walkthroughs.active == null && Coach.of(a) == null)
+        a.finish()
+    }
+
+    @Test fun walkthroughsCanBeSkippedStoppedAndNeedClipsForTheWall() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        // The clip wall with no clips yet: it shows how to save one first.
+        Walkthroughs.start(home, "wall"); idle()
+        assertEquals("clip", Walkthroughs.active?.guide?.id)
+        // With a clip: the wall's own steps.
+        Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
+        Walkthroughs.start(home, "wall"); idle()
+        assertEquals("tab:clips", Coach.of(home)!!.target())
+        // Skip moves on; Stop ends it.
+        Coach.of(home)!!.press("Skip this step"); idle()
+        assertEquals(1, Walkthroughs.active?.index)
+        Coach.of(home)!!.press("Stop"); idle()
+        assertTrue(Walkthroughs.active == null && Coach.of(home) == null)
+        // Hiding a video: the long-press is noticed.
+        Walkthroughs.start(home, "hide"); idle()
+        assertEquals("lib:first", Coach.of(home)!!.target())
+        named(home, "lib:first")!!.performLongClick(); idle(); tick(700); idle()
+        assertEquals("lib:pickmore", Coach.of(home)!!.target())
+        Walkthroughs.stop(home)
+    }
+
     @Test fun fourUprightSwitchToTwoByTwo() {
         val a = player(0, 1, 2, 7)
         assertTrue("rows first", a.tiles.map { it.top }.distinct().size == 4)
@@ -614,7 +910,7 @@ class ScreensTest {
         assertTrue(tile.statsText()!!, tile.statsText()!!.contains("speed 1.5×"))
         a.toggleStats()
         assertEquals(null, tile.statsText())
-        // ⏾ Sleep timer pauses everything.
+        // 🌙 Sleep timer pauses everything.
         a.setSleep(15)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(15).plusSeconds(1))
         assertTrue(a.tiles.none { it.player.playWhenReady })
@@ -864,11 +1160,11 @@ class ScreensTest {
         assertTrue("one seek bar over the whole edit: 2:30 long", treeText(t).contains("/ 2:30"))
         // ⟦ Start part here: the second part now starts 10 s later.
         t.seekEdit(Mark(1, 80_000)); idle()
-        click(panel, "⟦ Start here")
+        click(panel, "[ Start here")
         assertEquals(EditPart(v, 80_000, 180_000), Store.edit(e.id)?.parts?.get(1))
-        // ↶ Undo, twice: back to the whole video.
-        click(panel, "↶ Undo")
-        click(panel, "↶ Undo")
+        // ↩ Undo, twice: back to the whole video.
+        click(panel, "↩ Undo")
+        click(panel, "↩ Undo")
         assertEquals(listOf(EditPart(v, 0, 180_000)), Store.edit(e.id)?.parts)
         // ✕ on the chip leaves the edit: the video plays whole from where it was.
         t.stopLoop(); idle()
@@ -940,7 +1236,7 @@ class ScreensTest {
         clips.javaClass.getDeclaredMethod("addToEdit", ClipRef::class.java).apply { isAccessible = true }.invoke(clips, c)
         idle()
         val dialog = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        dialog.listView.performItemClick(dialog.listView, 0, 0) // ＋ New edit
+        dialog.listView.performItemClick(dialog.listView, 0, 0) // ➕ New edit
         idle()
         val e = Store.edits().single()
         assertEquals(listOf(EditPart(ref(1), 5_000, 9_000)), e.parts)
@@ -983,11 +1279,31 @@ class ScreensTest {
         assertEquals(2, t.player.mediaItemCount)
         assertTrue(t.editParts.none { it.video.key == two.key })
         assertEquals(t.editParts, Store.edit(e.id)?.parts)
-        // ↶ Undo can't bring the deleted video back.
+        // ↩ Undo can't bring the deleted video back.
         assertTrue(!t.canUndoEdit())
         a.onVideosDeleted(listOf(one))
         Store.forget(listOf(one))
         assertTrue("nothing left to play", a.isFinishing)
+    }
+
+    @Test fun undoDoesNotBringBackADeletedVideoTakenOutOfTheEditBefore() {
+        val one = longRef("One.mp4")
+        val two = longRef("Two.mp4", 60_000)
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(EditPart(one, 0, 5_000), EditPart(two, 0, 5_000))))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, e.id)))
+        idle()
+        val t = a.tiles.single()
+        // Two's part is taken out with the edit tools (so Undo could bring it back)...
+        t.changeEdit(e.copy(parts = e.parts.filter { it.video.key != two.key }), 0); idle()
+        assertTrue(t.canUndoEdit())
+        // ...then Two is deleted (from another tile, say).
+        a.onVideosDeleted(listOf(two)); idle()
+        Store.forget(listOf(two))
+        // ↩ Undo doesn't bring it back, in the tile or in the saved edit.
+        while (t.canUndoEdit()) { t.undoEdit(); idle() }
+        assertTrue(t.editParts.none { it.video.key == two.key })
+        assertTrue(Store.edit(e.id)!!.parts.none { it.video.key == two.key })
+        a.finish()
     }
 
     /** Moves the main thread's clock on, running what was waiting for that long (the subtitle ticker). */
@@ -1038,7 +1354,7 @@ class ScreensTest {
         val wideW = texture.layoutParams.width
         val wideH = texture.layoutParams.height
         assertTrue("wide as filmed", wideW > wideH)
-        // ⟳ A quarter turn: the picture view is laid out the other way round, and turned.
+        // 🔄 A quarter turn: the picture view is laid out the other way round, and turned.
         t.setLook(Look(turn = 90)); idle()
         assertEquals(90f, texture.rotation, 0.01f)
         // Still laid out in the video's own (wide) shape; turned, its height is the width shown.

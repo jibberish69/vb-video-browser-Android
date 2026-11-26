@@ -164,7 +164,7 @@ object Prefs {
 
     /** When a video ends: "stop" or "repeat" (play it again). */
     var atEnd: String
-        get() = sp.getString("atEnd", "stop") ?: "stop"
+        get() = sp.getString("atEnd", "repeat") ?: "repeat"
         set(v) = sp.edit().putString("atEnd", v).apply()
 
     /** Jumps land on the exact frame (on) or the nearest key frame, which is quicker (off). */
@@ -232,7 +232,7 @@ object Prefs {
 
     val quickChoices = intArrayOf(3, 5, 10, 15, 30, 60)
 
-    /** ⟦⟧ Quick: A now, B this many seconds later. */
+    /** ⚡ Quick: A now, B this many seconds later. */
     var quickClipSecs: Int
         get() = sp.getInt("quickClipSecs", 5)
         set(v) = sp.edit().putInt("quickClipSecs", v).apply()
@@ -248,6 +248,32 @@ object Prefs {
     var secureEverywhere: Boolean
         get() = sp.getBoolean("secureEverywhere", false)
         set(v) = sp.edit().putBoolean("secureEverywhere", v).apply()
+
+    /** ⚙ Everything the Settings screen sets about gestures, playback, subtitles, the screen and clips. */
+    private val settingKeys = listOf(
+        "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
+        "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
+        "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
+        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "quickClipSecs", "wallRepeat",
+    )
+
+    /**
+     * ⚙ Reset to defaults: those settings as VB Player came. Privacy stays as it is (the PIN, the
+     * private area, watch history and screenshot blocking), and so does everything saved.
+     */
+    fun resetSettings() {
+        sp.edit().apply { settingKeys.forEach { remove(it) } }.apply()
+    }
+
+    /** 💡 A tip on each screen, the first time it's used. */
+    var tips: Boolean
+        get() = sp.getBoolean("tips", true)
+        set(v) = sp.edit().putBoolean("tips", v).apply()
+
+    /** The tips already shown (their names). */
+    var tipsSeen: Set<String>
+        get() = sp.getStringSet("tipsSeen", emptySet()) ?: emptySet()
+        set(v) = sp.edit().putStringSet("tipsSeen", HashSet(v)).apply()
 
     var helpSeen: Boolean
         get() = sp.getBoolean("helpSeen", false)

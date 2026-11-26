@@ -18,17 +18,21 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 **Library**
 - Every video on the phone as picture tiles: length, resolution, size, date, a red bar showing where you stopped, ✂ clip count and ♥.
-- Lists: All videos, ♥ Favorites, 🕘 Recently watched, 🔥 Most viewed, ✂ My clips, and one chip per folder.
+- Lists: All videos, ♥ Favorites, 🔒 Private, 🕘 Recently watched, 🔥 Most viewed, and one chip per folder.
+- **Tabs along the bottom: Videos, Clips, Edits.** Videos is home, so Back from Clips or Edits returns to it. (The private area's own lists have no tabs.)
 - Search, sort (newest, oldest, name, largest, longest, most viewed, shuffle) and three tile sizes.
-- ⋮ menu: My clips, 🎬 My edits, Open a file, Open a link, Video Browser on your PC, Settings, How to.
+- ⋮ menu: Open a file, Open a link, Video Browser on your PC, ⚙ Settings, ❓ Help and tutorials.
 
 **Player**
 - Picks up where you left off (Settings can turn this off). Near the end counts as finished.
 - Tap the video to pause or play. The controls drop away after 3 seconds (2, 3, 5 or 8 in Settings) and the videos **grow to fill their tiles** (up to 40 % bigger, cropping a little off the edges; a single video only when that fills the screen, as when held sideways). A tap brings the controls back and the pictures shrink back smoothly. Settings can turn the growing off.
 - **Double-tap the right or left third** to jump ahead or back (off, 5, 10, 15, 30 s or 1 min in Settings). Keep tapping the same side to add more; a bubble shows the total ("+30 s").
 - **Pinch to zoom** (up to 8×), drag to move around, double-tap the middle for 2.5× or back. Each video zooms on its own.
-- **Drag a cut-off picture** to see the rest of it, without zooming in: when ⤢ Fill crops it, or it has grown while the controls are away, a drag along the way it's cut off (sideways when its sides are, up and down when its top and bottom are) moves it, as far as its edges. With the controls away, dragging leaves them away (they would shrink the picture back); a tap, a hold or a swipe brings them back. Drags the other way keep their swipes (seek, brightness, volume). Where you moved it is kept when the controls come and go.
-- Speed 0.25× to 2×, ⤢ Fill (crop edges, no black bars), rotation lock, favorite ♥.
+- **Drag a cut-off picture** to see the rest of it, without zooming in: when Fill crops it, or it has grown while the controls are away, a drag along the way it's cut off (sideways when its sides are, up and down when its top and bottom are) moves it, as far as its edges. With the controls away, dragging leaves them away (they would shrink the picture back); a tap, a hold or a swipe brings them back. Drags the other way keep their swipes (seek, brightness, volume). Where you moved it is kept when the controls come and go.
+- Speed 0.25× to 2×, Fill (crop edges, no black bars), rotation lock, favorite ♥.
+
+- **⋯ opens a grouped panel** over the video instead of one long list: ✂ Clips and edits, ▶ Playback, 🖼 Picture, ▦ Videos on screen, ↗ Share and more, ❓ Help. The group names along the top jump to a group, and each row shows how it's set now (Speed 1.5×, Subtitles On, Sleep timer 12 min left). It is part of the player's own window, so the private area's screenshot block covers it. Two columns when the phone is held sideways.
+- **When a video or clip ends, it plays again** (⚙ Settings → Playback → "When a video or clip ends": Play it again, or Stop). A clip keeps going round until you stop it; with Stop, it plays its "Plays N×" and stops at B.
 
 **Up to four videos at once**
 - In the library, long-press a tile, tap up to three more, then ▦ Play together (♡ in the same bar adds them to favorites). Or tap ＋ in the player; with four playing, a new one replaces the last.
@@ -36,52 +40,61 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - Upright: two share the screen at a divider you can drag (double-tap it to even them); **three or four stack in rows**, each the full width. ⋯ → "Show as a 2×2 grid" switches four to 2×2 while upright (and back).
 - Each video zooms, jumps (⏪ ⏩ beside play when the tile is wide enough, or double-tap its sides), pauses, and changes speed on its own.
 - One video plays sound at a time: tap the speaker on the one you want to hear.
-- ⇅ moves a video one place, ⛶ keeps only that one, ✕ closes it. Buttons that don't fit a small tile are in ⋯.
+- moves a video one place, keeps only that one, ✕ closes it. Buttons that don't fit a small tile are in ⋯.
 
 **Gestures and controls**
 - Double-tap the left side to jump back and the right side to jump ahead (each amount set separately in ⚙ Settings, 3 s to 90 s or off); keep tapping to add up. The −/+ and ⏪ ⏩ buttons use the same amounts.
 - Swipe sideways to move back or ahead (across the whole width moves the whole of a short video, at most 2 minutes), up/down on the right half for volume, on the left half for brightness. On a picture cut off that way (or zoomed in), the drag moves the picture instead. Touch and hold plays fast (1.5× to 4×, or off) until you let go. Double-tap the middle: zoom, play/pause, or nothing. Pinch zoom up to 4×, 8× or 16×.
-- ⋯ in the player: speed (0.25× to 3×), ⏾ sleep timer, 📊 playback stats (decoder in use, hardware or software, picture size, frame rate, bit rate, dropped frames), 📺 show on a TV (Android's Cast screen, for a Chromecast or a TV with Google Cast / Android TV), ↗ share or save (the share sheet, e.g. Save to Drive).
+- ⋯ in the player: speed (0.25× to 3×), 🌙 sleep timer, 📊 playback stats (decoder in use, hardware or software, picture size, frame rate, bit rate, dropped frames), 📺 show on a TV (Android's Cast screen, for a Chromecast or a TV with Google Cast / Android TV), ↗ share or save (the share sheet, e.g. Save to Drive).
 
 **Watching**
 - **💬 Subtitles** (⋯): off, the video's own subtitle tracks, or a subtitle file from the phone (SubRip .srt, WebVTT .vtt, SubStation .ssa/.ass, in UTF-8, UTF-16 or the older Windows encoding). Files are shown by VB Player at the video's time plus a shift, so **⏱ Timing** can move them earlier or later (±0.1 s, ±1 s). The choice and the shift are remembered per video, and follow clips loops, edits and the clip wall. Subtitles sit on the picture, sized from it (never below 13 sp), and move up only as far as needed to clear the controls. ⚙ Settings: size, look (outlined white, white on a dark box, outlined yellow, or Android's caption settings), and subtitles or sound in the phone's language.
 - **🔈 Sound track** (⋯) when a video has several: language, channels and codec.
 - **🔊 Volume boost** (⋯): 125 % to 200 % (+6 dB) with Android's loudness effect on that video's sound. ⚙ Gestures can let the volume swipe carry on past the phone's top volume into the boost.
-- **⬚ Picture** (⋯): the shape (as filmed, 16:9, 4:3, 21:9, 1:1, or stretched over the tile), a quarter turn clockwise at a time, and mirroring. Remembered per video; zoom, subtitles, saved frames and saved edits all follow it.
+- **🖼 Picture** (⋯): the shape (as filmed, 16:9, 4:3, 21:9, 1:1, or stretched over the tile), a quarter turn clockwise at a time, and mirroring. Remembered per video; zoom, subtitles, saved frames and saved edits all follow it.
 - **📷 Save this frame** (⋯): the video's own frame at full size, as a JPEG in Pictures/VB Player named after the video and the time; zoomed in, **Save what's showing** keeps that part. Not in the private area.
 - **🧒 Kids' lock** (⋯): the videos play on, but touches and Back are ignored; hold 🔒 at the top for 1.5 seconds to unlock. ⚙ Screen can add Android's screen pinning (no Home or Recents until unpinned).
 - **🎧 Keep playing the sound when you leave** (⚙ Playback, off by default): leaving the player, the video with sound plays on, sound only (its picture isn't decoded), and the others pause. A media session gives it controls in the notification, on the lock screen and on headphones and Bluetooth; tapping the notification goes back to the player. Never for the private area (the controls would show the video's name).
 
 **⚙ Settings**
-- Gestures (above); playback: resume, start muted, start speed, repeat or stop at the end, precise or quick jumps, picture-in-picture when leaving the app, video decoding (automatic, hardware only, software first); screen: controls timeout, rotation (turns with the phone, follows the video, always sideways or upright), time left, grow and fill, 2×2; clips: Quick clip length, clip wall repeat; privacy: don't keep watch history, block screenshots everywhere, and the private area.
+- The group names along the top jump to a group; **Search settings** shows only the settings with your words; **Reset settings to defaults** (at the bottom) puts gestures, playback, subtitles, screen and clips back as VB Player came, leaving privacy, the private area and everything saved alone.
+- Gestures (above); playback: resume, start muted, start speed, play again or stop at the end (videos and clips), precise or quick jumps, picture-in-picture when leaving the app, video decoding (automatic, hardware only, software first); screen: controls timeout, rotation (turns with the phone, follows the video, always sideways or upright), time left, grow and fill, 2×2; clips: Quick clip length, clip wall repeat; privacy: don't keep watch history, block screenshots everywhere, and the private area.
+
+**❓ Help, tips and tutorials**
+- **👋 Welcome cards** the first time VB Player opens: five cards to swipe through (or skip), with a drawing of where to touch a video.
+- **❓ Help** (⋮ in the library, ⋯ in the player, ⚙ Settings): a short page per topic with a search box. A "?" on a screen (clip tools, edit tools, Edits, the private area) opens that screen's page.
+- **💡 Tips**: the first time each screen is used (library, player, clip tools, edit tools, private area), a ring around a button with a sentence about it, a few per screen. "No more tips" turns them off; ⚙ Settings → Help and tips turns them on or shows them all again.
+- **👆 Practice the gestures** (Help, the last welcome card, or ⋯ → Help in the player): VB Player's own short practice video with a card that asks for one gesture at a time (tap, double-tap each side, the three swipes, hold, pinch, drag, back to the whole picture) and ticks each off when you do it. Gestures turned off in Settings are left out. The practice video leaves nothing in your history.
+- **👣 Show me how** (Help): step-by-step walkthroughs that ring the next button to press and move on by themselves when it's done, across screens: save a clip, cut out a boring part, start a clip wall, hide a video, add subtitles from a file. Skip a step or stop at any time.
+- Long-press any button to see its name.
 
 **Clips (✂)**
-- Set A and B (or ⟦⟧ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), 🔁 Loop A–B to repeat that part until you stop it, then ★ Save clip with stars, a repeat count and the current zoom. Save as many as you like (A–B, C–D, ...): they're your bookmarks for that video, kept on the phone.
+- Set A and B (or ⚡ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), 🔁 Loop A–B to repeat that part until you stop it, then ★ Save clip with stars, a repeat count and the current zoom. Save as many as you like (A–B, C–D, ...): they're your bookmarks for that video, kept on the phone.
 - Each saved clip: ▶ play (its repeat count), 🔁 loop, ★ stars, and ⋯ (trim by loading A and B, turn off, use the current zoom, delete).
-- **🔁 Loop all saved clips** (in ✂, the player's ⋯, a clip's ⋯ in My clips, or long-press videos in the library → ⋯ → 🔁 Loop their clips): plays the video's clips in time order (each as many times as its "Plays N×"), then starts again at the first, until you tap ✕ on the loop or ⋯ → ▶ Play normally. Each clip keeps its saved zoom. The video remembers: next time it opens, it plays its clips again, until you play it normally. Clips that are turned off are left out.
+- **🔁 Loop all saved clips** (in ✂, the player's ⋯, a clip's ⋯ in the Clips tab, or long-press videos in the library → ⋯ → 🔁 Loop their clips): plays the video's clips in time order (each as many times as its "Plays N×"), then starts again at the first, until you tap ✕ on the loop or ⋯ → ▶ Play normally. Each clip keeps its saved zoom. The video remembers: next time it opens, it plays its clips again, until you play it normally. Clips that are turned off are left out.
 - **⏬ Play next** (player ⋯): queue another video after this one. Each queued video plays its clips (or the whole video, if it has none), then the next; after the last, back to the first. ⏭ goes to the next clip.
-- **✂ My clips**: every clip from every video, filtered by stars and search. Tap one to loop it at its saved zoom.
+- **the Clips tab**: every clip from every video, filtered by stars and search. Tap one to loop it at its saved zoom.
 - **▦ Clip wall**: up to four tiles of your clips, shuffled, avoiding videos already on screen. Each tile repeats its clip until you tap ⏭, which moves it on to another. To have the tiles move on by themselves when a clip ends, turn off ⋯ → Repeat each clip (or in ⚙ Settings). "▶ Play these in order" plays them one after another in one tile.
 
 **🎬 Edits: cut out the boring parts**
 - An edit plays parts of one or more videos one after another **as one video**: one seek bar and one time over the whole edit, swipes and jumps move along it, and it loops (or stops at the end, ⋯ → 🔁 Loop the edit). It plays straight from the videos: nothing is copied or re-encoded, the videos aren't changed, and edits take no space.
-- **Make one** from the video playing: ⋯ → 🎬 Cut out boring parts. Set **A** where a boring stretch starts and **B** where it ends (nudge them ±1 s or ±0.1 s to the exact frame), then **✂ Cut A–B**: it plays on right after the cut. Cut as many stretches as you like. **⟦ Start here** and **End here ⟧** trim the part playing (an intro, an ending). **↶ Undo** takes changes back one by one. The edit is saved at the first change, as “Name (edit)”.
-- **Or** from a clips loop (⋯ → 🎬 Save this loop as an edit: exactly what it plays, with each clip's zoom), or a clip at a time from ✂ My clips (⋯ → 🎬 Add to an edit).
+- **Make one** from the video playing: ⋯ → 🎬 Cut out boring parts. Set **A** where a boring stretch starts and **B** where it ends (nudge them ±1 s or ±0.1 s to the exact frame), then **✂ Cut A–B**: it plays on right after the cut. Cut as many stretches as you like. **[ Start here** and **End here ]** trim the part playing (an intro, an ending). **↩ Undo** takes changes back one by one. The edit is saved at the first change, as “Name (edit)”.
+- **Or** from a clips loop (⋯ → 🎬 Save this loop as an edit: exactly what it plays, with each clip's zoom), or a clip at a time from the Clips tab (⋯ → 🎬 Add to an edit).
 - **Parts from several videos**: ⏬ Add a video (in the edit tools or ⋯) puts one at the end, as its clips or, if it has none, whole. Move parts earlier or later (↑ ↓), give each its own **speed** (0.25× to 4×) and **zoom** (zoom in, then ⋯ on the part → Keep the current zoom), or remove one.
-- **🎬 My edits** (library ⋮, or 🎬 Edits in My clips): play, rename, copy, loop on or off, save as a video file, delete. Edits with a private video are private: they show only in the private area (⋮ → 🎬 Private edits) and don't play from outside it. Deleting a video takes its parts out of every edit.
-- **⬇ Save as a video file** (an edit's ⋯ in My edits, or the player's ⋯ while it plays): makes a new MP4 from the edit with the phone's own video encoder (Media3 Transformer): each part at its speed (the sound keeps its pitch) and with its zoom, all at one picture size (the first part's, up to 1080p), H.264 video and AAC sound, which every phone, TV and Google Drive plays. It runs in the background with a progress notification (Cancel there, or ⋯ → Stop in My edits) and takes a few minutes. The file goes in the phone's **Movies/VB Player**, so it shows in the library and the gallery, and ↗ Share or save sends it to Drive.
+- **the Edits tab** (library ⋮, or 🎬 Edits in the Clips tab): play, rename, copy, loop on or off, save as a video file, delete. Edits with a private video are private: they show only in the private area (⋮ → 🎬 Private edits) and don't play from outside it. Deleting a video takes its parts out of every edit.
+- **⬇ Save as a video file** (an edit's ⋯ in the Edits tab, or the player's ⋯ while it plays): makes a new MP4 from the edit with the phone's own video encoder (Media3 Transformer): each part at its speed (the sound keeps its pitch) and with its zoom, all at one picture size (the first part's, up to 1080p), H.264 video and AAC sound, which every phone, TV and Google Drive plays. It runs in the background with a progress notification (Cancel there, or ⋯ → Stop in the Edits tab) and takes a few minutes. The file goes in the phone's **Movies/VB Player**, so it shows in the library and the gallery, and ↗ Share or save sends it to Drive.
 - An edit with a private video is saved **privately**: inside VB Player only (not in the gallery, other apps or Google's cloud backup), shown in the private area under “Made in VB Player”. Its notification doesn't name it and stays off the lock screen. ↗ Share or save there copies it out when you choose. Uninstalling VB Player deletes these, like the rest of its private data.
 
 **🔒 Private area**
 - Open it with the **🔒 Private** button next to Favorites (PIN or fingerprint; the first tap sets up the PIN), by typing the PIN in the library's search box, or from Settings. Settings can hide the button so only the PIN in search opens it. With **fingerprint unlock** on, long-press the empty search box and touch the sensor (the PIN still works). Turning it on in Settings asks for the PIN first, because any fingerprint set up on the phone can then open the private area.
 - **Find hidden videos** looks through the phone for videos other apps have hidden: files in folders whose names start with a dot, in folders with a `.nomedia` file, files whose names start with a dot, and videos renamed to another extension (recognised by their first bytes). It needs Android's "All files access", asked for only when you tap it; it only reads. Or add a specific folder with the system folder picker.
-- **Hide in VB Player**: long-press videos in the library, then ⋯ → 🔒 Hide in VB Player. They leave the main library, Recent, Favorites, My clips and the clip wall, and show only in the private area (⋯ → 🔓 there brings them back). The files themselves are not moved. Clips made from private videos are private too. A player left open in the background, or brought back by Android after setting it aside, closes the videos hidden meanwhile (and the clip wall skips their clips); with nothing left, it closes.
+- **Hide in VB Player**: long-press videos in the library, then ⋯ → 🔒 Hide in VB Player. They leave the main library, Recent, Favorites, Clips and the clip wall, and show only in the private area (⋯ → 🔓 there brings them back). The files themselves are not moved. Clips made from private videos are private too. A player left open in the background, or brought back by Android after setting it aside, closes the videos hidden meanwhile (and the clip wall skips their clips); with nothing left, it closes.
 - Private videos keep their own favorites, history and clips (✂ Private clips, private clip wall). Screenshots and the recent-apps preview are blocked, and leaving the app locks the area.
 - Not possible: videos a hide app has encrypted, or keeps inside its own app storage. Android lets no other app read those.
 - The PIN is stored only as a salted hash. Forgetting it means clearing VB Player's storage in Android settings (which also clears clips and history).
 
 **Info and deleting**
-- Long-press a video, then ⋯ → **ⓘ Info**: full path, size, length, picture size and frame rate, video and sound codecs, bit rate, date, and your history with it. Also in the player's ⋯ menu.
+- Long-press a video, then ⋯ → **ℹ️ Info**: full path, size, length, picture size and frame rate, video and sound codecs, bit rate, date, and your history with it. Also in the player's ⋯ menu.
 - ⋯ → **🗑 Delete from the phone** (library, private area, or the player's menu) deletes the file after asking, with its clips and history. For videos in the phone's library Android shows its own "allow" screen unless VB Player has All files access. Links from the PC are never deleted.
 
 **Videos from the PC**
@@ -122,13 +135,15 @@ Robolectric cannot decode video, so the screen pictures show a white box where t
 | `ui/MainActivity.kt` | Home: permissions, the library, the ⋮ menu (open a file or link, Video Browser, settings, help). |
 | `ui/LibraryPanel.kt` | The library grid; also used over the player to add a video (pick mode). |
 | `ui/ThumbLoader.kt` | Thumbnails from Android's media index; real frames for clips. |
-| `ui/SettingsActivity.kt`, `ui/Help.kt` | ⚙ Settings and the ❓ How to guide. |
+| `ui/SettingsActivity.kt`, `ui/Help.kt` | ⚙ Settings (search, shortcuts, reset) and ❓ Help by topic. |
+| `ui/Welcome.kt`, `ui/Coach.kt` | 👋 welcome cards; 💡 tips and 👣 walkthroughs (a ring around a named button, and a bubble). |
+| `ui/NavBar.kt`, `player/MorePanel.kt`, `player/Practice.kt` | The library's tabs, the player's grouped ⋯ panel, and the 👆 gesture practice card. |
 | `player/PlayerActivity.kt` | One to four tiles, adding and closing, sound, controls that drop away, audio focus, clip wall. |
 | `player/VideoTile.kt` | One video: its ExoPlayer, zoom, gestures, controls, loops, resume. |
 | `player/TileGrid.kt` | Lays out the tiles and the draggable divider without moving playing videos between parents. |
 | `player/Logic.kt` | The plain math: layouts, tap sides, jump totals, zoom, clip wall order. |
-| `clips/ClipPanel.kt`, `clips/ClipsActivity.kt` | ✂ clip tools in the player, and ✂ My clips. |
-| `edits/EditPanel.kt`, `edits/EditsActivity.kt` | 🎬 edit tools in the player (A–B cut, trims, parts, undo), and 🎬 My edits. |
+| `clips/ClipPanel.kt`, `clips/ClipsActivity.kt` | ✂ clip tools in the player, and the Clips tab. |
+| `edits/EditPanel.kt`, `edits/EditsActivity.kt` | 🎬 edit tools in the player (A–B cut, trims, parts, undo), and the Edits tab. |
 | `player/Subtitles.kt` | 💬 Reading subtitle files with Media3's parsers (and their encodings), and naming sound and subtitle tracks. |
 | `player/Frames.kt`, `player/KidsLock.kt`, `player/PlaybackService.kt` | 📷 Saving a frame; 🧒 the kids' lock; 🎧 the media playback service for sound in the background. |
 | `edits/Exporter.kt`, `edits/ExportService.kt`, `edits/Exports.kt`, `edits/ExportStarter.kt`, `edits/VideoFiles.kt` | ⬇ Saving an edit as an MP4: the Transformer composition, the foreground service and its notifications, the queue, the permissions asked first, and where the file goes (Movies/VB Player, or private storage). |

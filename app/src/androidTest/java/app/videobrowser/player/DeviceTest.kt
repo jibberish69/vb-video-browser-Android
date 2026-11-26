@@ -71,7 +71,7 @@ class DeviceTest {
 
     @Before fun setUp() {
         inst.runOnMainSync { Exports.resetForTest() }
-        ctx.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).commit()
+        ctx.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).putBoolean("tips", false).commit()
         Store.resetForTest()
         File(ctx.filesDir, "videos.json").delete()
         Store.init(ctx)
@@ -644,7 +644,7 @@ class DeviceTest {
     }
 
     @Test fun aPictureCutOffAtItsSidesIsDraggedToShowTheRest() {
-        // ⤢ Fill on: a video red on its left half and blue on its right fills the upright screen,
+        // Fill on: a video red on its left half and blue on its right fills the upright screen,
         // its sides cut off, the two halves meeting in the middle.
         app.videobrowser.player.data.Prefs.fill = true
         val r = video("halves.mp4").copy(durationMs = 10_000)
@@ -679,6 +679,71 @@ class DeviceTest {
         Thread.sleep(500)
         assertTrue("a tap brings them back", main { t.controlsVisible() })
         assertTrue("and doesn't pause", main { t.player.playWhenReady })
+    }
+
+    @Test fun aVideoAndAClipStartAgainWhenTheyEnd() {
+        // A video, near its end: it goes round to the start and plays on.
+        val r = video("halves.mp4").copy(durationMs = 10_000)
+        val a = player(PlayerActivity.intent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { playing(t) }
+        main { t.player.seekTo(8_500) }
+        waitFor("started again", 8_000) { t.player.currentPosition in 200..3_000 && t.player.isPlaying }
+        log("video restart: at ${main { t.player.currentPosition }} ms, playing")
+        main { a.finish() }
+        // A clip set to play once: with "play it again" (as VB Player comes) it goes round too.
+        val b = video("blue.mp4")
+        val clip = Store.addClip(b, 2_000, 3_500, 1, 0, null)
+        val p = player(PlayerActivity.clipIntent(ctx, ClipRef(b, clip), 1))
+        val ct = main { p.tiles.single() }
+        waitFor("clip playing") { ct.player.isPlaying }
+        val seen = mutableListOf<Long>()
+        repeat(34) { Thread.sleep(150); seen += main { ct.player.currentPosition } }
+        val wraps = seen.zipWithNext().count { (x, y) -> y < x - 500 }
+        log("clip restart: wrapped $wraps times, still looping ${main { ct.loop != null }}, playing ${main { ct.player.isPlaying }}")
+        assertTrue("went round more than once: $seen", wraps >= 2)
+        assertTrue("stays inside the clip", seen.all { it in 1_400..3_900 })
+        assertTrue(main { ct.player.isPlaying })
+        main { p.finish() }
+        // Set to stop instead (⚙ Settings): it plays once and stops at B.
+        app.videobrowser.player.data.Prefs.atEnd = "stop"
+        val q = player(PlayerActivity.clipIntent(ctx, ClipRef(b, clip), 1))
+        val st = main { q.tiles.single() }
+        waitFor("clip playing") { st.player.isPlaying }
+        waitFor("stopped at B", 8_000) { !st.player.playWhenReady && st.loop == null }
+        log("clip, set to stop: stopped at ${main { st.player.currentPosition }} ms")
+    }
+
+    @Test fun thePracticeVideoPlaysAndTheGroupedMenuOpens() {
+        // 👆 VB Player's own practice video (inside the app) plays, and a tap on it counts.
+        val a = player(PlayerActivity.practiceIntent(ctx))
+        val t = main { a.tiles.single() }
+        waitFor("practice video playing") { playing(t) }
+        val card = main { a.practiceCard()!! }
+        assertEquals(app.videobrowser.player.player.Gesture.PAUSE, main { card.asking() })
+        val (x, y) = point(t, 0.5f, 0.6f)
+        tap(x, y)
+        waitFor("tap counted as pause", 5_000) { card.asking() == app.videobrowser.player.player.Gesture.PLAY }
+        assertTrue(!main { t.player.playWhenReady })
+        // Double-tap the right side: jumps ahead.
+        tap(x, y)
+        waitFor("playing again", 5_000) { card.asking() == app.videobrowser.player.player.Gesture.SKIP_AHEAD }
+        val before = main { t.player.currentPosition }
+        val (rx, ry) = point(t, 0.9f, 0.6f)
+        tap(rx, ry); tap(rx, ry)
+        waitFor("jumped ahead", 5_000) { card.asking() == app.videobrowser.player.player.Gesture.SKIP_BACK }
+        log("practice: jumped ${main { t.player.currentPosition } - before} ms ahead; nothing kept: ${Store.all().none { it.ref.name == "Gesture practice" }}")
+        assertTrue(Store.all().none { it.ref.name == "Gesture practice" })
+        // ⋯ opens the grouped panel inside the player's own window; a row works and closes it.
+        main { a.onMore(t, t) }
+        Thread.sleep(400)
+        assertTrue(main { a.moreShowing() })
+        val labels = main { a.morePanelLabels() }
+        log("more panel: ${labels.filter { it.startsWith("#") }}")
+        assertTrue(labels.contains("# ▶ Playback") && labels.any { it.startsWith("Speed") })
+        screenshot("more-panel")
+        main { a.onBackPressedDispatcher.onBackPressed() }
+        assertTrue(!main { a.moreShowing() })
     }
 
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {

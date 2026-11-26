@@ -26,6 +26,7 @@ import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.named
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.text
 
@@ -41,6 +42,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private var videoKey: String? = null
     private var a = -1L
     private var b = -1L
+
+    /** Which of A and B are set. */
+    fun marksSet() = (a >= 0) to (b >= 0)
     private var target = 'A'
     private var repeat = 1
     private var rating = 0
@@ -66,7 +70,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(header, lp(0, WRAP, 1f))
-            addView(context.iconButton(R.drawable.ic_help, "How clips work") { app.videobrowser.player.ui.Help.show(context) })
+            addView(context.iconButton(R.drawable.ic_help, "How clips work") { app.videobrowser.player.ui.Help.show(context, "clips", tutorials = !activity.isPrivateScreen()) })
             addView(context.iconButton(R.drawable.ic_close, "Close the clip tools") { activity.hideClips() })
         }
         addView(top, lp(MATCH, WRAP))
@@ -77,10 +81,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(aLabel, lp(0, WRAP, 1f))
-            addView(context.pill("Set A") { setMark('A') }, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(context.pill("Set A") { setMark('A') }.named("clip:a"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(bLabel, lp(0, WRAP, 1f))
-            addView(context.pill("Set B") { setMark('B') }, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
-            addView(context.pill("⟦⟧ Quick") { quick() })
+            addView(context.pill("Set B") { setMark('B') }.named("clip:b"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(context.pill("⚡ Quick") { quick() })
         }
         addView(marks, lp(MATCH, WRAP))
 
@@ -100,7 +104,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
-            addView(context.pill("★ Save clip", primary = true) { save() }, lp(0, WRAP, 1f))
+            addView(context.pill("★ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f))
         }
         addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
         val extras = LinearLayout(context).apply {

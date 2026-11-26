@@ -39,6 +39,7 @@ import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.flp
 import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.named
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.text
 import com.google.android.material.chip.Chip
@@ -162,7 +163,7 @@ class LibraryPanel(
         top.addView(search, lp(0, WRAP, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
         top.addView(context.iconButton(R.drawable.ic_sort, "Sort") { showSort(it) })
         top.addView(context.iconButton(R.drawable.ic_grid, "Tile size") { cycleColumns() })
-        if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, if (privateMode) "More: find hidden videos, add a folder, PIN, lock" else "More: My clips, open a file or link, settings, how to") { listener.onMenu(it) })
+        if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, if (privateMode) "More: find hidden videos, add a folder, PIN, lock" else "More: open a file or link, settings, help") { listener.onMenu(it) }.named("lib:menu"))
         addView(top, lp(MATCH, WRAP))
 
         // Lists and folders
@@ -213,7 +214,7 @@ class LibraryPanel(
             setBackgroundColor(context.color(R.color.surface))
             addView(selectLabel, lp(0, WRAP, 1f))
             addView(context.pill("▦ Play together", primary = true) { playSelected() })
-            addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, hide, info, delete") { selectionMenu(it) })
+            addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, hide, info, delete") { selectionMenu(it) }.named("lib:pickmore"))
             addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); selectedRefs.clear(); paintSelection() })
             visibility = GONE
         }
@@ -337,13 +338,14 @@ class LibraryPanel(
         ) + (if (!pickMode && !privateMode && Prefs.showPrivateButton) listOf("private" to "🔒 Private") else emptyList()) + listOf(
             "recent" to "🕘 Recently watched",
             "most" to "🔥 Most viewed",
-        ) + (if (!pickMode) listOf("clips" to "✂ My clips") else emptyList()) +
+        ) + (if (privateMode) listOf("clips" to "✂ Private clips") else emptyList()) +
             folders.map { (f, n) -> "folder:$f" to "📁 $f ($n)" }
         chips.removeAllViews()
         for ((id, label) in wanted) {
             val chip = Chip(context).apply {
                 text = label
                 tag = id
+                named("chip:$id")
                 isCheckable = id != "clips" && id != "private"
                 isChecked = id == filter
                 setOnClickListener {
@@ -480,6 +482,9 @@ class LibraryPanel(
         stale.forEach { selected.remove(it); selectedRefs.remove(it) }
     }
 
+    /** Are videos picked (after a long-press)? */
+    fun picking() = selected.isNotEmpty()
+
     /** ⋯ on the selection bar. Ids are public so tests can press them. */
     fun selectionMenu(anchor: View) {
         val refs = pickedRefs()
@@ -487,7 +492,7 @@ class LibraryPanel(
             val allFav = refs.isNotEmpty() && refs.all { Store.isFavorite(it.key) }
             menu.add(0, MENU_FAV, 1, if (allFav) "♡ Remove from favorites" else "♥ Add to favorites")
             menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Show in the main library again" else "🔒 Hide in VB Player")
-            if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ⓘ Info")
+            if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
             setOnMenuItemClickListener { onSelectionAction(it.itemId); true }
@@ -604,6 +609,8 @@ class LibraryPanel(
     private inner class TileHolder(val tile: TileView) : RecyclerView.ViewHolder(tile) {
         fun bind(ref: VideoRef) {
             val rec = Store.get(ref.key)
+            // The first video is the one tips and walkthroughs point at.
+            tile.named(if (shown.firstOrNull() === ref) "lib:first" else "lib:tile")
             tile.title.text = ref.name
             tile.info.text = listOf(
                 Format.res(ref.width, ref.height),

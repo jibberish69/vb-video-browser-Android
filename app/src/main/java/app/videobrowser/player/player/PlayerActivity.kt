@@ -55,6 +55,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     /** 🧒 Over everything while the screen is locked for kids. */
     private lateinit var kidsLock: KidsLock
     private lateinit var pickerBox: FrameLayout
+    /** ⋯ Everything for a video, in groups. */
+    private lateinit var morePanel: MorePanel
     private var picker: LibraryPanel? = null
 
     private var audible: VideoTile? = null
@@ -71,12 +73,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private var statsOn = false
     /** Opening our own screens (share sheet, Cast settings) is no reason for picture-in-picture. */
     private var leavingForOwnScreen = false
-    /** ⏾ Sleep timer: when it pauses everything (uptime ms), or 0. */
+    /** 🌙 Sleep timer: when it pauses everything (uptime ms), or 0. */
     private var sleepAt = 0L
     private val sleep = Runnable {
         sleepAt = 0
         grid.order.forEach { it.pause() }
-        Toast.makeText(this, "⏾ Sleep timer: paused", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "🌙 Sleep timer: paused", Toast.LENGTH_LONG).show()
     }
 
     /** The add-a-video picker's "Allow access" button. */
@@ -134,6 +136,16 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!isPrivate) app.videobrowser.player.ui.Walkthroughs.attach(this)
+    }
+
+    override fun onPause() {
+        app.videobrowser.player.ui.Walkthroughs.detach(this)
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
@@ -152,6 +164,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             addView(editPanel, lp(MATCH, WRAP))
         }
         root.addView(column, flp(MATCH, MATCH))
+        morePanel = MorePanel(this) { scheduleHide() }
+        root.addView(morePanel, flp(MATCH, MATCH))
         pickerBox = FrameLayout(this).apply { visibility = View.GONE }
         root.addView(pickerBox, flp(MATCH, MATCH))
         kidsLock = KidsLock(this) { setControls(true) }
@@ -168,6 +182,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             column.setPadding(cut.left, cut.top, cut.right, cut.bottom)
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             pickerBox.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            morePanel.setPadding(cut.left, cut.top, cut.right, cut.bottom)
             insets
         }
 
@@ -176,6 +191,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 when {
                     // Locked for kids: Back does nothing (but show how to unlock).
                     kidsLock.locked -> kidsLock.showHint()
+                    morePanel.showing -> morePanel.hide()
                     pickerBox.visibility == View.VISIBLE -> hidePicker()
                     clipPanel.visibility == View.VISIBLE -> hideClips()
                     editPanel.visibility == View.VISIBLE -> hideEdit()
@@ -196,8 +212,45 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (!restored && !handleIntent(intent)) {
             Toast.makeText(this, "Nothing to play", Toast.LENGTH_SHORT).show()
             finish()
+            return
         }
+        if (intent.getBooleanExtra(EXTRA_PRACTICE, false) && !isPrivate) startPractice()
+        else root.postDelayed({ firstTips() }, 900)
     }
+
+    /* ---------- 💡 tips and 👆 gesture practice ---------- */
+
+    /** The first time the player is used: what its main buttons are. */
+    private fun firstTips() {
+        if (isFinishing || isDestroyed || practice != null || wall != null || kidsLock.locked) return
+        if (app.videobrowser.player.ui.Tips.show(this, "player", listOf(
+                app.videobrowser.player.ui.Tips.Step("tile:more", "⋯ has everything else for this video, in groups: clips and edits, playback, picture, sharing."),
+                app.videobrowser.player.ui.Tips.Step("tile:clips", "✂ marks a part of the video as a clip, to loop or save."),
+                app.videobrowser.player.ui.Tips.Step(null, "Touch the video itself: tap to pause, double-tap a side to jump, pinch to zoom. ❓ Help → Practice the gestures goes through them one by one."),
+            ))
+        ) setControls(true)
+    }
+
+    private var practice: Practice? = null
+
+    /** 👆 The gesture practice card over the (practice) video. */
+    private fun startPractice() {
+        val tile = grid.order.firstOrNull() ?: return
+        endPractice(close = false)
+        val p = Practice(this, tile) { endPractice(close = true) }
+        practice = p
+        root.addView(p, root.indexOfChild(morePanel), flp(MATCH, WRAP, android.view.Gravity.TOP).apply { setMargins(dp(10), dp(64), dp(10), 0) })
+        setControls(true)
+    }
+
+    private fun endPractice(close: Boolean) {
+        practice?.let { it.release(); root.removeView(it) }
+        practice = null
+        if (close) finish()
+    }
+
+    /** For tests: the gesture practice showing. */
+    internal fun practiceCard() = practice
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -572,6 +625,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         clipPanel.bind(tile)
         clipPanel.visibility = View.VISIBLE
         setControls(true)
+        root.post {
+            app.videobrowser.player.ui.Tips.show(this, "clips", listOf(
+                app.videobrowser.player.ui.Tips.Step("clip:a", "Play to where the clip should start and tap Set A; then Set B where it ends."),
+                app.videobrowser.player.ui.Tips.Step("clip:save", "★ Save clip keeps it (find it in the Clips tab). 🔁 Loop A–B repeats that part without saving."),
+            ))
+        }
     }
 
     fun hideClips() {
@@ -594,6 +653,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         editPanel.bind(tile)
         editPanel.visibility = View.VISIBLE
         setControls(true)
+        root.post {
+            app.videobrowser.player.ui.Tips.show(this, "edits", listOf(
+                app.videobrowser.player.ui.Tips.Step("edit:a", "Go to where a boring stretch starts and tap Set A; then Set B where it ends."),
+                app.videobrowser.player.ui.Tips.Step("edit:cut", "✂ Cut A–B takes that stretch out. ↩ Undo brings it back. Your video itself isn't changed."),
+            ))
+        }
     }
 
     fun hideEdit() {
@@ -666,128 +731,157 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         Toast.makeText(this, if (Prefs.fill) "Fill: edges cropped, no black bars" else "Fit: the whole picture", Toast.LENGTH_SHORT).show()
     }
 
-    override fun onMore(tile: VideoTile, anchor: View) {
+    /** ⋯ Everything for a video, in groups. */
+    internal fun moreMenu(tile: VideoTile): MoreMenu {
         val many = grid.order.size > 1
         val speed = tile.player.playbackParameters.speed
-        PopupMenu(this, anchor).apply {
-            val m = menu
-            if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 1, 1, "✂ Clips: mark A and B")
-            if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 29, 1, "🎬 Cut out boring parts (make an edit)")
-            val hasClips = tile.ref?.let { r -> Store.loopableClips(r.key).isNotEmpty() } == true
-            if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(0, 18, 1, "🔁 Loop this video's clips")
-            if (tile.mode == VideoTile.Mode.CLIPS) {
-                m.add(0, 2, 1, "⏭ Next clip")
-                m.add(0, 20, 1, "▶ Play normally (stop the clips loop)")
-                m.add(0, 30, 1, "🎬 Save this loop as an edit")
+        val inEdit = tile.mode == VideoTile.Mode.EDIT
+        val m = MoreMenu()
+
+        m.section("✂ Clips and edits")
+        if (tile.mode == VideoTile.Mode.NORMAL) m.add(1, "✂", "Clips: mark A and B")
+        if (tile.mode == VideoTile.Mode.NORMAL) m.add(29, "🎬", "Cut out boring parts (make an edit)")
+        val hasClips = tile.ref?.let { r -> Store.loopableClips(r.key).isNotEmpty() } == true
+        if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(18, "🔁", "Loop this video's clips")
+        if (tile.mode == VideoTile.Mode.CLIPS) {
+            m.add(2, "⏭", "Next clip")
+            m.add(20, "▶", "Play normally (stop the clips loop)")
+            m.add(30, "🎬", "Save this loop as an edit")
+        }
+        if (inEdit) {
+            m.add(26, "✂", "Edit tools: cut out parts")
+            if (tile.editParts.size > 1) m.add(2, "⏭", "Next part")
+            m.add(27, "🔁", "Loop the edit", MoreMenu.onOff(tile.edit?.loop == true))
+            m.add(28, "▶", "Play this video normally (leave the edit)")
+            // A draft is still just the video; once changed (and saved), it can be made into a file.
+            if (!tile.editDraft) m.add(31, "⬇", "Save the edit as a video file…")
+        }
+        if (tile.mode != VideoTile.Mode.WALL) m.add(19, "⏬", if (inEdit) "Add a video to this edit…" else "Play next (after this one)…")
+        if (tile.mode == VideoTile.Mode.WALL) {
+            m.add(2, "⏭", "Next clip")
+            if (!wallInOrder) m.add(21, "🔁", "Repeat each clip until ⏭", MoreMenu.onOff(Prefs.wallRepeat))
+        }
+
+        m.section("▶ Playback")
+        m.add(3, "⏱", if (inEdit) "This part's speed" else "Speed", app.videobrowser.player.util.Format.speed(speed))
+        m.add(13, "⏪", "Jump back ${tile.backSecs()} s")
+        m.add(14, "⏩", "Jump ahead ${tile.fwdSecs()} s")
+        if (tile.mode == VideoTile.Mode.NORMAL) m.add(9, "⏮", "Start over")
+        if (tile.mode == VideoTile.Mode.CLIPS) m.add(9, "⏮", "Back to the first clip")
+        if (inEdit) m.add(9, "⏮", "Back to the start of the edit")
+        if (tile.mode != VideoTile.Mode.WALL) {
+            m.add(32, "💬", "Subtitles…", MoreMenu.onOff(tile.subtitleFile() != null || tile.subtitleTracks().any { it.selected }))
+        }
+        if (tile.soundTracks().size > 1) m.add(33, "🔈", "Sound track…")
+        m.add(36, "🔊", "Volume boost…", if (tile.boost > 100) "${tile.boost} %" else "Off")
+        m.add(23, "🌙", "Sleep timer…", if (sleepAt > 0) "${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left" else "Off")
+
+        m.section("🖼 Picture")
+        m.add(4, "", "Fill the tiles (crop the edges)", MoreMenu.onOff(Prefs.fill), icon = R.drawable.ic_fill)
+        m.add(38, "🖼", "Shape, turn, mirror…", if (tile.look.isPlain) null else "Changed")
+        if (tile.zoom.k > 1.01f) m.add(5, "🔍", "Reset the zoom")
+        m.add(10, "🔄", "Lock the rotation", MoreMenu.onOff(rotationLocked))
+        if (grid.order.size == TileMath.MAX_TILES && !isWide()) m.add(15, "▦", "Four videos as a 2×2 grid", MoreMenu.onOff(Prefs.gridUpright))
+        // Pictures go to the phone's gallery, so not from the private area.
+        if (!isPrivate) {
+            m.add(34, "📷", "Save this frame")
+            if (tile.zoom.k > 1.01f) m.add(35, "📷", "Save what's showing (zoomed in)")
+        }
+
+        m.section("▦ Videos on screen")
+        m.add(6, "➕", if (wall != null) "Add a clip tile" else "Add a video")
+        if (many) {
+            m.add(7, "", "Move one place", icon = R.drawable.ic_swap)
+            m.add(8, "", "Only this video", icon = R.drawable.ic_solo)
+            m.add(11, "✕", "Close this video")
+        }
+
+        m.section("↗ Share and more")
+        val shareable = tile.ref?.let { it.isRemote || it.uri.startsWith("content://") || it.uri.startsWith("file://") } == true
+        if (shareable) m.add(25, "↗", "Share or save (Drive, …)")
+        m.add(24, "📺", "Show on a TV (cast the screen)…")
+        m.add(37, "🧒", "Lock the screen (for kids)")
+        m.add(22, "📊", "Playback stats", MoreMenu.onOff(statsOn))
+        m.add(16, "ℹ️", "Info")
+        if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(17, "🗑", "Delete from the phone…")
+
+        m.section("❓ Help")
+        m.add(12, "❓", "Help and tutorials")
+        if (!isPrivate && tile.mode == VideoTile.Mode.NORMAL) m.add(40, "👆", "Practice the gestures")
+        return m
+    }
+
+    override fun onMore(tile: VideoTile, anchor: View) {
+        morePanel.show((tile.wallClip?.video ?: tile.ref)?.name ?: "This video", moreMenu(tile)) { id -> onMoreItem(tile, id, anchor) }
+        scheduleHide()
+    }
+
+    /** For tests and walkthroughs: is ⋯ open? */
+    internal fun moreShowing() = morePanel.showing
+    internal fun morePanelLabels() = morePanel.labels()
+    internal fun isPrivateScreen() = isPrivate
+    internal fun isWall() = wall != null
+    internal fun clipToolsShowing() = clipPanel.visibility == View.VISIBLE
+    internal fun editToolsShowing() = editPanel.visibility == View.VISIBLE
+    /** Which of A and B are set in the clip tools (or the edit tools, when those are showing). */
+    internal fun marksSet(): Pair<Boolean, Boolean> = if (editToolsShowing()) editPanel.marksSet() else clipPanel.marksSet()
+
+    internal fun onMoreItem(tile: VideoTile, id: Int, anchor: View) {
+        if (tile !in grid.order) return
+        val back = tile.backSecs()
+        val ahead = tile.fwdSecs()
+        when (id) {
+            1 -> onClips(tile)
+            2 -> tile.next()
+            3 -> chooseSpeed(tile, anchor)
+            4 -> onFill()
+            5 -> tile.resetZoom()
+            6 -> onAdd(tile)
+            7 -> onMove(tile)
+            8 -> onSolo(tile)
+            9 -> if (tile.mode == VideoTile.Mode.CLIPS || tile.mode == VideoTile.Mode.EDIT) { tile.player.seekTo(0, 0); tile.player.play() }
+                else { tile.stopLoop(); tile.player.seekTo(0); tile.player.play() }
+            10 -> toggleRotationLock()
+            11 -> onClose(tile)
+            12 -> Help.show(this, tutorials = !isPrivate)
+            40 -> app.videobrowser.player.ui.Tutorials.practice(this)
+            13 -> tile.seekBy(-back * 1000L)
+            14 -> tile.seekBy(ahead * 1000L)
+            15 -> toggleGridLayout()
+            16 -> (tile.wallClip?.video ?: tile.ref)?.let { actions.showInfo(it) }
+            17 -> tile.ref?.let { r ->
+                tile.pause()
+                actions.confirmDelete(listOf(r))
             }
-            val inEdit = tile.mode == VideoTile.Mode.EDIT
-            if (inEdit) {
-                m.add(0, 26, 1, "✂ Edit tools: cut out parts")
-                if (tile.editParts.size > 1) m.add(0, 2, 1, "⏭ Next part")
-                m.add(0, 27, 1, if (tile.edit?.loop == true) "✓ 🔁 Loop the edit" else "🔁 Loop the edit")
-                m.add(0, 28, 1, "▶ Play this video normally (leave the edit)")
-                // A draft is still just the video; once changed (and saved), it can be made into a file.
-                if (!tile.editDraft) m.add(0, 31, 1, "⬇ Save the edit as a video file…")
+            18 -> loopClipsOf(tile)
+            19 -> pickNext(tile)
+            20 -> tile.stopClips()
+            22 -> toggleStats()
+            26 -> onEdit(tile)
+            27 -> {
+                val on = tile.edit?.loop != true
+                tile.setEditLoop(on)
+                Toast.makeText(this, if (on) "The edit starts again after its last part" else "The edit stops after its last part", Toast.LENGTH_SHORT).show()
             }
-            if (tile.mode != VideoTile.Mode.WALL) m.add(0, 19, 1, if (inEdit) "⏬ Add a video to this edit…" else "⏬ Play next (after this one)…")
-            if (tile.mode == VideoTile.Mode.WALL) {
-                m.add(0, 2, 2, "⏭ Next clip")
-                if (!wallInOrder) m.add(0, 21, 2, if (Prefs.wallRepeat) "✓ Repeat each clip until ⏭" else "🔁 Repeat each clip until ⏭")
+            28 -> tile.stopEdit()
+            29 -> makeEdit(tile)
+            32 -> chooseSubtitles(tile)
+            34 -> saveFrame(tile, zoomed = false)
+            35 -> saveFrame(tile, zoomed = true)
+            36 -> chooseBoost(tile)
+            37 -> lockForKids()
+            38 -> choosePicture(tile)
+            33 -> chooseSound(tile)
+            30 -> saveLoopAsEdit(tile)
+            31 -> tile.edit?.let { e -> export.ask(e) }
+            23 -> chooseSleep()
+            24 -> castScreen()
+            25 -> tile.ref?.let { share(it) }
+            21 -> {
+                Prefs.wallRepeat = !Prefs.wallRepeat
+                grid.order.forEach { t -> t.setWallRepeat(wallRepeats()) }
+                Toast.makeText(this, if (Prefs.wallRepeat) "Each clip repeats until you tap ⏭" else "Each tile moves on when its clip ends", Toast.LENGTH_SHORT).show()
             }
-            val back = tile.backSecs()
-            val ahead = tile.fwdSecs()
-            m.add(0, 13, 2, "⏪ Jump back $back s")
-            m.add(0, 14, 2, "⏩ Jump ahead $ahead s")
-            m.add(0, 3, 3, (if (inEdit) "⏱ This part's speed (" else "⏱ Speed (") + "${app.videobrowser.player.util.Format.speed(speed)})")
-            if (tile.mode != VideoTile.Mode.WALL) m.add(0, 32, 3, if (tile.subtitleFile() != null || tile.subtitleTracks().any { it.selected }) "💬 Subtitles (on)…" else "💬 Subtitles…")
-            if (tile.soundTracks().size > 1) m.add(0, 33, 3, "🔈 Sound track…")
-            m.add(0, 36, 3, if (tile.boost > 100) "🔊 Volume boost (${tile.boost} %)…" else "🔊 Volume boost…")
-            if (grid.order.size == TileMath.MAX_TILES && !isWide()) {
-                m.add(0, 15, 4, if (Prefs.gridUpright) "☰ Show as four rows" else "▦ Show as a 2×2 grid")
-            }
-            m.add(0, 4, 4, if (Prefs.fill) "⤡ Fit the whole picture" else "⤢ Fill (crop the edges)")
-            m.add(0, 38, 4, if (tile.look.isPlain) "⬚ Picture: shape, turn, mirror…" else "⬚ Picture (changed)…")
-            if (tile.zoom.k > 1.01f) m.add(0, 5, 5, "↺ Reset the zoom")
-            m.add(0, 6, 6, if (wall != null) "＋ Add a clip tile" else "＋ Add a video")
-            if (many) {
-                m.add(0, 7, 7, "⇅ Move one place")
-                m.add(0, 8, 8, "⛶ Only this video")
-            }
-            if (tile.mode == VideoTile.Mode.NORMAL) m.add(0, 9, 9, "⏮ Start over")
-            if (tile.mode == VideoTile.Mode.CLIPS) m.add(0, 9, 9, "⏮ Back to the first clip")
-            if (inEdit) m.add(0, 9, 9, "⏮ Back to the start of the edit")
-            m.add(0, 10, 10, if (rotationLocked) "⟳ Let the screen rotate" else "🔒 Lock the rotation")
-            m.add(0, 23, 10, if (sleepAt > 0) "⏾ Sleep timer (${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left)" else "⏾ Sleep timer…")
-            m.add(0, 37, 10, "🧒 Lock the screen (for kids)")
-            m.add(0, 24, 10, "📺 Show on a TV (cast the screen)…")
-            // Pictures go to the phone's gallery, so not from the private area.
-            if (!isPrivate) {
-                m.add(0, 34, 10, "📷 Save this frame")
-                if (tile.zoom.k > 1.01f) m.add(0, 35, 10, "📷 Save what's showing (zoomed in)")
-            }
-            val shareable = tile.ref?.let { it.isRemote || it.uri.startsWith("content://") || it.uri.startsWith("file://") } == true
-            if (shareable) m.add(0, 25, 10, "↗ Share or save (Drive, …)")
-            m.add(0, 22, 10, if (statsOn) "✓ 📊 Playback stats" else "📊 Playback stats")
-            m.add(0, 16, 10, "ⓘ Info")
-            if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(0, 17, 11, "🗑 Delete from the phone…")
-            if (many) m.add(0, 11, 11, "✕ Close this video")
-            m.add(0, 12, 12, "❓ How to")
-            setOnMenuItemClickListener {
-                when (it.itemId) {
-                    1 -> onClips(tile)
-                    2 -> tile.next()
-                    3 -> chooseSpeed(tile, anchor)
-                    4 -> onFill()
-                    5 -> tile.resetZoom()
-                    6 -> onAdd(tile)
-                    7 -> onMove(tile)
-                    8 -> onSolo(tile)
-                    9 -> if (tile.mode == VideoTile.Mode.CLIPS || tile.mode == VideoTile.Mode.EDIT) { tile.player.seekTo(0, 0); tile.player.play() }
-                        else { tile.stopLoop(); tile.player.seekTo(0); tile.player.play() }
-                    10 -> toggleRotationLock()
-                    11 -> onClose(tile)
-                    12 -> Help.show(this@PlayerActivity)
-                    13 -> tile.seekBy(-back * 1000L)
-                    14 -> tile.seekBy(ahead * 1000L)
-                    15 -> toggleGridLayout()
-                    16 -> (tile.wallClip?.video ?: tile.ref)?.let { actions.showInfo(it) }
-                    17 -> tile.ref?.let { r ->
-                        tile.pause()
-                        actions.confirmDelete(listOf(r))
-                    }
-                    18 -> loopClipsOf(tile)
-                    19 -> pickNext(tile)
-                    20 -> tile.stopClips()
-                    22 -> toggleStats()
-                    26 -> onEdit(tile)
-                    27 -> {
-                        val on = tile.edit?.loop != true
-                        tile.setEditLoop(on)
-                        Toast.makeText(this@PlayerActivity, if (on) "The edit starts again after its last part" else "The edit stops after its last part", Toast.LENGTH_SHORT).show()
-                    }
-                    28 -> tile.stopEdit()
-                    29 -> makeEdit(tile)
-                    32 -> chooseSubtitles(tile)
-                    34 -> saveFrame(tile, zoomed = false)
-                    35 -> saveFrame(tile, zoomed = true)
-                    36 -> chooseBoost(tile)
-                    37 -> lockForKids()
-                    38 -> choosePicture(tile)
-                    33 -> chooseSound(tile)
-                    30 -> saveLoopAsEdit(tile)
-                    31 -> tile.edit?.let { e -> export.ask(e) }
-                    23 -> chooseSleep()
-                    24 -> castScreen()
-                    25 -> tile.ref?.let { share(it) }
-                    21 -> {
-                        Prefs.wallRepeat = !Prefs.wallRepeat
-                        grid.order.forEach { t -> t.setWallRepeat(wallRepeats()) }
-                        Toast.makeText(this@PlayerActivity, if (Prefs.wallRepeat) "Each clip repeats until you tap ⏭" else "Each tile moves on when its clip ends", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                true
-            }
-            show()
         }
     }
 
@@ -860,7 +954,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             .show()
     }
 
-    /* ---------- ⬚ picture: shape, turn, mirror ---------- */
+    /* ---------- 🖼 picture: shape, turn, mirror ---------- */
 
     private fun choosePicture(tile: VideoTile) {
         val l = tile.look
@@ -869,11 +963,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val acts = ArrayList<() -> Unit>()
         fun item(label: String, act: () -> Unit) { labels += label; acts += act }
         item("Shape: $shape ▸") { chooseShape(tile) }
-        item("⟳ Turn a quarter clockwise" + if (l.turn % 360 != 0) " (now ${l.turn}°)" else "") { tile.setLook(l.copy(turn = LookMath.nextTurn(l.turn))) }
+        item("🔄 Turn a quarter clockwise" + if (l.turn % 360 != 0) " (now ${l.turn}°)" else "") { tile.setLook(l.copy(turn = LookMath.nextTurn(l.turn))) }
         item(if (l.mirror) "✓ ⇋ Mirrored left to right" else "⇋ Mirror left to right") { tile.setLook(l.copy(mirror = !l.mirror)) }
-        if (!l.isPlain) item("↺ As filmed again") { tile.setLook(app.videobrowser.player.data.Look()) }
+        if (!l.isPlain) item("↩ As filmed again") { tile.setLook(app.videobrowser.player.data.Look()) }
         androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("⬚ Picture (remembered for this video)")
+            .setTitle("🖼 Picture (remembered for this video)")
             .setItems(labels.toTypedArray()) { _, i -> acts[i]() }
             .show()
     }
@@ -928,7 +1022,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             val app = applicationContext
             Thread {
                 val result = runCatching {
-                    // ⬚ Shaped, turned and mirrored as it shows (the screen's copy already has its shape).
+                    // 🖼 Shaped, turned and mirrored as it shows (the screen's copy already has its shape).
                     val exact = Frames.exact(app, r.uri, at)?.let { Frames.applyLook(it, look) }
                     val full = exact ?: shown?.let { Frames.applyLook(it, look, shape = false) } ?: throw IllegalStateException("no picture to save")
                     Frames.save(app, if (zoomed) Frames.crop(full, z) else full, FrameMath.fileName(r.name, at))
@@ -980,12 +1074,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         grid.order.forEach { it.refreshStats() }
     }
 
-    /** ⏾ Pauses everything after a while. */
+    /** 🌙 Pauses everything after a while. */
     private fun chooseSleep() {
         val mins = intArrayOf(0, 5, 15, 30, 45, 60, 90, 120)
         val labels = mins.map { if (it == 0) "Off" else "$it minutes" }.toTypedArray()
         androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("⏾ Pause all videos after")
+            .setTitle("🌙 Pause all videos after")
             .setItems(labels) { _, i -> setSleep(mins[i]) }
             .show()
     }
@@ -997,7 +1091,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (minutes <= 0) { Toast.makeText(this, "Sleep timer off", Toast.LENGTH_SHORT).show(); return }
         sleepAt = android.os.SystemClock.uptimeMillis() + minutes * 60_000L
         root.postDelayed(sleep, minutes * 60_000L)
-        Toast.makeText(this, "⏾ Videos pause in $minutes minutes", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "🌙 Videos pause in $minutes minutes", Toast.LENGTH_SHORT).show()
     }
 
     /**
@@ -1195,7 +1289,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     private fun scheduleHide() {
         root.removeCallbacks(hide)
-        val busy = pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE
+        val busy = pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE ||
+            morePanel.showing || practice != null || app.videobrowser.player.ui.Tips.showing(this) ||
+            // A walkthrough points at the buttons: they stay up.
+            (app.videobrowser.player.ui.Walkthroughs.active != null && !isPrivate)
         if (!busy && grid.order.any { it.isPlaying() }) root.postDelayed(hide, Prefs.hideMs.toLong())
     }
 
@@ -1317,6 +1414,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         const val EXTRA_LOOP_CLIPS = "loopClips"
         const val EXTRA_WHOLE = "whole"
         const val EXTRA_EDIT = "edit"
+        const val EXTRA_PRACTICE = "practice"
+
+        /** 👆 VB Player's own practice video, with the gesture practice over it. */
+        fun practiceIntent(context: Context): Intent =
+            intent(context, listOf(VideoRef("android.resource://${context.packageName}/raw/practice", "Gesture practice", 1, durationMs = 45_000, width = 480, height = 270)))
+                .putExtra(EXTRA_PRACTICE, true)
         private const val STATE_TILES = "vbplayer.tiles"
         private const val STATE_AUDIBLE = "vbplayer.audible"
         private const val STATE_KIDS_LOCK = "vbplayer.kidsLock"

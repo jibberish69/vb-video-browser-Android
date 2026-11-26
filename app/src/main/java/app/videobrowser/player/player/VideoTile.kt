@@ -59,6 +59,7 @@ import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.flp
 import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.named
 import app.videobrowser.player.util.text
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -118,6 +119,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     data class Loop(val start: Long, val end: Long, var remaining: Int, val label: String)
 
     val player: ExoPlayer
+    /** 👆 Told what was just done with fingers (the gesture practice listens). */
+    var onGesture: ((Gesture) -> Unit)? = null
     var ref: VideoRef? = null
         private set
     var mode = Mode.NORMAL
@@ -157,7 +160,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     val editParts: List<EditPart> get() = edit?.parts ?: emptyList()
     /** Videos of the edit counted as viewed since it was opened (each once). */
     private val viewedKeys = HashSet<String>()
-    /** Earlier versions of the edit playing, for ↶ Undo (the newest last). */
+    /** Earlier versions of the edit playing, for ↩ Undo (the newest last). */
     private val editHistory = ArrayDeque<Edit>()
 
     /** Clips loop: the parts in the order they play (what "Save this loop as an edit" keeps). */
@@ -178,7 +181,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val texture = TextureView(context)
     val zoom = ZoomState()
     private var aspect = 16f / 9f
-    /** ⬚ How the picture of the video showing is shown (remembered per video). */
+    /** 🖼 How the picture of the video showing is shown (remembered per video). */
     var look = Look()
         private set
     /** The picture's box as it shows (turned), at fit or fill, before zooming. */
@@ -258,6 +261,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         speedBeforeHold = player.playbackParameters.speed
         player.setPlaybackSpeed(Prefs.holdSpeed)
         showBubble("${Format.speed(Prefs.holdSpeed)} ▶▶", Gravity.CENTER, keep = true)
+        onGesture?.invoke(Gesture.HOLD)
     }
 
     // 📊 Playback stats
@@ -670,7 +674,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun canUndoEdit() = mode == Mode.EDIT && editHistory.isNotEmpty()
 
-    /** ↶ Takes back the last change to the edit (saved again as it was), staying about where it was. */
+    /** ↩ Takes back the last change to the edit (saved again as it was), staying about where it was. */
     fun undoEdit() {
         if (!canUndoEdit()) return
         val before = Store.saveEdit(editHistory.removeLast())
@@ -951,7 +955,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
     }
 
-    /** ⬚ Shows the picture this way, remembered for the video. */
+    /** 🖼 Shows the picture this way, remembered for the video. */
     fun setLook(l: Look) {
         look = l
         ref?.let { Store.setLook(it, l) }
@@ -1148,13 +1152,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun dropFromPlaylist(keys: Set<String>): Boolean {
         if (mode == Mode.EDIT) {
             val e = edit ?: return false
-            if (e.parts.none { it.video.key in keys }) return true
-            val left = e.parts.filter { it.video.key !in keys }
-            if (left.isEmpty()) return false
-            // Undo mustn't bring them back either.
+            // Undo mustn't bring them back either, even ones already taken out of the edit by hand.
             val history = editHistory.mapNotNull { h -> h.copy(parts = h.parts.filter { it.video.key !in keys }).takeIf { it.parts.isNotEmpty() } }
             editHistory.clear()
             editHistory.addAll(history)
+            if (e.parts.none { it.video.key in keys }) return true
+            val left = e.parts.filter { it.video.key !in keys }
+            if (left.isEmpty()) return false
             // Play on from the same place, or (if that part went) from the next part left.
             val m = editMark()
             val before = e.parts.take(m.index).count { it.video.key !in keys }
@@ -1378,6 +1382,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             // Finished: Play starts again (the player still holds "play" from before, so don't just flip it).
             if (mode == Mode.EDIT) player.seekTo(0, 0) else player.seekTo(if (mode == Mode.WALL) 0L else loop?.start ?: 0L)
             player.play()
+            onGesture?.invoke(Gesture.PLAY)
             return
         }
         if (player.playbackState == Player.STATE_IDLE) {
@@ -1385,14 +1390,20 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             cancelDecoderRetry()
             player.prepare()
             player.play()
+            onGesture?.invoke(Gesture.PLAY)
             return
         }
         player.playWhenReady = !player.playWhenReady
+        onGesture?.invoke(if (player.playWhenReady) Gesture.PLAY else Gesture.PAUSE)
     }
 
-    /** At B (or the end of the video, when B is there): go round again, or stop after the last time. */
+    /**
+     * At B (or the end of the video, when B is there): go round again. After the last of its
+     * times it stops there, unless ⚙ "When a video or clip ends" is "Play it again" (then it
+     * keeps going round until stopped).
+     */
     private fun loopAround(l: Loop) {
-        if (l.remaining == 1) {
+        if (l.remaining == 1 && Prefs.atEnd != "repeat") {
             loop = null
             player.pause()
             player.seekTo(l.end)
@@ -1509,7 +1520,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         compactSlot.removeAllViews()
         buttonsRow.removeAllViews()
         val c = context
-        val more = c.iconButton(R.drawable.ic_more, "More") { host.onMore(this, it) }
+        val more = c.iconButton(R.drawable.ic_more, "More: everything else for this video") { host.onMore(this, it) }.named("tile:more")
         if (compact) {
             compactSlot.addView(soundButton)
             compactSlot.addView(more)
@@ -1533,14 +1544,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             add(B(0, 6, c.barButton("−$back", "Back $back seconds") { seekBy(-back * 1000L) }))
             add(B(1, 7, c.barButton("+$ahead", "Ahead $ahead seconds") { seekBy(ahead * 1000L) }))
             add(B(2, 1, soundButton))
-            if (mode == Mode.NORMAL) add(B(3, 2, c.iconButton(R.drawable.ic_cut, "Clips: mark A and B") { host.onClips(this@VideoTile) }))
+            if (mode == Mode.NORMAL) add(B(3, 2, c.iconButton(R.drawable.ic_cut, "Clips: mark A and B") { host.onClips(this@VideoTile) }.named("tile:clips")))
             if (mode == Mode.EDIT) add(B(3, 2, c.iconButton(R.drawable.ic_cut, "Edit tools: cut out parts") { host.onEdit(this@VideoTile) }))
             add(B(4, 5, c.iconButton(if (Prefs.fill) R.drawable.ic_fit else R.drawable.ic_fill, if (Prefs.fill) "Fit the whole picture" else "Fill the tile (crop the edges)") { host.onFill() }))
             if (many) {
                 add(B(5, 9, c.iconButton(R.drawable.ic_swap, "Move this video one place") { host.onMove(this@VideoTile) }))
                 add(B(6, 8, c.iconButton(R.drawable.ic_solo, "Only this video") { host.onSolo(this@VideoTile) }))
             }
-            add(B(7, 4, c.iconButton(R.drawable.ic_add, "Add another video") { host.onAdd(this@VideoTile) }))
+            add(B(7, 4, c.iconButton(R.drawable.ic_add, "Add another video") { host.onAdd(this@VideoTile) }.named("tile:add")))
             if (many) add(B(8, 3, c.iconButton(R.drawable.ic_close, "Close this video") { host.onClose(this@VideoTile) }))
         }
         val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
@@ -1571,7 +1582,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val shownW = if (texture.width > 0) boxW * shownScale else 0f
         val shownTx = texture.translationX
         val shownTy = texture.translationY
-        // ⬚ The picture's shape on screen (its own, forced, turned), or stretched over the tile.
+        // 🖼 The picture's shape on screen (its own, forced, turned), or stretched over the tile.
         val shown = LookMath.aspect(aspect, look)
         val (bw, bh) = if (shown == null) w to h else ZoomState.picture(w, h, shown, Prefs.fill, enlargeLimit(w, h, shown))
         boxW = bw; boxH = bh
@@ -1613,6 +1624,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         pendingZoom = null
         zoom.reset()
         applyZoom()
+        onGesture?.invoke(Gesture.WHOLE)
     }
 
     /** Starts at a saved zoom (a clip's), once the picture size is known. */
@@ -1629,7 +1641,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     /**
-     * ⬚ The signs of the picture view's scale: mirrored left to right on screen, which for a
+     * 🖼 The signs of the picture view's scale: mirrored left to right on screen, which for a
      * picture turned sideways is its own up-down.
      */
     private fun flips(): Pair<Float, Float> {
@@ -1674,6 +1686,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             pendingZoom = null
             chosen = zoom.normalized()
             applyZoom()
+            if (zoom.k > 1.2f) onGesture?.invoke(Gesture.ZOOM)
             return true
         }
     }
@@ -1712,6 +1725,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                         pendingZoom = null
                         chosen = zoom.normalized()
                         applyZoom()
+                        if (zoom.k > 1.01f) onGesture?.invoke(Gesture.PAN)
                     } else {
                         when (drag) {
                             Drag.SEEK -> dragSeek(e.x - downX)
@@ -1798,6 +1812,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             seekOnBar(dragTarget)
         }
         if (drag == Drag.SEEK || drag == Drag.BRIGHTNESS || drag == Drag.VOLUME) hideBubbleSoon()
+        if (commit) when (drag) {
+            Drag.SEEK -> onGesture?.invoke(Gesture.SEEK)
+            Drag.BRIGHTNESS -> onGesture?.invoke(Gesture.BRIGHTNESS)
+            Drag.VOLUME -> onGesture?.invoke(Gesture.VOLUME)
+            else -> Unit
+        }
         drag = Drag.NONE
         dragTarget = -1
     }
@@ -1856,6 +1876,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                     // Zoomed in there, or back to the whole picture (centred).
                     chosen = if (zoom.k > 1.01f) zoom.normalized() else null
                     applyZoom()
+                    onGesture?.invoke(if (zoom.k > 1.01f) Gesture.ZOOM else Gesture.WHOLE)
                 }
             }
             return
@@ -1881,6 +1902,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val total = skipRun.add(side, secs, t)
         seekBy(side * secs * 1000L)
         showBubble(Format.jump(total), Gravity.CENTER_VERTICAL or (if (side < 0) Gravity.START else Gravity.END))
+        onGesture?.invoke(if (side < 0) Gesture.SKIP_BACK else Gesture.SKIP_AHEAD)
     }
 
     /* ---------- player events ---------- */

@@ -22,6 +22,7 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.findNamed
 
 /** Home: the library of videos on this phone. */
 class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
@@ -43,14 +44,29 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        Walkthroughs.attach(this)
+    }
+
+    override fun onPause() {
+        Walkthroughs.detach(this)
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)
         library = LibraryPanel(this, pickMode = false, listener = this)
-        setContentView(library)
-        ViewCompat.setOnApplyWindowInsetsListener(library) { v, insets ->
+        val rootView = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            addView(library, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(NavBar(this@MainActivity, NavBar.Tab.VIDEOS))
+        }
+        setContentView(rootView)
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
@@ -62,9 +78,26 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
         }
         if (!Prefs.helpSeen) {
             Prefs.helpSeen = true
-            library.post { Help.show(this) }
+            // The welcome cards first; the library's tips once they're closed.
+            library.post { Welcome.show(this) { library.postDelayed({ firstTips() }, 400) } }
+        } else {
+            library.postDelayed({ firstTips() }, 900)
         }
     }
+
+    /** 💡 The first time the library shows videos: what's where. */
+    private fun firstTips() {
+        if (isFinishing || isDestroyed || window.decorView.findNamed("lib:first") == null) return
+        Tips.show(this, "library", listOf(
+            Tips.Step("lib:first", "Tap a video to play it. Long-press one to pick several, then ▦ Play together, or ⋯ for favorites, hiding, info and deleting."),
+            Tips.Step("tab:clips", "The parts of videos you save are in Clips, with the clip wall. Edits, next to it, are videos with the boring parts cut out."),
+            Tips.Step("chip:private", "Videos you hide are behind your PIN here."),
+            Tips.Step("lib:menu", "⋮ has Open a file, Open a link, ⚙ Settings and ❓ Help, with the tutorials."),
+        ))
+    }
+
+    /** Are videos picked (after a long-press)? */
+    internal fun picking() = library.picking()
 
     override fun onRestart() {
         super.onRestart()
@@ -128,13 +161,11 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
 
     override fun onMenu(anchor: View) {
         PopupMenu(this, anchor).apply {
-            menu.add(0, 1, 1, "✂ My clips")
-            menu.add(0, 7, 1, "🎬 My edits")
             menu.add(0, 2, 2, "📂 Open a file…")
             menu.add(0, 3, 3, "🔗 Open a link…")
             menu.add(0, 4, 4, "🖥 Video Browser on your PC")
             menu.add(0, 5, 5, "⚙ Settings")
-            menu.add(0, 6, 6, "❓ How to")
+            menu.add(0, 6, 6, "❓ Help and tutorials")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> onClips()
