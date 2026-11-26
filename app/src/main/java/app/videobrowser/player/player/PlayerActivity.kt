@@ -1418,7 +1418,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
         /** 👆 VB Player's own practice video, with the gesture practice over it. */
         fun practiceIntent(context: Context): Intent =
-            intent(context, listOf(VideoRef("android.resource://${context.packageName}/raw/practice", "Gesture practice", 1, durationMs = 45_000, width = 480, height = 270)))
+            intent(context, listOf(VideoRef("android.resource://${context.packageName}/${R.raw.practice}", "Gesture practice", 1, durationMs = 45_000, width = 480, height = 270)))
                 .putExtra(EXTRA_PRACTICE, true)
         private const val STATE_TILES = "vbplayer.tiles"
         private const val STATE_AUDIBLE = "vbplayer.audible"
