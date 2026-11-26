@@ -413,7 +413,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val q = wall ?: return null
         // Avoid what the other tiles show now and what they will show next.
         val onScreen = grid.order.filter { it !== tile }.flatMap { listOfNotNull(it.wallClip?.video?.key, it.upcomingClip()?.video?.key) }
-        return q.next(onScreen)
+        // Not a clip of a video hidden in the private area since the wall began.
+        repeat(MAX_WALL_SKIPS) { val c = q.next(onScreen) ?: return null; if (allowed(c.video)) return c }
+        return null
     }
 
     /* ---------- Host ---------- */
@@ -536,6 +538,18 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (audible === tile) audible = grid.order.firstOrNull()
         paintAllSound()
         if (grid.order.isEmpty()) finish()
+    }
+
+    /**
+     * Back on screen: a video hidden in the private area meanwhile (from the library, say), or one
+     * a loop, an edit or the clip wall has lined up, doesn't play on here.
+     */
+    private fun closeNowPrivate() {
+        if (isPrivate) return
+        val gone = grid.order.filter { t -> t.videosInPlay().any { !allowed(it) } }
+        if (gone.isEmpty()) return
+        Toast.makeText(this, "A video now in VB Player's private area was closed. Open it there.", Toast.LENGTH_LONG).show()
+        gone.forEach { onClose(it) }
     }
 
     override fun onMove(tile: VideoTile) = grid.moveOn(tile)
@@ -1253,6 +1267,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         leftPip = false
         if (isPrivate) guard.start()
         if (::grid.isInitialized) {
+            closeNowPrivate()
+            if (isFinishing) return
             // Back from sound only: the pictures again.
             grid.order.forEach { it.setPictureOff(false) }
             syncSession()
@@ -1282,6 +1298,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     companion object {
+        /** Clips the clip wall may pass over (from videos hidden since it began) before it stops looking. */
+        private const val MAX_WALL_SKIPS = 200
         const val EXTRA_REFS = "refs"
         const val EXTRA_PRIVATE = "private"
         const val EXTRA_MODE = "mode"

@@ -1432,6 +1432,24 @@ class ScreensTest {
         assertTrue(third.get().isFinishing && third.get().tiles.isEmpty())
     }
 
+    @Test fun aVideoHiddenWhileThePlayerWasInTheBackgroundIsClosedWhenItReturns() {
+        // Two videos playing in a player left open in the background (opened from another app, say).
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0), ref(1))))
+        controllers += c
+        c.setup(); idle()
+        c.pause().stop(); idle()
+        // One of them is hidden in VB Player from the library meanwhile; then the player is picked from Recents.
+        Store.setPrivate(listOf(ref(1)), true)
+        c.restart().start().resume(); idle()
+        assertEquals("only the video still ordinary plays on", listOf(ref(0).key), c.get().tiles.map { it.ref?.key })
+        assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().contains("private area"))
+        // The other too: nothing is left, and the screen closes.
+        c.pause().stop(); idle()
+        Store.setPrivate(listOf(ref(0)), true)
+        c.restart().start().resume(); idle()
+        assertTrue(c.get().isFinishing && c.get().tiles.isEmpty())
+    }
+
     @Test fun anEditWithAVideoHiddenSinceDoesNotComeBackOutsideThePrivateArea() {
         val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(EditPart(ref(0), 0, 2_000), EditPart(ref(2), 0, 2_000))))
         val intent = PlayerActivity.editIntent(app, e.id)

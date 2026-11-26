@@ -238,6 +238,19 @@ class StoreTest {
         assertNull(Store.get(other.key))
     }
 
+    @Test fun aVideosSoundTrackIsKept() {
+        Store.setSoundTrack(ref, 2)
+        val back = Store.Codec.decode(Store.Codec.encode(Store.all().associateBy { it.ref.key }))[ref.key]!!
+        assertEquals(2, back.sound)
+        // Clearing the history keeps it, as with the subtitles.
+        Store.clearHistory()
+        assertEquals(2, Store.soundTrack(ref.key))
+        // The player's own choice for a video without a record: nothing is stored.
+        Store.setSoundTrack(other, 0)
+        assertNull(Store.get(other.key))
+        assertEquals(0, Store.soundTrack(other.key))
+    }
+
     @Test fun clearingTheHistoryKeepsEdits() {
         val e = Store.saveEdit(anEdit(EditPart(ref, 0, 5_000)))
         Store.clearHistory()

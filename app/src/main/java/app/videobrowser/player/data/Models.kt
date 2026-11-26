@@ -107,6 +107,8 @@ class VideoRecord(
     var subsShiftMs: Long = 0,
     /** ⬚ How its picture is shown. */
     var look: Look = Look(),
+    /** 🔈 The sound track chosen for it: its place among the video's sound tracks (1 = first), or 0 for the player's own choice. */
+    var sound: Int = 0,
 ) {
     companion object {
         const val SUBS_OFF = "off"

@@ -1070,9 +1070,41 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** The video's own subtitle tracks. */
     fun subtitleTracks(): List<TrackChoice> = choices(C.TRACK_TYPE_TEXT, TrackNames::text)
 
+    /** Plays this sound track, and remembers it for the video. */
     fun chooseSound(c: TrackChoice) {
+        val n = soundTracks().indexOfFirst { it.group == c.group && it.index == c.index } + 1
+        ref?.let { if (n > 0) Store.setSoundTrack(it, n) }
+        soundFor = soundKey()
+        selectSound(c)
+    }
+
+    private fun selectSound(c: TrackChoice) {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setOverrideForType(TrackSelectionOverride(c.group.mediaTrackGroup, c.index)).build()
+    }
+
+    /** The item playing now (and its video), to pick the remembered sound track once for each. */
+    private var soundFor: String? = null
+    private fun soundKey() = "${player.currentMediaItem?.mediaId}|${ref?.key}"
+
+    /** The video's tracks are known: its remembered sound track, if it has one. */
+    private fun applySavedSound() {
+        val r = ref ?: return
+        val key = soundKey()
+        if (soundFor == key) return
+        val tracks = soundTracks()
+        if (tracks.isEmpty()) return
+        soundFor = key
+        val c = tracks.getOrNull(Store.soundTrack(r.key) - 1) ?: return
+        if (!c.selected) selectSound(c)
+    }
+
+    /** Every video this tile shows, or has lined up to show next. */
+    fun videosInPlay(): List<VideoRef> = when (mode) {
+        Mode.NORMAL -> listOfNotNull(ref)
+        Mode.CLIPS -> playlist
+        Mode.EDIT -> editParts.map { it.video }
+        Mode.WALL -> listOfNotNull(wallClip?.video, upcomingClip()?.video)
     }
 
     /** One of the video's own subtitle tracks (instead of a file, and remembered as "the video's own"). */
@@ -1854,6 +1886,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /* ---------- player events ---------- */
 
     private inner class PlayerEvents : Player.Listener {
+        override fun onTracksChanged(tracks: Tracks) = applySavedSound()
+
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
                 aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height

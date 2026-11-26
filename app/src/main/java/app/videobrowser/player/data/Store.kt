@@ -183,6 +183,17 @@ object Store {
         changed()
     }
 
+    /** 🔈 The sound track chosen for a video (see [VideoRecord.sound]). */
+    fun soundTrack(key: String): Int = synchronized(this) { records[key]?.sound ?: 0 }
+
+    fun setSoundTrack(ref: VideoRef, n: Int) {
+        synchronized(this) {
+            if (n <= 0 && records[ref.key] == null) return
+            touch(ref).sound = n.coerceAtLeast(0)
+        }
+        changed()
+    }
+
     /** 💬 The subtitles chosen for a video (see [VideoRecord.subs]) and the file's shift. */
     fun subtitles(key: String): Pair<String, Long> = synchronized(this) {
         records[key]?.let { it.subs to it.subsShiftMs } ?: ("" to 0L)
@@ -313,7 +324,7 @@ object Store {
             while (it.hasNext()) {
                 val r = it.next()
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0
-                if (!r.fav && r.clips.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.ref.key !in privateKeys) it.remove()
+                if (!r.fav && r.clips.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.ref.key !in privateKeys) it.remove()
             }
         }
         changed()
@@ -373,6 +384,7 @@ object Store {
                 if (r.loopClips) o.put("loopClips", true)
                 if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
                 if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
+                if (r.sound > 0) o.put("sound", r.sound)
                 val clips = JSONArray()
                 for (c in r.clips) {
                     val co = JSONObject()
@@ -476,6 +488,7 @@ object Store {
                     subs = o.optString("subs"),
                     subsShiftMs = o.optLong("subsShift"),
                     look = o.optJSONObject("look")?.let { l -> Look(l.optString("shape"), l.optInt("turn"), l.optBoolean("mirror")) } ?: Look(),
+                    sound = o.optInt("sound"),
                 )
             }
             return out
