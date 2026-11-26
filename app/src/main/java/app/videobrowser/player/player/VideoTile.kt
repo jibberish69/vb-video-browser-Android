@@ -2162,6 +2162,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun textureView(): TextureView = texture
 
     companion object {
+        /** The saved edit a tile's [saveState] would play again (null if it plays videos, not an edit). */
+        fun savedEdit(b: android.os.Bundle): app.videobrowser.player.data.Edit? =
+            b.getString("edit")?.takeIf { b.getString("mode") == "edit" }?.let { Store.edit(it) }
+
+        /** Every video a tile's [saveState] would play again: an edit's, all its parts' videos. */
+        fun savedVideos(b: android.os.Bundle): List<VideoRef> =
+            androidx.core.os.BundleCompat.getParcelableArrayList(b, "videos", VideoRef::class.java).orEmpty() +
+                savedEdit(b)?.parts?.map { it.video }.orEmpty()
+
         const val SEEK_MAX = 10_000
         const val DOUBLE_TAP_MS = 300L
         const val TAP_MAX_MS = 350L

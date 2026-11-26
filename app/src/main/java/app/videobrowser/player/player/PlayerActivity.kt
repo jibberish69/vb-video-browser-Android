@@ -212,10 +212,31 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private fun restoreTiles(b: Bundle): Boolean {
         val tiles = androidx.core.os.BundleCompat.getParcelableArrayList(b, STATE_TILES, Bundle::class.java)
         if (tiles.isNullOrEmpty()) return false
-        for (t in tiles.take(TileMath.MAX_TILES)) addTile().restoreState(t)
-        audible = grid.order.getOrNull(b.getInt(STATE_AUDIBLE, -1))
+        val saved = tiles.take(TileMath.MAX_TILES)
+        // A video hidden in the private area since (from the library, say) doesn't come back outside it.
+        val kept = saved.filter { restorable(it) }
+        if (kept.isEmpty()) { refusePrivate(); return true }
+        if (kept.size < saved.size) {
+            Toast.makeText(this, "A video now in VB Player's private area was closed. Open it there.", Toast.LENGTH_LONG).show()
+        }
+        for (t in kept) addTile().restoreState(t)
+        val was = saved.getOrNull(b.getInt(STATE_AUDIBLE, -1))
+        audible = when {
+            was == null -> null
+            was in kept -> grid.order.getOrNull(kept.indexOf(was))
+            // Its video didn't come back: the sound goes to the first, as when a video is closed.
+            else -> grid.order.firstOrNull()
+        }
         paintAllSound()
         return true
+    }
+
+    /** May a saved tile come back on this screen? Outside the private area, not with a video (or an edit) that's private now. */
+    private fun restorable(t: Bundle): Boolean {
+        if (isPrivate) return true
+        val e = VideoTile.savedEdit(t)
+        if (e != null && Store.isPrivateEdit(e)) return false
+        return VideoTile.savedVideos(t).all { allowed(it) }
     }
 
     /**

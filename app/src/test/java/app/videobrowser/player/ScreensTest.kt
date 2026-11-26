@@ -1406,6 +1406,49 @@ class ScreensTest {
         service.destroy()
     }
 
+    @Test fun aVideoHiddenWhileThePlayerWasSetAsideDoesNotComeBackOutsideThePrivateArea() {
+        // Two videos playing; Android sets the screen aside, keeping what was on it.
+        val intent = PlayerActivity.intent(app, listOf(ref(0), ref(1)))
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+        controllers += c
+        c.setup(); idle()
+        assertEquals(2, c.get().tiles.size)
+        val saved = android.os.Bundle()
+        c.saveInstanceState(saved).pause().stop().destroy()
+        // Meanwhile one of them is hidden in VB Player (from the library, say).
+        Store.setPrivate(listOf(ref(1)), true)
+        val again = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+        controllers += again
+        again.setup(saved); idle()
+        assertEquals("only the video still ordinary comes back", listOf(ref(0).key), again.get().tiles.map { it.ref?.key })
+        assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().contains("private area"))
+        // Both hidden by the next time: nothing comes back, and the screen closes.
+        val saved2 = android.os.Bundle()
+        again.saveInstanceState(saved2).pause().stop().destroy()
+        Store.setPrivate(listOf(ref(0)), true)
+        val third = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+        controllers += third
+        third.setup(saved2); idle()
+        assertTrue(third.get().isFinishing && third.get().tiles.isEmpty())
+    }
+
+    @Test fun anEditWithAVideoHiddenSinceDoesNotComeBackOutsideThePrivateArea() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(EditPart(ref(0), 0, 2_000), EditPart(ref(2), 0, 2_000))))
+        val intent = PlayerActivity.editIntent(app, e.id)
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+        controllers += c
+        c.setup(); idle()
+        assertEquals(1, c.get().tiles.size)
+        val saved = android.os.Bundle()
+        c.saveInstanceState(saved).pause().stop().destroy()
+        // The video of its second part (not the one showing) is hidden meanwhile: the edit is private now.
+        Store.setPrivate(listOf(ref(2)), true)
+        val again = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+        controllers += again
+        again.setup(saved); idle()
+        assertTrue(again.get().isFinishing && again.get().tiles.isEmpty())
+    }
+
     @Test fun anEditSavedAgainIsMadeInAFileOfItsOwn() {
         val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000))))
         Exports.start(app, e)
