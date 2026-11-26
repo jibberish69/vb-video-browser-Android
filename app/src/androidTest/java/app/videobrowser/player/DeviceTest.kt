@@ -507,6 +507,14 @@ class DeviceTest {
         val madeFile = File(ctx.cacheDir, "cancel-test.mp4").also { File(ctx.filesDir, "red.mp4").copyTo(it, overwrite = true); made += it }
         val r = runCatching { VideoFiles.publish(ctx, madeFile, "VB cancel test.mp4", 20_000, 320, 180) { true } }
         assertTrue("stopped: ${r.exceptionOrNull()}", r.exceptionOrNull() is java.util.concurrent.CancellationException)
+        // A video it's made from hidden while it was copied: it isn't put out either, and the made
+        // file is still there, to be kept privately instead.
+        val hidden = runCatching { VideoFiles.publish(ctx, madeFile, "VB cancel test.mp4", 20_000, 320, 180, staysPrivate = { true }) }
+        assertTrue("kept back: ${hidden.exceptionOrNull()}", hidden.exceptionOrNull() is VideoFiles.BecamePrivate)
+        assertTrue(madeFile.exists())
+        val kept = VideoFiles.keepPrivate(ctx, madeFile, "VB cancel test.mp4", 20_000, 320, 180)
+        made += File(Uri.parse(kept.uri).path!!)
+        assertTrue(VideoFiles.isPrivateFile(ctx, kept.uri))
         // Nothing like it in the media library, not even an unfinished (pending) entry.
         val args = android.os.Bundle().apply {
             putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?")

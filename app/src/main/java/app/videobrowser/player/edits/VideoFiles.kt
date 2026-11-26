@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.ExportPlan
 import java.io.File
@@ -72,12 +73,18 @@ object VideoFiles {
         )
     }
 
+    /** A video it was made from was hidden while it was being put in place: it must be kept privately instead. */
+    class BecamePrivate : Exception("a video in it was hidden meanwhile")
+
     /**
      * Puts a made video in the phone's Movies/VB Player folder, in Android's media library, so the
      * library, the gallery and other apps (Drive, a TV app…) see it. Android 8 and 9 need the
      * storage permission for this (asked for before exporting).
      */
-    fun publish(context: Context, made: File, fileName: String, durationMs: Long, w: Int, h: Int, cancelled: () -> Boolean = { false }): VideoRef {
+    fun publish(
+        context: Context, made: File, fileName: String, durationMs: Long, w: Int, h: Int,
+        staysPrivate: () -> Boolean = { false }, cancelled: () -> Boolean = { false },
+    ): VideoRef {
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
@@ -93,7 +100,13 @@ object VideoFiles {
                     ?: throw IllegalStateException("Android didn't open the new video for writing")
                 // Cancelled while it was being copied: it never shows up (it's still pending, so unseen).
                 if (cancelled()) throw java.util.concurrent.CancellationException("cancelled")
-                resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+                // A video it's made from may have been hidden while it was copied. Hiding takes the
+                // saved data's lock, so with it held, either the video was hidden before this (and
+                // the file never shows up), or it is hidden after the file was already out.
+                synchronized(Store) {
+                    if (staysPrivate()) throw BecamePrivate()
+                    resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+                }
             } catch (e: Exception) {
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
@@ -113,7 +126,20 @@ object VideoFiles {
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), FOLDER).apply { mkdirs() }
         val name = ExportPlan.unique(fileName) { File(dir, it).exists() }
         val f = File(dir, name)
-        made.copyTo(f, overwrite = true)
+        // Copied under a name the gallery passes over (it starts with a dot), then given its own
+        // name only if no video it's made from was hidden meanwhile (see above).
+        val part = File(dir, ".$name.part")
+        try {
+            made.copyTo(part, overwrite = true)
+            if (cancelled()) throw java.util.concurrent.CancellationException("cancelled")
+            synchronized(Store) {
+                if (staysPrivate()) throw BecamePrivate()
+                if (!part.renameTo(f)) throw java.io.IOException("couldn't name the new video")
+            }
+        } catch (e: Exception) {
+            part.delete()
+            throw e
+        }
         made.delete()
         MediaScannerConnection.scanFile(context, arrayOf(f.path), arrayOf("video/mp4"), null)
         return VideoRef(

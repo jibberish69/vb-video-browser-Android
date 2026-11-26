@@ -139,7 +139,16 @@ class ExportService : Service() {
             val saved = runCatching {
                 val name = ExportPlan.fileName(job.name)
                 if (job.private) VideoFiles.keepPrivate(app, made, name, r.durationMs, r.width, r.height)
-                else VideoFiles.publish(app, made, name, r.durationMs, r.width, r.height) { job.cancelled }
+                else try {
+                    VideoFiles.publish(
+                        app, made, name, r.durationMs, r.width, r.height,
+                        staysPrivate = { Exports.stillPrivate(job, parts) }, cancelled = { job.cancelled },
+                    )
+                } catch (_: VideoFiles.BecamePrivate) {
+                    // A video in it was hidden while the file was being copied out: it stays in VB Player.
+                    job.private = true
+                    VideoFiles.keepPrivate(app, made, name, r.durationMs, r.width, r.height)
+                }
             }
             main.post {
                 if (job.cancelled) {

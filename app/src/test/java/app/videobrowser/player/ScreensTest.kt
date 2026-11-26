@@ -2160,6 +2160,26 @@ class ScreensTest {
     }
 
     @Test @Config(sdk = [28])
+    fun aSourceHiddenWhileTheFileIsCopiedOutKeepsItBack() {
+        val movies = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MOVIES), VideoFiles.FOLDER)
+        fun made() = File(app.cacheDir, "export-x-1.mp4").apply { writeBytes(ByteArray(4_000)) }
+        // Hidden meanwhile: nothing shows up in Movies (not even a leftover), and the made file is kept for private storage.
+        val m = made()
+        val r = runCatching { VideoFiles.publish(app, m, "Trip.mp4", 5_000, 320, 180, staysPrivate = { true }) }
+        assertTrue("${r.exceptionOrNull()}", r.exceptionOrNull() is VideoFiles.BecamePrivate)
+        assertTrue(movies.listFiles().isNullOrEmpty())
+        assertTrue(m.exists())
+        // Cancelled: the same.
+        val c = runCatching { VideoFiles.publish(app, m, "Trip.mp4", 5_000, 320, 180, cancelled = { true }) }
+        assertTrue(c.exceptionOrNull() is java.util.concurrent.CancellationException && movies.listFiles().isNullOrEmpty())
+        // Otherwise it's put out under its name.
+        val ref = VideoFiles.publish(app, m, "Trip.mp4", 5_000, 320, 180)
+        assertEquals(listOf("Trip.mp4"), movies.listFiles()!!.map { it.name })
+        assertTrue(!m.exists() && ref.name == "Trip.mp4")
+        movies.deleteRecursively()
+    }
+
+    @Test @Config(sdk = [28])
     fun android9AsksForWriteAccessToDelete() {
         assertTrue(MediaRepo.permissions().contains(android.Manifest.permission.WRITE_EXTERNAL_STORAGE))
     }
