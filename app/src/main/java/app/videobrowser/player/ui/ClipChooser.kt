@@ -48,7 +48,7 @@ object ClipChooser {
         row("🔁 All ${clips.size} clips, round and round", "chooser:all") { onClip(clips.first()) }
         clips.forEachIndexed { i, c ->
             row(
-                "▶ ${i + 1}.  ${Format.precise(c.start)}–${Format.precise(c.end)} · " +
+                "▶ ${i + 1}.  " + (if (c.name.isNotBlank()) "${c.name} · " else "") + "${Format.precise(c.start)}–${Format.precise(c.end)} · " +
                     String.format(java.util.Locale.US, "%.1f s", c.length / 1000.0) +
                     (if (c.rating > 0) "  " + Format.stars(c.rating) else ""),
                 "chooser:clip$i",

@@ -85,6 +85,7 @@ object Help {
 • <b>🔁 Loop A–B</b> repeats that part until you tap ✕. <b>★ Save clip</b> keeps it, with your zoom and stars.<br>
 • Save as many parts of a video as you like: A–B, C–D, and so on.<br>
 • <b>✏ Type the times</b>: tap the A or B time in the clip tools to type both (like 2:48.8). For a saved clip, ⋯ → ✏ Edit start and end times (also in the Clips tab).<br>
+• <b>✏ Name a clip</b>: its ⋯ → ✏ Rename (in the clip tools' Saved clips, or the Clips tab). The name shows instead of its times, and the Clips tab's search finds it.<br>
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
 • The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.
 • The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own stretch; drag its A or B to fine-tune it (the video above shows the exact frame), ▶ plays it, ⋯ has more.<br>
@@ -129,8 +130,9 @@ object Help {
 • ⚙ Settings → <b>Keep playing the sound when you leave</b>: the sound plays on, with play and pause in the notification, on the lock screen and on your headphones.<br>
 • ⋯ → <b>📊 Playback stats</b> shows the decoder, picture size, frame rate and dropped frames.
 """),
-        Topic("files", "ℹ️", "Info, sharing and deleting", """
+        Topic("files", "ℹ️", "Info, renaming, sharing and deleting", """
 • ⋯ → <b>ℹ️ Info</b> (in the player, or after a long-press in the library): where the video is, its size, length, picture, sound and bit rate.<br>
+• ⋯ → <b>✏ Rename</b> (or ✏ Rename in Info) renames the file, keeping its type. Its clips, edits and history stay with it. Android may ask once to allow it for a video another app made.<br>
 • ⋯ → <b>↗ Share or save</b> sends the video to another app, such as Google Drive.<br>
 • ⋯ → <b>🗑 Delete from the phone</b> deletes the file (after asking), with its clips and history. Android may ask once more to allow it.
 """),

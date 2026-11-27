@@ -1098,6 +1098,25 @@ class DeviceTest {
         log("vault: $name back in ${back.second}")
     }
 
+    @Test fun aGalleryVideoRenamedInTheMediaLibraryKeepsItsClips() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val uri = phoneVideo("blue.mp4")
+        val ref = app.videobrowser.player.data.MediaRepo.load(ctx).first { it.name == "vbtest_blue.mp4" }
+        val clip = main { Store.addClip(ref, 100, 600, 0, 0, null) }
+        val s = ActivityScenario.launch(MainActivity::class.java)
+        scenarios += s
+        var home: MainActivity? = null
+        s.onActivity { home = it }
+        val actions = MainActivity::class.java.getDeclaredField("actions").apply { isAccessible = true }.get(home) as app.videobrowser.player.ui.VideoActions
+        var now: app.videobrowser.player.data.VideoRef? = null
+        main { actions.renameNow(ref, "vbtest_blue renamed.mp4", { now = it }, askAgain = false) }
+        waitFor("renamed", 20_000) { now != null }
+        assertEquals("the same video, renamed", listOf(uri.lastPathSegment), inGallery("vbtest_blue renamed.mp4").map { it.first.lastPathSegment })
+        assertTrue("not under the old name", inGallery("vbtest_blue.mp4").isEmpty())
+        assertEquals(listOf(clip.id), main { Store.clips(now!!.key).map { it.id } })
+        log("rename: ${ref.name} → ${now!!.name}")
+    }
+
     @Test fun libraryListsPhoneVideosAndPlaysOne() {
         if (Build.VERSION.SDK_INT < 29) return
         // Put two test videos into the phone's media index, the way a camera or download would.

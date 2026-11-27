@@ -53,6 +53,9 @@ object Format {
         }
     }
 
+    /** A clip as it's listed: its name if it has one, else its times. */
+    fun clipTitle(c: app.videobrowser.player.data.Clip): String = c.name.ifBlank { "${precise(c.start)}–${precise(c.end)}" }
+
     fun size(bytes: Long): String {
         if (bytes < 0) return ""
         val kb = 1024.0

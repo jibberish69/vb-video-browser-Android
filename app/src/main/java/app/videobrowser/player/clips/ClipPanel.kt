@@ -409,7 +409,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     private fun rowText(n: Int, c: Clip, start: Long, end: Long) =
-        "$n. ${Format.precise(start)}–${Format.precise(end)} · " + String.format(java.util.Locale.US, "%.1f s", (end - start) / 1000.0) + "  " +
+        "$n. " + (if (c.name.isNotBlank()) "${c.name} · " else "") + "${Format.precise(start)}–${Format.precise(end)} · " + String.format(java.util.Locale.US, "%.1f s", (end - start) / 1000.0) + "  " +
             Format.stars(c.rating) + (if (c.repeat > 1) "  ${c.repeat}×" else "") +
             (c.zoom?.let { "  🔍" + String.format(java.util.Locale.US, "%.1f×", it.s) } ?: "") +
             (if (!c.on) "  (off)" else "")
@@ -419,7 +419,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val c0 = context
         var cur = c
         val label = c0.text(rowText(n, c, c.start, c.end), 14f, if (c.on) R.color.text else R.color.muted)
-        val label2 = Format.dur(c.start) + "–" + Format.dur(c.end)
+        val label2 = c.name.ifBlank { Format.dur(c.start) + "–" + Format.dur(c.end) }
         val buttons = LinearLayout(c0).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -467,6 +467,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         t.startLoop(c.start, c.end, times, label)
     }
 
+    /** ✏ A name for a saved clip (cleared: it shows its times again). */
+    fun renameClip(key: String, c: Clip) {
+        app.videobrowser.player.ui.Rename.ask(context, "✏ Name this clip", c.name, "${Format.precise(c.start)}–${Format.precise(c.end)}", allowEmpty = true) { name ->
+            Store.updateClip(key, c.copy(name = name))
+            paintList()
+        }
+    }
+
     /** ✏ A saved clip's start and end, typed; saved in place (its stars, zoom and plays stay). */
     fun editTimes(key: String, c: Clip) {
         ClipTimes.ask(context, "✏ Clip times", c.start, c.end, tile?.duration() ?: 0) { s, e ->
@@ -480,6 +488,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         android.widget.PopupMenu(context, anchor).apply {
             menu.add(0, 1, 1, "Set A and B from this clip (to trim it)")
             menu.add(0, 2, 2, if (c.on) "Turn off (leave out of loops, the wall and My clips)" else "Turn on")
+            menu.add(0, 9, 0, "✏ Rename…")
             menu.add(0, 5, 1, "✏ Edit start and end times…")
             menu.add(0, 6, 2, "⬇ Save this clip as a video file…")
             menu.add(0, 7, 2, "🎬 Edit this clip: cut, keep or split parts…")
@@ -494,12 +503,13 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                         paint()
                     }
                     2 -> { Store.updateClip(key, c.copy(on = !c.on)); paintList() }
+                    9 -> renameClip(key, c)
                     5 -> editTimes(key, c)
                     6 -> tile?.ref?.let { activity.saveClipAsVideo(it, c) }
                     7 -> tile?.let { activity.editClip(it, c) }
                     3 -> tile?.let { t -> Store.updateClip(key, c.copy(zoom = t.currentZoom().takeIf { z -> z.isZoomed })); paintList() }
                     4 -> AlertDialog.Builder(context)
-                        .setMessage("Delete the clip ${Format.precise(c.start)}–${Format.precise(c.end)}?")
+                        .setMessage("Delete the clip ${Format.clipTitle(c)}?")
                         .setPositiveButton("Delete") { _, _ -> Store.deleteClip(key, c.id); paintList() }
                         .setNegativeButton("Keep", null)
                         .show()

@@ -220,6 +220,123 @@ class VideoActions(
         }
     }
 
+    /* ---------- ✏ rename ---------- */
+
+    /** A rename waiting for Android's OK to change a video another app made. */
+    private var renameWaiting: Triple<VideoRef, String, (VideoRef) -> Unit>? = null
+
+    private val askWrite = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val w = renameWaiting ?: return@registerForActivityResult
+        renameWaiting = null
+        if (result.resultCode == AppCompatActivity.RESULT_OK) renameNow(w.first, w.second, w.third, askAgain = false)
+        else Toast.makeText(activity, "Not renamed: Android needs your OK to rename a video another app made", Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * ✏ Renames a video's file (keeping its type), with its clips, edits and history following it.
+     * [onRenamed] gets it under its new name.
+     */
+    fun rename(ref: VideoRef, onRenamed: (VideoRef) -> Unit) {
+        val u = Uri.parse(ref.uri)
+        val why = when {
+            ref.isRemote -> "Videos on the PC are renamed in Video Browser on the PC."
+            u.scheme == "file" && !app.videobrowser.player.edits.VideoFiles.isPrivateFile(activity, ref.uri) && Store.isPrivate(ref.key) ->
+                "Another app hid this one, so rename it in that app (VB Player would lose track of it for that app)."
+            u.scheme == "android.resource" -> "VB Player's own practice video can't be renamed."
+            else -> null
+        }
+        if (why != null) { Toast.makeText(activity, why, Toast.LENGTH_LONG).show(); return }
+        Rename.ask(activity, "✏ Rename the video", Rename.baseName(ref.name), "Name") { typed ->
+            val name = Rename.fileName(typed, ref.name) ?: return@ask
+            if (name != ref.name) renameNow(ref, name, onRenamed, askAgain = true)
+        }
+    }
+
+    internal fun renameNow(ref: VideoRef, name: String, onRenamed: (VideoRef) -> Unit, askAgain: Boolean) {
+        val app = activity.applicationContext
+        io.execute {
+            val result = runCatching { renameFile(app, ref, name) }
+            main.post {
+                if (activity.isDestroyed) return@post
+                result.onSuccess { to ->
+                    Store.relocate(ref, to, private = Store.isPrivate(ref.key))
+                    onRenamed(to)
+                    Toast.makeText(activity, "✏ Renamed to “${to.name}”", Toast.LENGTH_SHORT).show()
+                }.onFailure { e ->
+                    val sender = if (askAgain && e is SecurityException) writeRequest(Uri.parse(ref.uri), e) else null
+                    if (sender != null) {
+                        renameWaiting = Triple(ref, name, onRenamed)
+                        beforeSystemPrompt()
+                        askWrite.launch(IntentSenderRequest.Builder(sender).build())
+                    } else {
+                        Toast.makeText(activity, "Couldn't rename it${e.message?.let { ": $it" } ?: ""}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Android's "allow changing" screen for a video another app made. */
+    private fun writeRequest(uri: Uri, e: SecurityException): android.content.IntentSender? = runCatching {
+        if (Build.VERSION.SDK_INT >= 30) MediaStore.createWriteRequest(activity.contentResolver, listOf(uri)).intentSender
+        else if (Build.VERSION.SDK_INT == 29 && Android10.isRecoverable(e)) (e as RecoverableSecurityException).userAction.actionIntent.intentSender
+        else null
+    }.getOrNull()
+
+    /** Renames the file itself (call off the main thread); gives the video under its new name (and address, if that changed). */
+    private fun renameFile(context: android.content.Context, ref: VideoRef, name: String): VideoRef {
+        val u = Uri.parse(ref.uri)
+        val cr = context.contentResolver
+        fun shownName(uri: Uri, col: String): String? = runCatching {
+            cr.query(uri, arrayOf(col), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()
+        return when {
+            // 🔒 VB Player's own private videos.
+            app.videobrowser.player.edits.VideoFiles.isPrivateFile(context, ref.uri) -> {
+                Vault.entryAt(context, ref.uri)?.let { return Vault.rename(context, it, name) }
+                val f = File(u.path!!)
+                val dir = f.parentFile ?: throw java.io.IOException("no folder")
+                val target = File(dir, app.videobrowser.player.player.ExportPlan.unique(name) { File(dir, it).exists() })
+                if (!f.renameTo(target)) throw java.io.IOException("the file couldn't be renamed")
+                ref.copy(uri = Uri.fromFile(target).toString(), name = target.name)
+            }
+            // A video in the phone's gallery.
+            u.scheme == "content" && u.authority == MediaStore.AUTHORITY -> {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val n = cr.update(u, android.content.ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
+                    if (n == 0) throw java.io.IOException("Android didn't rename it")
+                    ref.copy(name = shownName(u, MediaStore.MediaColumns.DISPLAY_NAME) ?: name)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val path = shownName(u, MediaStore.MediaColumns.DATA) ?: throw java.io.IOException("Android didn't say where it is")
+                    val f = File(path)
+                    val target = File(f.parentFile, name)
+                    if (target.exists()) throw java.io.IOException("a video with that name is already in its folder")
+                    if (!f.renameTo(target)) throw java.io.IOException("the file couldn't be renamed")
+                    @Suppress("DEPRECATION")
+                    cr.update(u, android.content.ContentValues().apply { put(MediaStore.MediaColumns.DATA, target.path); put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
+                    android.media.MediaScannerConnection.scanFile(context, arrayOf(f.path, target.path), null, null)
+                    ref.copy(name = name)
+                }
+            }
+            // A file opened from a file manager, or in a folder picked for the private area.
+            u.scheme == "content" && DocumentsContract.isDocumentUri(context, u) -> {
+                val nu = DocumentsContract.renameDocument(cr, u, name) ?: u
+                ref.copy(uri = nu.toString(), name = shownName(nu, android.provider.OpenableColumns.DISPLAY_NAME) ?: name)
+            }
+            // A video saved on Android 8 or 9 (named by its path).
+            u.scheme == "file" -> {
+                val f = File(u.path!!)
+                val target = File(f.parentFile, name)
+                if (target.exists()) throw java.io.IOException("a video with that name is already in its folder")
+                if (!f.renameTo(target)) throw java.io.IOException("the file couldn't be renamed")
+                android.media.MediaScannerConnection.scanFile(context, arrayOf(f.path, target.path), null, null)
+                ref.copy(uri = Uri.fromFile(target).toString(), name = name)
+            }
+            else -> throw UnsupportedOperationException("VB Player can't rename this one")
+        }
+    }
+
     /* ---------- 🔒 the vault ---------- */
 
     /**
@@ -447,7 +564,8 @@ class VideoActions(
 
     /* ---------- info ---------- */
 
-    fun showInfo(ref: VideoRef) {
+    /** ℹ️ A video's details; with [onRenamed], a ✏ Rename button too. */
+    fun showInfo(ref: VideoRef, onRenamed: ((VideoRef) -> Unit)? = null) {
         val app = activity.applicationContext
         io.execute {
             val rows = infoRows(ref, app)
@@ -465,6 +583,7 @@ class VideoActions(
                     .setTitle("ℹ️ ${ref.name}")
                     .setView(ScrollView(activity).apply { addView(tv) })
                     .setPositiveButton("OK", null)
+                    .apply { if (onRenamed != null && !ref.isRemote) setNeutralButton("✏ Rename") { _, _ -> rename(ref, onRenamed) } }
                     .show()
             }
         }

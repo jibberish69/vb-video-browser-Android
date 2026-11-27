@@ -52,6 +52,8 @@ data class Clip(
     val zoom: Zoom? = null,
     val on: Boolean = true,
     val created: Long = System.currentTimeMillis(),
+    /** ✏ A name given to it (empty: it's shown by its times). */
+    val name: String = "",
 ) {
     val length: Long get() = end - start
 }

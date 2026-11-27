@@ -96,6 +96,8 @@ class LibraryPanel(
         fun onPutBack(refs: List<VideoRef>) {}
         /** The private area's notice: hidden videos still in the gallery, to move into the vault. */
         fun onMoveIntoVault(refs: List<VideoRef>) {}
+        /** ✏ Selection ⋯ → Rename (one video). */
+        fun onRename(ref: VideoRef) {}
     }
 
     private var all: List<VideoRef> = emptyList()
@@ -386,6 +388,14 @@ class LibraryPanel(
             "Move ${if (n == 1) "it" else "them"} into VB Player's vault to take ${if (n == 1) "it" else "them"} out of the gallery."
     }
 
+    /** ✏ A video was renamed: it shows under its new name (and address), still picked if it was. */
+    fun renamed(old: VideoRef, now: VideoRef) {
+        all = all.map { if (it.uri == old.uri) now else it }
+        if (selected.remove(old.uri)) { selectedRefs.remove(old.uri); selected += now.uri; selectedRefs[now.uri] = now }
+        buildChips()
+        refresh(keepScroll = true)
+    }
+
     /** After 🔒 Hide or 🔓 Unhide (or a move into the vault): the picked videos are dealt with. */
     fun privacyChanged() {
         selected.clear(); selectedRefs.clear()
@@ -569,6 +579,7 @@ class LibraryPanel(
             menu.add(0, MENU_FAV, 1, if (allFav) "♡ Remove from favorites" else "♥ Add to favorites")
             menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Unhide (back to the gallery and library)" else "🔒 Hide (into the vault)")
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
+            if (refs.size == 1 && !refs[0].isRemote) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             if (!pickMode && refs.size == 1 && Store.loopableClips(refs[0].key).isNotEmpty()) menu.add(0, MENU_PICK_CLIP, 0, "▤ Play one of its clips…")
             menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
@@ -587,6 +598,7 @@ class LibraryPanel(
             MENU_FAV -> favSelected()
             MENU_PRIVATE -> privateSelected(!privateMode)
             MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
+            MENU_RENAME -> refs.singleOrNull()?.let { listener.onRename(it) }
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
             MENU_PICK_CLIP -> refs.singleOrNull()?.let { r ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
@@ -815,6 +827,7 @@ class LibraryPanel(
         val MAX_PICKS = app.videobrowser.player.player.TileMath.MAX_TILES
         const val MENU_OPEN_IN = 20
         const val MENU_PICK_CLIP = 6
+        const val MENU_RENAME = 7
         private const val PAYLOAD_SELECTION = "sel"
         private val io = Executors.newSingleThreadExecutor()
     }

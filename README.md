@@ -107,6 +107,8 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 **Info and deleting**
 - Long-press a video, then ⋯ → **ℹ️ Info**: full path, size, length, picture size and frame rate, video and sound codecs, bit rate, date, and your history with it. Also in the player's ⋯ menu.
+- **✏ Rename** a video: long-press it, then ⋯ → ✏ Rename (or ✏ Rename in its Info, or the player's ⋯). The file itself is renamed, keeping its type (.mp4 and so on); its clips, edits, history and private mark stay with it. Android asks first for a video another app made. A video in the vault keeps the new name when it goes back to the gallery. Videos on the PC are renamed in Video Browser; ones another app hid, in that app.
+- **✏ Name a clip**: its ⋯ → ✏ Rename (the clip tools' Saved clips, or the Clips tab). The name shows instead of its times (on the clip wall too), and the Clips tab's search finds it. Edits are renamed with ✏ in the edit tools or ⋯ → ✏ Rename in the Edits tab.
 - ⋯ → **🗑 Delete from the phone** (library, private area, or the player's menu) deletes the file after asking, with its clips and history. For videos in the phone's library Android shows its own "allow" screen unless VB Player has All files access. Links from the PC are never deleted.
 
 **Videos from the PC**

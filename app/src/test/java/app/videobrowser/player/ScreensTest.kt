@@ -40,6 +40,7 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Vault
+import app.videobrowser.player.util.Format
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.edits.EditsActivity
@@ -835,6 +836,74 @@ class ScreensTest {
         assertTrue(Store.isPrivate(ref(0).key) && Store.isPrivate(ref(2).key))
         idle(60)
         assertTrue("the notice goes", note.visibility != View.VISIBLE)
+    }
+
+    /** Types [name] into the open ✏ box and saves. */
+    private fun typeName(name: String) {
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val box = d.window!!.decorView.findNamed("rename:box") as android.widget.EditText
+        box.setText(name)
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        idle(40)
+    }
+
+    @Test fun aGalleryVideoCanBeRenamedAndKeepsItsClipsAndPlace() {
+        grant()
+        seedHistory() // ref(0): two clips, watched to 1:10
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        findView(home.window.decorView, LibraryPanel::class.java)!!.onSelectionAction(LibraryPanel.MENU_RENAME); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertEquals("the name without its type", "Beach Day 2026", (d.window!!.decorView.findNamed("rename:box") as android.widget.EditText).text.toString())
+        shot(d.window!!.decorView, "66-rename-video")
+        typeName("Beach day with Sam")
+        val now = VideoRef.keyOf("Beach day with Sam.mp4", ref(0).size)
+        assertEquals("renamed in the phone's library", "Beach day with Sam.mp4", FakeMedia.refs.first { it.mediaId == 1L }.name)
+        assertEquals("its clips came along", 2, Store.clips(now).size)
+        assertEquals(70_000L, Store.position(now))
+        assertTrue("nothing left under the old name", Store.get(ref(0).key) == null)
+        assertTrue(treeText(home.window.decorView).contains("Beach day with Sam"))
+    }
+
+    @Test fun aClipCanBeNamedFoundByItsNameAndShowsIt() {
+        grant()
+        seedHistory()
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        val grid = findView(clips.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        val menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()
+        shadowOf(menu).onMenuItemClickListener.onMenuItemClick(menu.menu.findItem(9)); idle()
+        typeName("Best wave")
+        val named = Store.allClips().single { it.clip.name == "Best wave" }
+        assertTrue(treeText(clips.window.decorView), treeText(clips.window.decorView).contains("Best wave"))
+        shot(clips, "67-named-clip")
+        // Search finds it by its name.
+        val search = findView(clips.window.decorView, android.widget.EditText::class.java)!!
+        search.setText("wave"); idle()
+        assertEquals(1, grid.adapter!!.itemCount)
+        // Kept in the saved file; a cleared name shows the times again.
+        assertEquals("Best wave", Store.Codec.decode(Store.Codec.encode(mapOf(named.video.key to Store.get(named.video.key)!!)))[named.video.key]!!.clips.single { it.id == named.clip.id }.name)
+        Store.updateClip(named.video.key, named.clip.copy(name = ""))
+        assertEquals("${Format.precise(named.clip.start)}–${Format.precise(named.clip.end)}",
+            Format.clipTitle(Store.clips(named.video.key).single { it.id == named.clip.id }))
+    }
+
+    @Test fun aVaultVideoKeepsItsNewNameWhenItGoesBack() {
+        FakeMedia.data = ByteArray(50_000) { 3 }
+        val moved = Vault.copyIn(app, ref(1))
+        Store.relocate(ref(1), moved, private = true)
+        val e = Vault.entries(app).single()
+        val renamed = Vault.rename(app, e, "Concert, our seats.mp4")
+        Store.relocate(moved, renamed, private = true)
+        assertEquals("Concert, our seats.mp4", Vault.entries(app).single().ref.name)
+        assertEquals("the file inside the vault stays put", e.file, Vault.entries(app).single().file)
+        assertTrue(Store.isPrivate(renamed.key))
+        val back = Vault.putBack(app, renamed)
+        assertEquals("Concert, our seats.mp4", FakeMedia.inserted.single().values.getAsString("_display_name"))
+        assertEquals("Concert, our seats.mp4", back.name)
     }
 
     @Test fun hidingWithoutAPinAsksForOneFirst() {
@@ -3566,7 +3635,13 @@ class ScreensTest {
             refs = refs.filterNot { it.mediaId == id }
             return 1
         }
-        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+            val id = idOf(uri) ?: return 0
+            val name = values?.getAsString("_display_name") ?: return 1
+            if (refs.none { it.mediaId == id }) return 0
+            refs = refs.map { if (it.mediaId == id) it.copy(name = name) else it }
+            return 1
+        }
     }
 }
 

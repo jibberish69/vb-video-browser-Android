@@ -63,6 +63,21 @@ class StoreTest {
         assertTrue(!Store.Codec.decode(Store.Codec.encode(mapOf(r.key to Store.get(r.key)!!)))[r.key]!!.loopClips)
     }
 
+    @Test fun aRenamedOrMovedVideosRecordClipsMarkAndEditsFollowIt() {
+        val r = VideoRef("content://media/external/video/media/9", "Old.mp4", 1234)
+        val c = Store.addClip(r, 1_000, 2_000, 1, 3, null)
+        Store.updateClip(r.key, c.copy(name = "Kickoff"))
+        Store.setPrivate(listOf(r), true)
+        val e = Store.saveEdit(Edit(Store.newEditId(), "My edit", listOf(EditPart(r, 0, 1_000))))
+        val to = r.copy(uri = "file:///data/x/New.mp4", name = "New.mp4")
+        Store.relocate(r, to, private = true)
+        assertTrue(Store.get(r.key) == null && !Store.isPrivate(r.key))
+        assertEquals(listOf("Kickoff"), Store.clips(to.key).map { it.name })
+        assertTrue(Store.isPrivate(to.key))
+        assertEquals(to.uri, Store.edit(e.id)!!.parts.single().video.uri)
+        assertEquals(to.key, Store.edit(e.id)!!.parts.single().video.key)
+    }
+
     @Test fun keyFollowsNameAndSize() {
         assertEquals("beach day.mp4|123456", ref.key)
         assertEquals(ref.key, ref.copy(uri = "content://other/9").key)

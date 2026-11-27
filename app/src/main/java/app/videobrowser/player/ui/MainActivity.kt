@@ -169,7 +169,8 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onDelete(refs: List<VideoRef>) = actions.confirmDelete(refs)
     override fun onHide(refs: List<VideoRef>): Boolean { actions.confirmHide(refs) { library.privacyChanged() }; return true }
 
-    override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
+    override fun onInfo(ref: VideoRef) = actions.showInfo(ref) { library.renamed(ref, it) }
+    override fun onRename(ref: VideoRef) = actions.rename(ref) { library.renamed(ref, it) }
 
     override fun onLoopClips(refs: List<VideoRef>) {
         startActivity(PlayerActivity.loopIntent(this, refs))

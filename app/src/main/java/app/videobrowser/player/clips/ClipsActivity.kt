@@ -35,6 +35,7 @@ import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.AspectFrame
 import app.videobrowser.player.ui.ThumbLoader
 import app.videobrowser.player.util.Format
+import app.videobrowser.player.ui.Rename
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
@@ -134,7 +135,7 @@ class ClipsActivity : AppCompatActivity() {
             addView(title, lp(0, WRAP, 1f))
         }
         val search = EditText(this).apply {
-            hint = "Search clips by video name"
+            hint = "Search clips by name or video"
             setSingleLine()
             textSize = 15f
             setTextColor(color(R.color.text))
@@ -271,7 +272,7 @@ class ClipsActivity : AppCompatActivity() {
         all = if (withPrivate && Privacy.unlocked) (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
             else Store.allClips(private = isPrivate)
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        shown = all.filter { c -> c.clip.rating >= Prefs.clipMinStars && words.all { it in c.video.name.lowercase() } }
+        shown = all.filter { c -> c.clip.rating >= Prefs.clipMinStars && words.all { it in c.video.name.lowercase() || it in c.clip.name.lowercase() } }
         title.text = (if (isPrivate) "🔒 Private clips" else "✂ My clips") + " (${shown.size})"
         empty.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
         empty.text = if (all.isEmpty()) "No clips yet.\n\nIn the player, tap ✂, set A and B, then ★ Save clip." else "No clips match."
@@ -287,6 +288,7 @@ class ClipsActivity : AppCompatActivity() {
             menu.add(0, 3, 3, "▶ Play the whole video")
             menu.add(0, 6, 3, "🔁 Loop all clips of this video")
             menu.add(0, 7, 3, "🎬 Add to an edit…")
+            menu.add(0, 9, 0, "✏ Rename…")
             menu.add(0, 8, 4, "✏ Edit start and end times…")
             menu.add(0, 4, 4, "★ Stars…")
             menu.add(0, 5, 5, "🗑 Delete")
@@ -297,6 +299,10 @@ class ClipsActivity : AppCompatActivity() {
                     3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).putExtra(PlayerActivity.EXTRA_WHOLE, true).privateFor(c))
                     6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).privateFor(c))
                     7 -> addToEdit(c)
+                    9 -> Rename.ask(this@ClipsActivity, "✏ Name this clip", c.clip.name, "${Format.precise(c.clip.start)}–${Format.precise(c.clip.end)}", allowEmpty = true) { name ->
+                        Store.updateClip(c.video.key, c.clip.copy(name = name))
+                        refresh()
+                    }
                     8 -> ClipTimes.ask(this@ClipsActivity, "✏ Clip times", c.clip.start, c.clip.end, c.video.durationMs) { s, e ->
                         Store.updateClip(c.video.key, c.clip.copy(start = s, end = e))
                         refresh()
@@ -358,8 +364,10 @@ class ClipsActivity : AppCompatActivity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(ClipTile(parent.context))
         override fun onBindViewHolder(h: Holder, position: Int) {
             val c = shown[position]
-            h.tile.title.text = (if (!isPrivate && Store.isPrivate(c.video.key)) "🔒 " else "") + c.video.name
+            // ✏ A named clip shows its name, and which video it's from.
+            h.tile.title.text = (if (!isPrivate && Store.isPrivate(c.video.key)) "🔒 " else "") + c.clip.name.ifBlank { c.video.name }
             h.tile.info.text = listOf(
+                if (c.clip.name.isNotBlank()) c.video.name else "",
                 "${Format.dur(c.clip.start)}–${Format.dur(c.clip.end)}",
                 String.format(java.util.Locale.US, "%.1f s", c.clip.length / 1000.0),
                 Format.stars(c.clip.rating),

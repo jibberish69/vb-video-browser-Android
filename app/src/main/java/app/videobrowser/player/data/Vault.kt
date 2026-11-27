@@ -246,6 +246,19 @@ object Vault {
         return out
     }
 
+    /**
+     * ✏ A vault video's new name: kept in its note (the file inside the vault keeps its own name,
+     * which nobody sees), and used when it's put back in the gallery.
+     */
+    fun rename(context: Context, e: Entry, name: String): VideoRef {
+        val note = File(e.folder, INFO)
+        val o = JSONObject(note.readText()).put("name", name)
+        val tmp = File(e.folder, "$INFO.tmp")
+        tmp.writeText(o.toString())
+        if (!tmp.renameTo(note)) throw IOException("couldn't rename it")
+        return read(e.folder)?.ref ?: throw IOException("couldn't rename it")
+    }
+
     /** Deletes a vault video and its note (🗑 Delete in the private area). */
     fun delete(context: Context, ref: VideoRef): Boolean {
         val e = entryAt(context, ref.uri) ?: return false

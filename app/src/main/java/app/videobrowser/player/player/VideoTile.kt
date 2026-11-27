@@ -552,6 +552,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             .build()
     }
 
+    /** ✏ [old] was renamed to [now]: this tile, if it shows it, goes on under the new name. */
+    fun renamed(old: VideoRef, now: VideoRef) {
+        if (ref?.key != old.key && ref?.uri != old.uri) return
+        ref = now
+        if (mode == Mode.NORMAL) title.text = now.name
+    }
+
     private fun showWallClip(c: ClipRef) {
         // Watch time so far belongs to the clip that just ended; a new interval starts for this one.
         val now = SystemClock.elapsedRealtime()
@@ -559,7 +566,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (player.isPlaying) playStartedAt = now
         wallClip = c
         ref = c.video
-        title.text = c.video.name
+        title.text = c.clip.name.ifBlank { c.video.name }
         pendingZoom = c.clip.zoom ?: Zoom(1f, 0.5f, 0.5f)
         applyPendingZoom()
         paintFav()

@@ -142,7 +142,8 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onPutBack(refs: List<VideoRef>) = actions.confirmPutBack(refs)
     override fun onMoveIntoVault(refs: List<VideoRef>) = actions.moveIntoVault(refs)
 
-    override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
+    override fun onInfo(ref: VideoRef) = actions.showInfo(ref) { library.renamed(ref, it) }
+    override fun onRename(ref: VideoRef) = actions.rename(ref) { library.renamed(ref, it) }
 
     /** 💡 What's where in the private area: when ? is tapped ([force]), or once if tips are on. */
     private fun privateTips(force: Boolean = false) {

@@ -125,6 +125,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         onVideosDeleted(gone)
     }
 
+    /** ✏ A video was renamed: the tiles showing it carry its new name. */
+    private fun renamed(old: VideoRef, now: VideoRef) {
+        grid.order.forEach { it.renamed(old, now) }
+    }
+
     internal fun onVideosDeleted(gone: List<VideoRef>) {
         val keys = gone.map { it.key }.toSet()
         grid.order.toList().forEach { t ->
@@ -457,7 +462,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
             else Store.allClips(private = isPrivate)
         val clips = pool.filter { c ->
-            c.clip.rating >= minStars && words.all { it in c.video.name.lowercase() }
+            c.clip.rating >= minStars && words.all { it in c.video.name.lowercase() || it in c.clip.name.lowercase() }
         }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
         if (clips.isEmpty()) {
             Toast.makeText(this, "No clips to show yet. Save some with ✂ in the player.", Toast.LENGTH_LONG).show()
@@ -932,6 +937,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         m.add(37, "🧒", "Lock the screen (for kids)")
         m.add(22, "📊", "Playback stats", MoreMenu.onOff(statsOn))
         m.add(16, "ℹ️", "Info")
+        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(39, "✏", "Rename…")
         if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(17, "🗑", "Delete from the phone…")
 
         m.section("❓ Help")
@@ -988,7 +994,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             13 -> tile.seekBy(-back * 1000L)
             14 -> tile.seekBy(ahead * 1000L)
             15 -> toggleGridLayout()
-            16 -> (tile.wallClip?.video ?: tile.ref)?.let { actions.showInfo(it) }
+            16 -> (tile.wallClip?.video ?: tile.ref)?.let { r -> actions.showInfo(r) { now -> renamed(r, now) } }
+            39 -> tile.ref?.let { r -> actions.rename(r) { now -> renamed(r, now) } }
             17 -> tile.ref?.let { r ->
                 tile.pause()
                 actions.confirmDelete(listOf(r))

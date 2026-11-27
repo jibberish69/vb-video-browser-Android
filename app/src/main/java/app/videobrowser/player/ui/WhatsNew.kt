@@ -24,6 +24,7 @@ object WhatsNew {
         Line("🔒", "Hiding now takes a video out of the phone's gallery into VB Player's vault, so WhatsApp, Photos and the Files app can't see it. Its clips and history come along. 🔓 Unhide puts it back."),
         Line("⚠", "Videos you hid before are still in the gallery: open 🔒 Private and tap Move into the vault. Android asks once to allow removing them from the gallery."),
         Line("🗑", "In the vault, videos live only in VB Player: uninstalling it or clearing its storage deletes them."),
+        Line("✏", "Rename videos (long-press → ⋯ → Rename, ✏ Rename in Info, or ⋯ in the player) and name clips (a clip's ⋯ → Rename). Clips and history stay with a renamed video."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

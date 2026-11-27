@@ -421,6 +421,7 @@ object Store {
                     co.put("rating", c.rating)
                     co.put("on", c.on)
                     co.put("created", c.created)
+                    if (c.name.isNotEmpty()) co.put("name", c.name)
                     c.zoom?.let { z -> co.put("zoom", zoomJson(z)) }
                     clips.put(co)
                 }
@@ -500,6 +501,7 @@ object Store {
                         zoom = z,
                         on = c.optBoolean("on", true),
                         created = c.optLong("created"),
+                        name = c.optString("name"),
                     )
                 }
                 out[key] = VideoRecord(
