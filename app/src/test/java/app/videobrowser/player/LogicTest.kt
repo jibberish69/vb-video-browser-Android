@@ -611,4 +611,19 @@ class LogicTest {
         assertEquals("Beach (clips)", ep.defaultName(v, emptyList(), "clips"))
         assertEquals("Beach (clips 2)", ep.defaultName(v, listOf("beach (clips)"), "clips"))
     }
+
+    @Test fun keepOnlyLeavesWhatIsBetweenAAndB() {
+        val ep = app.videobrowser.player.player.EditPlan
+        val v = app.videobrowser.player.data.VideoRef("content://media/1", "Match.mp4", 100, durationMs = 1_200_000)
+        val w = app.videobrowser.player.data.VideoRef("content://media/2", "Goal.mp4", 200, durationMs = 60_000)
+        // One part: the first 4 minutes; keep 1:00–2:00 of it.
+        val one = listOf(app.videobrowser.player.data.EditPart(v, 0, 240_000))
+        assertEquals(listOf(60_000L to 120_000L), ep.keep(one, EditPlan.Mark(0, 60_000), EditPlan.Mark(0, 120_000)).map { it.start to it.end })
+        // Either order.
+        assertEquals(listOf(60_000L to 120_000L), ep.keep(one, EditPlan.Mark(0, 120_000), EditPlan.Mark(0, 60_000)).map { it.start to it.end })
+        // Across parts: the end of the first, the start of the second.
+        val two = one + app.videobrowser.player.data.EditPart(w, 10_000, 50_000)
+        val kept = ep.keep(two, EditPlan.Mark(0, 200_000), EditPlan.Mark(1, 20_000))
+        assertEquals(listOf(200_000L to 240_000L, 10_000L to 20_000L), kept.map { it.start to it.end })
+    }
 }

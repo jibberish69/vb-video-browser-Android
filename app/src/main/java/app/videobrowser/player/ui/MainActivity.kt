@@ -144,6 +144,13 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
         startActivity(PlayerActivity.intent(this, refs))
     }
 
+    /** ▤ A video's clips: pick one to start its clips playlist at (or the whole video). */
+    override fun onClipsOf(ref: VideoRef) {
+        ClipChooser.show(this, ref, onWhole = { startActivity(PlayerActivity.intent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_WHOLE, true)) }) { c ->
+            startActivity(PlayerActivity.loopIntent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_START_CLIP, c.id))
+        }
+    }
+
     override fun onOpenPrivate() {
         startActivity(Intent(this, PrivateActivity::class.java))
     }

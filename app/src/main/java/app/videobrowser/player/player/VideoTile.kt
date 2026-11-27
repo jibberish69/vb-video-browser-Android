@@ -1149,6 +1149,17 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (!c.selected) selectSubtitles(c)
     }
 
+    /** ▤ In a clips loop: goes to the saved clip [clipId] (the loop carries on from there). False if it isn't in the loop. */
+    fun jumpToClip(clipId: String): Boolean {
+        if (mode != Mode.CLIPS) return false
+        val i = parts.indexOfFirst { it.seg.clip?.id == clipId }
+        if (i < 0 || i >= player.mediaItemCount) return false
+        player.seekTo(i, 0)
+        player.play()
+        showPart(parts[i])
+        return true
+    }
+
     /** Every video this tile shows, or has lined up to show next. */
     fun videosInPlay(): List<VideoRef> = when (mode) {
         Mode.NORMAL -> listOfNotNull(ref)

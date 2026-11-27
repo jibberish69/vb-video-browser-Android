@@ -80,6 +80,8 @@ class LibraryPanel(
         fun onFingerprint(): Boolean = false
         /** Selection ⋯ → Loop their clips: one tile, each video's clips one after another, round and round. */
         fun onLoopClips(refs: List<VideoRef>) {}
+        /** ▤ The ✂ badge of a video with clips: pick one of them to play. */
+        fun onClipsOf(ref: VideoRef) {}
         /** ? on the top bar: what this screen's buttons do. */
         fun onHelp() {}
         /** 🔐 Private area, selection ⋯ → Open in a trusted app (one video). */
@@ -515,6 +517,7 @@ class LibraryPanel(
             menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Show in the main library again" else "🔒 Hide in VB Player")
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
+            if (!pickMode && refs.size == 1 && Store.loopableClips(refs[0].key).isNotEmpty()) menu.add(0, MENU_PICK_CLIP, 0, "▤ Play one of its clips…")
             menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
             // 🔐 One private video at a time, in an app VB Player trusts.
             if (privateMode && refs.size == 1 && VaultShare.canOpen(refs[0])) {
@@ -532,6 +535,10 @@ class LibraryPanel(
             MENU_PRIVATE -> privateSelected(!privateMode)
             MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
+            MENU_PICK_CLIP -> refs.singleOrNull()?.let { r ->
+                selected.clear(); selectedRefs.clear(); paintSelection()
+                listener.onClipsOf(r)
+            }
             in MENU_OPEN_IN until MENU_OPEN_IN + 10 -> {
                 val app = TrustedApps.installed(context).getOrNull(id - MENU_OPEN_IN)?.first
                 val r = refs.singleOrNull()
@@ -661,6 +668,14 @@ class LibraryPanel(
             val nClips = rec?.clips?.count { it.on } ?: 0
             tile.clips.text = "✂ $nClips"
             tile.clips.visibility = if (nClips > 0) VISIBLE else GONE
+            // ✂ N: a tap lists its clips to pick one to play (picking videos or adding them, the tile's own tap).
+            if (nClips > 0 && !pickMode) {
+                tile.clips.setOnClickListener { if (selected.isEmpty()) listener.onClipsOf(ref) else toggleSelect(ref) }
+                tile.clips.contentDescription = "Its $nClips clips: pick one to play"
+            } else {
+                tile.clips.setOnClickListener(null)
+                tile.clips.isClickable = false
+            }
             tile.fav.visibility = if (rec?.fav == true) VISIBLE else GONE
             val pos = rec?.pos ?: 0
             val dur = maxOf(ref.durationMs, rec?.ref?.durationMs ?: 0)
@@ -740,6 +755,7 @@ class LibraryPanel(
         /** As many as the player shows at once. */
         val MAX_PICKS = app.videobrowser.player.player.TileMath.MAX_TILES
         const val MENU_OPEN_IN = 20
+        const val MENU_PICK_CLIP = 6
         private const val PAYLOAD_SELECTION = "sel"
         private val io = Executors.newSingleThreadExecutor()
     }

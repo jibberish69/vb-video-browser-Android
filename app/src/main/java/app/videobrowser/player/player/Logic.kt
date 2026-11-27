@@ -440,6 +440,23 @@ object EditPlan {
         return out to next
     }
 
+    /**
+     * ▣ Keeps only what lies between [a] and [b] (either order): the rest of the edit goes. Pieces
+     * shorter than [MIN_PART_MS] go too; empty if nothing is left.
+     */
+    fun keep(parts: List<EditPart>, a: Mark, b: Mark): List<EditPart> {
+        if (parts.isEmpty()) return parts
+        val x = clamp(parts, minOf(a, b))
+        val y = clamp(parts, maxOf(a, b))
+        val out = ArrayList<EditPart>()
+        for (i in x.index..y.index) {
+            val p = parts[i]
+            val q = p.copy(start = if (i == x.index) x.at else p.start, end = if (i == y.index) y.at else p.end)
+            if (q.length >= MIN_PART_MS) out += q
+        }
+        return out
+    }
+
     /** Part [i] starts at [at] instead (what came before it in that part is cut); null if too little would be left. */
     fun startAt(parts: List<EditPart>, i: Int, at: Long): List<EditPart>? {
         val p = parts.getOrNull(i) ?: return null

@@ -366,7 +366,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (refs.isEmpty()) { refusePrivate(); return true }
         if (i.getBooleanExtra(EXTRA_LOOP_CLIPS, false)) {
             // One tile: each video's clips (or the whole video), one after another, round and round.
-            addTile().openClips(refs)
+            val t = addTile()
+            t.openClips(refs)
+            // ▤ Started from a clip picked in a list.
+            i.getStringExtra(EXTRA_START_CLIP)?.let { t.jumpToClip(it) }
             paintAllSound()
             return true
         }
@@ -749,7 +752,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val e = Edit(Store.newEditId(), EditPlan.defaultName(r, takenEditNames()), listOf(EditPart(r, 0, d)))
         tile.openEdit(e, atMs = tile.position(), draft = true)
         onEdit(tile)
-        Toast.makeText(this, "Set A where a boring part starts and B where it ends, then ✂ Cut", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Drag the strip's handles to trim the start and end; A and B cut out parts inside", Toast.LENGTH_LONG).show()
     }
 
     /** 🎬 Keeps what a clips loop plays (each video's clips, in order) as an edit, and plays on as that. */
@@ -795,6 +798,31 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val name = if (videos.distinctBy { it.key }.size > 1) EditPlan.uniqueName(first.name.substringBeforeLast('.') + " and more", takenEditNames(), "clips")
             else EditPlan.defaultName(first, takenEditNames(), "clips")
         export.ask(Edit(Store.newEditId(), name, parts), unsaved = true)
+    }
+
+    /** ▤ One of the video's saved clips to play: the clips loop goes on from there. */
+    fun pickClip(tile: VideoTile) {
+        val r = tile.ref ?: return
+        app.videobrowser.player.ui.ClipChooser.show(this, r, onWhole = if (tile.mode == VideoTile.Mode.NORMAL) null else ({ tile.open(r) })) { c ->
+            if (clipPanel.tile === tile) hideClips()
+            if (!tile.jumpToClip(c.id)) {
+                tile.openClips(listOf(r))
+                tile.jumpToClip(c.id)
+            }
+        }
+    }
+
+    /**
+     * 🎬 A saved clip on its own, in the edit tools: trim it, cut parts out, keep only a part, split
+     * off smaller clips, or save it as a video file. (Saved as an edit at the first change.)
+     */
+    fun editClip(tile: VideoTile, clip: app.videobrowser.player.data.Clip) {
+        val r = tile.ref ?: return
+        if (clipPanel.tile === tile) hideClips()
+        val name = EditPlan.uniqueName(r.name.substringBeforeLast('.') + " " + app.videobrowser.player.util.Format.dur(clip.start), takenEditNames(), "clip")
+        val e = Edit(Store.newEditId(), name, listOf(EditPart(r, clip.start, clip.end, zoom = clip.zoom)))
+        tile.openEdit(e, atMs = 0, draft = true)
+        onEdit(tile)
     }
 
     /** ⏬ Adds a video at the end of the edit a tile plays: its clips if it has any, else all of it. */
@@ -848,7 +876,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             m.add(20, "▶", "Play normally (stop the clips loop)")
             m.add(30, "🎬", "Save this loop as an edit")
             m.add(42, "⬇", "Save these clips as a video file…")
+            if ((tile.ref?.let { app.videobrowser.player.ui.ClipChooser.clipsOf(it).size } ?: 0) > 1) m.add(44, "▤", "Pick a clip to play…")
         }
+        if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(44, "▤", "Play one of its clips…")
         if (inEdit) {
             m.add(26, "✂", "Edit tools: cut out parts")
             if (tile.editParts.size > 1) m.add(2, "⏭", "Next part")
@@ -948,6 +978,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             40 -> app.videobrowser.player.ui.Tutorials.practice(this)
             41 -> root.post { firstTips(force = true) }
             43 -> addClipTile()
+            44 -> pickClip(tile)
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
@@ -1540,6 +1571,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         const val EXTRA_ZOOM_X = "zoomX"
         const val EXTRA_ZOOM_Y = "zoomY"
         const val EXTRA_LOOP_CLIPS = "loopClips"
+        /** ▤ The saved clip (its id) a clips loop starts at. */
+        const val EXTRA_START_CLIP = "startClip"
         const val EXTRA_WHOLE = "whole"
         const val EXTRA_EDIT = "edit"
         const val EXTRA_PRACTICE = "practice"

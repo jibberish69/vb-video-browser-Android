@@ -88,6 +88,8 @@ object Help {
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
 • The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.
 • The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own stretch; drag its A or B to fine-tune it (the video above shows the exact frame), ▶ plays it, ⋯ has more.<br>
+• A video with clips shows <b>✂ N</b> on its picture in the library: tap it to pick one of its clips to play (the clips playlist goes on from there), all of them, or the whole video. In the player: ⋯ → <b>▤ Pick a clip to play</b>.<br>
+• A saved clip's ⋯ → <b>🎬 Edit this clip</b> opens just that clip in the edit tools: trim it, <b>✂ Cut A–B</b> out of it, <b>▣ Keep A–B</b> only, or <b>★ As a clip</b> to split a smaller clip off it; <b>⬇ Save as a video</b> makes it a file of its own.<br>
 """),
         Topic("loops", "🔁", "Clip loops and the clip wall", """
 • <b>🔁 Loop all saved clips</b> (in ✂, or ⋯ → Clips and edits) plays a video's clips in order, then starts again. The video remembers this and opens that way next time; ⋯ → ▶ Play normally stops it.<br>

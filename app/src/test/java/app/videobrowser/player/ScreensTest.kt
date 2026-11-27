@@ -63,6 +63,7 @@ import app.videobrowser.player.data.TrustedApps
 import app.videobrowser.player.data.VaultLinks
 import app.videobrowser.player.data.VaultProvider
 import app.videobrowser.player.player.TrimMath
+import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.BufferBudget
 import app.videobrowser.player.player.BackgroundSound
 import app.videobrowser.player.ui.VaultImportActivity
@@ -2284,6 +2285,75 @@ class ScreensTest {
         idle()
         assertTrue(player.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
         Prefs.privateScreenshots = false
+    }
+
+    @Test fun aVideosClipsCanBePickedToPlayFromTheLibrary() {
+        grant()
+        val v = ref(0)
+        Store.addClip(v, 10_000, 15_000, 1, 0, null)
+        Store.addClip(v, 30_000, 36_000, 1, 3, null)
+        Store.addClip(v, 50_000, 55_000, 1, 0, null)
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        // The ✂ 3 badge on the video lists its clips.
+        findAll(grid.getChildAt(0)).filterIsInstance<android.widget.TextView>().first { it.text.toString() == "✂ 3" }.performClick(); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val list = d.window!!.decorView
+        assertTrue(treeText(list), treeText(list).contains("All 3 clips") && treeText(list).contains("0:30.0–0:36.0") && treeText(list).contains("The whole video"))
+        list.findNamed("chooser:clip1")!!.performClick(); idle()
+        val started = shadowOf(home).nextStartedActivity
+        assertTrue(started.getBooleanExtra(PlayerActivity.EXTRA_LOOP_CLIPS, false))
+        val second = Store.clips(v.key).sortedBy { it.start }[1]
+        assertEquals(second.id, started.getStringExtra(PlayerActivity.EXTRA_START_CLIP))
+        // The player starts the clips playlist at that clip, and goes round them all.
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, started))
+        idle()
+        val t = a.tiles.single()
+        assertEquals(VideoTile.Mode.CLIPS, t.mode)
+        assertEquals(1, t.player.currentMediaItemIndex)
+        assertEquals(3, t.player.mediaItemCount)
+        // In the player, ⋯ → ▤ Pick a clip to play, any time.
+        a.onMoreItem(t, 44, t); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).window!!.decorView.findNamed("chooser:clip2")!!.performClick(); idle()
+        assertEquals(2, t.player.currentMediaItemIndex)
+        a.finish()
+    }
+
+    @Test fun aClipCanBeEditedOnItsOwnKeptCutOrSplitIntoSmallerClips() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        // A 20-minute video; its first 4 minutes saved as a clip.
+        val v = longRef("Match.mp4", 1_200_000)
+        Store.addClip(v, 0, 240_000, 1, 0, null)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        // The clip's ⋯ → 🎬 Edit this clip: just those 4 minutes, in the edit tools.
+        a.editClip(t, Store.clips(v.key).single()); idle(10)
+        assertEquals(VideoTile.Mode.EDIT, t.mode)
+        assertEquals(listOf(0L to 240_000L), t.editParts.map { it.start to it.end })
+        val panel = findView(a.window.decorView, EditPanel::class.java)!!
+        assertTrue("the strip shows the clip close up", panel.trimBar().zoomed && panel.trimBar().window().last < 1_200_000)
+        shot(a, "67-edit-a-clip")
+        fun mark(name: String, ms: Long) { t.seekEdit(EditPlan.Mark(0, ms), exact = true); idle(); named(a, name)!!.performClick(); idle() }
+        // ★ 1:00–2:00 as a clip of its own (the edit stays as it is).
+        mark("edit:a", 60_000); mark("edit:b", 120_000)
+        named(a, "edit:asclip")!!.performClick(); idle()
+        assertEquals(listOf(0L to 240_000L, 60_000L to 120_000L), Store.clips(v.key).sortedBy { it.start }.map { it.start to it.end }.sortedBy { it.second - it.first }.reversed())
+        assertEquals(listOf(0L to 240_000L), t.editParts.map { it.start to it.end })
+        // ▣ Keep only 0:30–3:00.
+        mark("edit:a", 30_000); mark("edit:b", 180_000)
+        named(a, "edit:keep")!!.performClick(); idle()
+        assertEquals(listOf(30_000L to 180_000L), t.editParts.map { it.start to it.end })
+        // ✂ Cut 1:00–1:30 out of it.
+        mark("edit:a", 60_000); mark("edit:b", 90_000)
+        named(a, "edit:cut")!!.performClick(); idle()
+        assertEquals(listOf(30_000L to 60_000L, 90_000L to 180_000L), t.editParts.map { it.start to it.end })
+        // ⬇ Save as a video: its own file.
+        named(a, "edit:save")!!.performClick(); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(d.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString().contains("its 2 parts"))
+        a.finish()
     }
 
     @Test fun tipsShowOnlyWhenAskedForOrTurnedOn() {

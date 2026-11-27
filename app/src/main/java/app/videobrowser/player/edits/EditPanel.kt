@@ -141,7 +141,10 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(context.pill("✂ Cut A–B", primary = true) { cut() }.named("edit:cut"), lp(MATCH, WRAP))
+            // A to B: cut it out, keep only it, or make it a clip of its own.
+            addView(context.pill("✂ Cut A–B", primary = true) { cut() }.named("edit:cut"), lp(0, WRAP, 1.1f).apply { marginEnd = dp(6) })
+            addView(context.pill("▣ Keep A–B") { keepOnly() }.named("edit:keep"), lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            addView(context.pill("★ As a clip") { asClip() }.named("edit:asclip"), lp(0, WRAP, 1f))
         }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
 
         listTitle = context.text("", 13f, R.color.muted).apply { setPadding(0, dp(8), 0, dp(2)) }
@@ -291,6 +294,43 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         change(e.copy(parts = left), at, "Cut ${Format.precise(removed)}")
     }
 
+    /** ▣ Only A to B stays; the rest of the edit goes (↩ Undo brings it back). */
+    private fun keepOnly() {
+        val t = tile ?: return
+        val e = t.edit ?: return
+        val x = a
+        val y = b
+        if (x == null || y == null || timeOf(y) - timeOf(x) < EditPlan.MIN_PART_MS) {
+            Toast.makeText(context, "Set A where the part to keep starts and B where it ends, then ▣ Keep", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val kept = EditPlan.keep(e.parts, x, y)
+        if (kept.isEmpty()) return
+        change(e.copy(parts = kept), 0, "Kept ${Format.precise(EditPlan.totalMs(kept))}")
+    }
+
+    /** ★ A to B saved as a clip of its video (a smaller clip out of a bigger one); the edit stays as it is. */
+    private fun asClip() {
+        val x = a
+        val y = b
+        val parts = parts()
+        if (x == null || y == null || timeOf(y) - timeOf(x) < EditPlan.MIN_PART_MS) {
+            Toast.makeText(context, "Set A and B around the part to save as a clip", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val s = EditPlan.clamp(parts, minOf(x, y))
+        val e = EditPlan.clamp(parts, maxOf(x, y))
+        if (s.index != e.index) {
+            Toast.makeText(context, "A and B must be in the same part (one video)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val p = parts[s.index]
+        app.videobrowser.player.data.Store.addClip(p.video, s.at, e.at, 1, 0, p.zoom)
+        Toast.makeText(context, "Saved as a clip of ${p.video.name.substringBeforeLast('.')} (${Format.precise(s.at)}–${Format.precise(e.at)}), in ✂ Clips", Toast.LENGTH_LONG).show()
+        this.a = null; this.b = null; target = 'A'
+        paint(force = true)
+    }
+
     private fun startHere() {
         val t = tile ?: return
         val e = t.edit ?: return
@@ -420,7 +460,13 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         val one = onePart()
         trim.visibility = if (one != null) VISIBLE else GONE
         if (one != null) {
-            trim.setVideo(one.video.uri, maxOf(activity.videoLength(one.video), one.end))
+            val whole = maxOf(activity.videoLength(one.video), one.end)
+            trim.setVideo(one.video.uri, whole)
+            // A short part of a long video (a clip being edited): the strip shows it close up, with room either side.
+            if (one.end - one.start < whole / 2) {
+                val pad = maxOf((one.end - one.start) / 3, 5_000L)
+                trim.zoomTo((one.start - pad).coerceAtLeast(0)..(one.end + pad).coerceAtMost(whole))
+            } else if (trim.zoomed) trim.zoomTo(null)
             trim.setMarks(one.start, one.end, emptyList())
             paintTrim(one.start, one.end)
         } else {

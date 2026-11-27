@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("✂", "Tap ✂ N on a video in the library to pick which of its clips to play. A clip's ⋯ → Edit this clip: cut parts out, keep only a part, split off smaller clips, or save it as its own file."),
         Line("▤", "Clip tools: a Saved clips tab lists every clip with its own timeline of pictures; drag A and B to fine-tune each one."),
         Line("➕", "＋ picks several videos at once (long-press in the list), on a clip wall too; with several videos, ⋯ starts with adding."),
         Line("📷", "⚙ Settings → Private area can allow screenshots there."),

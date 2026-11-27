@@ -127,6 +127,15 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
         startActivity(Intent(this, ClipsActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
     }
 
+    /** ▤ A private video's clips: pick one to start its clips playlist at (or the whole video). */
+    override fun onClipsOf(ref: VideoRef) {
+        ClipChooser.show(this, ref, onWhole = {
+            startActivity(PlayerActivity.intent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_WHOLE, true).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+        }) { c ->
+            startActivity(PlayerActivity.loopIntent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_START_CLIP, c.id).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+        }
+    }
+
     override fun onRequestAccess() = findHidden()
 
     override fun onDelete(refs: List<VideoRef>) = actions.confirmDelete(refs)
