@@ -805,6 +805,10 @@ class DeviceTest {
         scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
         Thread.sleep(1_500)
         step("back: ${main { act().tiles.size }} tiles")
+        // Left, they paused (as they should); Play on each, as someone coming back does.
+        assertTrue("paused while away", main { act().tiles.none { it.player.playWhenReady } })
+        main { act().tiles.forEach { it.player.play() } }
+        waitFor("playing again", 20_000) { act().tiles.all { it.player.isPlaying } }
         // ＋ Add a video opens the picker; Back closes it. Then one video closed.
         main { act().onAdd(act().tiles[0]) }
         Thread.sleep(1_000)
@@ -851,15 +855,15 @@ class DeviceTest {
         val r = video("twosubs.mp4")
         val a = player(PlayerActivity.intent(ctx, listOf(r)))
         val t = main { a.tiles.single() }
-        waitFor("its two subtitle tracks", 20_000) { main { t.subtitleTracks().size } == 2 }
+        waitFor("its two subtitle tracks", 20_000) { t.subtitleTracks().size == 2 }
         log("subtitle tracks: ${main { t.subtitleTracks().map { "${it.label} ${it.selected}" } }}")
         main { t.chooseSubtitles(t.subtitleTracks()[1]) }
-        waitFor("the second one showing") { main { t.subtitleTracks().getOrNull(1)?.selected == true } }
+        waitFor("the second one showing") { t.subtitleTracks().getOrNull(1)?.selected == true }
         main { a.finish() }
         // Opened again: the same track, without choosing it again.
         val b = player(PlayerActivity.intent(ctx, listOf(r)))
         val u = main { b.tiles.single() }
-        waitFor("the second one again", 20_000) { main { u.subtitleTracks().getOrNull(1)?.selected == true } }
+        waitFor("the second one again", 20_000) { u.subtitleTracks().getOrNull(1)?.selected == true }
         log("subtitle tracks reopened: ${main { u.subtitleTracks().map { "${it.label} ${it.selected}" } }}")
     }
 
