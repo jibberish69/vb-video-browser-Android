@@ -71,13 +71,14 @@ object Help {
 • Subtitles, the sound track and the picture's shape are remembered for each video.<br>
 • Only one video plays sound: tap the speaker on the one you want to hear.
 """),
-        Topic("several", "▦", "Up to four videos at once", """
+        Topic("several", "▦", "Up to 12 videos at once", """
 • In the library, <b>long-press</b> a video, tap up to three more, then <b>▦ Play</b>.<br>
-• Or, while a video plays, tap <b>＋</b> to add another. With four playing, a new one replaces the last.<br>
+• Or, while a video plays, tap <b>＋</b> to add another, up to 12. With 12 playing, a new one replaces the last.<br>
 • Each video zooms, jumps, pauses and changes speed on its own.<br>
 • With two videos, drag the bar between them to give one more room. Double-tap the bar to even them up.<br>
 • ⋯ → <b>Videos on screen</b>: move a video one place, show only this one, or close it.<br>
-• Upright, three or four videos stack in rows. Sideways, four make a 2×2 grid. For 2×2 while upright: ⋯ → Picture → Four videos as a 2×2 grid.
+• Upright, three or four videos stack in rows. Sideways, four make a 2×2 grid. For 2×2 while upright: ⋯ → Picture → Four videos as a 2×2 grid. Five or more make the grid that gives each picture the most room (3×3, 3×4, …).<br>
+• How many play smoothly together depends on the phone: each video needs one of its video decoders, and after those run out VB Player uses slower software ones. A tile that can't start says so; close one, or pick smaller videos. Videos share the memory VB Player has for reading ahead, so more videos each read less far ahead.
 """),
         Topic("clips", "✂", "Clips: save the best parts", """
 • In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⚡ Quick: A now, B a few seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>
@@ -91,7 +92,7 @@ object Help {
 • <b>🔁 Loop all saved clips</b> (in ✂, or ⋯ → Clips and edits) plays a video's clips in order, then starts again. The video remembers this and opens that way next time; ⋯ → ▶ Play normally stops it.<br>
 • ⋯ → <b>⏬ Play next</b> queues another video after this one. Each plays its clips (or all of it, if it has none), round and round. ⏭ goes to the next clip.<br>
 • In the library, long-press videos, then ⋯ → <b>🔁 Loop their clips</b> to play them like that one after another.<br>
-• <b>▦ Clip wall</b> (Clips tab) fills up to four tiles with your clips. Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
+• <b>▦ Clip wall</b> (Clips tab) fills four tiles with your clips (⚙ Settings → Clips: from 1 to 12; ＋ adds more). Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
 """),
         Topic("edits", "🎬", "Edits: cut out the boring parts", """
 • In the player, ⋯ → <b>🎬 Cut out boring parts</b>. Set <b>A</b> where a boring stretch starts and <b>B</b> where it ends, then <b>✂ Cut A–B</b>. It plays on without that stretch, as one video. Cut as many as you like; <b>↩ Undo</b> brings the last one back.<br>

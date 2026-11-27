@@ -42,7 +42,7 @@ object Welcome {
     class Card(val art: String, val title: String, val text: String)
 
     val cards = listOf(
-        Card("🎞", "Welcome to VB Player", "Your phone's videos, up to four playing at once. Tap a video to play it. Long-press one to pick several. Videos, Clips and Edits are the tabs along the bottom."),
+        Card("🎞", "Welcome to VB Player", "Your phone's videos, up to 12 playing at once. Tap a video to play it. Long-press one to pick several. Videos, Clips and Edits are the tabs along the bottom."),
         Card("gestures", "Touch the video", "Tap to pause. Double-tap a side to jump. Swipe sideways to move, up and down for brightness (left half) and volume (right half). Pinch to zoom, hold to play fast."),
         Card("✂ 🎬", "Clips and edits", "✂ marks the best part of a video as a clip: loop it, save it, or fill the clip wall with your clips. 🎬 cuts the boring parts out, and can save the result as a new video."),
         Card("🔒", "Private area", "Hide videos behind a PIN or your fingerprint: long-press a video, then ⋯ → Hide in VB Player. They show only in 🔒 Private."),

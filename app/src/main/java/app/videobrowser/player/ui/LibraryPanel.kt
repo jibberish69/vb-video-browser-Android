@@ -212,7 +212,7 @@ class LibraryPanel(
         body.addView(spinner, flp(WRAP, WRAP, Gravity.CENTER))
         addView(body, lp(MATCH, 0, 1f))
 
-        // Selection bar: long-press tiles to pick up to four, then play them together, or hide them.
+        // Selection bar: long-press tiles to pick up to twelve, then play them together, or hide them.
         selectLabel = context.text("", 15f, R.color.text, bold = true)
         selectHint = context.text("", 12f, R.color.muted)
         selectBar = LinearLayout(context).apply {
@@ -478,7 +478,7 @@ class LibraryPanel(
         } else {
             selectBar.visibility = VISIBLE
             selectLabel.text = "${selected.size} picked"
-            selectHint.text = if (selected.size >= 4) "Most at once" else "Tap up to ${4 - selected.size} more"
+            selectHint.text = if (selected.size >= MAX_PICKS) "The most at once" else "Tap up to ${MAX_PICKS - selected.size} more"
         }
         adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
     }
@@ -593,8 +593,8 @@ class LibraryPanel(
         if (selected.remove(ref.uri)) {
             selectedRefs.remove(ref.uri)
         } else {
-            if (selected.size >= 4) {
-                android.widget.Toast.makeText(context, "Up to four videos at once", android.widget.Toast.LENGTH_SHORT).show()
+            if (selected.size >= MAX_PICKS) {
+                android.widget.Toast.makeText(context, "Up to $MAX_PICKS videos at once", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
             selected += ref.uri
@@ -611,7 +611,7 @@ class LibraryPanel(
         }
     }
 
-    /** Long-press picks videos to play together (up to four); tapping then adds more. */
+    /** Long-press picks videos to play together (up to twelve); tapping then adds more. */
     @Suppress("UNUSED_PARAMETER")
     private fun onTileLongPress(ref: VideoRef, anchor: View) {
         if (pickMode) { listener.onPick(ref); return }
@@ -722,6 +722,8 @@ class LibraryPanel(
         const val MENU_INFO = 3
         const val MENU_DELETE = 4
         const val MENU_LOOP = 5
+        /** As many as the player shows at once. */
+        val MAX_PICKS = app.videobrowser.player.player.TileMath.MAX_TILES
         const val MENU_OPEN_IN = 20
         private const val PAYLOAD_SELECTION = "sel"
         private val io = Executors.newSingleThreadExecutor()

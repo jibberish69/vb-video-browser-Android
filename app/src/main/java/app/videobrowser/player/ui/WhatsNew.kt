@@ -22,6 +22,9 @@ object WhatsNew {
     /** What this version adds. */
     val lines = listOf(
         Line("🔐", "Private videos open in Astra VB Player or Clip Cutter, and nowhere else: in 🔒 Private, ⋯ → Open in. Clips cut there come back into 🔒 Private, never the gallery."),
+        Line("▦", "Up to 12 videos at once (long-press to pick, or ＋ in the player), in a grid that gives each the most room."),
+        Line("⬇", "Save looped clips as one new video file: in the clip tools, ⋯ while clips loop, or the Clips tab."),
+        Line("🔒", "Pick videos with a long-press, then 🔒 Hide right on the bar (🔓 Unhide in the private area)."),
         Line("🎞", "Clip tools: a strip of the video's pictures with A and B handles to drag."),
         Line("💡", "Tips no longer pop up by themselves. Tap ? on a screen to see what its buttons do, or turn tips on in ⚙ Settings → Help and tips."),
         Line("⚙", "A newer video engine (Media3 1.9) with many playback fixes."),

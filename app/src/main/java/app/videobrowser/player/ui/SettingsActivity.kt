@@ -184,13 +184,16 @@ class SettingsActivity : AppCompatActivity() {
         toggle("Kids' lock also pins the screen", "⋯ → 🧒 Lock the screen in the player. With this on, Android's screen pinning keeps Home and Recents closed too (Android asks the first time, and shows how to unpin)", Prefs.kidsPin) { Prefs.kidsPin = it }
         toggle("Videos grow when the controls drop away", "Fills the tiles, cropping a little off the edges; they shrink back when you touch", Prefs.enlargeIdle) { Prefs.enlargeIdle = it }
         toggle("Fill the tiles", "Crops the edges so there are no black bars", Prefs.fill) { Prefs.fill = it }
-        toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu)", Prefs.gridUpright) { Prefs.gridUpright = it }
+        toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu). Five or more always make a grid.", Prefs.gridUpright) { Prefs.gridUpright = it }
 
         section("✂ Clips")
         choice("⚡ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
             Prefs.quickClipSecs = Prefs.quickChoices[it]
         }
         toggle("Clip wall: repeat each clip until ⏭", "Off: each tile moves on by itself when its clip ends", Prefs.wallRepeat) { Prefs.wallRepeat = it }
+        val wallSizes = listOf(1, 2, 4, 6, 9, 12)
+        choice("▦ Clip wall: videos at once", wallSizes.map { "$it" }, wallSizes.indexOf(Prefs.wallTiles).coerceAtLeast(2)) { Prefs.wallTiles = wallSizes[it] }
+        add(text("How many really play together depends on the phone's video decoders: a tile that can't start says so. ＋ on the wall adds more, up to ${app.videobrowser.player.player.TileMath.MAX_TILES}.", 13f, R.color.muted), "clip wall videos at once tiles decoders")
 
         section("🛡 Privacy")
         toggle("Don't keep watch history", "No resume points, views, play time or Recently watched while this is on. Favorites and clips are still kept.", Prefs.incognito) { Prefs.incognito = it }

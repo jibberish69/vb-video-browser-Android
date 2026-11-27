@@ -1,6 +1,6 @@
 # VB Player
 
-A video player for Android phones, built around the parts of **Video Browser** that work best on a phone: up to four videos at once, zoom on each video separately, double-tap the sides to jump, controls that get out of the way, and A–B clips with a clip wall.
+A video player for Android phones, built around the parts of **Video Browser** that work best on a phone: up to 12 videos at once, zoom on each video separately, double-tap the sides to jump, controls that get out of the way, and A–B clips with a clip wall.
 
 It plays the videos **stored on the phone**, so it works away from home and without the PC. It also opens links from **Video Browser on the PC** (its "↗ Play in another app" button) while the phone is on the home Wi-Fi.
 
@@ -34,9 +34,11 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - **⋯ opens a grouped panel** over the video instead of one long list: ✂ Clips and edits, ▶ Playback, 🖼 Picture, ▦ Videos on screen, ↗ Share and more, ❓ Help. The group names along the top jump to a group, and each row shows how it's set now (Speed 1.5×, Subtitles On, Sleep timer 12 min left). It is part of the player's own window, so the private area's screenshot block covers it. Two columns when the phone is held sideways.
 - **When a video or clip ends, it plays again** (⚙ Settings → Playback → "When a video or clip ends": Play it again, or Stop). A clip keeps going round until you stop it; with Stop, it plays its "Plays N×" and stops at B.
 
-**Up to four videos at once**
-- In the library, long-press a tile, tap up to three more, then ▦ Play together (♡ in the same bar adds them to favorites). Or tap ＋ in the player; with four playing, a new one replaces the last.
+**Up to 12 videos at once**
+- In the library, long-press a tile, tap up to eleven more, then ▦ Play (🔒 Hide sits beside it). Or tap ＋ in the player; with 12 playing, a new one replaces the last.
 - Sideways: two side by side, three across, four in a **2×2 grid**.
+- **Five to twelve** make the grid that gives each picture the most room (sideways 3+2, 3×3, 4×3; upright two across), a short last row centred. Small tiles show compact controls (sound and ⋯).
+- How many really play at once depends on the phone: each video needs a decoder; when the hardware ones run out VB Player falls back to software ones (slower), and a tile that still can't start says so. All the videos share one read-ahead budget (40 % of the memory Android gives VB Player, split between them, each keeping at least 3 s), so many videos, or a few big 4K ones, don't run VB Player out of memory.
 - Upright: two share the screen at a divider you can drag (double-tap it to even them); **three or four stack in rows**, each the full width. ⋯ → "Show as a 2×2 grid" switches four to 2×2 while upright (and back).
 - Each video zooms, jumps (⏪ ⏩ beside play when the tile is wide enough, or double-tap its sides), pauses, and changes speed on its own.
 - One video plays sound at a time: tap the speaker on the one you want to hear.
@@ -73,10 +75,11 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - **🎞 The strip**: the video's pictures in a row, with A and B as handles to drag (the picture follows, paused on the exact frame when you let go). A tap on the strip goes there; saved clips show as marks under it; 🔍 closes up on the clip for fine changes. The pictures are made on the phone in the background and kept in memory only.
 - Set A and B (or ⚡ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), 🔁 Loop A–B to repeat that part until you stop it, then ★ Save clip with stars, a repeat count and the current zoom. Save as many as you like (A–B, C–D, ...): they're your bookmarks for that video, kept on the phone.
 - Each saved clip: ▶ play (its repeat count), 🔁 loop, ★ stars, and ⋯ (trim by loading A and B, turn off, use the current zoom, delete).
+- **⬇ Save the clips as a video file**: every saved clip of a video, one after another (each once, with its zoom), made into a new MP4 like an edit: ⬇ Save as a video in the clip tools, ⋯ → ⬇ Save these clips as a video file while clips loop, or ⬇ Save as one video in the Clips tab (the clips shown, stars and search applied, in play-in-order order). It's kept in 🎬 Edits too, once Save is pressed; private clips make a private file.
 - **🔁 Loop all saved clips** (in ✂, the player's ⋯, a clip's ⋯ in the Clips tab, or long-press videos in the library → ⋯ → 🔁 Loop their clips): plays the video's clips in time order (each as many times as its "Plays N×"), then starts again at the first, until you tap ✕ on the loop or ⋯ → ▶ Play normally. Each clip keeps its saved zoom. The video remembers: next time it opens, it plays its clips again, until you play it normally. Clips that are turned off are left out.
 - **⏬ Play next** (player ⋯): queue another video after this one. Each queued video plays its clips (or the whole video, if it has none), then the next; after the last, back to the first. ⏭ goes to the next clip.
 - **the Clips tab**: every clip from every video, filtered by stars and search. Tap one to loop it at its saved zoom.
-- **▦ Clip wall**: up to four tiles of your clips, shuffled, avoiding videos already on screen. Each tile repeats its clip until you tap ⏭, which moves it on to another. To have the tiles move on by themselves when a clip ends, turn off ⋯ → Repeat each clip (or in ⚙ Settings). "▶ Play these in order" plays them one after another in one tile.
+- **▦ Clip wall**: four tiles of your clips (⚙ Settings → Clips: 1, 2, 4, 6, 9 or 12; ＋ adds more), shuffled, avoiding videos already on screen. Each tile repeats its clip until you tap ⏭, which moves it on to another. To have the tiles move on by themselves when a clip ends, turn off ⋯ → Repeat each clip (or in ⚙ Settings). "▶ Play these in order" plays them one after another in one tile.
 - **🔒 Show private clips** (Clips tab): after the PIN or a fingerprint, the private videos' clips show with the others (marked 🔒), play in the private player, and join the clip wall and play-in-order. No screenshots while they show; leaving VB Player locks them away again. (The button isn't there if ⚙ Settings hides the 🔒 Private button.)
 - **✏ Type the times**: tap the A or B time in the clip tools to type both, like 2:48.8 or 1:02:03.5 (the picture goes to A). A saved clip's ⋯ → ✏ Edit start and end times (in the clip tools or the Clips tab) changes it in place, keeping its stars, zoom and plays; times that don't make sense are explained, not saved.
 
@@ -118,7 +121,7 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 - It does **not** convert formats for playing. Whatever the phone's own decoders can't play (often WMV, some AVI) shows a clear message; use Video Browser, which converts on the PC. (Saving an edit as a video file needs the phone to decode its videos too.)
 - Clips, favorites and history are kept **on the phone** in VB Player's own storage. They are not synced with Video Browser's clips on the PC. Uninstalling VB Player deletes them.
-- Phones have a limited number of hardware video decoders. Four 4K videos at once may be too many on some phones; the tile says so and you can close one or pick smaller files.
+- Phones have a limited number of hardware video decoders. Twelve videos (or a few 4K ones) at once may be more than a phone can decode; VB Player tries software decoders next, and a tile that still can't start says so; close one or pick smaller files.
 
 ## Build
 
@@ -151,7 +154,7 @@ Robolectric cannot decode video, so the screen pictures show a white box where t
 | `ui/SettingsActivity.kt`, `ui/Help.kt` | ⚙ Settings (search, shortcuts, reset) and ❓ Help by topic. |
 | `ui/Welcome.kt`, `ui/Coach.kt` | 👋 welcome cards; 💡 tips and 👣 walkthroughs (a ring around a named button, and a bubble). |
 | `ui/NavBar.kt`, `player/MorePanel.kt`, `player/Practice.kt` | The library's tabs, the player's grouped ⋯ panel, and the 👆 gesture practice card. |
-| `player/PlayerActivity.kt` | One to four tiles, adding and closing, sound, controls that drop away, audio focus, clip wall. |
+| `player/PlayerActivity.kt` | One to twelve tiles, adding and closing, sound, controls that drop away, audio focus, clip wall. |
 | `player/VideoTile.kt` | One video: its ExoPlayer, zoom, gestures, controls, loops, resume. |
 | `player/TileGrid.kt` | Lays out the tiles and the draggable divider without moving playing videos between parents. |
 | `player/Logic.kt` | The plain math: layouts, tap sides, jump totals, zoom, clip wall order. |

@@ -19,12 +19,14 @@ data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
 }
 
 object TileMath {
-    const val MAX_TILES = 4
+    /** The most videos at once. How many really play depends on the phone's video decoders. */
+    const val MAX_TILES = 12
 
     /**
      * Where each video goes, the way Video Browser lays them out:
      * 1 = whole screen; 2 = split at the divider (rows upright, side by side when wide);
-     * 3 = rows upright, three across when wide; 4 = rows upright (or 2×2 if chosen), 2×2 when wide.
+     * 3 = rows upright, three across when wide; 4 = rows upright (or 2×2 if chosen), 2×2 when wide;
+     * 5–12 = the grid that gives each (16:9) picture the most room, a short last row centred.
      */
     fun layout(n: Int, w: Int, h: Int, split: Float, gap: Int, gridUpright: Boolean): List<Box> {
         if (n <= 0) return emptyList()
@@ -42,7 +44,41 @@ object TileMath {
                 }
             }
             3 -> if (wide) columns(3, w, h, gap) else rows(3, w, h, gap)
-            else -> if (wide || gridUpright) grid2x2(w, h, gap) else rows(4, w, h, gap)
+            4 -> if (wide || gridUpright) grid2x2(w, h, gap) else rows(4, w, h, gap)
+            else -> grid(n, w, h, gap)
+        }
+    }
+
+    /** Columns for [n] videos in [w]×[h]: the most room for a 16:9 picture in each; fewer empty cells on a tie. */
+    fun columnsFor(n: Int, w: Int, h: Int, gap: Int): Int {
+        var best = 1
+        var bestArea = -1.0
+        for (c in 1..n) {
+            val r = (n + c - 1) / c
+            val cw = (w - gap * (c - 1)).toDouble() / c
+            val ch = (h - gap * (r - 1)).toDouble() / r
+            if (cw <= 0 || ch <= 0) continue
+            val pw = min(cw, ch * 16 / 9)
+            val area = pw * pw * 9 / 16
+            if (area > bestArea * 1.001) { best = c; bestArea = area }
+        }
+        return best
+    }
+
+    private fun grid(n: Int, w: Int, h: Int, gap: Int): List<Box> {
+        val c = columnsFor(n, w, h, gap)
+        val r = (n + c - 1) / c
+        val cw = (w - gap * (c - 1)) / c.toFloat()
+        val ch = (h - gap * (r - 1)) / r.toFloat()
+        return (0 until n).map { i ->
+            val row = i / c
+            val col = i % c
+            // The last row, when short, sits in the middle.
+            val inRow = if (row == r - 1) n - c * (r - 1) else c
+            val shift = (c - inRow) * (cw + gap) / 2
+            val left = (shift + col * (cw + gap)).roundToInt()
+            val top = (row * (ch + gap)).roundToInt()
+            Box(left, top, (left + cw).roundToInt().coerceAtMost(w), (top + ch).roundToInt().coerceAtMost(h))
         }
     }
 
@@ -438,17 +474,27 @@ object EditPlan {
             else lengthOf(s.video).takeIf { it >= MIN_PART_MS }?.let { EditPart(s.video, 0, it) }
         }
 
-    /** "Beach Day (edit)", or "Beach Day (edit 2)" when that name is taken. */
-    fun defaultName(video: VideoRef, taken: Collection<String>): String {
-        val base = video.name.substringBeforeLast('.').ifBlank { video.name }
+    /** "Beach Day (edit)", or "Beach Day (edit 2)" when that name is taken ([kind]: "clips" for clips saved as a video). */
+    fun defaultName(video: VideoRef, taken: Collection<String>, kind: String = "edit"): String =
+        uniqueName(video.name.substringBeforeLast('.').ifBlank { video.name }, taken, kind)
+
+    fun uniqueName(base: String, taken: Collection<String>, kind: String): String {
         val names = taken.mapTo(HashSet()) { it.lowercase() }
         var n = 1
         while (true) {
-            val name = if (n == 1) "$base (edit)" else "$base (edit $n)"
+            val name = if (n == 1) "$base ($kind)" else "$base ($kind $n)"
             if (name.lowercase() !in names) return name
             n++
         }
     }
+
+    /**
+     * ⬇ Clips one after another as an edit's parts: each clip that is on, once (however many times
+     * it plays in a loop), with its framing, in the order given.
+     */
+    fun fromClips(clips: List<Pair<VideoRef, Clip>>): List<EditPart> =
+        clips.filter { (_, c) -> c.on && c.end - c.start >= ClipPlan.MIN_CLIP_MS }
+            .map { (v, c) -> EditPart(v, c.start, maxOf(c.end, c.start + MIN_PART_MS), zoom = c.zoom) }
 }
 
 /** ⬇ The plain parts of saving an edit as a video file. */
@@ -712,4 +758,25 @@ object TrimMath {
             else -> if (da < db || (da == db && x < (xa!! + xb!!) / 2)) 'A' else 'B'
         }
     }
+}
+
+
+/**
+ * 🧠 How much a video may keep read ahead when several play: one share of a budget for all of
+ * them (a part of the memory Android gives VB Player), so twelve videos (or two big 4K ones) can't
+ * run it out. Each always keeps a few seconds, so it never stops for want of them.
+ */
+object BufferMath {
+    /** The part of the app's memory all the videos' read-ahead may use together. */
+    const val SHARE = 0.4
+    /** At least this much each, whatever the number. */
+    const val MIN_BYTES = 6L * 1024 * 1024
+    /** Kept read ahead even past the share, so it plays on smoothly. */
+    const val KEEP_US = 3_000_000L
+
+    fun perPlayer(maxMemory: Long, players: Int): Long =
+        maxOf(MIN_BYTES, (maxMemory * SHARE).toLong() / players.coerceAtLeast(1))
+
+    /** May a video with [allocated] bytes and [bufferedUs] read ahead load more? */
+    fun mayLoad(allocated: Long, bufferedUs: Long, share: Long): Boolean = bufferedUs < KEEP_US || allocated < share
 }

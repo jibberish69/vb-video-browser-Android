@@ -36,6 +36,11 @@ object Prefs {
         get() = sp.getBoolean("enlargeIdle", true)
         set(v) = sp.edit().putBoolean("enlargeIdle", v).apply()
 
+    /** ▦ How many tiles the clip wall starts with (＋ adds more, up to the most). */
+    var wallTiles: Int
+        get() = sp.getInt("wallTiles", 4)
+        set(v) = sp.edit().putInt("wallTiles", v).apply()
+
     /** Four videos on an upright screen: 2×2 grid instead of four rows. */
     var gridUpright: Boolean
         get() = sp.getBoolean("gridUpright", false)
@@ -254,7 +259,7 @@ object Prefs {
         "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
-        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "quickClipSecs", "wallRepeat",
+        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "wallTiles", "quickClipSecs", "wallRepeat",
     )
 
     /**

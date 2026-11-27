@@ -62,6 +62,7 @@ import app.videobrowser.player.data.TrustedApps
 import app.videobrowser.player.data.VaultLinks
 import app.videobrowser.player.data.VaultProvider
 import app.videobrowser.player.player.TrimMath
+import app.videobrowser.player.player.BufferBudget
 import app.videobrowser.player.player.BackgroundSound
 import app.videobrowser.player.ui.VaultImportActivity
 import app.videobrowser.player.ui.VaultShare
@@ -876,17 +877,25 @@ class ScreensTest {
         a.finish()
     }
 
-    @Test fun addingAFifthReplacesTheLast() {
+    @Test fun addingPastTwelveReplacesTheLast() {
         val a = player(0, 1, 2, 3)
         a.onAdd(a.tiles[0])
         idle(40)
         shot(a, "11-add-a-video")
         val pick = a.javaClass.getDeclaredMethod("picked", VideoRef::class.java).apply { isAccessible = true }
+        // A fifth is added beside the four, and so on up to twelve.
         pick.invoke(a, ref(6))
         idle()
-        assertEquals(4, a.tiles.size)
-        assertEquals(ref(6).name, a.tiles.last().ref?.name)
-        a.onClose(a.tiles[0])
+        assertEquals(5, a.tiles.size)
+        for (i in 0 until 7) { a.onAdd(a.tiles[0]); idle(); pick.invoke(a, ref(i % 8)); idle() }
+        assertEquals(12, a.tiles.size)
+        // The thirteenth replaces the last.
+        a.onAdd(a.tiles[0]); idle()
+        pick.invoke(a, ref(7))
+        idle()
+        assertEquals(12, a.tiles.size)
+        assertEquals(ref(7).name, a.tiles.last().ref?.name)
+        repeat(9) { a.onClose(a.tiles[0]) }
         assertEquals(3, a.tiles.size)
         a.onSolo(a.tiles[0])
         assertEquals(1, a.tiles.size)
@@ -1948,6 +1957,92 @@ class ScreensTest {
             BackgroundSound.session = null
             s1.release(); s2.release(); p1.release(); p2.release()
         }
+    }
+
+    @Test fun twelveVideosPlayAtOnceInAGrid() {
+        val refs = (0 until 8).map { ref(it) } + (0 until 4).map { longRef("Extra $it.mp4") }
+        val before = BufferBudget.players()
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, refs))
+        controllers += c
+        val a = c.setup().get()
+        idle(20)
+        assertEquals(12, a.tiles.size)
+        assertEquals("each player shares the read-ahead budget", before + 12, BufferBudget.players())
+        val boxes = a.tiles.map { val at = IntArray(2); it.getLocationInWindow(at); android.graphics.Rect(at[0], at[1], at[0] + it.width, at[1] + it.height) }
+        for (i in boxes.indices) for (j in i + 1 until boxes.size) assertTrue("${boxes[i]} ${boxes[j]}", !android.graphics.Rect.intersects(boxes[i], boxes[j]))
+        shot(a, "63-twelve-videos")
+        // ＋ with twelve: the picker replaces the last; no thirteenth.
+        a.onAdd(a.tiles[0]); idle()
+        c.pause().stop().destroy()
+        controllers -= c
+        assertEquals("released with the screen", before, BufferBudget.players())
+    }
+
+    @Test fun twelveVideosCanBePickedInTheLibrary() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        for (i in 1 until 8) { grid.layoutManager!!.scrollToPosition(i); idle(); grid.findViewHolderForAdapterPosition(i)!!.itemView.performClick(); idle() }
+        val text = treeText(home.window.decorView)
+        assertTrue(text, text.contains("8 picked") && text.contains("Tap up to 4 more"))
+        named(home, "lib:playpicked")!!.performClick(); idle()
+        val started = shadowOf(home).nextStartedActivity
+        val refs = androidx.core.content.IntentCompat.getParcelableArrayListExtra(started, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!
+        assertEquals(8, refs.size)
+    }
+
+    @Test fun theClipWallStartsWithTheNumberOfTilesChosen() {
+        for (i in 0 until 8) Store.addClip(ref(i), 1_000, 4_000, 1, 0, null)
+        Prefs.wallTiles = 6
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle()
+        assertEquals(6, a.tiles.size)
+        a.finish()
+    }
+
+    @Test fun loopedClipsCanBeSavedAsANewVideoFile() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val v = ref(0)
+        Store.addClip(v, 1_000, 4_000, 2, 3, Zoom(2f, 0.3f, 0.3f))
+        Store.addClip(v, 10_000, 15_000, 1, 0, null)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        a.loopClipsOf(t); idle()
+        val editsBefore = Store.edits(false).size
+        // ⋯ → ⬇ Save these clips as a video file.
+        a.onMoreItem(t, 42, t); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val says = d.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString()
+        assertTrue(says, says.contains("its 2 parts") && says.contains("Beach Day 2026 (clips)"))
+        assertEquals("nothing kept until Save", editsBefore, Store.edits(false).size)
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val e = Store.edits(false).first { it.name == "Beach Day 2026 (clips)" }
+        assertEquals("each clip once, with its zoom", listOf(1_000L to 4_000L, 10_000L to 15_000L), e.parts.map { it.start to it.end })
+        assertEquals(2f, e.parts[0].zoom!!.s, 0.01f)
+        assertTrue("being saved", Exports.job(e.id) != null)
+        Exports.cancel(app, e.id)
+        a.finish()
+    }
+
+    @Test fun theClipsTabSavesTheClipsShownAsOneVideo() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        Store.addClip(ref(1), 5_000, 9_000, 1, 5, null)
+        Store.addClip(ref(0), 1_000, 3_000, 1, 2, null)
+        Store.addClip(ref(0), 20_000, 22_000, 1, 0, null)
+        Prefs.clipMinStars = 2
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle(20)
+        named(clips, "clips:save")!!.performClick(); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val e = Store.edits(false).first { it.name.startsWith("★★ clips") }
+        // The 2★-and-up clips, in play-in-order order (by video name, then time).
+        assertEquals(listOf(names[0] to 1_000L, names[1] to 5_000L), e.parts.map { it.video.name to it.start })
+        Exports.cancel(app, e.id)
+        Prefs.clipMinStars = 0
     }
 
     @Test fun tipsShowOnlyWhenAskedForOrTurnedOn() {

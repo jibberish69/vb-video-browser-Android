@@ -54,6 +54,8 @@ class ClipsActivity : AppCompatActivity() {
     /** Opened from the private area: only private clips, and the same lock. */
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
+    /** ⬇ Saving the clips shown as one video (a permission prompt in between doesn't lock the private clips away). */
+    private val export = app.videobrowser.player.edits.ExportStarter(this) { if (isPrivate || withPrivate) guard.expectReturn() }
 
     private fun Intent.keepPrivate(): Intent = if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
 
@@ -170,6 +172,8 @@ class ClipsActivity : AppCompatActivity() {
             addView(pill("▶ Play these in order") {
                 startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true).forWall())
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
+            addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // The private area has no tabs: its edits are reached from here.
             if (isPrivate) addView(pill("🎬 Edits") { startActivity(EditsActivity.intent(this@ClipsActivity, isPrivate)) })
             privateToggle = pill("🔒 Show private clips") {
@@ -247,6 +251,20 @@ class ClipsActivity : AppCompatActivity() {
     private fun columns(): Int {
         val c = resources.configuration
         return if (c.screenWidthDp > c.screenHeightDp) 3 else 2
+    }
+
+    /** ⬇ The clips shown (stars and search applied), in play-in-order order, as one video file. */
+    private fun saveShownAsVideo() {
+        val inOrder = shown.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start }))
+        val parts = app.videobrowser.player.player.EditPlan.fromClips(inOrder.map { it.video to it.clip })
+        if (parts.isEmpty()) {
+            android.widget.Toast.makeText(this, "No clips to save here", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val taken = (Store.edits(false) + Store.edits(true)).map { it.name }
+        val base = query.ifBlank { if (Prefs.clipMinStars > 0) "${"★".repeat(Prefs.clipMinStars)} clips" else "My clips" }
+        val name = app.videobrowser.player.player.EditPlan.uniqueName(base, taken, "video")
+        export.ask(app.videobrowser.player.data.Edit(Store.newEditId(), name, parts), unsaved = true)
     }
 
     private fun refresh() {

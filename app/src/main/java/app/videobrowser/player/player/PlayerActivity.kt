@@ -45,7 +45,7 @@ import app.videobrowser.player.util.flp
 import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.text
 
-/** The player: one to four videos at once, a clip wall, or a looping clip. */
+/** The player: one to twelve videos at once, a clip wall, or a looping clip. */
 class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     private lateinit var root: FrameLayout
@@ -228,7 +228,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (app.videobrowser.player.ui.Tips.show(this, "player", listOf(
                 app.videobrowser.player.ui.Tips.Step("tile:more", "⋯ has everything else for this video, in groups: clips and edits, playback, picture, sharing."),
                 app.videobrowser.player.ui.Tips.Step("tile:clips", "✂ marks a part of the video as a clip, to loop or save."),
-                app.videobrowser.player.ui.Tips.Step("tile:add", "＋ adds another video beside this one (up to four)."),
+                app.videobrowser.player.ui.Tips.Step("tile:add", "＋ adds another video beside this one (up to ${TileMath.MAX_TILES})."),
                 app.videobrowser.player.ui.Tips.Step(null, "Touch the video itself: tap to pause, double-tap a side to jump, pinch to zoom. ❓ Help → Practice the gestures goes through them one by one."),
             ), force = force, helpTopic = "gestures")
         ) setControls(true)
@@ -395,7 +395,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 Thread {
                     val sized = MediaRepo.withRemoteSize(r)
                     runOnUiThread {
-                        // Skipped if the tile closed, or was given another video meanwhile (Add with four showing).
+                        // Skipped if the tile closed, or was given another video meanwhile (Add with the most showing).
                         if (!isDestroyed && tile.parent != null && tile.opens == asked) {
                             // Now that it's known which video this is: one hidden in VB Player stays in the private area.
                             if (!allowed(sized)) {
@@ -463,7 +463,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val q = WallQueue(clips, { it.video.key }, shuffle = !inOrder)
         wall = q
         wallInOrder = inOrder
-        val n = if (inOrder) 1 else minOf(TileMath.MAX_TILES, clips.size)
+        val n = if (inOrder) 1 else minOf(Prefs.wallTiles.coerceIn(1, TileMath.MAX_TILES), clips.size)
         for (c in q.firstPicks(n)) addTile().openWall(c)
         paintAllSound()
         return true
@@ -590,7 +590,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 val t = addTile()
                 nextClip(t)?.let { t.openWall(it) } ?: grid.remove(t)
                 paintAllSound()
-            } else Toast.makeText(this, "Four is the most", Toast.LENGTH_SHORT).show()
+            } else Toast.makeText(this, "${TileMath.MAX_TILES} is the most", Toast.LENGTH_SHORT).show()
             return
         }
         showPicker()
@@ -732,6 +732,23 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         ).show()
     }
 
+    /**
+     * ⬇ The saved clips of [videos] (each once, with its zoom, in time order) made into a new video
+     * file; also kept in 🎬 Edits once Save is pressed.
+     */
+    fun saveClipsAsVideo(videos: List<VideoRef>) {
+        val clips = videos.distinctBy { it.key }.flatMap { v -> Store.clips(v.key).sortedBy { it.start }.map { v to it } }
+        val parts = EditPlan.fromClips(clips)
+        if (parts.isEmpty()) {
+            Toast.makeText(this, "No clips to save yet: ✂, set A and B, then ★ Save clip", Toast.LENGTH_LONG).show()
+            return
+        }
+        val first = parts.first().video
+        val name = if (videos.distinctBy { it.key }.size > 1) EditPlan.uniqueName(first.name.substringBeforeLast('.') + " and more", takenEditNames(), "clips")
+            else EditPlan.defaultName(first, takenEditNames(), "clips")
+        export.ask(Edit(Store.newEditId(), name, parts), unsaved = true)
+    }
+
     /** ⏬ Adds a video at the end of the edit a tile plays: its clips if it has any, else all of it. */
     fun addToEdit(tile: VideoTile, ref: VideoRef) {
         val e = tile.edit ?: return
@@ -768,6 +785,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             m.add(2, "⏭", "Next clip")
             m.add(20, "▶", "Play normally (stop the clips loop)")
             m.add(30, "🎬", "Save this loop as an edit")
+            m.add(42, "⬇", "Save these clips as a video file…")
         }
         if (inEdit) {
             m.add(26, "✂", "Edit tools: cut out parts")
@@ -802,7 +820,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         m.add(38, "🖼", "Shape, turn, mirror…", if (tile.look.isPlain) null else "Changed")
         if (tile.zoom.k > 1.01f) m.add(5, "🔍", "Reset the zoom")
         m.add(10, "🔄", "Lock the rotation", MoreMenu.onOff(rotationLocked))
-        if (grid.order.size == TileMath.MAX_TILES && !isWide()) m.add(15, "▦", "Four videos as a 2×2 grid", MoreMenu.onOff(Prefs.gridUpright))
+        if (grid.order.size == 4 && !isWide()) m.add(15, "▦", "Four videos as a 2×2 grid", MoreMenu.onOff(Prefs.gridUpright))
         // Pictures go to the phone's gallery, so not from the private area.
         if (!isPrivate) {
             m.add(34, "📷", "Save this frame")
@@ -873,6 +891,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             12 -> Help.show(this, tutorials = !isPrivate)
             40 -> app.videobrowser.player.ui.Tutorials.practice(this)
             41 -> root.post { firstTips(force = true) }
+            42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
                 val r = tile.ref
@@ -1256,7 +1275,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             queueOn.playNext(ref)
             Toast.makeText(this, "Plays next: ${ref.name}", Toast.LENGTH_SHORT).show()
         } else if (grid.order.size >= TileMath.MAX_TILES) {
-            // With four playing, a new one replaces the last.
+            // With the most playing, a new one replaces the last.
             openRemembered(grid.order.last(), ref)
         } else {
             openRemembered(addTile(), ref)

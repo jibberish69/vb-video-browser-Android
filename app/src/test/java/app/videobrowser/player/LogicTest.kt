@@ -554,4 +554,57 @@ class LogicTest {
         val ok = cp.readTimes("0:08", "0:11", 10_000) as app.videobrowser.player.player.ClipPlan.Times.Ok
         assertEquals(10_000L, ok.end)
     }
+
+    @Test fun fiveToTwelveVideosMakeAGridWithTheMostRoomForEach() {
+        val tm = app.videobrowser.player.player.TileMath
+        assertEquals(12, tm.MAX_TILES)
+        // Sideways, twelve make 4×3; upright, two across.
+        assertEquals(4, tm.columnsFor(12, 2200, 1080, 4))
+        assertEquals(2, tm.columnsFor(12, 1080, 2200, 4))
+        assertEquals(3, tm.columnsFor(9, 2200, 1080, 4))
+        for ((w, h) in listOf(2200 to 1080, 1080 to 2200, 1200 to 1200)) for (n in 5..12) {
+            val boxes = tm.layout(n, w, h, 0.5f, 4, false)
+            assertEquals(n, boxes.size)
+            // Inside the screen, all the same size, none on top of another.
+            assertTrue(boxes.all { it.left >= 0 && it.top >= 0 && it.right <= w && it.bottom <= h && it.width > 0 && it.height > 0 })
+            assertTrue("$n in ${w}x$h: ${boxes.map { it.width to it.height }.toSet()}", boxes.map { it.width }.toSet().let { it.max() - it.min() <= 1 })
+            for (i in boxes.indices) for (j in i + 1 until boxes.size) {
+                val a = boxes[i]; val b = boxes[j]
+                assertTrue("$n: $a and $b overlap", a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
+            }
+        }
+        // Five sideways: 3 + 2, the short row in the middle.
+        val five = tm.layout(5, 2200, 1080, 0.5f, 4, false)
+        assertEquals(3, tm.columnsFor(5, 2200, 1080, 4))
+        assertTrue(five[3].left > 0 && 2200 - five[4].right == five[3].left)
+    }
+
+    @Test fun videosShareOneReadAheadBudget() {
+        val bm = app.videobrowser.player.player.BufferMath
+        val heap = 512L * 1024 * 1024
+        assertEquals((heap * 0.4).toLong(), bm.perPlayer(heap, 1))
+        assertEquals((heap * 0.4).toLong() / 12, bm.perPlayer(heap, 12))
+        assertEquals("never less than this", bm.MIN_BYTES, bm.perPlayer(64L * 1024 * 1024, 12))
+        // Past its share it stops reading ahead, but always keeps a few seconds.
+        assertTrue(!bm.mayLoad(20_000_000, 10_000_000, 15_000_000))
+        assertTrue(bm.mayLoad(20_000_000, 1_000_000, 15_000_000))
+        assertTrue(bm.mayLoad(10_000_000, 10_000_000, 15_000_000))
+    }
+
+    @Test fun clipsSavedAsAVideoAreEachClipOnceWithItsZoom() {
+        val ep = app.videobrowser.player.player.EditPlan
+        val v = app.videobrowser.player.data.VideoRef("content://media/1", "Beach.mp4", 100, durationMs = 60_000)
+        val z = app.videobrowser.player.data.Zoom(2f, 0.3f, 0.4f)
+        val clips = listOf(
+            app.videobrowser.player.data.Clip("1", 1_000, 4_000, repeat = 3, zoom = z),
+            app.videobrowser.player.data.Clip("2", 10_000, 12_000, on = false),
+            app.videobrowser.player.data.Clip("3", 20_000, 20_100),
+            app.videobrowser.player.data.Clip("4", 30_000, 35_000),
+        )
+        val parts = ep.fromClips(clips.map { v to it })
+        assertEquals("on, long enough, each once", listOf(1_000L to 4_000L, 30_000L to 35_000L), parts.map { it.start to it.end })
+        assertEquals(z, parts[0].zoom)
+        assertEquals("Beach (clips)", ep.defaultName(v, emptyList(), "clips"))
+        assertEquals("Beach (clips 2)", ep.defaultName(v, listOf("beach (clips)"), "clips"))
+    }
 }

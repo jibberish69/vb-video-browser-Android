@@ -58,6 +58,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val list = LinearLayout(context)
     private val listTitle: TextView
     private val loopAll: TextView
+    /** ⬇ All this video's clips as one new video file. */
+    private val saveAll: TextView
     /** 🎞 The strip of pictures with A and B to drag. */
     private val trim = TrimBar(context, this).apply { named("clip:trim") }
     private val zoomButton: TextView
@@ -137,10 +139,12 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         listTitle = context.text("", 13f, R.color.muted).apply { setPadding(0, dp(8), 0, dp(2)) }
         // All the saved clips of this video, one after another, round and round (remembered for this video).
         loopAll = context.pill("🔁 Loop all saved clips") { tile?.let { activity.loopClipsOf(it) } }
+        saveAll = context.pill("⬇ Save as a video") { tile?.ref?.let { activity.saveClipsAsVideo(listOf(it)) } }.named("clip:saveall")
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(listTitle, lp(0, WRAP, 1f))
+            addView(saveAll, lp(WRAP, WRAP).apply { topMargin = dp(6); marginEnd = dp(6) })
             addView(loopAll, lp(WRAP, WRAP).apply { topMargin = dp(6) })
         }, lp(MATCH, WRAP))
         list.orientation = VERTICAL
@@ -355,6 +359,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val clips = Store.clips(key).sortedBy { it.start }
         listTitle.text = if (clips.isEmpty()) "No clips saved for this video yet." else "Saved clips (${clips.size})"
         loopAll.visibility = if (clips.any { it.on }) VISIBLE else GONE
+        saveAll.visibility = loopAll.visibility
         clips.forEachIndexed { i, c -> list.addView(clipRow(i + 1, key, c)) }
         // The saved clips' marks under the strip follow (one deleted, turned off, retimed).
         trim.setMarks(a, b, clips.filter { it.on }.map { it.start to it.end })

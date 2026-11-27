@@ -45,7 +45,8 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         waiting()?.let { go(it) }
     }
 
-    fun ask(e: Edit) {
+    /** [unsaved]: made just for this (clips saved as a video); kept in 🎬 Edits only once Save is pressed. */
+    fun ask(e: Edit, unsaved: Boolean = false) {
         val private = Store.isPrivateEdit(e)
         val parts = if (e.parts.size == 1) "its part" else "its ${e.parts.size} parts"
         val where = if (private) {
@@ -57,9 +58,10 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             .setTitle("⬇ Save “${e.name}” as a video file?")
             .setMessage(
                 "VB Player makes a new MP4 video from $parts, ${Format.dur(EditPlan.totalMs(e.parts))} long, up to 1080p. " +
-                    "$where\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; a notification shows how it's going.",
+                    "$where" + (if (unsaved) " It's also kept in 🎬 Edits as “${e.name}”, to play or change." else "") +
+                    "\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; a notification shows how it's going.",
             )
-            .setPositiveButton("Save") { _, _ -> askStorage(e, private) }
+            .setPositiveButton("Save") { _, _ -> askStorage(if (unsaved) Store.saveEdit(e) else e, private) }
             .setNegativeButton("Cancel", null)
             .show()
     }

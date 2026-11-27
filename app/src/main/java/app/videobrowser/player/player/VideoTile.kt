@@ -66,7 +66,7 @@ import kotlin.math.roundToInt
 
 /**
  * One video on screen, with its own player, zoom, controls and gestures.
- * The player screen holds one to four of these.
+ * The player screen holds one to twelve of these.
  */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
 @OptIn(UnstableApi::class)
@@ -288,7 +288,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             DecoderOrder.order(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling), Prefs.decoder, MimeTypes.isVideo(mime)) { it.softwareOnly }
         }
         val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true).setMediaCodecSelector(decoders)
+        // 🧠 Its read-ahead is a share of one budget for all the videos on screen.
+        BufferBudget.join()
         player = ExoPlayer.Builder(context, renderers)
+            .setLoadControl(BufferBudget.loadControl())
             .setHandleAudioBecomingNoisy(true)
             .build()
         player.setVideoTextureView(texture)
@@ -2210,6 +2213,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** For tests: the stats text, when shown. */
     fun statsText(): String? = if (stats.visibility == VISIBLE) stats.text.toString() else null
 
+    /** For tests: the video decoder it got, and whether hardware or software. */
+    internal fun decoderUsed() = videoDecoder + (if (videoDecoderKind.isNotEmpty()) " ($videoDecoderKind)" else "")
+
     private fun addPlayTime(now: Long) {
         if (playStartedAt > 0) {
             ref?.let { Store.addPlayTime(it, now - playStartedAt) }
@@ -2244,6 +2250,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         addPlayTime(SystemClock.elapsedRealtime())
         saveProgress()
         released = true
+        BufferBudget.leave()
         removeCallbacks(ticker)
         removeCallbacks(queueNext)
         removeCallbacks(recoverWall)

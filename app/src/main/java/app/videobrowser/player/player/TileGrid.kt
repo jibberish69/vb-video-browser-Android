@@ -10,7 +10,7 @@ import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.util.dp
 
 /**
- * Lays out one to four tiles. Tiles are never moved between parents (that would interrupt
+ * Lays out one to twelve tiles. Tiles are never moved between parents (that would interrupt
  * their pictures); their places come from [order]. With two videos a divider can be dragged.
  */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")

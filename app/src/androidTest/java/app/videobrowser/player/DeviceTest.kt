@@ -904,6 +904,32 @@ class DeviceTest {
         assertTrue(runCatching { ctx.contentResolver.openFileDescriptor(link, "r")!!.close() }.isFailure)
     }
 
+    @Test fun twelveVideosPlayTogether() {
+        // Twelve different files (copies of the six test videos), as many as the player takes.
+        val assets = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4", "purple43.mp4", "halves.mp4")
+        val refs = (0 until 12).map { i ->
+            val name = "twelve-$i-${assets[i % assets.size]}"
+            val f = File(ctx.filesDir, name)
+            inst.context.assets.open(assets[i % assets.size]).use { input -> f.outputStream().use { input.copyTo(it) } }
+            made += f
+            VideoRef(Uri.fromFile(f).toString(), name, f.length(), durationMs = 20_000)
+        }
+        val a = player(PlayerActivity.intent(ctx, refs))
+        waitFor("twelve tiles", 10_000) { a.tiles.size == 12 }
+        val tiles = main { a.tiles.toList() }
+        // As many as the phone can decode: on this emulator, all twelve.
+        val end = SystemClock.uptimeMillis() + 60_000
+        while (SystemClock.uptimeMillis() < end && main { tiles.count { playing(it) } } < 12) Thread.sleep(500)
+        val playingNow = main { tiles.count { playing(it) } }
+        log("twelve: $playingNow playing; decoders ${main { tiles.map { it.decoderUsed() }.groupingBy { it }.eachCount() }}; " +
+            "errors ${main { tiles.mapNotNull { it.messageText() } }}; read-ahead share ${app.videobrowser.player.player.BufferBudget.share() / 1024 / 1024} MB of ${Runtime.getRuntime().maxMemory() / 1024 / 1024} MB")
+        screenshot("twelve-videos")
+        assertEquals("all twelve playing", 12, playingNow)
+        // Still going a while later (no stalls once they all read from the shared budget).
+        Thread.sleep(3_000)
+        assertEquals(12, main { tiles.count { it.player.isPlaying } })
+    }
+
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {
         app.videobrowser.player.data.Prefs.backgroundSound = true
         val r = video("yellow.mp4")

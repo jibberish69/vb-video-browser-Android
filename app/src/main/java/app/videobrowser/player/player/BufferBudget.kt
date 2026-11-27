@@ -1,0 +1,54 @@
+package app.videobrowser.player.player
+
+import androidx.annotation.OptIn
+import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 🧠 Read-ahead for every video on screen comes out of one budget ([BufferMath]): with one video it
+ * may read far ahead; with twelve, each a twelfth. Without it, each video could keep up to about
+ * 140 MB (a PC link) in VB Player's memory, and a few big videos together could run it out.
+ */
+@OptIn(UnstableApi::class)
+object BufferBudget {
+    private val live = AtomicInteger(0)
+
+    /** A video player starts ([leave] when it's released). */
+    fun join() { live.incrementAndGet() }
+    fun leave() { live.updateAndGet { maxOf(0, it - 1) } }
+    fun players() = live.get()
+
+    /** Each video's share now. */
+    fun share(): Long = BufferMath.perPlayer(Runtime.getRuntime().maxMemory(), live.get())
+
+    fun loadControl(): LoadControl = Shared(DefaultLoadControl())
+
+    /** Media3's own read-ahead rules, plus the share. */
+    private class Shared(private val d: DefaultLoadControl) : LoadControl {
+        override fun onPrepared(playerId: PlayerId) = d.onPrepared(playerId)
+        override fun onTracksSelected(parameters: LoadControl.Parameters, trackGroups: TrackGroupArray, trackSelections: Array<out ExoTrackSelection?>) =
+            d.onTracksSelected(parameters, trackGroups, trackSelections)
+        override fun onStopped(playerId: PlayerId) = d.onStopped(playerId)
+        override fun onReleased(playerId: PlayerId) = d.onReleased(playerId)
+        override fun getAllocator(playerId: PlayerId): Allocator = d.getAllocator(playerId)
+        override fun getBackBufferDurationUs(playerId: PlayerId) = d.getBackBufferDurationUs(playerId)
+        override fun retainBackBufferFromKeyframe(playerId: PlayerId) = d.retainBackBufferFromKeyframe(playerId)
+        override fun shouldStartPlayback(parameters: LoadControl.Parameters) = d.shouldStartPlayback(parameters)
+        override fun shouldContinuePreloading(playerId: PlayerId, timeline: Timeline, mediaPeriodId: MediaSource.MediaPeriodId, bufferedDurationUs: Long) =
+            d.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+
+        override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+            if (!d.shouldContinueLoading(parameters)) return false
+            val allocated = d.getAllocator(parameters.playerId).totalBytesAllocated.toLong()
+            return BufferMath.mayLoad(allocated, parameters.bufferedDurationUs, share())
+        }
+    }
+}
