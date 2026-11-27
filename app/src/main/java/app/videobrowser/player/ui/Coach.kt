@@ -183,20 +183,30 @@ class Coach(private val activity: Activity, val blocking: Boolean) : FrameLayout
     }
 }
 
-/** 💡 A tip or two on each screen, the first time it's used. */
+/**
+ * 💡 What a screen's buttons do: a highlight on each with a sentence about it. Shown when the
+ * screen's ? is tapped, and (only if ⚙ Settings → Help and tips → Show tips is on) once on each
+ * screen the first time it's used. Off unless turned on.
+ */
 object Tips {
     class Step(val target: String?, val text: String)
 
     /**
-     * Shows the tips called [key], once ever. Steps whose button isn't on screen are left out.
-     * False if they were shown before, tips are off, or something else is showing.
+     * Shows the tips called [key]. Steps whose button isn't on screen are left out.
+     * [force]: the person tapped ?, so they show even if tips are off or were seen.
+     * [helpTopic]: the last tip offers that ❓ Help page. False if nothing was shown.
      */
-    fun show(activity: Activity, key: String, steps: List<Step>): Boolean {
-        if (!Prefs.ready || !Prefs.tips || key in Prefs.tipsSeen) return false
-        if (activity.isFinishing || Coach.of(activity) != null || Walkthroughs.active != null) return false
+    fun show(activity: Activity, key: String, steps: List<Step>, force: Boolean = false, helpTopic: String? = null): Boolean {
+        if (!Prefs.ready || activity.isFinishing) return false
+        if (!force && (!Prefs.tips || key in Prefs.tipsSeen)) return false
+        if (Coach.of(activity)?.blocking == true) return false
+        if (Walkthroughs.active != null) { if (force) Walkthroughs.stop(activity) else return false }
         val root = activity.window.decorView
-        val usable = steps.filter { it.target == null || root.findNamed(it.target) != null }
-        if (usable.isEmpty()) return false
+        val usable = steps.filter { it.target == null || root.findNamed(it.target)?.isShown == true }
+        if (usable.isEmpty()) {
+            if (force && helpTopic != null) { Help.show(activity, helpTopic); return true }
+            return false
+        }
         Prefs.tipsSeen = Prefs.tipsSeen + key
         val coach = Coach(activity, blocking = true)
         var i = 0
@@ -204,13 +214,16 @@ object Tips {
             val last = i == usable.lastIndex
             val next = { if (last) coach.dismiss() else { i++; showStep() } }
             coach.onTap = next
-            coach.set(
-                "💡 " + usable[i].text, usable[i].target, if (usable.size > 1) "Tip ${i + 1} of ${usable.size}" else "Tip",
-                listOf(
-                    "No more tips" to { Prefs.tips = false; coach.dismiss(); Toast.makeText(activity, "Tips are off. ⚙ Settings → Help and tips turns them on again.", Toast.LENGTH_LONG).show() },
-                    (if (last) "Got it" else "Next") to next,
-                ),
-            )
+            val actions = buildList<Pair<String, () -> Unit>> {
+                // Shown by themselves: a way to stop them. Asked for with ?: no need.
+                if (!force) add("No more tips" to {
+                    Prefs.tips = false; coach.dismiss()
+                    Toast.makeText(activity, "No more tips. Tap ? on any screen to see what its buttons do.", Toast.LENGTH_LONG).show()
+                })
+                if (last && helpTopic != null) add("❓ More help" to { coach.dismiss(); Help.show(activity, helpTopic) })
+                add((if (last) "Got it" else "Next") to next)
+            }
+            coach.set("💡 " + usable[i].text, usable[i].target, if (usable.size > 1) "${i + 1} of ${usable.size}" else "", actions)
         }
         showStep()
         coach.attach()

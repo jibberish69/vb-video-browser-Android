@@ -24,6 +24,24 @@ object VideoFiles {
      */
     fun privateDir(context: Context) = File(context.filesDir, "private-videos")
 
+    /** Private videos other trusted apps handed back (a cut clip from Clip Cutter, say). */
+    fun fromAppsDir(context: Context) = File(privateDir(context), "from-apps")
+
+    /** The kinds of video file kept in the private folders. */
+    private val videoExtensions = setOf("mp4", "m4v", "mov", "mkv", "webm", "3gp", "ts", "avi")
+
+    /** A file name for a video handed in as [shown] (its type [mime]): no folders, a video extension. */
+    fun safeName(shown: String?, mime: String?): String {
+        var n = (shown ?: "").substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\u0000-\\u001f:*?\"<>|]"), "_").trim().trimStart('.')
+        if (n.isEmpty()) n = "Video"
+        val ext = n.substringAfterLast('.', "").lowercase()
+        if (ext !in videoExtensions) {
+            val fromMime = mime?.substringAfter("video/", "")?.let { if (it == "quicktime") "mov" else if (it == "x-matroska") "mkv" else it }
+            n += "." + (fromMime?.takeIf { it in videoExtensions } ?: "mp4")
+        }
+        return n.take(120)
+    }
+
     fun isPrivateFile(context: Context, uri: String): Boolean {
         val u = Uri.parse(uri)
         if (u.scheme != "file") return false
@@ -33,15 +51,16 @@ object VideoFiles {
 
     /** The private videos VB Player has made, as library entries (newest first). */
     fun privateVideos(context: Context, lengthOf: (File) -> Long): List<VideoRef> =
-        (privateDir(context).listFiles() ?: emptyArray())
-            .filter { it.isFile && it.name.endsWith(".mp4") && it.length() > 0 }
-            .sortedByDescending { it.lastModified() }
-            .map { f ->
-                VideoRef(
-                    uri = Uri.fromFile(f).toString(), name = f.name, size = f.length(), durationMs = lengthOf(f),
-                    folder = "Made in VB Player", modified = f.lastModified(),
-                )
-            }
+        listOf(privateDir(context) to "Made in VB Player", fromAppsDir(context) to "Saved from other apps").flatMap { (dir, folder) ->
+            (dir.listFiles() ?: emptyArray())
+                .filter { it.isFile && !it.name.startsWith(".") && it.extension.lowercase() in videoExtensions && it.length() > 0 }
+                .map { f ->
+                    VideoRef(
+                        uri = Uri.fromFile(f).toString(), name = f.name, size = f.length(), durationMs = lengthOf(f),
+                        folder = folder, modified = f.lastModified(),
+                    )
+                }
+        }.sortedByDescending { it.modified }
 
     /** Takes a saved video back out (its export was cancelled while it was being put in place). */
     fun remove(context: Context, ref: VideoRef) {

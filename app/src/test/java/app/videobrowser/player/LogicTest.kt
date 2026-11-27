@@ -520,4 +520,30 @@ class LogicTest {
         assertEquals("x (3).mp4", ExportPlan.unique("x.mp4") { it in taken })
         assertEquals("y.mp4", ExportPlan.unique("y.mp4") { it in taken })
     }
+
+    @Test fun theClipStripMapsTimesAndKeepsAAndBInOrder() {
+        val tm = app.videobrowser.player.player.TrimMath
+        // A strip from x=10 to x=110 showing 0–100 s.
+        assertEquals(50_000L, tm.msAt(60f, 10f, 110f, 0, 100_000))
+        assertEquals(0L, tm.msAt(-5f, 10f, 110f, 0, 100_000))
+        assertEquals(100_000L, tm.msAt(500f, 10f, 110f, 0, 100_000))
+        assertEquals(35f, tm.xAt(25_000, 10f, 110f, 0, 100_000), 0.01f)
+        // Zoomed to 40–60 s: 50 s is in the middle.
+        assertEquals(60f, tm.xAt(50_000, 10f, 110f, 40_000, 60_000), 0.01f)
+        // A stays before B, B after A, both in the video.
+        assertEquals(29_800L, tm.clampA(45_000, 30_000, 100_000))
+        assertEquals(0L, tm.clampA(-3_000, -1, 100_000))
+        assertEquals(30_200L, tm.clampB(10_000, 30_000, 100_000))
+        assertEquals(100_000L, tm.clampB(150_000, 30_000, 100_000))
+        // 🔍 Around the clip, with room either side; inside the video; at least 4 s.
+        assertEquals(20_000L..40_000L, tm.zoomWindow(25_000, 35_000, 0, 100_000))
+        assertEquals(0L..16_000L, tm.zoomWindow(1_000, 11_000, 0, 100_000))
+        assertEquals(35_000L..65_000L, tm.zoomWindow(-1, -1, 50_000, 100_000))
+        assertTrue(tm.zoomWindow(-1, -1, 1_000, 3_000).let { it.last - it.first <= 3_000 })
+        // The nearer handle takes a touch; far from both, the strip does.
+        assertEquals('A', tm.handleAt(52f, 50f, 80f, 20f))
+        assertEquals('B', tm.handleAt(75f, 50f, 80f, 20f))
+        assertEquals(null, tm.handleAt(200f, 50f, 80f, 20f))
+        assertEquals('B', tm.handleAt(52f, null, 60f, 20f))
+    }
 }

@@ -63,12 +63,14 @@ It plays the videos **stored on the phone**, so it works away from home and with
 **❓ Help, tips and tutorials**
 - **👋 Welcome cards** the first time VB Player opens: five cards to swipe through (or skip), with a drawing of where to touch a video.
 - **❓ Help** (⋮ in the library, ⋯ in the player, ⚙ Settings): a short page per topic with a search box. A "?" on a screen (clip tools, edit tools, Edits, the private area) opens that screen's page.
-- **💡 Tips**: the first time each screen is used (library, player, clip tools, edit tools, private area), a ring around a button with a sentence about it, a few per screen. "No more tips" turns them off; ⚙ Settings → Help and tips turns them on or shows them all again.
+- **💡 What the buttons do**: tap **?** on a screen (library, private area, clip tools, edit tools; in the player next to ♡ on the first video, or ⋯ → 💡 What the buttons do) for a ring around each button with a sentence about it. Tips don't pop up by themselves unless ⚙ Settings → Help and tips → Show tips by themselves is on (then once per screen).
+- **✨ What's new**: once after each update, a short card of what changed ("Show me the buttons" runs the library's tips). Also in ⚙ Settings → Help and tips. A new install gets the welcome cards instead.
 - **👆 Practice the gestures** (Help, the last welcome card, or ⋯ → Help in the player): VB Player's own short practice video with a card that asks for one gesture at a time (tap, double-tap each side, the three swipes, hold, pinch, drag, back to the whole picture) and ticks each off when you do it. Gestures turned off in Settings are left out. The practice video leaves nothing in your history.
 - **👣 Show me how** (Help): step-by-step walkthroughs that ring the next button to press and move on by themselves when it's done, across screens: save a clip, cut out a boring part, start a clip wall, hide a video, add subtitles from a file. Skip a step or stop at any time.
 - Long-press any button to see its name.
 
 **Clips (✂)**
+- **🎞 The strip**: the video's pictures in a row, with A and B as handles to drag (the picture follows, paused on the exact frame when you let go). A tap on the strip goes there; saved clips show as marks under it; 🔍 closes up on the clip for fine changes. The pictures are made on the phone in the background and kept in memory only.
 - Set A and B (or ⚡ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), 🔁 Loop A–B to repeat that part until you stop it, then ★ Save clip with stars, a repeat count and the current zoom. Save as many as you like (A–B, C–D, ...): they're your bookmarks for that video, kept on the phone.
 - Each saved clip: ▶ play (its repeat count), 🔁 loop, ★ stars, and ⋯ (trim by loading A and B, turn off, use the current zoom, delete).
 - **🔁 Loop all saved clips** (in ✂, the player's ⋯, a clip's ⋯ in the Clips tab, or long-press videos in the library → ⋯ → 🔁 Loop their clips): plays the video's clips in time order (each as many times as its "Plays N×"), then starts again at the first, until you tap ✕ on the loop or ⋯ → ▶ Play normally. Each clip keeps its saved zoom. The video remembers: next time it opens, it plays its clips again, until you play it normally. Clips that are turned off are left out.
@@ -102,6 +104,12 @@ It plays the videos **stored on the phone**, so it works away from home and with
 **Videos from the PC**
 - In the Video Browser app, "↗ Play in another app" → VB Player. If VB Player isn't in that list (it depends on how Video Browser hands the link over, which hasn't been tried yet), use ⋮ → Open a link and paste a play link. The PC must be on and the phone on the home Wi-Fi; Video Browser's play links last 12 hours.
 - Plain `http://` is allowed because Video Browser serves the home network without HTTPS.
+
+**🔐 Private videos in Astra VB Player and Clip Cutter**
+- In 🔒 Private, long-press a video, then ⋯ → **🔐 Open in Astra VB Player** or **✂ Open in Clip Cutter** (or ⋯ in the private player). Only these two apps, each checked by the certificate it's signed with; a build signed with another key is asked about once ("Trust this Clip Cutter?").
+- The app gets a read-only link to that one video for 12 hours (`content://app.videobrowser.player.vault/…`, from a provider no other app can reach). No share sheet, no copy in the phone's storage, nothing in the media library. ⚙ Settings → Private area → ⏹ Stop sharing now ends every link at once.
+- A trusted app hands results back with `app.videobrowser.player.action.SAVE_TO_VAULT`: VB Player copies the video into its own storage (🔒 Private → “Saved from other apps”), never the gallery. How the two apps receive, play and return videos while keeping them out of Android's sight: [docs/vault-sharing.md](docs/vault-sharing.md).
+- Hiding a video in VB Player doesn't move its file, so the phone's gallery still shows a video that was there. Videos found by Find hidden videos, made in VB Player, or saved from other apps aren't in the gallery.
 
 **If it closes by itself**
 - VB Player keeps a report of the error inside the app (the phone, Android version, the part of VB Player and the last few steps, such as how many videos were showing). Addresses and file paths in the error are left out. The next time the library opens it offers **Share the report**, **Copy it** or **Delete it**, once. Nothing is sent unless it's shared.

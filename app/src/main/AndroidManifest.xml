@@ -30,6 +30,9 @@
     <!-- To open the Video Browser app from the menu -->
     <queries>
         <package android:name="app.videobrowser.home" />
+        <!-- 🔐 The apps a private video may be opened in (their signing keys are checked). -->
+        <package android:name="com.robert.astra.vbplayer" />
+        <package android:name="com.robert.clipcutter" />
     </queries>
 
     <application
@@ -114,6 +117,28 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- 🔐 A private video opened in a trusted app: a read-only link to that one video, for that
+             app only (see docs/vault-sharing.md). Not exported: only apps VB Player gives a link reach it. -->
+        <provider
+            android:name=".data.VaultProvider"
+            android:authorities="${applicationId}.vault"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- 🔐 A trusted app hands a video back into the private area. -->
+        <activity
+            android:name=".ui.VaultImportActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:theme="@style/Theme.VBPlayer.Dialog">
+            <intent-filter>
+                <action android:name="app.videobrowser.player.action.SAVE_TO_VAULT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".ui.SettingsActivity"

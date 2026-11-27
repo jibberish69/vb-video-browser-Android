@@ -76,28 +76,37 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
         } else {
             library.reload()
         }
-        // VB Player stopped last time: offer the report first (the welcome and tips wait for another day).
+        // VB Player stopped last time: offer the report first (the rest waits for another day).
         if (app.videobrowser.player.util.CrashLog.pending(this) != null && savedInstanceState == null) {
             library.post { if (!isFinishing) app.videobrowser.player.util.CrashLog.offer(this) }
         } else if (!Prefs.helpSeen) {
+            // A new install: the welcome cards, once.
             Prefs.helpSeen = true
-            // The welcome cards first; the library's tips once they're closed.
+            Prefs.seenVersion = WhatsNew.versionCode(this)
             library.post { Welcome.show(this) { library.postDelayed({ firstTips() }, 400) } }
+        } else if (savedInstanceState == null && Prefs.seenVersion < WhatsNew.versionCode(this)) {
+            // ✨ Updated: what's new, once.
+            library.post { if (!isFinishing) WhatsNew.showOnce(this) { firstTips(force = true) } }
         } else {
             library.postDelayed({ firstTips() }, 900)
         }
     }
 
-    /** 💡 The first time the library shows videos: what's where. */
-    private fun firstTips() {
-        if (isFinishing || isDestroyed || window.decorView.findNamed("lib:first") == null) return
+    /**
+     * 💡 What's where on the library: when ? is tapped ([force]), or once if tips are turned on.
+     */
+    private fun firstTips(force: Boolean = false) {
+        if (isFinishing || isDestroyed || window.decorView.findNamed("lib:first") == null && !force) return
         Tips.show(this, "library", listOf(
             Tips.Step("lib:first", "Tap a video to play it. Long-press one to pick several, then ▦ Play together, or ⋯ for favorites, hiding, info and deleting."),
             Tips.Step("tab:clips", "The parts of videos you save are in Clips, with the clip wall. Edits, next to it, are videos with the boring parts cut out."),
             Tips.Step("chip:private", "Videos you hide are behind your PIN here."),
             Tips.Step("lib:menu", "⋮ has Open a file, Open a link, ⚙ Settings and ❓ Help, with the tutorials."),
-        ))
+            Tips.Step("lib:help", "Tap ? on any screen to see what its buttons do."),
+        ), force = force, helpTopic = "start")
     }
+
+    override fun onHelp() = firstTips(force = true)
 
     /** Are videos picked (after a long-press)? */
     internal fun picking() = library.picking()

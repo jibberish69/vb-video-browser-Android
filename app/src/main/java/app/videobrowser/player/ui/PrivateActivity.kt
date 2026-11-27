@@ -97,11 +97,7 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onResume() {
         super.onResume()
         Walkthroughs.attach(this)
-        library.postDelayed({
-            if (!isFinishing && !isDestroyed) Tips.show(this, "private", listOf(
-                Tips.Step("lib:menu", "⋮ → Find hidden videos looks through the phone for videos other apps have hidden. Private clips and edits are there too."),
-            ))
-        }, 900)
+        library.postDelayed({ privateTips() }, 900)
         // Back from Android's "All files access" screen.
         if (waitingForFilesAccess) {
             waitingForFilesAccess = false
@@ -136,6 +132,19 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onDelete(refs: List<VideoRef>) = actions.confirmDelete(refs)
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
+
+    /** 💡 What's where in the private area: when ? is tapped ([force]), or once if tips are on. */
+    private fun privateTips(force: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        Tips.show(this, "private", listOf(
+            Tips.Step("lib:first", "Long-press a video to pick it. Then ⋯: 🔓 show it in the main library again, delete it, or open it in Astra VB Player or Clip Cutter (only these apps, and only that video)."),
+            Tips.Step("lib:menu", "⋮ → Find hidden videos looks through the phone for videos other apps have hidden. Private clips and edits are there too."),
+        ), force = force, helpTopic = "private")
+    }
+
+    override fun onHelp() = privateTips(force = true)
+
+    override fun onOpenIn(ref: VideoRef, app: app.videobrowser.player.data.TrustedApps.App) = VaultShare.open(this, ref, app)
 
     override fun onLoopClips(refs: List<VideoRef>) {
         startActivity(PlayerActivity.loopIntent(this, refs).putExtra(PlayerActivity.EXTRA_PRIVATE, true))

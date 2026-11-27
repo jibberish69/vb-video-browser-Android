@@ -112,6 +112,8 @@ object Help {
 • <b>⋮ → Find hidden videos</b> looks through the phone for videos other apps have hidden. It needs “All files access”, and only reads your files.<br>
 • No screenshots in the private area, and leaving the app locks it again.<br>
 • A video you hide stops playing anywhere outside the private area.<br>
+• Hiding doesn't move the file, so the phone's gallery still shows a video that was in it. Videos found by Find hidden videos, made in VB Player, or saved here from other apps aren't in the gallery.<br>
+• <b>🔐 Open in Astra VB Player</b> or <b>✂ Open in Clip Cutter</b> (long-press a video here, then ⋯; or ⋯ in the player): only these apps, checked by their signing key, and only that video, for 12 hours. Nothing goes in the gallery or a share sheet. A clip cut there comes back here, under “Saved from other apps”. ⚙ Settings → Private area → Stop sharing now ends every link at once.<br>
 • Videos a hide app has encrypted, or keeps inside its own storage, can only be played by that app.
 """),
         Topic("extras", "🧒", "Kids' lock, sleep timer, TV, background sound", """
@@ -134,7 +136,8 @@ object Help {
         Topic("settings", "⚙", "Settings and tips", """
 • ⚙ Settings (⋮ in the library) has every option. The names along the top jump to a group, and the search box finds a setting by its words.<br>
 • <b>Reset settings to defaults</b> (at the bottom) puts the gestures, playback, subtitle, screen and clip settings back. Your videos, clips, edits and the private area stay as they are.<br>
-• A <b>tip</b> shows the first time you use each screen. ⚙ Settings → Help and tips turns them off, or shows them all again.<br>
+• Tap <b>?</b> on any screen to see what its buttons do (in the player: next to ♡ on the first video, or ⋯ → 💡 What the buttons do). Tips don't show by themselves unless ⚙ Settings → Help and tips → <b>Show tips by themselves</b> is on.<br>
+• After an update, <b>✨ What's new</b> shows once. It's also in ⚙ Settings → Help and tips.<br>
 • If VB Player ever closes by itself, the next time the library opens it offers a <b>report</b> of what went wrong: <b>Share the report</b> or <b>Copy it</b> to send it to whoever helps you with VB Player. It says which phone and which part of VB Player, not which videos. Nothing is sent unless you share it.
 """),
     )

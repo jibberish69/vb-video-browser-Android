@@ -36,7 +36,7 @@ import app.videobrowser.player.util.text
  */
 @SuppressLint("ViewConstructor")
 @OptIn(UnstableApi::class)
-class ClipPanel(context: Context, private val activity: PlayerActivity) : LinearLayout(context) {
+class ClipPanel(context: Context, private val activity: PlayerActivity) : LinearLayout(context), TrimBar.Listener {
     var tile: VideoTile? = null
         private set
     private var videoKey: String? = null
@@ -58,6 +58,18 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val list = LinearLayout(context)
     private val listTitle: TextView
     private val loopAll: TextView
+    /** 🎞 The strip of pictures with A and B to drag. */
+    private val trim = TrimBar(context, this).apply { named("clip:trim") }
+    private val zoomButton: TextView
+    private var lastSeekAt = 0L
+    private val tick = object : Runnable {
+        override fun run() {
+            val t = tile ?: return
+            trim.setVideo(t.ref?.uri, t.duration())
+            trim.playhead = t.position()
+            postDelayed(this, 200)
+        }
+    }
 
     init {
         orientation = VERTICAL
@@ -70,7 +82,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(header, lp(0, WRAP, 1f))
-            addView(context.iconButton(R.drawable.ic_help, "How clips work") { app.videobrowser.player.ui.Help.show(context, "clips", tutorials = !activity.isPrivateScreen()) })
+            addView(context.iconButton(R.drawable.ic_help, "What the buttons do") { activity.clipTips(force = true) }.named("clip:help"))
             addView(context.iconButton(R.drawable.ic_close, "Close the clip tools") { activity.hideClips() })
         }
         addView(top, lp(MATCH, WRAP))
@@ -87,6 +99,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(context.pill("⚡ Quick") { quick() })
         }
         addView(marks, lp(MATCH, WRAP))
+        addView(trim, lp(MATCH, WRAP).apply { topMargin = dp(4) })
 
         targetLabel = context.text("", 13f, R.color.muted)
         val nudges = LinearLayout(context).apply {
@@ -97,6 +110,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                 addView(context.barButton(label, "Move the mark $label") { nudge(ms) }.apply { textSize = 14f })
             }
         }
+        zoomButton = context.barButton("🔍", "Close up on the clip in the strip (again: the whole video)") { toggleZoom() }.apply { textSize = 14f; named("clip:zoom") }
+        nudges.addView(zoomButton)
         addView(nudges, lp(MATCH, WRAP).apply { topMargin = dp(2) })
 
         repeatButton = context.barButton("1×", "How many times the clip plays") { cycleRepeat() }.apply { textSize = 14f }
@@ -164,13 +179,58 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     fun bind(t: VideoTile) {
         if (tile !== t || videoKey != t.ref?.key) {
             a = -1; b = -1; target = 'A'
+            trim.zoomTo(null)
         }
         tile = t
         videoKey = t.ref?.key
+        trim.setVideo(t.ref?.uri, t.duration())
         paint()
+        removeCallbacks(tick)
+        post(tick)
     }
 
-    fun unbind() { tile = null }
+    fun unbind() {
+        tile = null
+        removeCallbacks(tick)
+        trim.release()
+    }
+
+    /** For tests: the strip. */
+    internal fun trimBar() = trim
+
+    /* 🎞 The strip: a handle dragged moves A or B; the picture follows, paused, to show the frame. */
+
+    override fun onMark(which: Char, ms: Long, done: Boolean) {
+        val t = tile ?: return
+        if (which == 'A') a = ms else b = ms
+        target = which
+        show(t, ms, done)
+        paintMarks()
+    }
+
+    override fun onScrub(ms: Long, done: Boolean) {
+        tile?.let { show(it, ms, done) }
+    }
+
+    private fun show(t: VideoTile, ms: Long, done: Boolean) {
+        t.player.pause()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (done) {
+            t.player.setSeekParameters(SeekParameters.EXACT)
+            t.player.seekTo(ms)
+        } else if (now - lastSeekAt > 90) {
+            // Quick while dragging; the exact frame when let go.
+            lastSeekAt = now
+            t.player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            t.player.seekTo(ms)
+        }
+    }
+
+    private fun toggleZoom() {
+        val t = tile ?: return
+        if (trim.zoomed) trim.zoomTo(null) else trim.zoomTo(app.videobrowser.player.player.TrimMath.zoomWindow(a, b, t.position(), t.duration()))
+        zoomButton.setTextColor(if (trim.zoomed) context.color(R.color.gold) else Color.WHITE)
+    }
 
     /** The tile may have switched video (＋ replaces the last one). */
     fun onTileChanged() {
@@ -270,6 +330,13 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     private fun paint() {
+        paintMarks()
+        paintStars()
+        paintList()
+    }
+
+    /** A, B, which one moves, and the strip. */
+    private fun paintMarks() {
         val t = tile
         header.text = "✂ Clips · " + (t?.ref?.name ?: "")
         aLabel.text = "A " + (if (a >= 0) Format.precise(a) else "–")
@@ -279,8 +346,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         bLabel.setTextColor(if (target == 'B') accent else context.color(R.color.text))
         targetLabel.text = "Move $target" + if (a >= 0 && b > a) String.format(java.util.Locale.US, " · %.1f s long", (b - a) / 1000.0) else ""
         repeatButton.text = "${repeat}×"
-        paintStars()
-        paintList()
+        trim.setMarks(a, b, videoKey?.let { k -> Store.clips(k).filter { it.on }.map { it.start to it.end } } ?: emptyList())
     }
 
     private fun paintList() {
@@ -290,6 +356,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         listTitle.text = if (clips.isEmpty()) "No clips saved for this video yet." else "Saved clips (${clips.size})"
         loopAll.visibility = if (clips.any { it.on }) VISIBLE else GONE
         clips.forEachIndexed { i, c -> list.addView(clipRow(i + 1, key, c)) }
+        // The saved clips' marks under the strip follow (one deleted, turned off, retimed).
+        trim.setMarks(a, b, clips.filter { it.on }.map { it.start to it.end })
     }
 
     private fun clipRow(n: Int, key: String, c: Clip): View {

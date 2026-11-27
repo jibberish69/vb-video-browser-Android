@@ -267,13 +267,23 @@ object Prefs {
 
     /** 💡 A tip on each screen, the first time it's used. */
     var tips: Boolean
-        get() = sp.getBoolean("tips", true)
+        get() = sp.getBoolean("tips", false)
         set(v) = sp.edit().putBoolean("tips", v).apply()
 
     /** The tips already shown (their names). */
     var tipsSeen: Set<String>
         get() = sp.getStringSet("tipsSeen", emptySet()) ?: emptySet()
         set(v) = sp.edit().putStringSet("tipsSeen", HashSet(v)).apply()
+
+    /** 🔐 Signing keys the person chose to trust for the apps private videos open in ("package:sha256"). */
+    var trustedKeys: Set<String>
+        get() = sp.getStringSet("trustedKeys", emptySet()) ?: emptySet()
+        set(v) = sp.edit().putStringSet("trustedKeys", HashSet(v)).apply()
+
+    /** The version whose ✨ What's new was shown (0: none yet). */
+    var seenVersion: Long
+        get() = sp.getLong("seenVersion", 0)
+        set(v) = sp.edit().putLong("seenVersion", v).apply()
 
     var helpSeen: Boolean
         get() = sp.getBoolean("helpSeen", false)

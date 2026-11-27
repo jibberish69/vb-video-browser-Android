@@ -652,3 +652,63 @@ object PracticePlan {
         add(Step(Gesture.WHOLE, if (middleDoubleTapZooms) "Double-tap the middle to see the whole picture again." else "Tap the zoom number at the top to see the whole picture again."))
     }
 }
+
+/** 🎞 The clip tools' strip of pictures: where a time is on it, and the other way round. */
+object TrimMath {
+    /** The shortest clip the handles allow. */
+    const val MIN_MS = 200L
+
+    /** The time at [x] on a strip from [left] to [right] showing [start]–[end] (clamped to it). */
+    fun msAt(x: Float, left: Float, right: Float, start: Long, end: Long): Long {
+        if (right <= left || end <= start) return start
+        val f = ((x - left) / (right - left)).coerceIn(0f, 1f)
+        return start + ((end - start) * f).toLong()
+    }
+
+    /** Where [ms] is on the strip (it may be off either end when zoomed in). */
+    fun xAt(ms: Long, left: Float, right: Float, start: Long, end: Long): Float {
+        if (end <= start) return left
+        return left + (right - left) * ((ms - start).toFloat() / (end - start))
+    }
+
+    /** A dragged to [ms]: kept before B (when set) and inside the video. */
+    fun clampA(ms: Long, b: Long, duration: Long): Long {
+        val hi = if (b >= 0) b - MIN_MS else duration
+        return ms.coerceAtMost(hi).coerceAtLeast(0)
+    }
+
+    /** B dragged to [ms]: kept after A (when set) and inside the video. */
+    fun clampB(ms: Long, a: Long, duration: Long): Long {
+        val lo = if (a >= 0) a + MIN_MS else 0
+        return ms.coerceAtLeast(lo).coerceAtMost(maxOf(lo, duration))
+    }
+
+    /**
+     * 🔍 Zoomed in: the clip with some room either side (or, with no clip yet, 30 s around [at]),
+     * at least 4 s, inside the video.
+     */
+    fun zoomWindow(a: Long, b: Long, at: Long, duration: Long): LongRange {
+        if (duration <= 0) return 0L..0L
+        val (s, e) = when {
+            a >= 0 && b > a -> { val pad = maxOf((b - a) / 2, 2_000L); (a - pad) to (b + pad) }
+            a >= 0 -> (a - 5_000) to (a + 25_000)
+            else -> (at - 15_000) to (at + 15_000)
+        }
+        var lo = s.coerceAtLeast(0)
+        var hi = e.coerceAtMost(duration)
+        if (hi - lo < 4_000) { lo = (lo - 2_000).coerceAtLeast(0); hi = (lo + 4_000).coerceAtMost(duration) }
+        return lo..hi
+    }
+
+    /** Which handle a touch at [x] takes: 'A', 'B', or null (the strip itself). The nearer one wins. */
+    fun handleAt(x: Float, xa: Float?, xb: Float?, reach: Float): Char? {
+        val da = xa?.let { kotlin.math.abs(x - it) }?.takeIf { it <= reach }
+        val db = xb?.let { kotlin.math.abs(x - it) }?.takeIf { it <= reach }
+        return when {
+            da == null && db == null -> null
+            db == null -> 'A'
+            da == null -> 'B'
+            else -> if (da < db || (da == db && x < (xa!! + xb!!) / 2)) 'A' else 'B'
+        }
+    }
+}

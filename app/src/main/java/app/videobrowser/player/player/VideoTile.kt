@@ -110,6 +110,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun onVideoAspect(tile: VideoTile, aspect: Float) {}
         /** 📊 Playback stats are on for this screen. */
         fun showStats(): Boolean = false
+        /** ? on the top bar. */
+        fun onHelp() {}
         /** May this screen show that video now? (Outside the private area, not one hidden since.) */
         fun mayShow(video: VideoRef): Boolean = true
     }
@@ -205,6 +207,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val zoomLabel: TextView
     private val favButton: ImageView
     private val backButton: ImageView
+    private val helpButton: View
     private val playButton: ImageView
     private val soundButton: ImageView
     private val nextButton: ImageView
@@ -344,6 +347,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         zoomLabel = context.barButton("1×", "Reset the zoom") { resetZoom() }.apply { textSize = 13f }
         favButton = context.iconButton(R.drawable.ic_fav_border, "Favorite") { toggleFav() }
+        // ? on the first video: what the buttons do.
+        helpButton = context.iconButton(R.drawable.ic_help, "What the buttons do") { host.onHelp() }.named("tile:help")
         topBar.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -352,6 +357,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             addView(backButton)
             addView(title, lp(0, WRAP, 1f).apply { marginStart = dp(8) })
             addView(zoomLabel)
+            addView(helpButton)
             addView(favButton)
         }
         addView(topBar, flp(MATCH, WRAP, Gravity.TOP))
@@ -1552,6 +1558,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val many = host.tileCount() > 1
         compact = many && (width in 1 until dp(380) || height in 1 until dp(230))
         backButton.visibility = if (host.isFirst(this)) VISIBLE else GONE
+        helpButton.visibility = if (host.isFirst(this) && !compact) VISIBLE else GONE
         nextButton.visibility = if (mode != Mode.NORMAL) VISIBLE else GONE
         compactSlot.removeAllViews()
         buttonsRow.removeAllViews()

@@ -83,7 +83,7 @@ class Exporter(private val context: Context) {
 
     private fun composition(e: Edit, size: Pair<Int, Int>): Composition {
         val items = e.parts.map { item(it, size) }
-        return Composition.Builder(EditedMediaItemSequence(items))
+        return Composition.Builder(EditedMediaItemSequence.Builder(items).build())
             // Parts without sound get silence, so the file has sound all the way through.
             .experimentalSetForceAudioTrack(true)
             // HDR videos (newer phones film in HDR) are turned into ordinary colour for H.264.

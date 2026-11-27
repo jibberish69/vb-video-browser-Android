@@ -29,6 +29,7 @@ import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.TrustedApps
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
@@ -79,6 +80,10 @@ class LibraryPanel(
         fun onFingerprint(): Boolean = false
         /** Selection ⋯ → Loop their clips: one tile, each video's clips one after another, round and round. */
         fun onLoopClips(refs: List<VideoRef>) {}
+        /** ? on the top bar: what this screen's buttons do. */
+        fun onHelp() {}
+        /** 🔐 Private area, selection ⋯ → Open in a trusted app (one video). */
+        fun onOpenIn(ref: VideoRef, app: TrustedApps.App) {}
     }
 
     private var all: List<VideoRef> = emptyList()
@@ -163,6 +168,7 @@ class LibraryPanel(
         top.addView(search, lp(0, WRAP, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
         top.addView(context.iconButton(R.drawable.ic_sort, "Sort") { showSort(it) })
         top.addView(context.iconButton(R.drawable.ic_grid, "Tile size") { cycleColumns() })
+        if (!pickMode) top.addView(context.iconButton(R.drawable.ic_help, "What the buttons do") { listener.onHelp() }.named("lib:help"))
         if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, if (privateMode) "More: find hidden videos, add a folder, PIN, lock" else "More: open a file or link, settings, help") { listener.onMenu(it) }.named("lib:menu"))
         addView(top, lp(MATCH, WRAP))
 
@@ -495,6 +501,10 @@ class LibraryPanel(
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
+            // 🔐 One private video at a time, in an app VB Player trusts.
+            if (privateMode && refs.size == 1 && VaultShare.canOpen(refs[0])) {
+                TrustedApps.installed(context).forEachIndexed { i, (app, _) -> menu.add(0, MENU_OPEN_IN + i, 5 + i, VaultShare.label(app)) }
+            }
             setOnMenuItemClickListener { onSelectionAction(it.itemId); true }
             show()
         }
@@ -507,6 +517,14 @@ class LibraryPanel(
             MENU_PRIVATE -> privateSelected(!privateMode)
             MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
+            in MENU_OPEN_IN until MENU_OPEN_IN + 10 -> {
+                val app = TrustedApps.installed(context).getOrNull(id - MENU_OPEN_IN)?.first
+                val r = refs.singleOrNull()
+                if (app != null && r != null) {
+                    selected.clear(); selectedRefs.clear(); paintSelection()
+                    listener.onOpenIn(r, app)
+                }
+            }
             MENU_LOOP -> if (refs.isNotEmpty()) {
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 listener.onLoopClips(refs)
@@ -698,6 +716,7 @@ class LibraryPanel(
         const val MENU_INFO = 3
         const val MENU_DELETE = 4
         const val MENU_LOOP = 5
+        const val MENU_OPEN_IN = 20
         private const val PAYLOAD_SELECTION = "sel"
         private val io = Executors.newSingleThreadExecutor()
     }

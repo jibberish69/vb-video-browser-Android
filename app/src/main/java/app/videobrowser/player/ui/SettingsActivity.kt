@@ -217,18 +217,33 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
             add(pill("Change the PIN") { PinDialogs.changePin(this) { build() } }, "change the pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            // 🔐 Private videos opened in Astra VB Player or Clip Cutter: each link lasts 12 hours.
+            val links = app.videobrowser.player.data.VaultLinks.count(this)
+            add(text(
+                "🔐 Private videos open in ${app.videobrowser.player.data.TrustedApps.known.joinToString(" and ") { it.label }} only (⋯ → Open in, in the private area). " +
+                    "Each gets a link to that one video for ${app.videobrowser.player.data.VaultLinks.HOURS} hours. " +
+                    if (links == 0) "None are open now." else "Open now: $links.",
+                13f, R.color.muted,
+            ).apply { setPadding(0, dp(10), 0, 0) }, "share open in astra clip cutter trusted apps stop sharing links")
+            if (links > 0) add(pill("⏹ Stop sharing now") {
+                app.videobrowser.player.data.VaultLinks.revokeAll(this)
+                android.widget.Toast.makeText(this, "Those apps can't read the private videos any more.", android.widget.Toast.LENGTH_LONG).show()
+                build()
+            }, "stop sharing links astra clip cutter", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         } else {
             add(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, "set a pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         }
 
         section("💡 Help and tips")
-        toggle("Show a tip on each screen the first time", "A highlight on a button with a sentence about it", Prefs.tips) { Prefs.tips = it }
+        add(text("Any time: tap ? on a screen to see what its buttons do. In the player it's next to ♡ on the first video, and in ⋯ → 💡 What the buttons do.", 13f, R.color.muted), "help tips question mark buttons")
+        toggle("Show tips by themselves", "Off: tips show only when you tap ?. On: once on each screen, the first time you use it.", Prefs.tips) { Prefs.tips = it }
         add(pill("Show the tips again") {
             Prefs.tipsSeen = emptySet()
             Prefs.tips = true
-            android.widget.Toast.makeText(this, "Tips will show again on each screen", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(this, "Tips will show again, once on each screen", android.widget.Toast.LENGTH_SHORT).show()
             build()
         }, "show the tips again", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("✨ What's new") { WhatsNew.show(this) {} }, "whats new update version", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("❓ Help and tutorials") { Help.show(this) }, "help how to tutorials practice welcome", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         section("🕘 History and reset")

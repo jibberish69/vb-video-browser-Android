@@ -221,13 +221,16 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     /* ---------- 💡 tips and 👆 gesture practice ---------- */
 
     /** The first time the player is used: what its main buttons are. */
-    private fun firstTips() {
+    /** 💡 What the player's buttons do: from ⋯ → What the buttons do ([force]), or once if tips are on. */
+    internal fun firstTips(force: Boolean = false) {
         if (isFinishing || isDestroyed || practice != null || wall != null || kidsLock.locked) return
+        if (force) setControls(true)
         if (app.videobrowser.player.ui.Tips.show(this, "player", listOf(
                 app.videobrowser.player.ui.Tips.Step("tile:more", "⋯ has everything else for this video, in groups: clips and edits, playback, picture, sharing."),
                 app.videobrowser.player.ui.Tips.Step("tile:clips", "✂ marks a part of the video as a clip, to loop or save."),
+                app.videobrowser.player.ui.Tips.Step("tile:add", "＋ adds another video beside this one (up to four)."),
                 app.videobrowser.player.ui.Tips.Step(null, "Touch the video itself: tap to pause, double-tap a side to jump, pinch to zoom. ❓ Help → Practice the gestures goes through them one by one."),
-            ))
+            ), force = force, helpTopic = "gestures")
         ) setControls(true)
     }
 
@@ -506,6 +509,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun mayShow(video: VideoRef) = allowed(video)
 
+    override fun onHelp() = firstTips(force = true)
+
     /** ⚙ Screen: "video" turns the screen to match a single video's shape. */
     override fun onVideoAspect(tile: VideoTile, aspect: Float) {
         if (Prefs.orientation != "video" || rotationLocked || grid.order.size != 1) return
@@ -634,12 +639,16 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         clipPanel.bind(tile)
         clipPanel.visibility = View.VISIBLE
         setControls(true)
-        root.post {
-            app.videobrowser.player.ui.Tips.show(this, "clips", listOf(
-                app.videobrowser.player.ui.Tips.Step("clip:a", "Play to where the clip should start and tap Set A; then Set B where it ends."),
-                app.videobrowser.player.ui.Tips.Step("clip:save", "★ Save clip keeps it (find it in the Clips tab). 🔁 Loop A–B repeats that part without saving."),
-            ))
-        }
+        root.post { clipTips() }
+    }
+
+    /** 💡 The clip tools' buttons: from their ? ([force]), or once if tips are on. */
+    fun clipTips(force: Boolean = false) {
+        app.videobrowser.player.ui.Tips.show(this, "clips", listOf(
+            app.videobrowser.player.ui.Tips.Step("clip:trim", "Drag the A and B handles on the strip of pictures to where the clip starts and ends. A tap on the strip goes there."),
+            app.videobrowser.player.ui.Tips.Step("clip:a", "Or play to where the clip should start and tap Set A; then Set B where it ends. Tap a time to type it."),
+            app.videobrowser.player.ui.Tips.Step("clip:save", "★ Save clip keeps it (find it in the Clips tab). 🔁 Loop A–B repeats that part without saving."),
+        ), force = force, helpTopic = "clips")
     }
 
     fun hideClips() {
@@ -662,12 +671,15 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         editPanel.bind(tile)
         editPanel.visibility = View.VISIBLE
         setControls(true)
-        root.post {
-            app.videobrowser.player.ui.Tips.show(this, "edits", listOf(
-                app.videobrowser.player.ui.Tips.Step("edit:a", "Go to where a boring stretch starts and tap Set A; then Set B where it ends."),
-                app.videobrowser.player.ui.Tips.Step("edit:cut", "✂ Cut A–B takes that stretch out. ↩ Undo brings it back. Your video itself isn't changed."),
-            ))
-        }
+        root.post { editTips() }
+    }
+
+    /** 💡 The edit tools' buttons: from their ? ([force]), or once if tips are on. */
+    fun editTips(force: Boolean = false) {
+        app.videobrowser.player.ui.Tips.show(this, "edits", listOf(
+            app.videobrowser.player.ui.Tips.Step("edit:a", "Go to where a boring stretch starts and tap Set A; then Set B where it ends."),
+            app.videobrowser.player.ui.Tips.Step("edit:cut", "✂ Cut A–B takes that stretch out. ↩ Undo brings it back. Your video itself isn't changed."),
+        ), force = force, helpTopic = "edits")
     }
 
     fun hideEdit() {
@@ -808,6 +820,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         m.section("↗ Share and more")
         val shareable = tile.ref?.let { it.isRemote || it.uri.startsWith("content://") || it.uri.startsWith("file://") } == true
         if (shareable) m.add(25, "↗", "Share or save (Drive, …)")
+        // 🔐 The private player: this video in an app VB Player trusts, and nowhere else.
+        if (isPrivate && (tile.mode == VideoTile.Mode.NORMAL || tile.mode == VideoTile.Mode.CLIPS) && app.videobrowser.player.ui.VaultShare.canOpen(tile.ref)) {
+            app.videobrowser.player.data.TrustedApps.installed(this).forEachIndexed { i, (a, _) -> m.add(MORE_OPEN_IN + i, a.glyph, "Open in ${a.label}") }
+        }
         m.add(24, "📺", "Show on a TV (cast the screen)…")
         m.add(37, "🧒", "Lock the screen (for kids)")
         m.add(22, "📊", "Playback stats", MoreMenu.onOff(statsOn))
@@ -815,6 +831,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(17, "🗑", "Delete from the phone…")
 
         m.section("❓ Help")
+        m.add(41, "💡", "What the buttons do")
         m.add(12, "❓", "Help and tutorials")
         if (!isPrivate && tile.mode == VideoTile.Mode.NORMAL) m.add(40, "👆", "Practice the gestures")
         return m
@@ -855,6 +872,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             11 -> onClose(tile)
             12 -> Help.show(this, tutorials = !isPrivate)
             40 -> app.videobrowser.player.ui.Tutorials.practice(this)
+            41 -> root.post { firstTips(force = true) }
+            in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
+                val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
+                val r = tile.ref
+                if (a != null && r != null) app.videobrowser.player.ui.VaultShare.open(this, r, a) { tile.pause() }
+            }
             13 -> tile.seekBy(-back * 1000L)
             14 -> tile.seekBy(ahead * 1000L)
             15 -> toggleGridLayout()
@@ -1420,6 +1443,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     companion object {
         /** Clips the clip wall may pass over (from videos hidden since it began) before it stops looking. */
         private const val MAX_WALL_SKIPS = 200
+        /** ⋯ ids for 🔐 Open in a trusted app (one per app). */
+        private const val MORE_OPEN_IN = 50
         const val EXTRA_REFS = "refs"
         const val EXTRA_PRIVATE = "private"
         const val EXTRA_MODE = "mode"

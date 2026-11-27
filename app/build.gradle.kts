@@ -23,8 +23,8 @@ android {
         applicationId = "app.videobrowser.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "2.3.1"
+        versionCode = 22
+        versionName = "2.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -72,13 +72,13 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.google.android.material:material:1.12.0")
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer:1.9.4")
     // ⬇ Saving edits as video files.
-    implementation("androidx.media3:media3-transformer:1.5.1")
+    implementation("androidx.media3:media3-transformer:1.9.4")
     // 💬 Showing subtitles (its subtitle view; the player's controls are VB Player's own).
-    implementation("androidx.media3:media3-ui:1.5.1")
+    implementation("androidx.media3:media3-ui:1.9.4")
     // 🎧 Sound in the background, with notification, lock-screen and headset controls.
-    implementation("androidx.media3:media3-session:1.5.1")
+    implementation("androidx.media3:media3-session:1.9.4")
     implementation("androidx.biometric:biometric:1.1.0")
 
     testImplementation("junit:junit:4.13.2")

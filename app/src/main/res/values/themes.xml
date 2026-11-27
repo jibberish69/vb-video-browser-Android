@@ -20,4 +20,13 @@
         <!-- Android 8.1+; older versions ignore it -->
         <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="27">shortEdges</item>
     </style>
+
+    <!-- 🔐 Saving a video handed back by another app: a see-through screen with only the progress box. -->
+    <style name="Theme.VBPlayer.Dialog">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

@@ -76,7 +76,7 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
             gravity = Gravity.CENTER_VERTICAL
             addView(header, lp(0, WRAP, 1f))
             addView(context.barButton("✏", "Rename the edit") { rename() })
-            addView(context.iconButton(R.drawable.ic_help, "How edits work") { app.videobrowser.player.ui.Help.show(context, "edits", tutorials = !activity.isPrivateScreen()) })
+            addView(context.iconButton(R.drawable.ic_help, "What the buttons do") { activity.editTips(force = true) }.named("edit:help"))
             addView(context.iconButton(R.drawable.ic_close, "Close the edit tools") { activity.hideEdit() })
         }, lp(MATCH, WRAP))
 

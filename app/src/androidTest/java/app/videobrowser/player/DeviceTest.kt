@@ -72,7 +72,7 @@ class DeviceTest {
 
     @Before fun setUp() {
         inst.runOnMainSync { Exports.resetForTest() }
-        ctx.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).putBoolean("tips", false).commit()
+        ctx.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).putBoolean("tips", false).putLong("seenVersion", Long.MAX_VALUE).commit()
         Store.resetForTest()
         File(ctx.filesDir, "videos.json").delete()
         Store.init(ctx)
@@ -865,6 +865,43 @@ class DeviceTest {
         val u = main { b.tiles.single() }
         waitFor("the second one again", 20_000) { u.subtitleTracks().getOrNull(1)?.selected == true }
         log("subtitle tracks reopened: ${main { u.subtitleTracks().map { "${it.label} ${it.selected}" } }}")
+    }
+
+    @Test fun theClipStripShowsTheVideosPictures() {
+        val r = video("halves.mp4")
+        val a = player(PlayerActivity.intent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        waitFor("playing") { playing(t) }
+        main { a.onClips(t) }
+        val bar = main { findView(a.window.decorView, app.videobrowser.player.clips.ClipPanel::class.java)!!.trimBar() }
+        waitFor("pictures in the strip", 20_000) { bar.framesReady() >= 3 }
+        log("clip strip: ${main { bar.framesReady() }} pictures for ${main { bar.duration }} ms")
+        screenshot("clip-strip")
+    }
+
+    @Test fun aPrivateVideosLinkReadsItUntilSharingIsStopped() {
+        // A private video VB Player made, opened in Clip Cutter: the link Clip Cutter would get.
+        val dir = File(VideoFiles.privateDir(ctx), "").apply { mkdirs() }
+        val f = File(dir, "Vault test.mp4")
+        inst.context.assets.open("red.mp4").use { i -> f.outputStream().use { i.copyTo(it) } }
+        made += f
+        app.videobrowser.player.data.VaultLinks.resetForTest(ctx)
+        val link = app.videobrowser.player.data.VaultLinks.create(ctx, VideoRef(Uri.fromFile(f).toString(), f.name, f.length()), "com.robert.clipcutter", "video/mp4")
+        val bytes = ctx.contentResolver.openFileDescriptor(link, "r")!!.use { pfd ->
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).readBytes()
+        }
+        assertEquals(f.length(), bytes.size.toLong())
+        assertEquals("video/mp4", ctx.contentResolver.getType(link))
+        // It plays from the link (seeking too), as the other app's player would.
+        val a = player(PlayerActivity.intent(ctx, listOf(VideoRef(link.toString(), "Vault test.mp4", f.length()))))
+        val t = main { a.tiles.single() }
+        waitFor("playing from the link") { playing(t) }
+        main { t.player.seekTo(10_000) }
+        waitFor("seeked in the link") { main { t.player.currentPosition } in 10_000..15_000 }
+        main { a.finish() }
+        // ⏹ Stop sharing: no more reading.
+        app.videobrowser.player.data.VaultLinks.revokeAll(ctx)
+        assertTrue(runCatching { ctx.contentResolver.openFileDescriptor(link, "r")!!.close() }.isFailure)
     }
 
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {

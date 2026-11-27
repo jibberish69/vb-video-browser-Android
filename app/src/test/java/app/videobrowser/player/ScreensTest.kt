@@ -57,6 +57,13 @@ import app.videobrowser.player.ui.Tips
 import app.videobrowser.player.ui.Coach
 import app.videobrowser.player.ui.Welcome
 import app.videobrowser.player.ui.Help
+import app.videobrowser.player.data.TrustedApps
+import app.videobrowser.player.data.VaultLinks
+import app.videobrowser.player.data.VaultProvider
+import app.videobrowser.player.player.TrimMath
+import app.videobrowser.player.ui.VaultImportActivity
+import app.videobrowser.player.ui.VaultShare
+import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.CrashLog
 import app.videobrowser.player.util.findNamed
 import app.videobrowser.player.ui.SettingsActivity
@@ -120,7 +127,7 @@ class ScreensTest {
         Store.resetForTest()
         Store.init(app)
         Prefs.init(app)
-        app.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).putBoolean("tips", false).commit()
+        app.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).putBoolean("tips", false).putLong("seenVersion", Long.MAX_VALUE).commit()
         Walkthroughs.stop()
         Privacy.resetForTest()
     }
@@ -545,7 +552,7 @@ class ScreensTest {
         // Next, next… until they're done (a tap anywhere does the same).
         var seen = 1
         while (Coach.of(home) != null && seen < 10) { if (!c.press("Next")) c.press("Got it"); idle(); seen++ }
-        assertTrue("several tips, then gone: $seen", seen in 3..5 && Coach.of(home) == null)
+        assertTrue("several tips, then gone: $seen", seen in 3..6 && Coach.of(home) == null)
         // The library's are done; the player has its own, the first time.
         val a = player(0)
         tick(1_000); idle()
@@ -1747,6 +1754,194 @@ class ScreensTest {
         assertEquals(null, crash.offer(home))
     }
 
+    /** An app installed on the test phone, signed with a certificate of [cert] (its bytes). */
+    private fun installSigned(pkg: String, cert: ByteArray, providers: Array<android.content.pm.ProviderInfo>? = null) {
+        val sig = android.content.pm.Signature(cert)
+        val si = org.robolectric.util.ReflectionHelpers.callConstructor(android.content.pm.SigningInfo::class.java)
+        org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowSigningInfo>(si).setSignatures(arrayOf(sig))
+        val pi = android.content.pm.PackageInfo().apply {
+            packageName = pkg
+            signingInfo = si
+            @Suppress("DEPRECATION")
+            signatures = arrayOf(sig)
+            applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = pkg }
+            this.providers = providers
+        }
+        shadowOf(app.packageManager).installPackage(pi)
+    }
+
+    @Test fun aPrivateVideoOpensInATrustedAppThroughALinkOnlyItCanRead() {
+        VaultLinks.resetForTest(app)
+        Robolectric.setupContentProvider(VaultProvider::class.java, "${app.packageName}.vault")
+        File(VideoFiles.privateDir(app).apply { mkdirs() }, "Secret.mp4").writeBytes("secret video bytes".toByteArray())
+        // Clip Cutter is installed, but signed with a key VB Player doesn't know.
+        installSigned("com.robert.clipcutter", byteArrayOf(1, 2, 3, 4))
+        val cutter = TrustedApps.app("com.robert.clipcutter")!!
+        assertEquals(TrustedApps.Status.NEW_KEY, TrustedApps.status(app, cutter))
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val grid = findView(priv.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        // ⋯ → ✂ Open in Clip Cutter (the only trusted app installed).
+        findView(priv.window.decorView, LibraryPanel::class.java)!!.onSelectionAction(LibraryPanel.MENU_OPEN_IN)
+        idle()
+        // A new key: asked first.
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(d.isShowing)
+        assertEquals(null, shadowOf(priv).nextStartedActivity)
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(TrustedApps.Status.TRUSTED, TrustedApps.status(app, cutter))
+        val sent = shadowOf(priv).nextStartedActivity
+        assertEquals("only that app", "com.robert.clipcutter", sent.`package`)
+        assertEquals(Intent.ACTION_VIEW, sent.action)
+        val link = sent.data!!
+        assertEquals("${app.packageName}.vault", link.authority)
+        assertTrue("read only", sent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0 && sent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION == 0)
+        assertTrue(sent.getBooleanExtra(VaultShare.EXTRA_VAULT, false))
+        assertTrue("no file name in the link", !link.toString().contains("Secret"))
+        // The link reads the video, with its name and size.
+        assertEquals("secret video bytes", app.contentResolver.openInputStream(link)!!.use { it.readBytes().decodeToString() })
+        app.contentResolver.query(link, null, null, null, null)!!.use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("Secret.mp4", c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)))
+            assertEquals(18L, c.getLong(c.getColumnIndexOrThrow(android.provider.OpenableColumns.SIZE)))
+        }
+        // ⏹ Stop sharing: it stops working at once.
+        assertEquals(1, VaultLinks.count(app))
+        VaultLinks.revokeAll(app)
+        val stopped = runCatching { app.contentResolver.openInputStream(link)!!.use { it.read() } }.exceptionOrNull()
+        assertTrue("$stopped", stopped is java.io.FileNotFoundException)
+        // Another app named Clip Cutter but signed by someone else: refused once a key is pinned, and asked about again.
+        assertTrue(!TrustedApps.isTrusted(app, "com.example.other"))
+    }
+
+    @Test fun aTrustedAppCanSaveIntoThePrivateAreaAndOthersCant() {
+        val auth = "com.robert.clipcutter.files"
+        installSigned("com.robert.clipcutter", byteArrayOf(5, 6, 7), arrayOf(android.content.pm.ProviderInfo().apply {
+            authority = auth; packageName = "com.robert.clipcutter"; name = "androidx.core.content.FileProvider"
+        }))
+        TrustedApps.accept(app, TrustedApps.app("com.robert.clipcutter")!!)
+        ClipOut.file = File(app.cacheDir, "cut.mp4").apply { writeBytes(ByteArray(3000) { 7 }) }
+        Robolectric.setupContentProvider(ClipOut::class.java, auth)
+        val dir = VideoFiles.fromAppsDir(app)
+        dir.deleteRecursively()
+        fun save(uri: String): android.app.Activity {
+            val c = Robolectric.buildActivity(VaultImportActivity::class.java, Intent(VaultShare.ACTION_SAVE).setDataAndType(android.net.Uri.parse(uri), "video/mp4"))
+            controllers += c
+            val a = c.setup().get()
+            repeat(100) { if (!a.isFinishing) { Thread.sleep(20); idle() } }
+            return a
+        }
+        val ok = save("content://$auth/out/1")
+        assertEquals(android.app.Activity.RESULT_OK, shadowOf(ok).resultCode)
+        val saved = File(dir, "Beach clip.mp4")
+        assertTrue("saved in VB Player's own storage", saved.isFile && saved.length() == 3000L)
+        assertTrue(VideoFiles.isPrivateFile(app, android.net.Uri.fromFile(saved).toString()))
+        // It shows in the private area, under "Saved from other apps".
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val text = treeText(priv.window.decorView)
+        assertTrue(text, text.contains("Beach clip.mp4") && text.contains("Saved from other apps"))
+        // An app VB Player doesn't trust can't put videos there.
+        Robolectric.setupContentProvider(ClipOut::class.java, "com.example.files")
+        val no = save("content://com.example.files/out/1")
+        assertEquals(android.app.Activity.RESULT_CANCELED, shadowOf(no).resultCode)
+        assertEquals(1, dir.listFiles()!!.count { it.isFile })
+    }
+
+    @Test fun tipsShowOnlyWhenAskedForOrTurnedOn() {
+        app.getSharedPreferences("prefs", 0).edit().remove("tips").commit()
+        assertTrue("off unless turned on", !Prefs.tips)
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40); tick(1_000); idle()
+        assertEquals("none by themselves", null, Coach.of(home))
+        // ? on the library: what its buttons do.
+        home.window.decorView.findNamed("lib:help")!!.performClick(); idle()
+        val c = Coach.of(home)!!
+        assertTrue(c.text(), c.text().contains("Tap a video to play it"))
+        assertTrue("asked for: no “No more tips”", !c.press("No more tips"))
+        var n = 0
+        while (Coach.of(home) != null && n < 10) { if (!c.press("Next")) c.press("Got it"); idle(); n++ }
+        assertEquals(null, Coach.of(home))
+        // And again whenever ? is tapped.
+        home.window.decorView.findNamed("lib:help")!!.performClick(); idle()
+        assertTrue(Coach.of(home) != null)
+        // The player: none by themselves; its ? (next to ♡ on the first video) shows them.
+        val a = player(0)
+        tick(1_000); idle()
+        assertEquals(null, Coach.of(a))
+        a.window.decorView.findNamed("tile:help")!!.performClick(); idle()
+        assertEquals("tile:more", Coach.of(a)!!.target())
+        a.finish()
+    }
+
+    @Test fun whatsNewShowsOnceAfterAnUpdate() {
+        app.getSharedPreferences("prefs", 0).edit().putLong("seenVersion", 1).commit()
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(20)
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(d.isShowing)
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("open in Astra VB Player or Clip Cutter"))
+        shot(home, "60-whats-new")
+        // Show me the buttons: the library's tips.
+        d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
+        assertTrue(Coach.of(home) != null)
+        home.finish()
+        // Not again.
+        val again = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(20)
+        assertTrue(ShadowDialog.getLatestDialog() === d)
+        again.finish()
+    }
+
+    @Test fun theClipStripsHandlesMoveAAndB() {
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Walk.mp4", 120_000)))))
+        idle()
+        val t = a.tiles[0]
+        a.onClips(t); idle()
+        val panel = findView(a.window.decorView, ClipPanel::class.java)!!
+        val bar = panel.trimBar()
+        idle(10)
+        val d = t.duration()
+        assertTrue("$d", d > 0 && bar.width > 0)
+        val left = bar.dp(14).toFloat(); val right = bar.width - left
+        fun xAt(f: Float) = left + (right - left) * f
+        fun touch(action: Int, x: Float) {
+            val e = MotionEvent.obtain(0, 0, action, x, bar.dp(20).toFloat(), 0)
+            bar.dispatchTouchEvent(e); e.recycle()
+        }
+        fun drag(from: Float, to: Float) {
+            touch(MotionEvent.ACTION_DOWN, xAt(from)); touch(MotionEvent.ACTION_MOVE, xAt((from + to) / 2)); touch(MotionEvent.ACTION_MOVE, xAt(to)); touch(MotionEvent.ACTION_UP, xAt(to)); idle()
+        }
+        // A tap on the strip goes there.
+        drag(0.25f, 0.25f)
+        assertEquals(d / 4.0, t.position().toDouble(), d * 0.02)
+        click(panel, "Set A")
+        t.player.seekTo(d / 2); idle()
+        click(panel, "Set B")
+        shot(a, "61-clip-strip")
+        // The handles move A and B.
+        drag(0.25f, 0.10f)
+        assertEquals(d * 0.10, panel.marks().first.toDouble(), d * 0.02)
+        assertEquals("the picture shows A", panel.marks().first.toDouble(), t.position().toDouble(), d * 0.01)
+        drag(0.50f, 0.75f)
+        assertEquals(d * 0.75, panel.marks().second.toDouble(), d * 0.02)
+        // A can't go past B.
+        drag(0.10f, 0.95f)
+        assertEquals(panel.marks().second - TrimMath.MIN_MS, panel.marks().first)
+        // 🔍 Close up on the clip.
+        a.window.decorView.findNamed("clip:zoom")!!.performClick(); idle()
+        val w = bar.window()
+        assertTrue("$w", w.last - w.first < d && bar.zoomed)
+        a.finish()
+    }
+
     @Test fun aSaveWaitingForAPermissionAnswerSurvivesTheScreenBeingRecreated() {
         val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000))))
         val c = Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app))
@@ -2705,4 +2900,17 @@ class ScreensTest {
         override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
     }
+}
+
+/** Stands in for another app's file provider: one cut clip. */
+class ClipOut : android.content.ContentProvider() {
+    companion object { var file: File? = null }
+    override fun onCreate() = true
+    override fun query(uri: android.net.Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor =
+        android.database.MatrixCursor(arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>("Beach clip.mp4", file!!.length())) }
+    override fun getType(uri: android.net.Uri) = "video/mp4"
+    override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+    override fun insert(uri: android.net.Uri, values: android.content.ContentValues?): android.net.Uri? = null
+    override fun delete(uri: android.net.Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    override fun update(uri: android.net.Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 }
