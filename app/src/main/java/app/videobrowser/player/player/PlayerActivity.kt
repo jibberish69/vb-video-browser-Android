@@ -566,8 +566,13 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             BackgroundSound.session = made
             // Started while VB Player is in front (Android allows playback services to start then).
             runCatching { startService(Intent(this, PlaybackService::class.java)) }
-        } else if (s.player !== tile.player) {
-            s.player = tile.player
+        } else {
+            if (s.player !== tile.player) s.player = tile.player
+            // Back in front after another player screen had the sound: this screen's session is the one again.
+            if (BackgroundSound.session !== s) {
+                BackgroundSound.session = s
+                runCatching { startService(Intent(this, PlaybackService::class.java)) }
+            }
         }
     }
 
@@ -680,7 +685,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     /** 💡 The edit tools' buttons: from their ? ([force]), or once if tips are on. */
     fun editTips(force: Boolean = false) {
         app.videobrowser.player.ui.Tips.show(this, "edits", listOf(
-            app.videobrowser.player.ui.Tips.Step("edit:a", "Go to where a boring stretch starts and tap Set A; then Set B where it ends."),
+            app.videobrowser.player.ui.Tips.Step("edit:trim", "First, trim: drag the left handle to where the new video should start and the right one to where it should end. [ Start here and End here ] do the same at the place playing."),
+            app.videobrowser.player.ui.Tips.Step("edit:save", "⬇ Save as a video makes a new video file from it. Your video itself isn't changed."),
+            app.videobrowser.player.ui.Tips.Step("edit:a", "Then, to cut out a part inside: go to where it starts and tap Set A; then Set B where it ends."),
             app.videobrowser.player.ui.Tips.Step("edit:cut", "✂ Cut A–B takes that stretch out. ↩ Undo brings it back. Your video itself isn't changed."),
         ), force = force, helpTopic = "edits")
     }
@@ -693,6 +700,15 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     /** A video's length: as the library knows it, or as learned while playing it. */
     private fun lengthOf(v: VideoRef): Long = v.durationMs.takeIf { it > 0 } ?: Store.get(v.key)?.ref?.durationMs ?: 0
+
+    /** How long a video is, if known (0 if not). */
+    internal fun videoLength(v: VideoRef) = lengthOf(v)
+
+    /** ⬇ The edit a tile plays, saved as a video file (kept in 🎬 Edits if it wasn't yet). */
+    fun saveEditAsVideo(tile: VideoTile) {
+        val e = tile.edit ?: return
+        export.ask(e, unsaved = tile.editDraft)
+    }
 
     private fun takenEditNames() = (Store.edits(false) + Store.edits(true)).map { it.name }
 
@@ -741,6 +757,13 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
      */
     fun saveClipsAsVideo(videos: List<VideoRef>) {
         val clips = videos.distinctBy { it.key }.flatMap { v -> Store.clips(v.key).sortedBy { it.start }.map { v to it } }
+        saveClipList(clips, videos)
+    }
+
+    /** ⬇ One saved clip as a video file of its own. */
+    fun saveClipAsVideo(video: VideoRef, clip: app.videobrowser.player.data.Clip) = saveClipList(listOf(video to clip.copy(on = true)), listOf(video))
+
+    private fun saveClipList(clips: List<Pair<VideoRef, app.videobrowser.player.data.Clip>>, videos: List<VideoRef>) {
         val parts = EditPlan.fromClips(clips)
         if (parts.isEmpty()) {
             Toast.makeText(this, "No clips to save yet: ✂, set A and B, then ★ Save clip", Toast.LENGTH_LONG).show()

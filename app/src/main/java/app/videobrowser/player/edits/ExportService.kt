@@ -79,7 +79,10 @@ class ExportService : Service() {
             Build.VERSION.SDK_INT >= 29 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             else -> 0
         }
-        ServiceCompat.startForeground(this, NOTE_PROGRESS, progressNote(Exports.current), type)
+        // Straight to Android: AndroidX's helper (core 1.13) drops the types newer than Android 14, so
+        // "media processing" reached Android 15 and later as no type at all, which they refuse.
+        val note = progressNote(Exports.current)
+        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTE_PROGRESS, note, type) else startForeground(NOTE_PROGRESS, note)
         if (intent?.action == ACTION_CANCEL) cancelCurrent(intent.getStringExtra(EXTRA_JOB))
         if (!working) startNext()
         return START_NOT_STICKY

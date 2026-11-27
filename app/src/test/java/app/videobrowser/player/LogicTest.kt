@@ -589,6 +589,10 @@ class LogicTest {
         assertTrue(!bm.mayLoad(20_000_000, 10_000_000, 15_000_000))
         assertTrue(bm.mayLoad(20_000_000, 1_000_000, 15_000_000))
         assertTrue(bm.mayLoad(10_000_000, 10_000_000, 15_000_000))
+        // At 4×, 8 s read ahead plays in 2 s: below the 3 s it always keeps, so it loads on.
+        assertEquals(2_000_000L, bm.playoutUs(8_000_000, 4f))
+        assertTrue(bm.mayLoad(20_000_000, bm.playoutUs(8_000_000, 4f), 15_000_000))
+        assertTrue(!bm.mayLoad(20_000_000, bm.playoutUs(8_000_000, 1f), 15_000_000))
     }
 
     @Test fun clipsSavedAsAVideoAreEachClipOnceWithItsZoom() {

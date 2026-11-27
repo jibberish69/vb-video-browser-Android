@@ -48,7 +48,8 @@ object BufferBudget {
         override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
             if (!d.shouldContinueLoading(parameters)) return false
             val allocated = d.getAllocator(parameters.playerId).totalBytesAllocated.toLong()
-            return BufferMath.mayLoad(allocated, parameters.bufferedDurationUs, share())
+            // In playing time: at 2× or 4×, Media3 waits for 2 s of playing time after a pause to load.
+            return BufferMath.mayLoad(allocated, BufferMath.playoutUs(parameters.bufferedDurationUs, parameters.playbackSpeed), share())
         }
     }
 }

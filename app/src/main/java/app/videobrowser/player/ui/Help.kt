@@ -95,8 +95,8 @@ object Help {
 • <b>▦ Clip wall</b> (Clips tab) fills four tiles with your clips (⚙ Settings → Clips: from 1 to 12; ＋ adds more). Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
 """),
         Topic("edits", "🎬", "Edits: cut out the boring parts", """
-• In the player, ⋯ → <b>🎬 Cut out boring parts</b>. Set <b>A</b> where a boring stretch starts and <b>B</b> where it ends, then <b>✂ Cut A–B</b>. It plays on without that stretch, as one video. Cut as many as you like; <b>↩ Undo</b> brings the last one back.<br>
-• <b>[ Start here</b> and <b>End here ]</b> trim the part playing, such as an intro or an ending.<br>
+• In the player, ⋯ → <b>🎬 Cut out boring parts</b>. <b>1 · Trim</b> first: drag the left handle on the strip of pictures to where the new video should start and the right one to where it should end (or play to the place and tap <b>[ Start here</b> or <b>End here ]</b>). <b>⬇ Save as a video</b> then makes a new video file of it.<br>
+• <b>2 · Cut out parts inside</b>: set <b>A</b> where a boring stretch starts and <b>B</b> where it ends, then <b>✂ Cut A–B</b>. It plays on without that stretch, as one video. Cut as many as you like; <b>↩ Undo</b> brings the last one back.<br>
 • An edit can mix videos: <b>⏬ Add a video</b> puts one at the end. Move parts with ↑ ↓, and give each one its own speed and zoom.<br>
 • A clips loop can become an edit too: ⋯ → <b>🎬 Save this loop as an edit</b>.<br>
 • Edits save as you go, in the <b>Edits</b> tab. They play straight from your videos, so they take no space and the videos stay as they are.

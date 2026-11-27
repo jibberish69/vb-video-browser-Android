@@ -2089,6 +2089,87 @@ class ScreensTest {
         Prefs.backgroundSound = false
     }
 
+    @Test fun backToAnOlderPlayerItsBackgroundSoundComesBack() {
+        Prefs.backgroundSound = true
+        val c1 = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))))
+        controllers += c1
+        c1.setup(); idle()
+        // A second player screen on top takes the sound; then it's closed.
+        c1.pause().stop()
+        val c2 = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(1))))
+        controllers += c2
+        c2.setup(); idle()
+        c2.pause().stop().destroy()
+        controllers -= c2
+        assertEquals(null, BackgroundSound.session)
+        while (shadowOf(app).nextStartedService != null) Unit
+        // Back to the first: its session is the one the service plays again.
+        c1.start().resume(); idle()
+        assertTrue(BackgroundSound.session != null && BackgroundSound.session!!.player === c1.get().sessionPlayer())
+        assertEquals(PlaybackService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
+        Prefs.backgroundSound = false
+    }
+
+    @Test @Config(sdk = [35])
+    fun savingAVideoFileRunsAsMediaProcessingOnAndroid15AndLater() {
+        // AndroidX's helper turned this type into "none" on Android 15+, which Android refuses (a crash).
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Trip", listOf(EditPart(ref(0), 0, 5_000))))
+        Exports.start(app, e)
+        val sc = Robolectric.buildService(ExportService::class.java, Intent(app, ExportService::class.java).setAction(ExportService.ACTION_START)).create().startCommand(0, 1)
+        assertEquals(android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING, sc.get().foregroundServiceType)
+        Exports.cancel(app, e.id)
+        sc.destroy()
+    }
+
+    @Test fun anEditStartsWithTrimmingItsStartAndEndThenSavesAsAVideo() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val v = longRef("Holiday.mp4", 120_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        // ⋯ → 🎬 Cut out boring parts: the edit tools, trimming first.
+        a.onMoreItem(t, 29, t); idle(10)
+        val panel = findView(a.window.decorView, EditPanel::class.java)!!
+        val bar = panel.trimBar()
+        assertEquals(View.VISIBLE, bar.visibility)
+        assertTrue(treeText(panel), treeText(panel).contains("1 · Trim the start and end") && treeText(panel).contains("2 · Cut out parts inside"))
+        val left = bar.dp(14).toFloat(); val right = bar.width - left
+        fun xAt(f: Float) = left + (right - left) * f
+        fun drag(from: Float, to: Float) {
+            for ((act, x) in listOf(MotionEvent.ACTION_DOWN to from, MotionEvent.ACTION_MOVE to (from + to) / 2, MotionEvent.ACTION_MOVE to to, MotionEvent.ACTION_UP to to)) {
+                val ev = MotionEvent.obtain(0, 0, act, xAt(x), bar.dp(20).toFloat(), 0); bar.dispatchTouchEvent(ev); ev.recycle()
+            }
+            idle()
+        }
+        shot(a, "64-edit-trim")
+        // The start handle to 0:12, the end handle to 1:48.
+        drag(0f, 0.10f)
+        drag(1f, 0.90f)
+        val e = t.edit!!
+        assertEquals(12_000.0, e.parts.single().start.toDouble(), 1_500.0)
+        assertEquals(108_000.0, e.parts.single().end.toDouble(), 1_500.0)
+        assertTrue("saved as an edit", !t.editDraft && Store.edit(e.id) != null)
+        // ⬇ Save as a video, right there.
+        named(a, "edit:save")!!.performClick(); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(d.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString().contains("its part"))
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertTrue(Exports.job(e.id) != null)
+        Exports.cancel(app, e.id)
+        a.finish()
+    }
+
+    @Test fun oneSavedClipCanBeSavedAsAVideoFileOfItsOwn() {
+        val v = ref(0)
+        Store.addClip(v, 3_000, 9_000, 1, 0, null)
+        val a = player(0)
+        a.saveClipAsVideo(v, Store.clips(v.key).single()); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val says = d.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString()
+        assertTrue(says, says.contains("its part") && says.contains("0:06"))
+        a.finish()
+    }
+
     @Test fun tipsShowOnlyWhenAskedForOrTurnedOn() {
         app.getSharedPreferences("prefs", 0).edit().remove("tips").commit()
         assertTrue("off unless turned on", !Prefs.tips)

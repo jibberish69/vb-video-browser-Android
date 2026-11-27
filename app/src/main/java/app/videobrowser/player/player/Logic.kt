@@ -777,6 +777,9 @@ object BufferMath {
     fun perPlayer(maxMemory: Long, players: Int): Long =
         maxOf(MIN_BYTES, (maxMemory * SHARE).toLong() / players.coerceAtLeast(1))
 
-    /** May a video with [allocated] bytes and [bufferedUs] read ahead load more? */
+    /** [bufferedUs] of video read ahead, in playing time at [speed] (2× plays it in half the time). */
+    fun playoutUs(bufferedUs: Long, speed: Float): Long = if (speed > 0f) (bufferedUs / speed).toLong() else bufferedUs
+
+    /** May a video with [allocated] bytes and [bufferedUs] (playing time) read ahead load more? */
     fun mayLoad(allocated: Long, bufferedUs: Long, share: Long): Boolean = bufferedUs < KEEP_US || allocated < share
 }

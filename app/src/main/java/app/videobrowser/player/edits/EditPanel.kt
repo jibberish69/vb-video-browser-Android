@@ -59,6 +59,16 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val targetLabel: TextView
     private val listTitle: TextView
     private val undoButton: TextView
+    /** 1 · Trim: the video's pictures with the edit's start and end as handles (an edit of one part). */
+    private val trim: app.videobrowser.player.clips.TrimBar
+    private val trimLabel: TextView
+    private val tick = object : Runnable {
+        override fun run() {
+            val t = tile ?: return
+            onePart()?.let { p -> trim.setVideo(p.video.uri, maxOf(activity.videoLength(p.video), p.end)); trim.playhead = t.editMark().at }
+            postDelayed(this, 200)
+        }
+    }
     private val list = LinearLayout(context)
 
     init {
@@ -80,6 +90,33 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(context.iconButton(R.drawable.ic_close, "Close the edit tools") { activity.hideEdit() })
         }, lp(MATCH, WRAP))
 
+        // 1 · Trim: where the new video starts and ends (the usual first cut), and save it.
+        addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(context.text("1 · Trim the start and end", 13f, R.color.muted, bold = true), lp(0, WRAP, 1f))
+            addView(context.pill("⬇ Save as a video") { tile?.let { activity.saveEditAsVideo(it) } }.named("edit:save"), lp(WRAP, WRAP))
+        }, lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        trim = app.videobrowser.player.clips.TrimBar(context, object : app.videobrowser.player.clips.TrimBar.Listener {
+            override fun onMark(which: Char, ms: Long, done: Boolean) = trimTo(which, ms, done)
+            override fun onScrub(ms: Long, done: Boolean) {
+                val p = onePart() ?: return
+                tile?.seekEdit(Mark(0, ms.coerceIn(p.start, p.end)), exact = done)
+            }
+        }).apply { named("edit:trim") }
+        addView(trim, lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        trimLabel = context.text("", 13f, R.color.text)
+        addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(trimLabel, lp(0, WRAP, 1f))
+            // The part playing: start it or end it here (cutting what comes before or after, in that part).
+            addView(context.pill("[ Start here") { startHere() }.apply { contentDescription = "Start here: cut what comes before" }.named("edit:starthere"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(context.pill("End here ]") { endHere() }.apply { contentDescription = "End here: cut what comes after" }.named("edit:endhere"), lp(WRAP, WRAP))
+        }, lp(MATCH, WRAP))
+
+        // 2 · Cut out parts inside (A to B).
+        addView(context.text("2 · Cut out parts inside", 13f, R.color.muted, bold = true).apply { setPadding(0, dp(8), 0, 0) }, lp(MATCH, WRAP))
         aLabel = mark('A')
         bLabel = mark('B')
         addView(LinearLayout(context).apply {
@@ -104,10 +141,7 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(context.pill("✂ Cut A–B", primary = true) { cut() }.named("edit:cut"), lp(0, WRAP, 1.2f).apply { marginEnd = dp(6) })
-            // The part playing: start it or end it here (cutting what comes before or after, in that part).
-            addView(context.pill("[ Start here") { startHere() }.apply { contentDescription = "Start this part here" }, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
-            addView(context.pill("End here ]") { endHere() }.apply { contentDescription = "End this part here" }, lp(0, WRAP, 1f))
+            addView(context.pill("✂ Cut A–B", primary = true) { cut() }.named("edit:cut"), lp(MATCH, WRAP))
         }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
 
         listTitle = context.text("", 13f, R.color.muted).apply { setPadding(0, dp(8), 0, dp(2)) }
@@ -141,9 +175,41 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         tile = t
         editId = t.edit?.id
         paint(force = true)
+        removeCallbacks(tick)
+        post(tick)
     }
 
-    fun unbind() { tile = null }
+    fun unbind() {
+        tile = null
+        removeCallbacks(tick)
+        trim.release()
+    }
+
+    /** For tests: the trim strip. */
+    internal fun trimBar() = trim
+
+    /** The edit's one part (the strip trims it); null when it has several. */
+    private fun onePart(): EditPart? = parts().singleOrNull()
+
+    /** A handle dragged: the times show as it moves; let go, the edit starts (or ends) there. */
+    private fun trimTo(which: Char, ms: Long, done: Boolean) {
+        val t = tile ?: return
+        val e = t.edit ?: return
+        val p = onePart() ?: return
+        val start = if (which == 'A') ms else p.start
+        val end = if (which == 'B') ms else p.end
+        paintTrim(start, end)
+        if (!done || (start == p.start && end == p.end)) return
+        if (end - start < EditPlan.MIN_PART_MS) { paint(force = true); return }
+        val np = p.copy(start = start, end = end)
+        // After the start moves: plays from the new start. After the end: the last two seconds, to see it.
+        val at = if (which == 'A') 0L else (EditPlan.totalMs(listOf(np)) - 2_000).coerceAtLeast(0)
+        change(e.copy(parts = listOf(np)), at, if (which == 'A') "Starts at ${Format.precise(start)}" else "Ends at ${Format.precise(end)}")
+    }
+
+    private fun paintTrim(start: Long, end: Long) {
+        trimLabel.text = "${Format.precise(start)} to ${Format.precise(end)} · ${Format.dur(end - start)}"
+    }
 
     /** The tile moved on to another part, left the edit, or the edit changed. */
     fun onTileChanged() {
@@ -350,6 +416,16 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         targetLabel.text = "Move $target" + if (x != null && y != null && y > x) {
             String.format(java.util.Locale.US, " · cuts %.1f s", (timeOf(y) - timeOf(x)) / 1000.0)
         } else ""
+        // The strip for an edit of one video part; with several parts, Start here and End here work on the part playing.
+        val one = onePart()
+        trim.visibility = if (one != null) VISIBLE else GONE
+        if (one != null) {
+            trim.setVideo(one.video.uri, maxOf(activity.videoLength(one.video), one.end))
+            trim.setMarks(one.start, one.end, emptyList())
+            paintTrim(one.start, one.end)
+        } else {
+            trimLabel.text = "Several parts: [ and ] trim the part playing"
+        }
         undoButton.isEnabled = t?.canUndoEdit() == true
         undoButton.alpha = if (undoButton.isEnabled) 1f else 0.4f
         val now = e to (t?.editIndex() ?: -1)
