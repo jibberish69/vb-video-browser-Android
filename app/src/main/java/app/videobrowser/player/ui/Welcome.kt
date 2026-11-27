@@ -45,7 +45,7 @@ object Welcome {
         Card("🎞", "Welcome to VB Player", "Your phone's videos, up to 12 playing at once. Tap a video to play it. Long-press one to pick several. Videos, Clips and Edits are the tabs along the bottom."),
         Card("gestures", "Touch the video", "Tap to pause. Double-tap a side to jump. Swipe sideways to move, up and down for brightness (left half) and volume (right half). Pinch to zoom, hold to play fast."),
         Card("✂ 🎬", "Clips and edits", "✂ marks the best part of a video as a clip: loop it, save it, or fill the clip wall with your clips. 🎬 cuts the boring parts out, and can save the result as a new video."),
-        Card("🔒", "Private area", "Hide videos behind a PIN or your fingerprint: long-press a video, then ⋯ → Hide in VB Player. They show only in 🔒 Private."),
+        Card("🔒", "Private area", "Hide videos behind a PIN or your fingerprint: long-press a video, then 🔒 Hide. It moves out of the gallery into VB Player's vault, where other apps can't see it, and shows only in 🔒 Private."),
         Card("💡 ❓", "Help when you want it", "Tap ? on any screen to see what its buttons do. ❓ Help (under ⋮) has a page for every topic, the gesture practice, and step-by-step “Show me how” walkthroughs."),
     )
 

@@ -21,19 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("✂", "Tap ✂ N on a video in the library to pick which of its clips to play. A clip's ⋯ → Edit this clip: cut parts out, keep only a part, split off smaller clips, or save it as its own file."),
-        Line("▤", "Clip tools: a Saved clips tab lists every clip with its own timeline of pictures; drag A and B to fine-tune each one."),
-        Line("➕", "＋ picks several videos at once (long-press in the list), on a clip wall too; with several videos, ⋯ starts with adding."),
-        Line("📷", "⚙ Settings → Private area can allow screenshots there."),
-        Line("🎬", "Edits start with trimming: drag the handles on the strip to where the new video starts and ends, then ⬇ Save as a video, right in the edit tools."),
-        Line("⬇", "Saving a video file works on Android 15 and later (it closed VB Player). A saved clip's ⋯ can save just that clip as a file."),
-        Line("🔐", "Private videos open in Astra VB Player or Clip Cutter, and nowhere else: in 🔒 Private, ⋯ → Open in. Clips cut there come back into 🔒 Private, never the gallery."),
-        Line("▦", "Up to 12 videos at once (long-press to pick, or ＋ in the player), in a grid that gives each the most room."),
-        Line("⬇", "Save looped clips as one new video file: in the clip tools, ⋯ while clips loop, or the Clips tab."),
-        Line("🔒", "Pick videos with a long-press, then 🔒 Hide right on the bar (🔓 Unhide in the private area)."),
-        Line("🎞", "Clip tools: a strip of the video's pictures with A and B handles to drag."),
-        Line("💡", "Tips no longer pop up by themselves. Tap ? on a screen to see what its buttons do, or turn tips on in ⚙ Settings → Help and tips."),
-        Line("⚙", "A newer video engine (Media3 1.9) with many playback fixes."),
+        Line("🔒", "Hiding now takes a video out of the phone's gallery into VB Player's vault, so WhatsApp, Photos and the Files app can't see it. Its clips and history come along. 🔓 Unhide puts it back."),
+        Line("⚠", "Videos you hid before are still in the gallery: open 🔒 Private and tap Move into the vault. Android asks once to allow removing them from the gallery."),
+        Line("🗑", "In the vault, videos live only in VB Player: uninstalling it or clearing its storage deletes them."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

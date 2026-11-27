@@ -41,7 +41,7 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
     private lateinit var library: LibraryPanel
     private var waitingForFilesAccess = false
     private var reportNextScan = false
-    private val actions = VideoActions(this, beforeSystemPrompt = { guard.expectReturn() }) { library.removeDeleted(it) }
+    private val actions = VideoActions(this, beforeSystemPrompt = { guard.expectReturn() }, onVaultChanged = { library.reload() }) { library.removeDeleted(it) }
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) {
@@ -139,6 +139,8 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onRequestAccess() = findHidden()
 
     override fun onDelete(refs: List<VideoRef>) = actions.confirmDelete(refs)
+    override fun onPutBack(refs: List<VideoRef>) = actions.confirmPutBack(refs)
+    override fun onMoveIntoVault(refs: List<VideoRef>) = actions.moveIntoVault(refs)
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
 

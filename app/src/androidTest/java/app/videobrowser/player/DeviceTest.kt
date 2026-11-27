@@ -930,6 +930,34 @@ class DeviceTest {
         assertEquals(12, main { tiles.count { it.player.isPlaying } })
     }
 
+    @Test fun aSecondBigVideoAddedToOnePlayingDoesNotRunOutOfMemory() {
+        // As reported: one video playing, then a second added. With a phone camera's big files (made by
+        // ci/device-tests.sh: 1080p at 60 Mbit/s), each player once kept up to about 140 MB read ahead
+        // in VB Player's memory, so two could run it out (here Android gives it 192 MB or so).
+        val big = listOf(1, 2).map { File("/sdcard/Movies/vbtest-big-$it.mp4") }
+        assertTrue("the big test videos are there: ${big.map { it.length() }}", big.all { it.canRead() && it.length() > 50_000_000 })
+        val refs = big.map { VideoRef(Uri.fromFile(it).toString(), it.name, it.length(), durationMs = 20_000) }
+        val a = player(PlayerActivity.intent(ctx, listOf(refs[0])))
+        waitFor("the first playing", 30_000) { a.tiles.size == 1 && playing(a.tiles[0]) }
+        val pick = PlayerActivity::class.java.getDeclaredMethod("picked", VideoRef::class.java).apply { isAccessible = true }
+        main { a.onAdd(a.tiles[0]) }
+        Thread.sleep(800)
+        main { pick.invoke(a, refs[1]) }
+        waitFor("both playing", 60_000) { a.tiles.size == 2 && a.tiles.all { playing(it) } }
+        // Two more (the same files again): four big videos reading ahead together.
+        for (r in refs) { main { a.onAdd(a.tiles[0]) }; Thread.sleep(500); main { pick.invoke(a, r) } }
+        waitFor("four playing", 60_000) { a.tiles.size == 4 && a.tiles.all { it.player.isPlaying } }
+        // Long enough for each to read as far ahead as it may.
+        Thread.sleep(15_000)
+        val rt = Runtime.getRuntime()
+        val used = main { System.gc(); rt.totalMemory() - rt.freeMemory() }
+        log("big videos: 4 playing; memory used ${used / 1024 / 1024} MB of ${rt.maxMemory() / 1024 / 1024} MB; " +
+            "read-ahead share ${app.videobrowser.player.player.BufferBudget.share() / 1024 / 1024} MB each; " +
+            "errors ${main { a.tiles.mapNotNull { it.messageText() } }}; decoders ${main { a.tiles.map { it.decoderUsed() } }}")
+        assertTrue("still running, all playing", main { a.tiles.size == 4 && a.tiles.count { it.player.isPlaying } == 4 })
+        assertTrue("well inside the memory Android gives VB Player: ${used / 1024 / 1024} MB", used < rt.maxMemory() * 0.75)
+    }
+
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {
         app.videobrowser.player.data.Prefs.backgroundSound = true
         val r = video("yellow.mp4")
@@ -1016,6 +1044,58 @@ class DeviceTest {
         ctx.contentResolver.openOutputStream(uri)!!.use { out -> inst.context.assets.open(n).use { it.copyTo(out) } }
         ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
         return uri
+    }
+
+    /** Rows the phone's media library (what WhatsApp, Photos and the Files app read) has with this name. */
+    private fun inGallery(name: String): List<Pair<Uri, String?>> {
+        val base = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        val out = ArrayList<Pair<Uri, String?>>()
+        ctx.contentResolver.query(base, arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.RELATIVE_PATH),
+            "${MediaStore.Video.Media.DISPLAY_NAME} = ?", arrayOf(name), null)?.use { c ->
+            while (c.moveToNext()) out += android.content.ContentUris.withAppendedId(base, c.getLong(0)) to c.getString(1)
+        }
+        return out
+    }
+
+    @Test fun aHiddenGalleryVideoLeavesTheMediaLibraryForTheVaultAndComesBack() {
+        // As reported: hidden videos still showed in WhatsApp (Recent, Videos, Files), which reads the
+        // phone's media library. Hiding now moves the file out of it, into VB Player's own storage.
+        if (Build.VERSION.SDK_INT < 29) return
+        val uri = phoneVideo("red.mp4")
+        val name = "vbtest_red.mp4"
+        assertEquals("in the gallery first", 1, inGallery(name).size)
+        val ref = app.videobrowser.player.data.MediaRepo.load(ctx).first { it.name == name }
+        val clip = main { Store.addClip(ref, 200, 800, 0, 0, null) }
+        val s = ActivityScenario.launch(MainActivity::class.java)
+        scenarios += s
+        var home: MainActivity? = null
+        s.onActivity { home = it }
+        val actions = MainActivity::class.java.getDeclaredField("actions").apply { isAccessible = true }.get(home) as app.videobrowser.player.ui.VideoActions
+        main { Store.setPrivate(listOf(ref), true); actions.moveIntoVault(listOf(ref), ask = false) }
+        waitFor("gone from the media library", 30_000) { inGallery(name).isEmpty() }
+        val e = app.videobrowser.player.data.Vault.entries(ctx).single { it.ref.key == ref.key }
+        val original = inst.context.assets.open("red.mp4").use { it.readBytes() }
+        assertTrue("the vault has the same video", original.contentEquals(e.file.readBytes()))
+        assertTrue("in VB Player's own storage", e.file.canonicalPath.startsWith(ctx.filesDir.canonicalPath))
+        assertTrue("no other app can open it by its old address", runCatching { ctx.contentResolver.openInputStream(uri)?.close() }.isFailure)
+        assertEquals("its clip came along", listOf(clip.id), main { Store.get(e.ref.key)!!.clips.map { it.id } })
+        assertEquals(e.ref.uri, main { Store.get(e.ref.key)!!.ref.uri })
+        log("vault: moved $name out of the media library into ${e.file.parentFile?.name}")
+        // It plays from the vault (in the private player, unlocked).
+        main { app.videobrowser.player.data.Privacy.unlock() }
+        val p = player(PlayerActivity.intent(ctx, listOf(e.ref)).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+        waitFor("plays from the vault", 20_000) { p.tiles.size == 1 && playing(p.tiles[0]) }
+        main { p.finish() }
+        // 🔓 Unhide: back in the media library, in the folder it came from.
+        main { app.videobrowser.player.data.Vault.start(ctx, listOf(e.ref), into = false) }
+        waitFor("back in the media library", 30_000) { inGallery(name).isNotEmpty() && !app.videobrowser.player.data.Vault.busy() }
+        val back = inGallery(name).single()
+        inserted += back.first
+        assertEquals("Movies/VBPlayerTest/", back.second)
+        assertTrue("out of the vault", app.videobrowser.player.data.Vault.entries(ctx).none { it.ref.key == ref.key })
+        assertTrue(original.contentEquals(ctx.contentResolver.openInputStream(back.first)!!.use { it.readBytes() }))
+        assertTrue("not private now", main { !Store.isPrivate(ref.key) })
+        log("vault: $name back in ${back.second}")
     }
 
     @Test fun libraryListsPhoneVideosAndPlaysOne() {

@@ -20,6 +20,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.dp
@@ -36,26 +37,51 @@ class VideoActions(
     private val activity: AppCompatActivity,
     /** Runs just before Android's own "allow deleting" screen opens (the private area must not lock for it). */
     private val beforeSystemPrompt: () -> Unit = {},
+    /** 🔒 Videos moved into the vault or back to the gallery: the screen's list changes. Null: this screen leaves moves to the library screens. */
+    private val onVaultChanged: (() -> Unit)? = null,
     private val onDeleted: (List<VideoRef>) -> Unit,
 ) {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var waiting: List<VideoRef> = emptyList()
+    /** 🔒 Gallery originals of videos copied into the vault, waiting for Android's OK to remove them. */
+    private var removing: List<VideoRef> = emptyList()
+    private var progress: AlertDialog? = null
+    private val vaultListener = { showVault() }
 
     init {
         // Android's "allow deleting" screen may outlive this one (rotation, low memory): remember
         // which videos were waiting, so they're forgotten (or retried) when the answer comes back.
         val registry = activity.savedStateRegistry
         registry.registerSavedStateProvider(STATE_KEY) {
-            Bundle().apply { putParcelableArrayList("waiting", ArrayList(waiting)) }
+            Bundle().apply {
+                putParcelableArrayList("waiting", ArrayList(waiting))
+                putParcelableArrayList("removing", ArrayList(removing))
+            }
         }
         activity.lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onCreate(owner: androidx.lifecycle.LifecycleOwner) {
                 registry.consumeRestoredStateForKey(STATE_KEY)?.let { b ->
                     androidx.core.os.BundleCompat.getParcelableArrayList(b, "waiting", VideoRef::class.java)?.let { waiting = it }
+                    androidx.core.os.BundleCompat.getParcelableArrayList(b, "removing", VideoRef::class.java)?.let { removing = it }
                 }
             }
+            // 🔒 A move into the vault carries on while the screen is turned or left: show how it's going, or finish it.
+            override fun onResume(owner: androidx.lifecycle.LifecycleOwner) { if (onVaultChanged != null) { Vault.addListener(vaultListener); showVault() } }
+            override fun onPause(owner: androidx.lifecycle.LifecycleOwner) { Vault.removeListener(vaultListener) }
+            override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { progress?.dismiss(); progress = null }
         })
+    }
+
+    private val askRemove = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val refs = removing
+        removing = emptyList()
+        if (result.resultCode == AppCompatActivity.RESULT_OK) {
+            // Android 11+: the system removed them (checked again). Android 10: allowed now, so try again.
+            removeOriginals(refs, askAgain = Build.VERSION.SDK_INT < 30)
+        } else {
+            stillInGallery(refs)
+        }
     }
 
     private val askSystem = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -120,7 +146,7 @@ class VideoActions(
                 val uri = Uri.parse(r.uri)
                 val ok = runCatching {
                     when (uri.scheme) {
-                        "file" -> File(uri.path!!).delete()
+                        "file" -> Vault.delete(app, r) || File(uri.path!!).delete()
                         "content" -> DocumentsContract.deleteDocument(app.contentResolver, uri)
                         else -> false
                     }
@@ -178,6 +204,8 @@ class VideoActions(
     /** Android 10's way of asking to delete another app's video. */
     private companion object {
         const val STATE_KEY = "vbplayer.videoActions"
+        /** Room kept free on the phone while moving into the vault. */
+        const val ROOM_TO_SPARE = 200L * 1024 * 1024
     }
 
     @androidx.annotation.RequiresApi(29)
@@ -190,6 +218,231 @@ class VideoActions(
         } catch (e: RecoverableSecurityException) {
             e.userAction.actionIntent.intentSender
         }
+    }
+
+    /* ---------- 🔒 the vault ---------- */
+
+    /**
+     * 🔒 Hide: videos from the phone's gallery move into the vault, out of the gallery, so other apps
+     * can't see them; the rest (PC links, files hidden by other apps) are hidden in VB Player.
+     * [after]: the screen's list, once they're hidden.
+     */
+    fun confirmHide(refs: List<VideoRef>, after: () -> Unit) {
+        val gallery = refs.filter { Vault.canMoveIn(it) }
+        val n = gallery.size
+        val what = if (n == 1) "it" else "them"
+        AlertDialog.Builder(activity)
+            .setTitle(if (refs.size == 1) "🔒 Hide “${refs[0].name}”" else "🔒 Hide ${refs.size} videos")
+            .setMessage(
+                "VB Player moves ${if (n == 1) "the video" else "the $n videos"} out of the phone's gallery into its vault, " +
+                    "so WhatsApp, Photos, the Files app and other apps can't see $what. Android may ask you to allow removing $what from the gallery.\n\n" +
+                    "In the vault, $what live${if (n == 1) "s" else ""} only in VB Player: uninstalling VB Player or clearing its storage deletes $what. " +
+                    "🔓 Unhide puts a video back in the gallery." +
+                    (if (refs.size > n) "\n\n${refs.size - n} of them ${if (refs.size - n == 1) "isn't" else "aren't"} in the gallery, so ${if (refs.size - n == 1) "it's" else "they're"} just hidden in VB Player." else ""),
+            )
+            .setPositiveButton("Move into the vault") { _, _ ->
+                Store.setPrivate(refs, true)
+                after()
+                moveIntoVault(gallery, ask = false)
+            }
+            .setNeutralButton("Only hide in VB Player") { _, _ ->
+                Store.setPrivate(refs, true)
+                after()
+                Toast.makeText(activity, "Hidden in VB Player only: ${if (n == 1) "it's" else "they're"} still in the phone's gallery", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** 🔒 Moves gallery videos (already hidden) into the vault, after saying what that means unless [ask] is false. */
+    fun moveIntoVault(refs: List<VideoRef>, ask: Boolean = true) {
+        val list = refs.filter { Vault.canMoveIn(it) }
+        if (list.isEmpty()) return
+        if (Vault.busy()) { Toast.makeText(activity, "Still moving the last ones…", Toast.LENGTH_SHORT).show(); return }
+        if (ask) {
+            val n = list.size
+            val what = if (n == 1) "it" else "them"
+            AlertDialog.Builder(activity)
+                .setTitle(if (n == 1) "🔒 Move “${list[0].name}” into the vault?" else "🔒 Move $n videos into the vault?")
+                .setMessage(
+                    "They leave the phone's gallery, so WhatsApp, Photos and other apps can't see $what. Android may ask you to allow removing $what from the gallery.\n\n" +
+                        "In the vault, $what live${if (n == 1) "s" else ""} only in VB Player: uninstalling VB Player or clearing its storage deletes $what. " +
+                        "🔓 Unhide puts a video back in the gallery.",
+                )
+                .setPositiveButton("Move into the vault") { _, _ -> moveIntoVault(list, ask = false) }
+                .setNegativeButton("Not now", null)
+                .show()
+            return
+        }
+        // The copies are made before the gallery's go, so for a while both take room.
+        val need = Vault.bytesToCopy(activity, list)
+        val free = Vault.freeBytes(activity)
+        if (need > 0 && need + ROOM_TO_SPARE > free) {
+            AlertDialog.Builder(activity)
+                .setTitle("Not enough room to move them")
+                .setMessage(
+                    "Moving makes a copy first, then removes the gallery's: it needs ${Format.size(need + ROOM_TO_SPARE)} free, and the phone has ${Format.size(free)}. " +
+                        "Free up some space, or move fewer at once. Until then they're hidden in VB Player only, and still in the gallery.",
+                )
+                .setPositiveButton("OK", null)
+                .show()
+            vaultChanged()
+            return
+        }
+        Vault.start(activity, list, into = true)
+        showVault()
+    }
+
+    /** 🔓 Unhide: videos kept in VB Player's own storage go into the phone's gallery. */
+    fun confirmPutBack(refs: List<VideoRef>) {
+        val list = refs.filter { app.videobrowser.player.edits.VideoFiles.isPrivateFile(activity, it.uri) }
+        if (list.isEmpty()) return
+        if (Vault.busy()) { Toast.makeText(activity, "Still moving the last ones…", Toast.LENGTH_SHORT).show(); return }
+        val n = list.size
+        AlertDialog.Builder(activity)
+            .setTitle(if (n == 1) "🔓 Put “${list[0].name}” back in the gallery?" else "🔓 Put $n videos back in the gallery?")
+            .setMessage(
+                "${if (n == 1) "It goes" else "They go"} back where ${if (n == 1) "it was" else "they were"} in the phone's storage (or Movies/VB Player), " +
+                    "and WhatsApp, Photos and other apps can see ${if (n == 1) "it" else "them"} again. Clips and history stay with ${if (n == 1) "it" else "them"}.",
+            )
+            .setPositiveButton("Put back") { _, _ ->
+                if (Build.VERSION.SDK_INT <= 28 && androidx.core.content.ContextCompat.checkSelfPermission(activity, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    Toast.makeText(activity, "VB Player needs access to the phone's storage for this: allow it in Android's settings", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                Vault.start(activity, list, into = false)
+                showVault()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun vaultChanged() { onVaultChanged?.invoke() }
+
+    /** How the move is going (a box with a bar), or, once it's done, what happened. */
+    private fun showVault() {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val job = Vault.current
+        if (job != null && !job.finished) {
+            val box = progress ?: run {
+                val bar = android.widget.ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000; id = android.R.id.progress }
+                val label = activity.text("", 14f, R.color.text).apply { id = android.R.id.text1 }
+                val content = android.widget.LinearLayout(activity).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    setPadding(activity.dp(22), activity.dp(8), activity.dp(22), 0)
+                    addView(label)
+                    addView(bar)
+                }
+                AlertDialog.Builder(activity)
+                    .setTitle(if (job.into) "🔒 Moving into the vault" else "🔓 Putting back in the gallery")
+                    .setView(content)
+                    .setCancelable(false)
+                    .setNegativeButton("Stop") { _, _ -> job.cancelled = true }
+                    .show().also { progress = it }
+            }
+            val total = maxOf(1L, job.total)
+            box.findViewById<android.widget.ProgressBar>(android.R.id.progress)?.progress = (job.copied * 1000 / total).toInt().coerceIn(0, 1000)
+            box.findViewById<android.widget.TextView>(android.R.id.text1)?.text =
+                "${minOf(job.index + 1, job.refs.size)} of ${job.refs.size}: ${job.refs.getOrNull(job.index)?.name ?: ""}\n" +
+                    "${Format.size(job.copied)} of ${Format.size(job.total)}"
+            return
+        }
+        progress?.dismiss()
+        progress = null
+        // Done: the screen showing takes it (one that's paused would miss Android's question).
+        if (!activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        val done = Vault.take() ?: return
+        vaultChanged()
+        if (done.into) {
+            if (done.failed.isNotEmpty()) {
+                Toast.makeText(activity, "Couldn't move ${done.failed.size}: ${done.problem ?: "a problem copying"}. ${if (done.failed.size == 1) "It's" else "They're"} still in the gallery.", Toast.LENGTH_LONG).show()
+            }
+            removeOriginals(done.done.map { it.first }, askAgain = true)
+        } else {
+            val n = done.done.size
+            val msg = when {
+                done.failed.isEmpty() -> "🔓 ${if (n == 1) "1 video" else "$n videos"} back in the gallery"
+                n == 0 -> "Couldn't put ${if (done.failed.size == 1) "it" else "them"} back: ${done.problem ?: "a problem copying"}"
+                else -> "🔓 $n back in the gallery; couldn't put back ${done.failed.size}"
+            }
+            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * Removes the gallery's originals of videos now in the vault: at once where VB Player may
+     * (ones it put there, or with All files access), else after Android asks the user.
+     */
+    private fun removeOriginals(refs: List<VideoRef>, askAgain: Boolean) {
+        val list = refs.filter { Vault.canMoveIn(it) }
+        if (list.isEmpty()) { if (refs.isNotEmpty()) movedMessage(refs.size); return }
+        val app = activity.applicationContext
+        io.execute {
+            val gone = ArrayList<VideoRef>()
+            val ask = ArrayList<VideoRef>()
+            for (r in list) {
+                val uri = Uri.parse(r.uri)
+                try {
+                    if (app.contentResolver.delete(uri, null, null) > 0 || !exists(uri)) gone += r else ask += r
+                } catch (e: SecurityException) {
+                    ask += r
+                } catch (e: Exception) {
+                    if (!exists(uri)) gone += r else ask += r
+                }
+            }
+            main.post {
+                if (activity.isDestroyed) return@post
+                if (gone.isNotEmpty()) { onDeleted(gone); vaultChanged() }
+                when {
+                    ask.isEmpty() -> movedMessage(list.size)
+                    askAgain -> askToRemove(ask)
+                    else -> stillInGallery(ask)
+                }
+            }
+        }
+    }
+
+    private fun exists(uri: Uri): Boolean = runCatching {
+        activity.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count > 0 } ?: false
+    }.getOrDefault(true)
+
+    private fun askToRemove(refs: List<VideoRef>) {
+        val uris = refs.map { Uri.parse(it.uri) }
+        val sender = runCatching {
+            if (Build.VERSION.SDK_INT >= 30) MediaStore.createDeleteRequest(activity.contentResolver, uris).intentSender
+            else if (Build.VERSION.SDK_INT == 29) Android10.deleteRequest(activity.contentResolver, uris[0])
+            else null
+        }.getOrNull()
+        if (sender == null) { stillInGallery(refs); return }
+        removing = refs
+        beforeSystemPrompt()
+        askRemove.launch(IntentSenderRequest.Builder(sender).build())
+    }
+
+    private fun movedMessage(n: Int) {
+        Toast.makeText(
+            activity,
+            "🔒 ${if (n == 1) "1 video" else "$n videos"} moved into the vault: no longer in the gallery or other apps. Type your PIN in Search to see ${if (n == 1) "it" else "them"}.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    /** Android wasn't allowed to remove them: the vault has its copies, the gallery still has them too. */
+    private fun stillInGallery(refs: List<VideoRef>) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        vaultChanged()
+        val n = refs.size
+        AlertDialog.Builder(activity)
+            .setTitle(if (n == 1) "Still in the gallery" else "$n still in the gallery")
+            .setMessage(
+                "Android didn't remove ${if (n == 1) "it" else "them"} from the phone's gallery, so other apps can still see ${if (n == 1) "it" else "them"} there. " +
+                    "The vault has ${if (n == 1) "its copy" else "their copies"}, safe. Try again now, or later from 🔒 Private → Move into the vault.",
+            )
+            .setPositiveButton("Try again") { _, _ -> removeOriginals(refs, askAgain = true) }
+            .setNegativeButton("Later", null)
+            .show()
     }
 
     /* ---------- info ---------- */

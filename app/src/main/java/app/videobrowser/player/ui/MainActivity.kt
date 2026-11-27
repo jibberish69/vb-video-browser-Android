@@ -28,7 +28,7 @@ import app.videobrowser.player.util.findNamed
 class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
     private lateinit var library: LibraryPanel
     private var askedOnce = false
-    private val actions = VideoActions(this) { library.removeDeleted(it) }
+    private val actions = VideoActions(this, onVaultChanged = { library.privacyChanged() }) { library.removeDeleted(it) }
 
     private val askAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         library.reload()
@@ -167,6 +167,7 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
     }
 
     override fun onDelete(refs: List<VideoRef>) = actions.confirmDelete(refs)
+    override fun onHide(refs: List<VideoRef>): Boolean { actions.confirmHide(refs) { library.privacyChanged() }; return true }
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref)
 

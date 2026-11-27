@@ -25,6 +25,7 @@ import androidx.recyclerview.widget.RecyclerView
 import app.videobrowser.player.R
 import app.videobrowser.player.data.HiddenRepo
 import app.videobrowser.player.edits.VideoFiles
+import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Prefs
@@ -86,6 +87,15 @@ class LibraryPanel(
         fun onHelp() {}
         /** 🔐 Private area, selection ⋯ → Open in a trusted app (one video). */
         fun onOpenIn(ref: VideoRef, app: TrustedApps.App) {}
+        /**
+         * 🔒 Hide, with videos from the phone's gallery among them: the screen offers to move them
+         * into the vault (out of the gallery). False: they're only hidden in VB Player.
+         */
+        fun onHide(refs: List<VideoRef>): Boolean = false
+        /** 🔓 Unhide videos kept in VB Player's own storage: the screen puts them in the gallery. */
+        fun onPutBack(refs: List<VideoRef>) {}
+        /** The private area's notice: hidden videos still in the gallery, to move into the vault. */
+        fun onMoveIntoVault(refs: List<VideoRef>) {}
     }
 
     private var all: List<VideoRef> = emptyList()
@@ -106,6 +116,10 @@ class LibraryPanel(
     private val spinner: ProgressBar
     private val selectBar: LinearLayout
     private val selectHint: TextView
+    /** 🔒 Private area: hidden videos still in the phone's gallery, where other apps see them. */
+    private val galleryNote: LinearLayout
+    private val galleryNoteText: TextView
+    private var stillInGallery: List<VideoRef> = emptyList()
     /** How many may be picked: in the picker, the room left in the player. */
     var pickLimit = MAX_PICKS
         set(v) { field = v.coerceIn(1, MAX_PICKS) }
@@ -193,6 +207,20 @@ class LibraryPanel(
             addView(chips)
         }
         addView(scroller, lp(MATCH, WRAP))
+
+        // 🔒 Hidden videos still in the gallery (hidden before the vault moved them, or Android wasn't allowed to remove them).
+        galleryNoteText = context.text("", 14f, R.color.text)
+        galleryNote = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setBackgroundColor(context.color(R.color.surface2))
+            addView(galleryNoteText, lp(MATCH, WRAP))
+            addView(context.pill("🔒 Move into the vault", primary = true) { listener.onMoveIntoVault(stillInGallery) }.named("lib:movein"),
+                lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            visibility = GONE
+            named("lib:ingallery")
+        }
+        if (privateMode) addView(galleryNote, lp(MATCH, WRAP))
 
         // Message (no access yet, nothing found…)
         message = context.text("", 15f, R.color.muted).apply { gravity = Gravity.CENTER }
@@ -302,7 +330,8 @@ class LibraryPanel(
                 spinner.visibility = GONE
                 all = list
                 loaded = true
-                Store.syncWithLibrary(list)
+                // Private videos' records point where the private area keeps them (the vault's copy).
+                Store.syncWithLibrary(list.filterNot { Store.isPrivate(it.key) })
                 buildChips()
                 refresh()
             }
@@ -325,7 +354,15 @@ class LibraryPanel(
                 // Hidden files belong to the private area, so they never show up anywhere else.
                 Store.setPrivate(hidden.videos, true)
                 Store.setPrivate(made, true)
-                val found = (hidden.videos + made + phone.filter { Store.isPrivate(it.key) }).distinctBy { it.uri }
+                // 🔒 Hidden videos still in the gallery: other apps see them there. One already
+                // copied into the vault (Android wasn't allowed to remove the gallery's) shows once.
+                val kept = made.mapTo(HashSet()) { it.key }
+                stillInGallery = phone.filter { Store.isPrivate(it.key) }
+                val inGallery = stillInGallery.filter { it.key !in kept }
+                // Clips, edits and history point at the vault's copy, or at the gallery's video if it's only there.
+                Store.syncWithLibrary(made + inGallery)
+                showGalleryNote()
+                val found = (hidden.videos + made + inGallery).distinctBy { it.uri }
                 // PC links and opened files hidden in VB Player aren't in any folder or the phone library,
                 // so they come from their saved records (while VB Player can still play them).
                 val keys = found.mapTo(HashSet()) { it.key }
@@ -339,6 +376,22 @@ class LibraryPanel(
                 listener.onScanned(hidden)
             }
         }
+    }
+
+    private fun showGalleryNote() {
+        val n = stillInGallery.size
+        galleryNote.visibility = if (privateMode && n > 0 && !Vault.busy()) VISIBLE else GONE
+        galleryNoteText.text = (if (n == 1) "⚠ 1 hidden video is" else "⚠ $n hidden videos are") +
+            " still in the phone's gallery, where WhatsApp, Photos and other apps can see ${if (n == 1) "it" else "them"}. " +
+            "Move ${if (n == 1) "it" else "them"} into VB Player's vault to take ${if (n == 1) "it" else "them"} out of the gallery."
+    }
+
+    /** After 🔒 Hide or 🔓 Unhide (or a move into the vault): the picked videos are dealt with. */
+    fun privacyChanged() {
+        selected.clear(); selectedRefs.clear()
+        buildChips()
+        refresh(keepScroll = true)
+        paintSelection()
     }
 
     /** Files VB Player was given lasting access to ("Open a file"). */
@@ -514,7 +567,7 @@ class LibraryPanel(
         PopupMenu(context, anchor).apply {
             val allFav = refs.isNotEmpty() && refs.all { Store.isFavorite(it.key) }
             menu.add(0, MENU_FAV, 1, if (allFav) "♡ Remove from favorites" else "♥ Add to favorites")
-            menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Show in the main library again" else "🔒 Hide in VB Player")
+            menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Unhide (back to the gallery and library)" else "🔒 Hide (into the vault)")
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             if (!pickMode && refs.size == 1 && Store.loopableClips(refs[0].key).isNotEmpty()) menu.add(0, MENU_PICK_CLIP, 0, "▤ Play one of its clips…")
@@ -574,10 +627,16 @@ class LibraryPanel(
         // Hiding needs a PIN first, or the videos would have nowhere to be seen again.
         if (private && !Privacy.hasPin()) { PinDialogs.setPin(context) { privateSelected(true) }; return }
         val refs = pickedRefs()
+        if (refs.isEmpty()) return
+        // 🔒 Videos in the phone's gallery: the screen offers to move them into the vault, out of the gallery.
+        if (private && refs.any { Vault.canMoveIn(it) } && listener.onHide(refs)) return
+        // 🔓 Videos kept in VB Player's own storage go back into the gallery.
+        val kept = if (private) emptyList() else refs.filter { VideoFiles.isPrivateFile(context, it.uri) }
+        if (kept.isNotEmpty()) listener.onPutBack(kept)
         // Files another app hid can only be shown here; phone-library videos and PC links can come back out.
         val movable = if (private) refs else refs.filterNot { foundHidden(it) }
         if (movable.isEmpty()) {
-            android.widget.Toast.makeText(context, "These are hidden by another app, so VB Player can only show them here", android.widget.Toast.LENGTH_LONG).show()
+            if (kept.isEmpty()) android.widget.Toast.makeText(context, "These are hidden by another app, so VB Player can only show them here", android.widget.Toast.LENGTH_LONG).show()
             return
         }
         Store.setPrivate(movable, private)

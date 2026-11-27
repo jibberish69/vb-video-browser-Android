@@ -112,11 +112,13 @@ object Help {
 """),
         Topic("private", "🔒", "Private area", """
 • Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, you choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
-• To hide videos, long-press them in the library, then ⋯ → <b>🔒 Hide in VB Player</b>. They leave the library, Recent, Favorites and Clips, and only show here. ⋯ → 🔓 here brings them back.<br>
+• To hide videos, long-press them in the library, then <b>🔒 Hide</b> → <b>Move into the vault</b>. Videos from the phone's gallery move into VB Player's own storage, so WhatsApp, Photos, the Files app and other apps can't see them (Android may ask you to allow removing them from the gallery). They leave the library, Recent, Favorites and Clips, and only show here, with their clips and history. <b>🔓 Unhide</b> here puts a video back in the gallery.<br>
+• In the vault, videos live only in VB Player: uninstalling VB Player or clearing its storage deletes them. Unhide the ones you want to keep first.<br>
 • <b>⋮ → Find hidden videos</b> looks through the phone for videos other apps have hidden. It needs “All files access”, and only reads your files.<br>
 • No screenshots in the private area (⚙ Settings → Private area can allow them), and leaving the app locks it again.<br>
 • A video you hide stops playing anywhere outside the private area.<br>
-• Hiding doesn't move the file, so the phone's gallery still shows a video that was in it. Videos found by Find hidden videos, made in VB Player, or saved here from other apps aren't in the gallery.<br>
+• Videos hidden before the vault, or with “Only hide in VB Player”, are still in the gallery: a notice here says how many, with <b>🔒 Move into the vault</b>. Videos found by Find hidden videos, made in VB Player, or saved here from other apps aren't in the gallery.<br>
+• A video you sent through WhatsApp (or another app) before hiding it has its own copy there: delete that one in that app.<br>
 • <b>🔐 Open in Astra VB Player</b> or <b>✂ Open in Clip Cutter</b> (long-press a video here, then ⋯; or ⋯ in the player): only these apps, checked by their signing key, and only that video, for 12 hours. Nothing goes in the gallery or a share sheet. A clip cut there comes back here, under “Saved from other apps”. ⚙ Settings → Private area → Stop sharing now ends every link at once.<br>
 • Videos a hide app has encrypted, or keeps inside its own storage, can only be played by that app.
 """),

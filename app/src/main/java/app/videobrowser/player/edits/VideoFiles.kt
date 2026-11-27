@@ -53,7 +53,7 @@ object VideoFiles {
         return File(path).canonicalPath.startsWith(privateDir(context).canonicalPath + File.separator)
     }
 
-    /** The private videos VB Player has made, as library entries (newest first). */
+    /** The private videos VB Player keeps (made here, saved from other apps, moved out of the gallery), as library entries (newest first). */
     fun privateVideos(context: Context, lengthOf: (File) -> Long): List<VideoRef> =
         listOf(privateDir(context) to "Made in VB Player", fromAppsDir(context) to "Saved from other apps").flatMap { (dir, folder) ->
             (dir.listFiles() ?: emptyArray())
@@ -64,7 +64,7 @@ object VideoFiles {
                         folder = folder, modified = f.lastModified(),
                     )
                 }
-        }.sortedByDescending { it.modified }
+        }.plus(app.videobrowser.player.data.Vault.entries(context).map { it.ref }).sortedByDescending { it.modified }
 
     /** Takes a saved video back out (its export was cancelled while it was being put in place). */
     fun remove(context: Context, ref: VideoRef) {

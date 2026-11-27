@@ -39,6 +39,7 @@ import app.videobrowser.player.ui.VideoActions
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.edits.EditsActivity
@@ -128,6 +129,8 @@ class ScreensTest {
         androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }
             .let { (it.get(null) as java.util.HashMap<*, *>).clear() }
         FakeMedia.refs = names.indices.map { ref(it) }
+        FakeMedia.reset()
+        Vault.resetForTest()
         Robolectric.setupContentProvider(FakeMedia::class.java, "media")
         Store.resetForTest()
         Store.init(app)
@@ -706,6 +709,7 @@ class ScreensTest {
         assertTrue(bar, bar.contains("2 picked") && bar.contains("🔒 Hide") && bar.contains("▦ Play"))
         shot(home, "62-picked-hide")
         named(home, "lib:hide")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle()
         assertTrue(Store.isPrivate(ref(0).key) && Store.isPrivate(ref(1).key))
         assertTrue("gone from the library", !treeText(home.window.decorView).contains(names[0]))
         // In the private area the same place says 🔓 Unhide.
@@ -717,6 +721,120 @@ class ScreensTest {
         assertTrue(treeText(priv.window.decorView).contains("🔓 Unhide"))
         named(priv, "lib:hide")!!.performClick(); idle()
         assertEquals("one back in the library", 1, listOf(ref(0), ref(1)).count { !Store.isPrivate(it.key) })
+    }
+
+    /** Runs the main thread until the vault's move has finished copying, then a little more (removing the originals). */
+    private fun waitForVault() {
+        // A dialog's button runs its action on the next turn of the main thread.
+        idle(5)
+        val until = System.currentTimeMillis() + 20_000
+        while (Vault.busy() && System.currentTimeMillis() < until) idle(2)
+        assertTrue("the move finished", !Vault.busy())
+        idle(40)
+    }
+
+    private fun dialogText(d: android.app.Dialog) = treeText(d.window!!.decorView)
+
+    @Test fun hidingAGalleryVideoMovesItOutOfTheGalleryIntoTheVaultAndUnhidePutsItBack() {
+        grant()
+        Privacy.setPin("2468")
+        FakeMedia.data = ByteArray(300_000) { (it * 31 % 251).toByte() }
+        // A clip and a resume point, which must come along.
+        val clip = Store.addClip(ref(0), 5_000, 9_000, 0, 0, null)
+        Store.savePosition(ref(0), 42_000, ref(0).durationMs)
+        val homeC = Robolectric.buildActivity(MainActivity::class.java)
+        val home = open(homeC)
+        idle(40)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        named(home, "lib:hide")!!.performClick(); idle()
+        val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(dialogText(ask), dialogText(ask).contains("WhatsApp") && dialogText(ask).contains("uninstalling VB Player"))
+        shot(ask.window!!.decorView, "63-hide-into-the-vault")
+        ask.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        waitForVault()
+        // In the vault: the same bytes, its own name and size (so the same clips), private.
+        val e = Vault.entries(app).single()
+        assertTrue("the same video", FakeMedia.data.contentEquals(e.file.readBytes()))
+        assertEquals(ref(0).key, e.ref.key)
+        assertTrue("inside VB Player's own storage", e.file.canonicalPath.startsWith(app.filesDir.canonicalPath))
+        assertEquals("taken out of the gallery", listOf(Uri.parse(ref(0).uri)), FakeMedia.deleted)
+        assertTrue(Store.isPrivate(e.ref.key))
+        val rec = Store.get(e.ref.key)!!
+        assertEquals("the saved data points at the vault's copy", e.ref.uri, rec.ref.uri)
+        assertEquals(listOf(clip.id), rec.clips.map { it.id })
+        assertEquals(42_000L, rec.pos)
+        assertTrue("gone from the library", !treeText(home.window.decorView).contains(names[0].substringBeforeLast('.')))
+        // In the private area, with no notice (nothing hidden is left in the gallery).
+        // The private area opens over it (the library screen is paused, as on the phone).
+        homeC.pause()
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        assertTrue(treeText(priv.window.decorView).contains(Vault.FOLDER))
+        assertTrue("no notice", named(priv, "lib:ingallery")?.visibility != View.VISIBLE)
+        shot(priv, "64-private-vault")
+        // 🔓 Unhide: back in the gallery, in the folder it came from.
+        val pgrid = findView(priv.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        pgrid.getChildAt(0).performLongClick(); idle()
+        named(priv, "lib:hide")!!.performClick(); idle()
+        val back = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(dialogText(back), dialogText(back).contains("back in the gallery"))
+        back.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        waitForVault()
+        val put = FakeMedia.inserted.single()
+        assertEquals("DCIM/Camera/", put.values.getAsString(android.provider.MediaStore.MediaColumns.RELATIVE_PATH))
+        assertEquals(names[0], put.values.getAsString(android.provider.MediaStore.MediaColumns.DISPLAY_NAME))
+        assertTrue("the same video", FakeMedia.data.contentEquals(put.file.readBytes()))
+        assertTrue("out of the vault", Vault.entries(app).isEmpty())
+        assertTrue(!Store.isPrivate(ref(0).key))
+        assertEquals(listOf(clip.id), Store.get(ref(0).key)!!.clips.map { it.id })
+        assertTrue(Store.get(ref(0).key)!!.ref.uri.startsWith("content://media/"))
+    }
+
+    @Test fun whenAndroidWontRemoveTheGallerysCopyTheVaultKeepsItsOwnAndThePrivateAreaSaysSo() {
+        grant()
+        Privacy.setPin("2468")
+        FakeMedia.data = ByteArray(120_000) { 7 }
+        FakeMedia.deleteAllowed = false
+        // One hidden the old way (only in VB Player), still in the gallery.
+        Store.setPrivate(listOf(ref(2)), true)
+        val homeC = Robolectric.buildActivity(MainActivity::class.java)
+        val home = open(homeC)
+        idle(40)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        named(home, "lib:hide")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        waitForVault()
+        // Android's own "allow" box can't be shown here, so VB Player says it's still in the gallery.
+        val still = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(dialogText(still), dialogText(still).contains("still see it there"))
+        still.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick(); idle()
+        assertEquals("the vault has its copy", listOf(ref(0).key), Vault.entries(app).map { it.ref.key })
+        assertTrue(FakeMedia.deleted.isEmpty())
+        // The private area counts both, once each, and offers to move them.
+        // The private area opens over it (the library screen is paused, as on the phone).
+        homeC.pause()
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val note = named(priv, "lib:ingallery")!!
+        assertEquals(View.VISIBLE, note.visibility)
+        assertTrue(treeText(note), treeText(note).contains("2 hidden videos are still in the phone's gallery"))
+        val shown = treeText(priv.window.decorView)
+        assertEquals("the vault's copy shows, not the gallery's too", 1, Regex(Regex.escape(names[0].substringBeforeLast('.'))).findAll(shown).count())
+        shot(priv, "65-still-in-the-gallery")
+        // Allowed now: both leave the gallery (the one already copied isn't copied again).
+        FakeMedia.deleteAllowed = true
+        named(priv, "lib:movein")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        waitForVault()
+        assertEquals(setOf(ref(0).uri, ref(2).uri), FakeMedia.deleted.map { it.toString() }.toSet())
+        assertEquals(setOf(ref(0).key, ref(2).key), Vault.entries(app).map { it.ref.key }.toSet())
+        assertTrue(Store.isPrivate(ref(0).key) && Store.isPrivate(ref(2).key))
+        idle(60)
+        assertTrue("the notice goes", note.visibility != View.VISIBLE)
     }
 
     @Test fun hidingWithoutAPinAsksForOneFirst() {
@@ -2390,7 +2508,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("open in Astra VB Player or Clip Cutter"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Move into the vault"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
@@ -2758,6 +2876,9 @@ class ScreensTest {
         grid.getChildAt(1).performClick(); idle()
         findView(home.window.decorView, LibraryPanel::class.java)!!
             .onSelectionAction(LibraryPanel.MENU_PRIVATE)
+        idle(20)
+        // Kept in the gallery here (moving into the vault has its own tests).
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick()
         idle(20)
         assertEquals(6, grid.adapter!!.itemCount)
         assertTrue(!treeText(home.window.decorView).contains("Beach Day 2026.mp4"))
@@ -3353,14 +3474,29 @@ class ScreensTest {
 
     /** A stand-in for Android's media index, with made-up pictures for thumbnails. */
     class FakeMedia : ContentProvider() {
-        companion object { var refs: List<VideoRef> = emptyList() }
+        companion object {
+            var refs: List<VideoRef> = emptyList()
+            /** What a video's file holds, when read (made up). */
+            var data: ByteArray = ByteArray(0)
+            /** Off: Android doesn't let VB Player remove videos other apps made (it has to ask). */
+            var deleteAllowed = true
+            val deleted = mutableListOf<Uri>()
+            /** Videos put in: what was asked for, and the file written. */
+            class Put(val values: ContentValues, val file: File)
+            val inserted = mutableListOf<Put>()
+            fun reset() { data = ByteArray(0); deleteAllowed = true; deleted.clear(); inserted.clear() }
+        }
 
         override fun onCreate() = true
+
+        private fun idOf(uri: Uri) = uri.lastPathSegment?.toLongOrNull()
 
         override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
             val cols = projection ?: arrayOf("_id")
             val c = MatrixCursor(cols)
+            val one = idOf(uri)
             for (r in refs) {
+                if (one != null && r.mediaId != one) continue
                 c.addRow(cols.map { col ->
                     when (col) {
                         "_id" -> r.mediaId
@@ -3371,6 +3507,9 @@ class ScreensTest {
                         "date_modified" -> r.modified / 1000
                         "width" -> r.width
                         "height" -> r.height
+                        "mime_type" -> "video/mp4"
+                        "datetaken" -> r.modified
+                        "relative_path" -> if (r.folder == "Camera") "DCIM/Camera/" else "${r.folder}/"
                         else -> null
                     }
                 }.toTypedArray())
@@ -3378,7 +3517,20 @@ class ScreensTest {
             return c
         }
 
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            val id = idOf(uri) ?: throw java.io.FileNotFoundException(uri.toString())
+            inserted.firstOrNull { it.values.getAsLong("_id") == id }?.let {
+                return ParcelFileDescriptor.open(it.file, if (mode.contains("w")) ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE else ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+            if (data.isEmpty() || refs.none { it.mediaId == id }) throw java.io.FileNotFoundException(uri.toString())
+            val f = File(context!!.cacheDir, "video$id.mp4")
+            synchronized(FakeMedia::class.java) { f.writeBytes(data) }
+            return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+
         override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?): AssetFileDescriptor? {
+            // The video itself, when a test gave it bytes (Android's thumbnails ask for a picture).
+            if (data.isNotEmpty() && !mimeTypeFilter.startsWith("image/")) return openAssetFile(uri, "r")
             val id = uri.lastPathSegment?.toIntOrNull() ?: return null
             val f = File(context!!.cacheDir, "thumb$id.png")
             // Several thumbnail threads can ask at once: write whole files only (a half-written
@@ -3399,8 +3551,21 @@ class ScreensTest {
         }
 
         override fun getType(uri: Uri): String = "video/mp4"
-        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun insert(uri: Uri, values: ContentValues?): Uri? {
+            val id = 1000L + inserted.size
+            val v = ContentValues(values).apply { put("_id", id) }
+            inserted += Put(v, File(context!!.cacheDir, "put$id.mp4"))
+            refs = refs + VideoRef("content://media/external/video/media/$id", v.getAsString("_display_name"), 0, folder = "Camera", mediaId = id)
+            return Uri.parse("content://media/external_primary/video/media/$id")
+        }
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+            val id = idOf(uri) ?: return 0
+            if (refs.none { it.mediaId == id }) return 0
+            if (!deleteAllowed) throw SecurityException("VB Player doesn't own this video")
+            deleted += uri
+            refs = refs.filterNot { it.mediaId == id }
+            return 1
+        }
         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
     }
 }

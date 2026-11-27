@@ -320,6 +320,29 @@ object Store {
         if (any) changed()
     }
 
+    /**
+     * 🔒 A video moved into the vault (or back out): its record, clips, edits and private mark
+     * follow it to [to], under its new key if it got a new name (Android renames one that's taken).
+     */
+    fun relocate(from: VideoRef, to: VideoRef, private: Boolean) {
+        synchronized(this) {
+            val r = records.remove(from.key)
+            val old = records[to.key]
+            when {
+                r != null && old == null -> records[to.key] = r.also { it.ref = to }
+                old != null -> { old.ref = to; r?.let { k -> old.clips.addAll(k.clips.filter { c -> old.clips.none { it.id == c.id } }) } }
+                else -> records[to.key] = VideoRecord(to)
+            }
+            privateKeys.remove(from.key)
+            if (private) privateKeys.add(to.key) else privateKeys.remove(to.key)
+            for ((id, e) in edits.entries.toList()) {
+                if (e.parts.none { it.video.key == from.key }) continue
+                edits[id] = e.copy(parts = e.parts.map { p -> if (p.video.key == from.key) p.copy(video = to) else p })
+            }
+        }
+        changed()
+    }
+
     /** Forgets resume points, views and play time; keeps favorites and clips. */
     fun clearHistory() {
         synchronized(this) {
