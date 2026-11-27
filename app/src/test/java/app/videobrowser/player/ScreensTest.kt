@@ -57,6 +57,7 @@ import app.videobrowser.player.ui.Tips
 import app.videobrowser.player.ui.Coach
 import app.videobrowser.player.ui.Welcome
 import app.videobrowser.player.ui.Help
+import app.videobrowser.player.util.CrashLog
 import app.videobrowser.player.util.findNamed
 import app.videobrowser.player.ui.SettingsActivity
 import org.junit.After
@@ -1706,6 +1707,27 @@ class ScreensTest {
         val stream = androidx.core.content.IntentCompat.getParcelableExtra(send, Intent.EXTRA_STREAM, android.net.Uri::class.java)!!
         assertEquals("content", stream.scheme)
         assertEquals("${app.packageName}.files", stream.authority)
+    }
+
+    @Test fun aCrashIsOfferedAsAReportNextTimeWithoutNames() {
+        val crash = CrashLog
+        crash.clear(app)
+        crash.note("player: video 2 added")
+        crash.record(app, "main", IllegalStateException("can't open content://media/external/video/media/42 or /storage/emulated/0/Movies/Secret party.mp4"))
+        val report = crash.pending(app)!!
+        assertTrue(report, "player: video 2 added" in report && "IllegalStateException" in report)
+        assertTrue(report, "Secret party" !in report && "media/42" !in report)
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(d.isShowing)
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val chooser = shadowOf(home).nextStartedActivity
+        val send = androidx.core.content.IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals(report, send.getStringExtra(Intent.EXTRA_TEXT))
+        // Dealt with: not offered again.
+        assertEquals(null, crash.pending(app))
+        assertEquals(null, crash.offer(home))
     }
 
     @Test fun aSaveWaitingForAPermissionAnswerSurvivesTheScreenBeingRecreated() {

@@ -1988,6 +1988,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** Also called by tests, which can't make a real decoder fail on demand. */
     internal fun handleError(error: PlaybackException) {
+        app.videobrowser.player.util.CrashLog.note("video: can't play (${error.errorCodeName}), ${host.tileCount()} showing")
         if (mode != Mode.WALL && error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && decoderRetries < 2) {
             decoderRetries++
             retryingAfter = error

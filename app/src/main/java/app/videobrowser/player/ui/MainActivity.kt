@@ -76,7 +76,10 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
         } else {
             library.reload()
         }
-        if (!Prefs.helpSeen) {
+        // VB Player stopped last time: offer the report first (the welcome and tips wait for another day).
+        if (app.videobrowser.player.util.CrashLog.pending(this) != null && savedInstanceState == null) {
+            library.post { if (!isFinishing) app.videobrowser.player.util.CrashLog.offer(this) }
+        } else if (!Prefs.helpSeen) {
             Prefs.helpSeen = true
             // The welcome cards first; the library's tips once they're closed.
             library.post { Welcome.show(this) { library.postDelayed({ firstTips() }, 400) } }

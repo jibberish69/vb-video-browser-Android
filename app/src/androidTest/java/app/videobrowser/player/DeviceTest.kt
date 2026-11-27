@@ -36,6 +36,7 @@ import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.util.findNamed
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -815,6 +816,37 @@ class DeviceTest {
         assertTrue(main { act().tiles.any { it.player.isPlaying } })
     }
 
+    @Test fun aVideoFileOpenedThenASecondAddedFromThePicker() {
+        // As reported: a video file played (opened as a file manager opens it), then ＋ and a video picked.
+        var phone = emptyList<Uri>()
+        for (round in 0 until 4) {
+            ctx.getSharedPreferences("prefs", 0).edit().putBoolean("tips", round % 2 == 0).putStringSet("tipsSeen", emptySet()).commit()
+            app.videobrowser.player.data.Prefs.backgroundSound = round >= 2
+            if (Build.VERSION.SDK_INT < 29) return
+            // In the phone's media library, as a file manager finds them.
+            val uris = if (round == 0) listOf("red.mp4", "green.mp4", "blue.mp4").map { phoneVideo(it) }.also { phone = it } else phone
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uris[0], "video/mp4")
+                .setClass(ctx, PlayerActivity::class.java).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val scenario = ActivityScenario.launch<PlayerActivity>(view)
+            scenarios += scenario
+            fun act(): PlayerActivity { var a: PlayerActivity? = null; scenario.onActivity { a = it }; return a!! }
+            waitFor("one playing ($round)", 30_000) { act().tiles.size == 1 && playing(act().tiles[0]) }
+            Thread.sleep(1_200)
+            main { app.videobrowser.player.ui.Coach.of(act())?.press("No more tips") }
+            for (k in 0 until 3) {
+                main { act().onAdd(act().tiles[0]) }
+                waitFor("picker ($round.$k)", 10_000) { act().window.decorView.findNamed("lib:tile") != null }
+                main { act().window.decorView.findNamed("lib:tile")!!.performClick() }
+                waitFor("two playing ($round.$k)", 30_000) { act().tiles.size == 2 && act().tiles.all { playing(it) } }
+                step("round $round.$k: two playing, tips ${round % 2 == 0}, background ${round >= 2}")
+                Thread.sleep(1_500)
+                main { act().onClose(act().tiles[1]) }
+                waitFor("back to one ($round.$k)", 10_000) { act().tiles.size == 1 }
+            }
+            scenario.close()
+        }
+    }
+
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {
         app.videobrowser.player.data.Prefs.backgroundSound = true
         val r = video("yellow.mp4")
@@ -886,6 +918,21 @@ class DeviceTest {
         waitFor("error message") { t.messageText() != null }
         log("message: ${main { t.messageText() }}")
         assertTrue(main { t.messageText()!! }.contains("can't play"))
+    }
+
+    /** A test video put into the phone's media index, the way a camera or download would. */
+    private fun phoneVideo(n: String): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "vbtest_$n")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/VBPlayerTest")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = ctx.contentResolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)!!
+        inserted += uri
+        ctx.contentResolver.openOutputStream(uri)!!.use { out -> inst.context.assets.open(n).use { it.copyTo(out) } }
+        ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+        return uri
     }
 
     @Test fun libraryListsPhoneVideosAndPlaysOne() {

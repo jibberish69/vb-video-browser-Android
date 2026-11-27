@@ -327,6 +327,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     /** Opens what the intent asks for; false if there was nothing. */
     private fun handleIntent(i: Intent): Boolean {
+        app.videobrowser.player.util.CrashLog.note("player: opened by ${i.action ?: "VB Player"} ${i.data?.scheme ?: ""} ${i.type ?: ""}".trim())
         when {
             i.action == Intent.ACTION_VIEW && i.data != null -> {
                 val uri = i.data!!
@@ -432,6 +433,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     private fun addTile(): VideoTile {
+        app.videobrowser.player.util.CrashLog.note("player: video ${grid.order.size + 1} added${if (isPrivate) " (private area)" else ""}")
         val t = VideoTile(this, this)
         grid.add(t)
         if (audible == null && grid.order.size == 1 && !Prefs.startMuted) audible = t
@@ -588,6 +590,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     override fun onClose(tile: VideoTile) {
+        app.videobrowser.player.util.CrashLog.note("player: video closed, ${grid.order.size} showing")
         if (clipPanel.tile === tile) hideClips()
         if (editPanel.tile === tile) hideEdit()
         tile.release()
@@ -831,6 +834,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     internal fun marksSet(): Pair<Boolean, Boolean> = if (editToolsShowing()) editPanel.marksSet() else clipPanel.marksSet()
 
     internal fun onMoreItem(tile: VideoTile, id: Int, anchor: View) {
+        app.videobrowser.player.util.CrashLog.note("player: ⋯ item $id")
         if (tile !in grid.order) return
         val back = tile.backSecs()
         val ahead = tile.fwdSecs()
@@ -1185,6 +1189,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     /* ---------- adding a video while others play ---------- */
 
     private fun showPicker() {
+        app.videobrowser.player.util.CrashLog.note("player: picker opened")
         val p = picker ?: LibraryPanel(this, pickMode = true, privateMode = isPrivate, listener = object : LibraryPanel.Listener {
             override fun onPlay(refs: List<VideoRef>) { refs.firstOrNull()?.let { picked(it) } }
             override fun onPick(ref: VideoRef) = picked(ref)
@@ -1215,6 +1220,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     private fun picked(ref: VideoRef) {
+        app.videobrowser.player.util.CrashLog.note("player: picked a video (${Uri.parse(ref.uri).scheme}) with ${grid.order.size} showing")
         val queueOn = pickFor?.takeIf { it in grid.order }
         hidePicker()
         // The clip tools mark times in a whole video; the tile is about to become a clips loop.
@@ -1364,6 +1370,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onStart() {
         super.onStart()
+        app.videobrowser.player.util.CrashLog.note("player: start, ${grid.order.size} showing")
         leavingForOwnScreen = false
         leftPip = false
         if (isPrivate) guard.start()
@@ -1378,6 +1385,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onStop() {
         super.onStop()
+        app.videobrowser.player.util.CrashLog.note("player: stop, ${grid.order.size} showing")
         if (isPrivate) guard.stop()
         // 🎧 ⚙ Keep playing the sound: the video with sound plays on (sound only); the others pause.
         // Not when the small window was closed: that's stopping the video.
