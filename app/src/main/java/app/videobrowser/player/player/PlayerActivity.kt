@@ -31,6 +31,7 @@ import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.PrivatePictures
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
@@ -918,11 +919,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (tile.zoom.k > 1.01f) m.add(5, "🔍", "Reset the zoom")
         m.add(10, "🔄", "Lock the rotation", MoreMenu.onOff(rotationLocked))
         if (grid.order.size == 4 && !isWide()) m.add(15, "▦", "Four videos as a 2×2 grid", MoreMenu.onOff(Prefs.gridUpright))
-        // Pictures go to the phone's gallery, so not from the private area.
-        if (!isPrivate) {
-            m.add(34, "📷", "Save this frame")
-            if (tile.zoom.k > 1.01f) m.add(35, "📷", "Save what's showing (zoomed in)")
-        }
+        // 📷 Pictures go to the phone's gallery; from the private area they're kept privately instead.
+        m.add(34, "📷", if (isPrivate) "Save this frame (kept private)" else "Save this frame")
+        if (tile.zoom.k > 1.01f) m.add(35, "📷", if (isPrivate) "Save what's showing (kept private)" else "Save what's showing (zoomed in)")
 
         if (!videosFirst) videosOnScreen()
 
@@ -1157,9 +1156,13 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             .show()
     }
 
-    /** 📷 Saves the frame showing (the video's own, full size), or just the zoomed-in part, in Pictures/VB Player. */
+    /**
+     * 📷 Saves the frame showing (the video's own, full size), or just the zoomed-in part, in
+     * Pictures/VB Player; a private video's stays private (🔒 Private → ⋮ → 📷 Pictures).
+     */
     internal fun saveFrame(tile: VideoTile, zoomed: Boolean, done: ((Uri?) -> Unit)? = null) {
         val r = tile.ref ?: return
+        val keepPrivate = isPrivate || Store.isPrivate(r.key) || app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, r.uri)
         val at = tile.videoTime()
         val z = tile.currentZoom()
         val look = tile.look
@@ -1172,17 +1175,24 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     // 🖼 Shaped, turned and mirrored as it shows (the screen's copy already has its shape).
                     val exact = Frames.exact(app, r.uri, at)?.let { Frames.applyLook(it, look) }
                     val full = exact ?: shown?.let { Frames.applyLook(it, look, shape = false) } ?: throw IllegalStateException("no picture to save")
-                    Frames.save(app, if (zoomed) Frames.crop(full, z) else full, FrameMath.fileName(r.name, at))
+                    val pic = if (zoomed) Frames.crop(full, z) else full
+                    if (keepPrivate) Uri.fromFile(PrivatePictures.save(app, pic, FrameMath.fileName(r.name, at)))
+                    else Frames.save(app, pic, FrameMath.fileName(r.name, at))
                 }
                 runOnUiThread {
                     if (!isDestroyed) {
-                        Toast.makeText(this, if (result.isSuccess) "📷 Saved in Pictures/${Frames.FOLDER}" else "Couldn't save the picture", Toast.LENGTH_SHORT).show()
+                        val msg = when {
+                            result.isFailure -> "Couldn't save the picture"
+                            keepPrivate -> "📷 Saved privately: 🔒 Private → ⋮ → 📷 Pictures"
+                            else -> "📷 Saved in Pictures/${Frames.FOLDER}"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
                     done?.invoke(result.getOrNull())
                 }
             }.start()
         }
-        if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        if (!keepPrivate && Build.VERSION.SDK_INT <= 28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             pendingFrame = go
             askWrite.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {

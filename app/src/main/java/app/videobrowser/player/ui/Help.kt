@@ -88,7 +88,7 @@ object Help {
 • <b>✏ Name a clip</b>: its ⋯ → ✏ Rename (in the clip tools' Saved clips, or the Clips tab). The name shows instead of its times, and the Clips tab's search finds it.<br>
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
 • The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.
-• The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own stretch; drag its A or B to fine-tune it (the video above shows the exact frame), ▶ plays it, ⋯ has more.<br>
+• The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own pictures; drag its A or B to fine-tune it (the video above shows the exact frame, and the timeline follows the clip), ▶ plays it, ⋯ has more.<br>
 • A video with clips shows <b>✂ N</b> on its picture in the library: tap it to pick one of its clips to play (the clips playlist goes on from there), all of them, or the whole video. In the player: ⋯ → <b>▤ Pick a clip to play</b>.<br>
 • A saved clip's ⋯ → <b>🎬 Edit this clip</b> opens just that clip in the edit tools: trim it, <b>✂ Cut A–B</b> out of it, <b>▣ Keep A–B</b> only, or <b>★ As a clip</b> to split a smaller clip off it; <b>⬇ Save as a video</b> makes it a file of its own.<br>
 """),
@@ -109,6 +109,7 @@ object Help {
 • ⋯ on an edit in the Edits tab, or ⋯ → Clips and edits in the player: <b>⬇ Save the edit as a video file</b>.<br>
 • It makes a real MP4 of the edit, up to 1080p, in Movies/VB Player, to share, put on Google Drive or play on a TV.<br>
 • It runs in the background with a notification (Cancel is there) and takes a few minutes.<br>
+• The <b>⬇ Jobs</b> tab shows the one being made (how far, about how long left), the ones waiting, and how recent ones went: <b>⏹ Cancel</b> any of them, or ▶ Play a finished one. Private ones show there without their names; 🔒 Private → ⋮ → ⬇ Private jobs shows them in full.<br>
 • Edits with private videos are saved privately, inside VB Player.
 """),
         Topic("private", "🔒", "Private area", """
@@ -117,6 +118,7 @@ object Help {
 • In the vault, videos live only in VB Player: uninstalling VB Player or clearing its storage deletes them. Unhide the ones you want to keep first.<br>
 • <b>⋮ → Find hidden videos</b> looks through the phone for videos other apps have hidden. It needs “All files access”, and only reads your files.<br>
 • No screenshots in the private area (⚙ Settings → Private area can allow them), and leaving the app locks it again.<br>
+• <b>📷 Save this frame</b> works in a private video too (its ⋯): the picture stays in VB Player, never the gallery. See them in ⋮ → <b>📷 Pictures</b>; one can be copied to the gallery from there if you choose.<br>
 • A video you hide stops playing anywhere outside the private area.<br>
 • Videos hidden before the vault, or with “Only hide in VB Player”, are still in the gallery: a notice here says how many, with <b>🔒 Move into the vault</b>. Videos found by Find hidden videos, made in VB Player, or saved here from other apps aren't in the gallery.<br>
 • A video you sent through WhatsApp (or another app) before hiding it has its own copy there: delete that one in that app.<br>

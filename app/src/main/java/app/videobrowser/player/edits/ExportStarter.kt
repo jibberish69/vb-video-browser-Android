@@ -97,7 +97,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         // The saved edit as it is now (the screen may have shown an older copy).
         val now = Store.edit(e.id) ?: e
         Exports.start(activity, now)
-        Toast.makeText(activity, "Saving “${now.name}” as a video. The notification shows how it's going.", Toast.LENGTH_LONG).show()
+        Toast.makeText(activity, "Saving “${now.name}” as a video. ⬇ Jobs (and the notification) shows how it's going, with Cancel.", Toast.LENGTH_LONG).show()
     }
 
     private companion object {

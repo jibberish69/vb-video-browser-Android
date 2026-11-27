@@ -186,6 +186,8 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
             if (Prefs.privateFolders.isNotEmpty()) menu.add(0, 3, 3, "Forget the added folders")
             menu.add(0, 4, 4, "✂ Private clips")
             menu.add(0, 7, 4, "🎬 Private edits")
+            menu.add(0, 9, 4, "📷 Pictures (${app.videobrowser.player.data.PrivatePictures.count(this@PrivateActivity)})")
+            menu.add(0, 10, 4, "⬇ Private jobs (saving videos)")
             menu.add(0, 5, 5, "Change the PIN")
             menu.add(0, 6, 6, "🔒 Lock now")
             menu.add(0, 8, 8, "❓ Help")
@@ -196,6 +198,8 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
                     3 -> { Prefs.privateFolders = emptySet(); library.reload() }
                     4 -> onClips()
                     7 -> startActivity(app.videobrowser.player.edits.EditsActivity.intent(this@PrivateActivity, private = true))
+                    9 -> startActivity(PicturesActivity.intent(this@PrivateActivity))
+                    10 -> startActivity(app.videobrowser.player.edits.JobsActivity.intent(this@PrivateActivity, private = true))
                     5 -> PinDialogs.setPin(this@PrivateActivity)
                     6 -> { Privacy.lock(); finish() }
                     8 -> Help.show(this@PrivateActivity, "private", tutorials = false)

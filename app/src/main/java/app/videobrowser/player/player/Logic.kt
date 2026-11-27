@@ -729,6 +729,16 @@ object TrimMath {
         return start + ((end - start) * f).toLong()
     }
 
+    /**
+     * A handle held past either end of a close-up strip: the time keeps going the same way (to
+     * [min]..[max]), so a clip can be made longer than the strip shows.
+     */
+    fun msAtOpen(x: Float, left: Float, right: Float, start: Long, end: Long, min: Long, max: Long): Long {
+        if (right <= left || end <= start) return start
+        val f = (x - left) / (right - left)
+        return (start + ((end - start) * f).toLong()).coerceIn(min, maxOf(min, max))
+    }
+
     /** Where [ms] is on the strip (it may be off either end when zoomed in). */
     fun xAt(ms: Long, left: Float, right: Float, start: Long, end: Long): Float {
         if (end <= start) return left

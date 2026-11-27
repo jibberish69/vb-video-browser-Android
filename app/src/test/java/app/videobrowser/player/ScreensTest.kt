@@ -40,6 +40,9 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Vault
+import app.videobrowser.player.ui.PicturesActivity
+import app.videobrowser.player.data.PrivatePictures
+import app.videobrowser.player.edits.JobsActivity
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
@@ -2433,7 +2436,7 @@ class ScreensTest {
         // Each timeline shows its own clip, close up, with a little either side.
         for ((i, bar) in bars.withIndex()) {
             val w = bar.window()
-            assertTrue("$i: $w", w.first < 20_000L + i * 40_000L && w.last > 26_000L + i * 40_000L && w.last - w.first < 20_000)
+            assertTrue("$i: $w", w.first < 20_000L + i * 40_000L && w.last > 26_000L + i * 40_000L && w.last - w.first < 8_000)
             assertEquals(20_000L + i * 40_000L, bar.a)
         }
         shot(a, "66-saved-clips")
@@ -2450,6 +2453,11 @@ class ScreensTest {
         assertEquals(100_000L, third.start)
         assertEquals(107_000.0, third.end.toDouble(), 300.0)
         assertEquals("the video shows the new end", third.end.toDouble(), t.position().toDouble(), 300.0)
+        // Its strip follows the clip as it is now: the clip fills it, a tenth either side.
+        val after = bar.window()
+        assertTrue("$after", after.first < third.start && after.last > third.end && after.last - after.first < (third.end - third.start) * 13 / 10)
+        // Outside the clip is shaded lightly on these strips, so the pictures there still show.
+        assertTrue(bar.shade < 0xA6)
         // Back to marking a new clip.
         named(a, "clips:tab:mark")!!.performClick(); idle()
         assertTrue(named(a, "clip:save")!!.isShown)
@@ -2806,6 +2814,59 @@ class ScreensTest {
         controllers += again
         again.setup(saved); idle()
         assertTrue(again.get().isFinishing && again.get().tiles.isEmpty())
+    }
+
+    @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
+        val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
+        val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))
+        Store.setPrivate(listOf(ref(2)), true)
+        val e3 = Store.saveEdit(Edit(Store.newEditId(), "Secret", listOf(EditPart(ref(2), 0, 5_000))))
+        Exports.start(app, e1); Exports.start(app, e2); Exports.start(app, e3)
+        // The first is being made (as the service does), 40 % along.
+        Exports.current = Exports.next()!!.also { it.progress = 40 }
+        Exports.last = Exports.Done("old", "Lake sunset", false, ref(3), null)
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        val t = treeText(jobs.window.decorView)
+        assertTrue(t, t.contains("SAVING NOW") && t.contains("Beach clips") && t.contains("40 %") && t.contains("WAITING (2)") && t.contains("Concert best bits"))
+        assertTrue("a private one shows without its name here", t.contains("🔒 A private video") && !t.contains("Secret"))
+        assertTrue(t.contains("Lake sunset") && t.contains("Saved in Movies"))
+        assertTrue("the tab counts them", t.contains("Jobs (3)"))
+        shot(jobs, "68-jobs")
+        // ✕ on a waiting one takes it off the list.
+        named(jobs, "jobs:cancel1")!!.performClick(); idle()
+        assertEquals(listOf("Secret"), Exports.waitingJobs().map { it.name })
+        // ⏹ on the one being made asks, then tells the service to stop that attempt.
+        named(jobs, "jobs:cancel0")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val sent = generateSequence { shadowOf(app).nextStartedService }.toList().last()
+        assertEquals(ExportService.ACTION_CANCEL, sent.action)
+        assertEquals(Exports.current!!.madeName, sent.getStringExtra(ExportService.EXTRA_JOB))
+    }
+
+    @Test fun framesFromPrivateVideosStayPrivateAndShowInPictures() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        // The private player offers 📷, kept private.
+        val player = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
+        idle()
+        named(player, "tile:more")!!.performClick(); idle()
+        assertTrue(player.morePanelLabels().toString(), player.morePanelLabels().any { it.startsWith("Save this frame (kept private)") })
+        player.finish(); idle()
+        // Saved in VB Player's own storage, not the gallery.
+        val b = Bitmap.createBitmap(320, 180, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val f = PrivatePictures.save(app, b, "Beach Day 0-12.jpg")
+        assertTrue(f.canonicalPath.startsWith(VideoFiles.privateDir(app).canonicalPath))
+        val pics = open(Robolectric.buildActivity(PicturesActivity::class.java))
+        idle(20)
+        val grid = named(pics, "pictures:grid") as androidx.recyclerview.widget.RecyclerView
+        assertEquals(1, grid.adapter!!.itemCount)
+        grid.getChildAt(0).performClick(); idle(20)
+        assertEquals(View.VISIBLE, named(pics, "pictures:big")!!.visibility)
+        shot(pics, "69-private-pictures")
+        named(pics, "pictures:delete")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertTrue(PrivatePictures.list(app).isEmpty())
     }
 
     @Test fun anEditSavedAgainIsMadeInAFileOfItsOwn() {

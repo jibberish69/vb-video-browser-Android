@@ -18,14 +18,15 @@ import app.videobrowser.player.R
 import app.videobrowser.player.player.TrimMath
 import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
-import java.util.concurrent.Executors
 
 /**
  * 🎞 A strip of the video's pictures with the clip's A and B as handles to drag, the place playing
  * now, and the clips already saved underneath. A touch on the strip away from the handles goes
  * there. 🔍 [zoomTo] shows a part of the video close up, for fine changes.
  * The pictures are made in the background, kept in memory only (never saved), and dropped when
- * the clip tools close.
+ * the clip tools close. A strip on screen gets its pictures first; pictures already made (by this
+ * strip before, or another of the same video) show at once. A short stretch gets its exact frames,
+ * not the nearest key frame, so a clip's strip shows that clip.
  */
 @SuppressLint("ViewConstructor")
 class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 52) : View(context) {
@@ -52,8 +53,20 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
 
     private var uri: String? = null
     private var frames: Array<Bitmap?> = emptyArray()
+    /** The video time of each picture slot. */
+    private var frameTimes: LongArray = LongArray(0)
     private var framesFor: String? = null
-    private var generation = 0
+    /** Pictures wanted while the strip was off screen: made once it scrolls into view. */
+    private var pending = false
+    @Volatile private var generation = 0
+    private val scrolled = android.view.ViewTreeObserver.OnScrollChangedListener { if (pending) reload() }
+
+    /** How dark the video outside the clip is, 0–255 (lighter on the saved clips' own strips). */
+    var shade = 0xA6
+        set(v) { field = v; dim.color = (v.coerceIn(0, 255) shl 24); invalidate() }
+
+    /** A handle or the strip is being dragged now. */
+    val isDragging: Boolean get() = dragging != null
     private val main = Handler(Looper.getMainLooper())
 
     private val stripH = dp(stripDp).toFloat()
@@ -106,14 +119,30 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
     /** For tests: how many pictures are made so far. */
     fun framesReady() = frames.count { it != null }
 
-    /** The clip tools closed: the pictures go (they may be of a private video). */
+    /** This strip goes: its pictures stop being made. [forgetAll] drops the pictures kept. */
     fun release() {
         generation++
         frames = emptyArray()
+        frameTimes = LongArray(0)
         framesFor = null
+        pending = false
         uri = null
         invalidate()
     }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnScrollChangedListener(scrolled)
+        if (pending) post { reload() }
+    }
+
+    override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnScrollChangedListener(scrolled)
+        super.onDetachedFromWindow()
+    }
+
+    private val seen = Rect()
+    private fun onScreen(): Boolean = isShown && width > 0 && getGlobalVisibleRect(seen) && seen.height() > 0
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (stripH + dp(14)).toInt())
@@ -140,15 +169,32 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
         val n = slots()
         if (n == 0 || windowEnd <= windowStart) return
         val key = "$u|$windowStart|$windowEnd|$n"
-        if (key == framesFor) return
-        framesFor = key
-        val gen = ++generation
-        frames = arrayOfNulls(n)
-        invalidate()
+        if (key == framesFor && !pending) return
         val start = windowStart; val end = windowEnd
         val w = (stripH * 16 / 9).toInt(); val h = stripH.toInt()
+        // A short stretch: each slot its own frame (key frames may be seconds apart, which would repeat one picture).
+        val exact = (end - start) / n < EXACT_BELOW_MS
+        val times = LongArray(n) { i -> start + (end - start) * (2 * i + 1) / (2L * n) }
+        if (key != framesFor) {
+            // Kept ones at once; until the rest come, the nearest picture showing now stands in (no grey gaps).
+            val old = frames; val oldTimes = frameTimes
+            frames = Array(n) { i ->
+                cache.get(frameKey(u, times[i], exact, w, h))
+                    ?: oldTimes.indices.filter { old.getOrNull(it) != null }.minByOrNull { kotlin.math.abs(oldTimes[it] - times[i]) }?.let { old[it] }
+            }
+            frameTimes = times
+            framesFor = key
+            invalidate()
+        }
+        val missing = (0 until n).filter { cache.get(frameKey(u, times[it], exact, w, h)) == null }
+        if (missing.isEmpty()) { pending = false; return }
+        // Off screen (further down the list): made when it scrolls into view.
+        if (!onScreen()) { pending = true; return }
+        pending = false
+        val gen = ++generation
         val app = context.applicationContext
         worker.execute {
+            if (gen != generation) return@execute
             val r = MediaMetadataRetriever()
             try {
                 val p = Uri.parse(u)
@@ -157,13 +203,15 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
                     "http", "https" -> r.setDataSource(u, HashMap())
                     else -> r.setDataSource(app, p)
                 }
-                for (i in 0 until n) {
+                val option = if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                for (i in missing) {
                     if (gen != generation) return@execute
-                    val at = start + (end - start) * (2 * i + 1) / (2L * n)
+                    val at = times[i]
                     val bmp = runCatching {
-                        if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, w, h)
-                        else r.getFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { small(it, w, h) }
+                        if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(at * 1000, option, w, h)
+                        else r.getFrameAtTime(at * 1000, option)?.let { small(it, w, h) }
                     }.getOrNull() ?: continue
+                    cache.put(frameKey(u, at, exact, w, h), bmp)
                     main.post { if (gen == generation && i < frames.size) { frames[i] = bmp; invalidate() } }
                 }
             } catch (_: Exception) {
@@ -225,19 +273,51 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
         handle(xb, "B")
     }
 
+    /** Holding a handle at an end of a close-up strip slides the strip along that way (−1, 0, 1). */
+    private var edgeDir = 0
+    private var panned = false
+    private val pan = object : Runnable {
+        override fun run() {
+            if ((dragging != 'A' && dragging != 'B') || edgeDir == 0 || !zoomed) return
+            val len = windowEnd - windowStart
+            val step = maxOf(len / 40, 50L)
+            val shift = if (edgeDir > 0) minOf(step, duration - windowEnd) else -minOf(step, windowStart)
+            if (shift != 0L) {
+                windowStart += shift; windowEnd += shift; panned = true
+                move(if (edgeDir > 0) windowEnd else windowStart, false)
+            }
+            postDelayed(this, 40)
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (duration <= 0) return false
-        val ms = TrimMath.msAt(e.x, strip.left, strip.right, windowStart, windowEnd)
+        // A handle past an end of the strip keeps going; the strip itself (a tap or drag to seek) stays on it.
+        val ms = if (dragging == 'A' || dragging == 'B') TrimMath.msAtOpen(e.x, strip.left, strip.right, windowStart, windowEnd, 0, duration)
+        else TrimMath.msAt(e.x, strip.left, strip.right, windowStart, windowEnd)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 dragging = TrimMath.handleAt(e.x, if (a >= 0) x(a) else null, if (b >= 0) x(b) else null, reach) ?: 'S'
-                move(ms, false)
+                panned = false
+                move(TrimMath.msAt(e.x, strip.left, strip.right, windowStart, windowEnd), false)
             }
-            MotionEvent.ACTION_MOVE -> move(ms, false)
-            MotionEvent.ACTION_UP -> { move(ms, true); dragging = null; performClick() }
-            MotionEvent.ACTION_CANCEL -> { move(ms, true); dragging = null }
+            MotionEvent.ACTION_MOVE -> {
+                move(ms, false)
+                val edge = dp(8)
+                val dir = if (e.x >= strip.right - edge) 1 else if (e.x <= strip.left + edge) -1 else 0
+                if (dir != edgeDir) { edgeDir = dir; removeCallbacks(pan); if (dir != 0) postDelayed(pan, 250) }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                edgeDir = 0
+                removeCallbacks(pan)
+                move(ms, true)
+                dragging = null
+                // Slid along: the pictures for where it is now.
+                if (panned) { panned = false; reload() }
+                if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
+            }
         }
         return true
     }
@@ -263,7 +343,30 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
             return s
         }
 
-        /** One thread makes the pictures for whichever strip asks, newest request first in line. */
-        private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-trim-frames").apply { isDaemon = true } }
+        /** Stretches shorter than this per picture get exact frames. */
+        private const val EXACT_BELOW_MS = 4_000L
+
+        /**
+         * Two threads make the pictures for whichever strips ask, the newest request first: the
+         * strip just scrolled to or just changed is the one being looked at.
+         */
+        private val worker = java.util.concurrent.ThreadPoolExecutor(
+            2, 2, 30, java.util.concurrent.TimeUnit.SECONDS,
+            object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
+                override fun offer(e: Runnable): Boolean = offerFirst(e)
+            },
+        ) { r -> Thread(r, "vb-trim-frames").apply { isDaemon = true } }
+
+        /** Pictures already made, shared by every strip (memory only). */
+        private val cache = object : android.util.LruCache<String, Bitmap>(
+            (Runtime.getRuntime().maxMemory() / 24).toInt().coerceIn(4 shl 20, 32 shl 20),
+        ) {
+            override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+        }
+
+        private fun frameKey(uri: String, at: Long, exact: Boolean, w: Int, h: Int) = "$uri|$at|$exact|$w|$h"
+
+        /** The clip or edit tools closed: the pictures kept go (they may be of a private video). */
+        fun forgetAll() = cache.evictAll()
     }
 }

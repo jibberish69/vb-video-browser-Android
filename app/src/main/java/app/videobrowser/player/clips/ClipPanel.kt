@@ -224,6 +224,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         removeCallbacks(tick)
         trim.release()
         rowBars.forEach { it.release() }
+        TrimBar.forgetAll()
     }
 
     /** ✂ Mark a clip, or ▤ the saved clips. */
@@ -441,15 +442,17 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                     cur = cur.copy(start = bar.a, end = bar.b)
                     Store.updateClip(key, cur)
                     trim.setMarks(a, b, Store.clips(key).filter { it.on }.map { it.start to it.end })
+                    // The strip follows the clip as it is now, so its pictures are the clip's.
+                    bar.zoomTo(rowWindow(cur, maxOf(tile?.duration() ?: 0, cur.end)))
                 }
             }
             override fun onScrub(ms: Long, done: Boolean) { tile?.let { show(it, ms, done) } }
         }, stripDp = 40).apply { named("clip:row$n") }
         val d = tile?.duration()?.takeIf { it > 0 } ?: c.end
         bar.setVideo(tile?.ref?.uri, maxOf(d, c.end))
-        // Close up on the clip, with a little either side to move into.
-        val pad = maxOf((c.end - c.start) / 4, 1_000L)
-        bar.zoomTo((c.start - pad).coerceAtLeast(0)..(c.end + pad).coerceAtMost(maxOf(d, c.end)))
+        // Close up on the clip, so its pictures fill the strip, with a little either side to move into.
+        bar.zoomTo(rowWindow(c, maxOf(d, c.end)))
+        bar.shade = 0x66
         bar.setMarks(c.start, c.end, emptyList())
         rowBars += bar
         return LinearLayout(c0).apply {
@@ -458,6 +461,12 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(buttons, lp(MATCH, WRAP))
             addView(bar, lp(MATCH, WRAP))
         }
+    }
+
+    /** A saved clip's own strip: the clip, and a tenth of it (at least half a second) either side. */
+    private fun rowWindow(c: Clip, whole: Long): LongRange {
+        val pad = maxOf((c.end - c.start) / 10, 500L)
+        return (c.start - pad).coerceAtLeast(0)..(c.end + pad).coerceAtMost(whole)
     }
 
     /** Plays a saved clip with its saved framing (or the whole picture if it has none). */
@@ -498,6 +507,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                 when (it.itemId) {
                     1 -> {
                         a = c.start; b = c.end; repeat = c.repeat; rating = c.rating; target = 'A'
+                        // The strip shows that clip close up.
+                        trim.zoomTo(rowWindow(c, maxOf(tile?.duration() ?: 0, c.end)))
                         // Trimmed clips are saved as new; delete the old one when you're happy.
                         Toast.makeText(context, "Adjust A and B, then ★ Save clip", Toast.LENGTH_SHORT).show()
                         paint()

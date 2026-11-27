@@ -18,6 +18,9 @@ object Exports {
             internal set
         /** How far it has got, 0–100, or −1 while that isn't known. */
         var progress = -1
+        /** When it started being made (elapsed time), for the time left; 0 while it waits. */
+        var startedAt = 0L
+            internal set
         /** Set on the main thread, read by the thread putting the file in place. */
         @Volatile internal var cancelled = false
         /**
@@ -31,15 +34,42 @@ object Exports {
     private var attempts = 0
 
     /** A finished export: the new video, or why there isn't one ([CANCELLED] if it was stopped). */
-    data class Done(val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?)
+    data class Done(val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?, val at: Long = System.currentTimeMillis())
 
     const val CANCELLED = "cancelled"
 
     private val waiting = ArrayDeque<Job>()
     var current: Job? = null
-        internal set
+        internal set(v) {
+            field = v
+            if (v != null && v.startedAt == 0L) v.startedAt = android.os.SystemClock.elapsedRealtime()
+        }
+    /** How the last one went; each also goes in [history]. */
     var last: Done? = null
-        internal set
+        internal set(v) {
+            field = v
+            if (v != null) { done.addFirst(v); while (done.size > HISTORY) done.removeLast() }
+        }
+    private val done = ArrayDeque<Done>()
+    private const val HISTORY = 30
+
+    /** ⬇ Jobs: the finished ones since VB Player started, newest first. */
+    fun history(): List<Done> = done.toList()
+
+    /** ⬇ Jobs: the ones waiting their turn, in order. */
+    fun waitingJobs(): List<Job> = waiting.toList()
+
+    /** How many are being made or waiting. */
+    fun active(): Int = waiting.size + (if (current != null) 1 else 0)
+
+    /** ⬇ Jobs → Clear the finished list. */
+    fun clearHistory() { done.clear(); changed() }
+
+    /** ⏹ Cancel all: the waiting ones, then the one being made. */
+    fun cancelAll(context: Context) {
+        val ids = waiting.map { it.editId } + listOfNotNull(current?.editId)
+        ids.forEach { cancel(context, it) }
+    }
     private val listeners = LinkedHashSet<() -> Unit>()
 
     fun addListener(l: () -> Unit) { listeners += l }
@@ -82,6 +112,7 @@ object Exports {
         waiting.clear()
         current = null
         last = null
+        done.clear()
         listeners.clear()
     }
 }

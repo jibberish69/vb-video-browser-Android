@@ -186,6 +186,7 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         tile = null
         removeCallbacks(tick)
         trim.release()
+        app.videobrowser.player.clips.TrimBar.forgetAll()
     }
 
     /** For tests: the trim strip. */
@@ -462,11 +463,14 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         if (one != null) {
             val whole = maxOf(activity.videoLength(one.video), one.end)
             trim.setVideo(one.video.uri, whole)
-            // A short part of a long video (a clip being edited): the strip shows it close up, with room either side.
-            if (one.end - one.start < whole / 2) {
-                val pad = maxOf((one.end - one.start) / 3, 5_000L)
-                trim.zoomTo((one.start - pad).coerceAtLeast(0)..(one.end + pad).coerceAtMost(whole))
-            } else if (trim.zoomed) trim.zoomTo(null)
+            // A short part of a long video (a clip being edited): the strip shows it close up, a little room
+            // either side, and follows it as it's trimmed (not while a handle is held).
+            if (!trim.isDragging) {
+                if (one.end - one.start < whole / 2) {
+                    val pad = maxOf((one.end - one.start) / 10, 1_000L)
+                    trim.zoomTo((one.start - pad).coerceAtLeast(0)..(one.end + pad).coerceAtMost(whole))
+                } else if (trim.zoomed) trim.zoomTo(null)
+            }
             trim.setMarks(one.start, one.end, emptyList())
             paintTrim(one.start, one.end)
         } else {

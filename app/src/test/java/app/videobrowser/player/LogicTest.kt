@@ -545,6 +545,11 @@ class LogicTest {
         assertEquals('B', tm.handleAt(75f, 50f, 80f, 20f))
         assertEquals(null, tm.handleAt(200f, 50f, 80f, 20f))
         assertEquals('B', tm.handleAt(52f, null, 60f, 20f))
+        // A handle held past an end of a close-up strip keeps going, within the video.
+        assertEquals(110_000L, tm.msAtOpen(110f, 0f, 100f, 0, 100_000, 0, 600_000))
+        assertEquals(5_000L, tm.msAtOpen(-50f, 0f, 100f, 10_000, 20_000, 0, 600_000))
+        assertEquals(0L, tm.msAtOpen(-150f, 0f, 100f, 10_000, 20_000, 0, 600_000))
+        assertEquals(600_000L, tm.msAtOpen(1_000f, 0f, 100f, 500_000, 600_000, 0, 600_000))
     }
 
     @Test fun anEndPastTheVideoIsCheckedAfterItIsTakenToTheEnd() {

@@ -35,6 +35,8 @@ import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.flp
 import app.videobrowser.player.util.iconButton
+import app.videobrowser.player.util.named
+import app.videobrowser.player.util.barButton
 import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.text
 
@@ -80,6 +82,8 @@ class EditsActivity : AppCompatActivity() {
             setPadding(dp(4), dp(6), dp(8), dp(2))
             addView(iconButton(R.drawable.ic_back, "Back") { finish() })
             addView(title, lp(0, WRAP, 1f))
+            // ⬇ The private area has no tabs: its jobs are here.
+            if (isPrivate) addView(barButton("⬇", "Private jobs: videos being saved, with Cancel") { startActivity(JobsActivity.intent(this@EditsActivity, private = true)) }.named("edits:jobs"))
             addView(iconButton(R.drawable.ic_help, "How edits work") { app.videobrowser.player.ui.Help.show(this@EditsActivity, "edits", tutorials = !isPrivate) })
         }
         empty = text("", 15f, R.color.muted).apply {

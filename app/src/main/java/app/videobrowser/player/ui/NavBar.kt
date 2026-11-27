@@ -9,6 +9,8 @@ import android.widget.LinearLayout
 import app.videobrowser.player.R
 import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.edits.EditsActivity
+import app.videobrowser.player.edits.Exports
+import app.videobrowser.player.edits.JobsActivity
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
@@ -17,13 +19,26 @@ import app.videobrowser.player.util.named
 import app.videobrowser.player.util.text
 
 /**
- * The tabs along the bottom of the library: Videos, Clips, Edits. Each is its own screen with
- * the same bar; Videos is home, so Back from Clips or Edits returns to it.
+ * The tabs along the bottom of the library: Videos, Clips, Edits, Jobs. Each is its own screen
+ * with the same bar; Videos is home, so Back from the others returns to it. ⬇ Jobs counts the
+ * videos being saved.
  */
 @SuppressLint("ViewConstructor")
 class NavBar(private val activity: Activity, private val current: Tab) : LinearLayout(activity) {
     enum class Tab(val glyph: String, val label: String) {
-        VIDEOS("🎞", "Videos"), CLIPS("✂", "Clips"), EDITS("🎬", "Edits")
+        VIDEOS("🎞", "Videos"), CLIPS("✂", "Clips"), EDITS("🎬", "Edits"), JOBS("⬇", "Jobs")
+    }
+
+    private var jobsLabel: android.widget.TextView? = null
+    private val jobsChanged = { paintJobs() }
+
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); Exports.addListener(jobsChanged); paintJobs() }
+    override fun onDetachedFromWindow() { Exports.removeListener(jobsChanged); super.onDetachedFromWindow() }
+
+    /** ⬇ Jobs (2) while videos are being saved. */
+    private fun paintJobs() {
+        val n = Exports.active()
+        jobsLabel?.text = if (n > 0) "Jobs ($n)" else "Jobs"
     }
 
     init {
@@ -39,6 +54,7 @@ class NavBar(private val activity: Activity, private val current: Tab) : LinearL
                 addView(activity.text(t.label, 12f, if (on) R.color.accent else R.color.muted).apply {
                     gravity = Gravity.CENTER
                     if (on) setTypeface(typeface, Typeface.BOLD)
+                    if (t == Tab.JOBS) jobsLabel = this
                 })
                 val out = android.util.TypedValue()
                 context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
@@ -61,8 +77,9 @@ class NavBar(private val activity: Activity, private val current: Tab) : LinearL
             Tab.VIDEOS -> activity.finish()
             Tab.CLIPS -> activity.startActivity(Intent(activity, ClipsActivity::class.java))
             Tab.EDITS -> activity.startActivity(EditsActivity.intent(activity))
+            Tab.JOBS -> activity.startActivity(JobsActivity.intent(activity))
         }
-        // One of Clips and Edits at a time above Videos, so Back always goes home.
+        // One of Clips, Edits and Jobs at a time above Videos, so Back always goes home.
         if (current != Tab.VIDEOS && to != Tab.VIDEOS) activity.finish()
         @Suppress("DEPRECATION")
         activity.overridePendingTransition(0, 0)
