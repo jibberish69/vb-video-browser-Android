@@ -680,6 +680,66 @@ class ScreensTest {
         Walkthroughs.stop(home)
     }
 
+    @Test fun privateClipsShowInTheClipsTabOnceUnlocked() {
+        Privacy.setPin("2468")
+        Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
+        Store.addClip(ref(2), 2_000, 6_000, 1, 0, null)
+        Store.setPrivate(listOf(ref(2)), true)
+        val c = Robolectric.buildActivity(ClipsActivity::class.java)
+        controllers += c
+        val clips = c.setup().get()
+        idle()
+        assertTrue("only the ordinary clip", treeText(clips.window.decorView).contains("(1)"))
+        val toggle = named(clips, "clips:private")!!
+        // The PIN first.
+        toggle.performClick(); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        findAll(d.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText("2468")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertTrue(clips.showingPrivate())
+        val text = treeText(clips.window.decorView)
+        assertTrue(text, text.contains("(2)") && text.contains("🔒 ${ref(2).name}") && text.contains("Hide private clips"))
+        assertTrue("no screenshots while they show", clips.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+        shot(clips, "48-clips-with-private")
+        // A private clip plays in the private player; an ordinary one in the ordinary player.
+        val grid = findView(clips.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.measure(0, 0); grid.layout(0, 0, 1000, 2000); idle()
+        for (i in 0 until grid.childCount) {
+            grid.getChildAt(i).performClick()
+            val started = shadowOf(clips).nextStartedActivity
+            val isPrivateClip = treeText(grid.getChildAt(i)).contains("🔒")
+            assertEquals(isPrivateClip, started.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false))
+        }
+        // The clip wall takes them all, in the private player.
+        click(clips.window.decorView, "▦ Clip wall")
+        val wall = shadowOf(clips).nextStartedActivity
+        assertTrue(wall.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) && wall.getBooleanExtra(PlayerActivity.EXTRA_ALL_CLIPS, false))
+        // Leaving VB Player locks the private area; back, they're hidden again.
+        c.pause().stop(); idle()
+        assertTrue(!Privacy.unlocked)
+        c.restart().start().resume(); idle()
+        assertTrue(!clips.showingPrivate())
+        assertTrue(treeText(clips.window.decorView).contains("(1)"))
+        assertTrue(clips.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
+    }
+
+    @Test fun aWallWithTheirPrivateClipsPlaysThemAll() {
+        Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
+        Store.addClip(ref(2), 2_000, 6_000, 1, 0, null)
+        Store.setPrivate(listOf(ref(2)), true)
+        Privacy.unlock()
+        val intent = PlayerActivity.wallIntent(app, 0, "", inOrder = true)
+            .putExtra(PlayerActivity.EXTRA_PRIVATE, true).putExtra(PlayerActivity.EXTRA_ALL_CLIPS, true)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, intent))
+        idle()
+        val t = a.tiles.single()
+        val seen = mutableSetOf(t.wallClip?.video?.key)
+        t.next(); idle()
+        seen += t.wallClip?.video?.key
+        assertEquals(setOf(ref(0).key, ref(2).key), seen)
+        a.finish()
+    }
+
     @Test fun fourUprightSwitchToTwoByTwo() {
         val a = player(0, 1, 2, 7)
         assertTrue("rows first", a.tiles.map { it.top }.distinct().size == 4)
@@ -2176,6 +2236,22 @@ class ScreensTest {
         val ref = VideoFiles.publish(app, m, "Trip.mp4", 5_000, 320, 180)
         assertEquals(listOf("Trip.mp4"), movies.listFiles()!!.map { it.name })
         assertTrue(!m.exists() && ref.name == "Trip.mp4")
+        // Two attempts at once (one cancelled but still copying, and the next): each copies into a
+        // file of its own, so the cancelled one cleaning up takes nothing from the other.
+        val first = made()
+        val second = File(app.cacheDir, "export-x-2.mp4").apply { writeBytes(ByteArray(6_000)) }
+        var other: VideoRef? = null
+        val stopped = runCatching {
+            VideoFiles.publish(app, first, "Trip.mp4", 5_000, 320, 180, cancelled = {
+                // While the first is still being put in place, the second goes all the way.
+                if (other == null) other = VideoFiles.publish(app, second, "Trip.mp4", 5_000, 320, 180)
+                true
+            })
+        }
+        assertTrue(stopped.exceptionOrNull() is java.util.concurrent.CancellationException)
+        assertEquals("Trip (2).mp4", other?.name)
+        assertEquals(listOf("Trip (2).mp4", "Trip.mp4"), movies.listFiles()!!.map { it.name }.sorted())
+        assertEquals(6_000L, File(movies, "Trip (2).mp4").length())
         movies.deleteRecursively()
     }
 

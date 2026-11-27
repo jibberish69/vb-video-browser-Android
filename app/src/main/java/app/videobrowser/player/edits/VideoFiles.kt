@@ -124,16 +124,18 @@ object VideoFiles {
         }
         @Suppress("DEPRECATION")
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), FOLDER).apply { mkdirs() }
-        val name = ExportPlan.unique(fileName) { File(dir, it).exists() }
-        val f = File(dir, name)
-        // Copied under a name the gallery passes over (it starts with a dot), then given its own
-        // name only if no video it's made from was hidden meanwhile (see above).
-        val part = File(dir, ".$name.part")
+        // Copied under a name the gallery passes over (it starts with a dot) that is this attempt's
+        // alone (a cancelled attempt still copying mustn't share it with the next), then given its
+        // own name only if no video it's made from was hidden meanwhile (see above). The name is
+        // chosen at that moment, so two attempts can't pick the same one.
+        val part = File.createTempFile(".vb-", ".part", dir)
+        lateinit var f: File
         try {
             made.copyTo(part, overwrite = true)
             if (cancelled()) throw java.util.concurrent.CancellationException("cancelled")
             synchronized(Store) {
                 if (staysPrivate()) throw BecamePrivate()
+                f = File(dir, ExportPlan.unique(fileName) { File(dir, it).exists() })
                 if (!part.renameTo(f)) throw java.io.IOException("couldn't name the new video")
             }
         } catch (e: Exception) {

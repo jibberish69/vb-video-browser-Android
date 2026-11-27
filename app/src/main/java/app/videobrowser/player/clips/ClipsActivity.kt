@@ -26,6 +26,7 @@ import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.ui.Secure
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.edits.EditsActivity
@@ -55,6 +56,48 @@ class ClipsActivity : AppCompatActivity() {
     private val guard = Privacy.Guard(this)
 
     private fun Intent.keepPrivate(): Intent = if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
+
+    /**
+     * 🔒 The private clips shown here too (after the PIN or a fingerprint): marked, played in the
+     * private player, no screenshots while they show, and hidden again when VB Player is left
+     * (which locks the private area, as leaving it does).
+     */
+    private var withPrivate = false
+    private lateinit var privateToggle: android.widget.Button
+
+    /** A clip of a private video plays in the private player, wherever it's listed. */
+    private fun Intent.privateFor(c: ClipRef): Intent =
+        if (isPrivate || Store.isPrivate(c.video.key)) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
+
+    /** The wall and play-in-order: with the private clips too, in the private player. */
+    private fun Intent.forWall(): Intent = when {
+        isPrivate -> putExtra(PlayerActivity.EXTRA_PRIVATE, true)
+        withPrivate -> putExtra(PlayerActivity.EXTRA_PRIVATE, true).putExtra(PlayerActivity.EXTRA_ALL_CLIPS, true)
+        else -> this
+    }
+
+    private fun showPrivate(on: Boolean) {
+        if (on == withPrivate) return
+        withPrivate = on
+        if (on) {
+            guard.create()
+            guard.start()
+        } else {
+            guard.stop()
+            Secure.apply(this)
+        }
+        paintToggle()
+        refresh()
+    }
+
+    private fun paintToggle() {
+        if (!::privateToggle.isInitialized) return
+        privateToggle.text = if (withPrivate) "🔒 Hide private clips" else "🔒 Show private clips"
+        privateToggle.visibility = if (!isPrivate && Privacy.hasPin() && Prefs.showPrivateButton) View.VISIBLE else View.GONE
+    }
+
+    /** For tests: are the private clips showing here? */
+    internal fun showingPrivate() = withPrivate
 
     private var all: List<ClipRef> = emptyList()
     private var shown: List<ClipRef> = emptyList()
@@ -120,14 +163,20 @@ class ClipsActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(2), dp(10), dp(4))
+            // (In a row that scrolls sideways, with the private button there may be more than fit.)
             addView(pill("▦ Clip wall", primary = true) {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = false).keepPrivate())
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = false).forWall())
             }.named("clips:wall"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(pill("▶ Play these in order") {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true).keepPrivate())
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true).forWall())
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // The private area has no tabs: its edits are reached from here.
             if (isPrivate) addView(pill("🎬 Edits") { startActivity(EditsActivity.intent(this@ClipsActivity, isPrivate)) })
+            privateToggle = pill("🔒 Show private clips") {
+                if (withPrivate) showPrivate(false)
+                else app.videobrowser.player.ui.Unlock.open(this@ClipsActivity) { showPrivate(true) }
+            }.named("clips:private")
+            addView(privateToggle, lp(WRAP, WRAP))
         }
         empty = text("", 15f, R.color.muted).apply {
             gravity = Gravity.CENTER
@@ -150,7 +199,7 @@ class ClipsActivity : AppCompatActivity() {
             addView(top, lp(MATCH, WRAP))
             addView(search, lp(MATCH, WRAP).apply { setMargins(dp(10), dp(4), dp(10), dp(6)) })
             addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(stars) }, lp(MATCH, WRAP))
-            addView(actions, lp(MATCH, WRAP))
+            addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(actions) }, lp(MATCH, WRAP))
             addView(body, lp(MATCH, 0, 1f))
             if (!isPrivate) addView(app.videobrowser.player.ui.NavBar(this@ClipsActivity, app.videobrowser.player.ui.NavBar.Tab.CLIPS), lp(MATCH, WRAP))
         }
@@ -165,7 +214,29 @@ class ClipsActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         if (isPrivate && !guard.start()) return
+        // Back after leaving VB Player (which locked the private area): the private clips are hidden again.
+        if (withPrivate) {
+            if (Privacy.unlocked) guard.start() else { withPrivate = false; Secure.apply(this) }
+        }
+        paintToggle()
         refresh()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_WITH_PRIVATE, withPrivate)
+    }
+
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        super.onRestoreInstanceState(savedInstanceState)
+        // Turned sideways (the area stays unlocked through that): still showing them.
+        if (savedInstanceState.getBoolean(STATE_WITH_PRIVATE) && Privacy.unlocked && !isPrivate) {
+            withPrivate = true
+            guard.create()
+            guard.start()
+            paintToggle()
+            refresh()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -179,7 +250,8 @@ class ClipsActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
-        all = Store.allClips(private = isPrivate)
+        all = if (withPrivate && Privacy.unlocked) (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
+            else Store.allClips(private = isPrivate)
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         shown = all.filter { c -> c.clip.rating >= Prefs.clipMinStars && words.all { it in c.video.name.lowercase() } }
         title.text = (if (isPrivate) "🔒 Private clips" else "✂ My clips") + " (${shown.size})"
@@ -188,7 +260,7 @@ class ClipsActivity : AppCompatActivity() {
         adapter.notifyDataSetChanged()
     }
 
-    private fun play(c: ClipRef, times: Int) = startActivity(PlayerActivity.clipIntent(this, c, times).keepPrivate())
+    private fun play(c: ClipRef, times: Int) = startActivity(PlayerActivity.clipIntent(this, c, times).privateFor(c))
 
     private fun menuFor(c: ClipRef, anchor: View) {
         PopupMenu(this, anchor).apply {
@@ -203,8 +275,8 @@ class ClipsActivity : AppCompatActivity() {
                 when (it.itemId) {
                     1 -> play(c, maxOf(1, c.clip.repeat))
                     2 -> play(c, -1)
-                    3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).putExtra(PlayerActivity.EXTRA_WHOLE, true).keepPrivate())
-                    6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).keepPrivate())
+                    3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).putExtra(PlayerActivity.EXTRA_WHOLE, true).privateFor(c))
+                    6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).privateFor(c))
                     7 -> addToEdit(c)
                     4 -> {
                         val labels = arrayOf("No stars", "★", "★★", "★★★", "★★★★", "★★★★★")
@@ -229,7 +301,8 @@ class ClipsActivity : AppCompatActivity() {
 
     /** 🎬 Adds the clip at the end of an edit (with its framing), or starts a new edit with it. */
     private fun addToEdit(c: ClipRef) {
-        val edits = Store.edits(private = isPrivate)
+        // A private clip goes into the private edits (an ordinary edit given it would become private).
+        val edits = Store.edits(private = isPrivate || Store.isPrivate(c.video.key))
         val labels = arrayOf("➕ New edit") + edits.map { it.name }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Add this clip to an edit")
@@ -253,7 +326,7 @@ class ClipsActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (isPrivate) guard.stop()
+        if (isPrivate || withPrivate) guard.stop()
         Store.flush()
     }
 
@@ -262,7 +335,7 @@ class ClipsActivity : AppCompatActivity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(ClipTile(parent.context))
         override fun onBindViewHolder(h: Holder, position: Int) {
             val c = shown[position]
-            h.tile.title.text = c.video.name
+            h.tile.title.text = (if (!isPrivate && Store.isPrivate(c.video.key)) "🔒 " else "") + c.video.name
             h.tile.info.text = listOf(
                 "${Format.dur(c.clip.start)}–${Format.dur(c.clip.end)}",
                 String.format(java.util.Locale.US, "%.1f s", c.clip.length / 1000.0),
@@ -325,5 +398,9 @@ class ClipsActivity : AppCompatActivity() {
                 addView(more)
             }, lp(MATCH, WRAP))
         }
+    }
+
+    private companion object {
+        const val STATE_WITH_PRIVATE = "withPrivate"
     }
 }

@@ -754,6 +754,67 @@ class DeviceTest {
         assertTrue(!main { a.moreShowing() })
     }
 
+    /** The step it's on, logged so a crash shows where it happened. */
+    private fun step(s: String) = log("several videos: $s")
+
+    @Test fun severalVideosPlayAsTheyDoForSomeoneUsingThem() {
+        // As on a phone that has VB Player 2.3: the first-time tips on, four videos playing together.
+        ctx.getSharedPreferences("prefs", 0).edit().putBoolean("tips", true).commit()
+        val refs = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4").map { video(it) }
+        val scenario = ActivityScenario.launch<PlayerActivity>(PlayerActivity.intent(ctx, refs))
+        scenarios += scenario
+        fun act(): PlayerActivity { var a: PlayerActivity? = null; scenario.onActivity { a = it }; return a!! }
+        step("opened")
+        waitFor("four playing", 30_000) { act().tiles.size == 4 && act().tiles.all { playing(it) } }
+        step("four playing")
+        // The tips, through to the end.
+        Thread.sleep(1_500)
+        repeat(6) { main { app.videobrowser.player.ui.Coach.of(act())?.let { c -> if (!c.press("Next")) c.press("Got it") } }; Thread.sleep(300) }
+        step("tips done: ${main { app.videobrowser.player.ui.Coach.of(act()) == null }}")
+        // Each near its end: round again by itself.
+        main { act().tiles.forEach { it.player.seekTo(18_500) } }
+        waitFor("all round again", 25_000) { act().tiles.all { it.player.currentPosition in 0..6_000 && it.player.isPlaying } }
+        step("all went round")
+        // ⋯ on each, and some of its rows.
+        for (i in 0 until 4) {
+            main { act().onMore(act().tiles[i], act().tiles[i]) }
+            Thread.sleep(250)
+            main { act().onBackPressedDispatcher.onBackPressed() }
+        }
+        for (id in listOf(22, 22, 4, 4, 13, 14, 36)) {
+            main { act().tiles.firstOrNull()?.let { t -> if (id != 36) act().onMoreItem(t, id, t) } }
+            Thread.sleep(200)
+        }
+        step("menus done")
+        // The controls drop away; touches on the videos.
+        Thread.sleep(4_500)
+        val (x, y) = point(act().tiles[0], 0.5f, 0.5f)
+        tap(x, y); Thread.sleep(400)
+        dragTo(x - 80, y, x + 80, y)
+        val (x2, y2) = point(act().tiles[3], 0.85f, 0.5f)
+        tap(x2, y2); tap(x2, y2); Thread.sleep(600)
+        step("touches done")
+        // Turned sideways and back (the screen is made again with the four).
+        scenario.recreate()
+        waitFor("four again", 30_000) { act().tiles.size == 4 && act().tiles.count { it.player.playWhenReady } >= 1 }
+        step("recreated with ${main { act().tiles.size }}")
+        // Away and back (another app on top, then this one again).
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        Thread.sleep(1_500)
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        Thread.sleep(1_500)
+        step("back: ${main { act().tiles.size }} tiles")
+        // ＋ Add a video opens the picker; Back closes it. Then one video closed.
+        main { act().onAdd(act().tiles[0]) }
+        Thread.sleep(1_000)
+        main { act().onBackPressedDispatcher.onBackPressed() }
+        main { act().onClose(act().tiles[3]) }
+        Thread.sleep(2_000)
+        step("end: ${main { act().tiles.size }} tiles, playing ${main { act().tiles.count { it.player.isPlaying } }}")
+        assertEquals(3, main { act().tiles.size })
+        assertTrue(main { act().tiles.any { it.player.isPlaying } })
+    }
+
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {
         app.videobrowser.player.data.Prefs.backgroundSound = true
         val r = video("yellow.mp4")

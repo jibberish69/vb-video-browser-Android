@@ -444,7 +444,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     private fun startWall(minStars: Int, query: String, inOrder: Boolean): Boolean {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val clips = Store.allClips(private = isPrivate).filter { c ->
+        // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
+        val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
+            (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
+            else Store.allClips(private = isPrivate)
+        val clips = pool.filter { c ->
             c.clip.rating >= minStars && words.all { it in c.video.name.lowercase() }
         }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
         if (clips.isEmpty()) {
@@ -1404,6 +1408,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         const val EXTRA_MIN_STARS = "minStars"
         const val EXTRA_QUERY = "query"
         const val EXTRA_IN_ORDER = "inOrder"
+        const val EXTRA_ALL_CLIPS = "allClips"
         const val EXTRA_LOOP_START = "loopStart"
         const val EXTRA_LOOP_END = "loopEnd"
         const val EXTRA_LOOP_TIMES = "loopTimes"
