@@ -99,8 +99,9 @@ class VideoRecord(
     /** Opening this video plays its clips in a loop (set by "Loop the clips", cleared by playing it normally). */
     var loopClips: Boolean = false,
     /**
-     * 💬 Subtitles chosen for this video: a subtitle file's address, [SUBS_OFF] for none at all, or
-     * empty for the player's own choice from the video's tracks.
+     * 💬 Subtitles chosen for this video: a subtitle file's address, [SUBS_OFF] for none at all,
+     * [SUBS_TRACK] and a number for one of the video's own tracks (1 = first), or empty for the
+     * player's own choice from the video's tracks.
      */
     var subs: String = "",
     /** How far the subtitle file is moved (ms; more = later). */
@@ -112,5 +113,6 @@ class VideoRecord(
 ) {
     companion object {
         const val SUBS_OFF = "off"
+        const val SUBS_TRACK = "track:"
     }
 }

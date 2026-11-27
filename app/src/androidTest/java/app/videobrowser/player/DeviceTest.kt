@@ -847,6 +847,22 @@ class DeviceTest {
         }
     }
 
+    @Test fun theVideosOwnSubtitleTrackChosenIsKeptForNextTime() {
+        val r = video("twosubs.mp4")
+        val a = player(PlayerActivity.intent(ctx, listOf(r)))
+        val t = main { a.tiles.single() }
+        waitFor("its two subtitle tracks", 20_000) { main { t.subtitleTracks().size } == 2 }
+        log("subtitle tracks: ${main { t.subtitleTracks().map { "${it.label} ${it.selected}" } }}")
+        main { t.chooseSubtitles(t.subtitleTracks()[1]) }
+        waitFor("the second one showing") { main { t.subtitleTracks().getOrNull(1)?.selected == true } }
+        main { a.finish() }
+        // Opened again: the same track, without choosing it again.
+        val b = player(PlayerActivity.intent(ctx, listOf(r)))
+        val u = main { b.tiles.single() }
+        waitFor("the second one again", 20_000) { main { u.subtitleTracks().getOrNull(1)?.selected == true } }
+        log("subtitle tracks reopened: ${main { u.subtitleTracks().map { "${it.label} ${it.selected}" } }}")
+    }
+
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {
         app.videobrowser.player.data.Prefs.backgroundSound = true
         val r = video("yellow.mp4")

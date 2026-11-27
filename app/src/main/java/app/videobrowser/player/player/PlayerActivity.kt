@@ -504,6 +504,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun showStats() = statsOn
 
+    override fun mayShow(video: VideoRef) = allowed(video)
+
     /** ⚙ Screen: "video" turns the screen to match a single video's shape. */
     override fun onVideoAspect(tile: VideoTile, aspect: Float) {
         if (Prefs.orientation != "video" || rotationLocked || grid.order.size != 1) return

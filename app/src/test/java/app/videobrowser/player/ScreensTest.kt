@@ -1408,6 +1408,23 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun undoDoesNotBringBackAVideoHiddenSinceItWasTakenOut() {
+        val one = longRef("One.mp4")
+        val two = longRef("Two.mp4", 60_000)
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(EditPart(one, 0, 5_000), EditPart(two, 0, 5_000))))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, e.id)))
+        idle()
+        val t = a.tiles.single()
+        t.changeEdit(e.copy(parts = e.parts.filter { it.video.key != two.key }), 0); idle()
+        // Two is hidden in VB Player (from the library) while this player stays open.
+        Store.setPrivate(listOf(two), true)
+        t.undoEdit(); idle()
+        assertTrue("not back in the ordinary player", t.editParts.none { it.video.key == two.key })
+        assertTrue(Store.edit(e.id)!!.parts.none { it.video.key == two.key })
+        assertTrue(t.editParts.any { it.video.key == one.key })
+        a.finish()
+    }
+
     /** Moves the main thread's clock on, running what was waiting for that long (the subtitle ticker). */
     private fun tick(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
 

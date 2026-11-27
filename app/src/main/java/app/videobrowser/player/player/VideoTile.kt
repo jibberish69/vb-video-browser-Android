@@ -110,6 +110,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun onVideoAspect(tile: VideoTile, aspect: Float) {}
         /** 📊 Playback stats are on for this screen. */
         fun showStats(): Boolean = false
+        /** May this screen show that video now? (Outside the private area, not one hidden since.) */
+        fun mayShow(video: VideoRef): Boolean = true
     }
 
     /** NORMAL: one video. WALL: the clip wall. CLIPS: a video's saved clips (and any queued after it) in a loop. */
@@ -677,7 +679,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** ↩ Takes back the last change to the edit (saved again as it was), staying about where it was. */
     fun undoEdit() {
         if (!canUndoEdit()) return
-        val before = Store.saveEdit(editHistory.removeLast())
+        // Not the parts of a video hidden since that change: they stay in the private area.
+        val then = editHistory.removeLast().let { h -> h.copy(parts = h.parts.filter { host.mayShow(it.video) }) }
+        if (then.parts.isEmpty()) return
+        val before = Store.saveEdit(then)
         loadEdit(before, editPosition().coerceAtMost(EditPlan.totalMs(before.parts)), play = player.playWhenReady)
     }
 
@@ -980,6 +985,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 setExternal(null, null, null)
                 setTextTracksOff(subs == VideoRecord.SUBS_OFF)
             }
+            subs.startsWith(VideoRecord.SUBS_TRACK) -> {
+                // One of its own tracks: chosen once they are known (now, or when they come).
+                subsChoice++
+                setExternal(null, null, null)
+                setTextTracksOff(false)
+                subsFor = null
+                applySavedSubtitleTrack()
+            }
             subs == extUri && extFor == r.key -> Unit
             else -> readSubtitles(r, subs, name = null, done = null)
         }
@@ -1103,6 +1116,23 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (!c.selected) selectSound(c)
     }
 
+    /** The item (and video) the remembered subtitle track was picked for, once for each. */
+    private var subsFor: String? = null
+
+    /** The video's tracks are known: its remembered subtitle track (one of its own), if it has one. */
+    private fun applySavedSubtitleTrack() {
+        val r = ref ?: return
+        val subs = Store.subtitles(r.key).first
+        if (!subs.startsWith(VideoRecord.SUBS_TRACK)) return
+        val key = soundKey()
+        if (subsFor == key) return
+        val tracks = subtitleTracks()
+        if (tracks.isEmpty()) return
+        subsFor = key
+        val c = tracks.getOrNull((subs.removePrefix(VideoRecord.SUBS_TRACK).toIntOrNull() ?: 0) - 1) ?: return
+        if (!c.selected) selectSubtitles(c)
+    }
+
     /** Every video this tile shows, or has lined up to show next. */
     fun videosInPlay(): List<VideoRef> = when (mode) {
         Mode.NORMAL -> listOfNotNull(ref)
@@ -1114,8 +1144,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** One of the video's own subtitle tracks (instead of a file, and remembered as "the video's own"). */
     fun chooseSubtitles(c: TrackChoice) {
         subsChoice++
-        ref?.let { Store.setSubtitles(it, "", 0) }
+        val n = subtitleTracks().indexOfFirst { it.group == c.group && it.index == c.index } + 1
+        ref?.let { Store.setSubtitles(it, if (n > 0) VideoRecord.SUBS_TRACK + n else "", 0) }
+        subsFor = soundKey()
         setExternal(null, null, null)
+        selectSubtitles(c)
+    }
+
+    private fun selectSubtitles(c: TrackChoice) {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(TrackSelectionOverride(c.group.mediaTrackGroup, c.index)).build()
@@ -1908,7 +1944,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /* ---------- player events ---------- */
 
     private inner class PlayerEvents : Player.Listener {
-        override fun onTracksChanged(tracks: Tracks) = applySavedSound()
+        override fun onTracksChanged(tracks: Tracks) {
+            applySavedSound()
+            applySavedSubtitleTrack()
+        }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
