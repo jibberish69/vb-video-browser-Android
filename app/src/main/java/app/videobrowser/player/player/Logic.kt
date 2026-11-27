@@ -295,10 +295,11 @@ object ClipPlan {
         val end = app.videobrowser.player.util.Format.parseTime(endText)
             ?: return Times.Wrong("The end isn't a time like 2:53.8")
         if (durationMs > 0 && start >= durationMs) return Times.Wrong("The video is only ${app.videobrowser.player.util.Format.precise(durationMs)} long")
-        if (end <= start) return Times.Wrong("The end must come after the start")
-        if (end - start < MIN_CLIP_MS) return Times.Wrong("A clip must be at least 0.2 s long")
-        // Past the end of the video: to its end.
-        return Times.Ok(start, if (durationMs > 0) minOf(end, durationMs) else end)
+        // Past the end of the video: to its end (then checked like any other end).
+        val e = if (durationMs > 0) minOf(end, durationMs) else end
+        if (e <= start) return Times.Wrong("The end must come after the start")
+        if (e - start < MIN_CLIP_MS) return Times.Wrong("A clip must be at least 0.2 s long")
+        return Times.Ok(start, e)
     }
 
     /**

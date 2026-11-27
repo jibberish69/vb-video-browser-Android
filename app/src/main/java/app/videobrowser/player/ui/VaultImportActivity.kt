@@ -27,13 +27,13 @@ import java.io.File
  */
 class VaultImportActivity : AppCompatActivity() {
     private var dialog: AlertDialog? = null
+    private var uri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         Prefs.init(this)
         Store.init(this)
-        if (savedInstanceState != null) return // the copy carries on (or finished) in the first one
         val uri = intent.data ?: IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
         val origin = uri?.takeIf { it.scheme == "content" }?.authority?.let { runCatching { packageManager.resolveContentProvider(it, 0)?.packageName }.getOrNull() }
         if (intent.action != VaultShare.ACTION_SAVE || uri == null || !TrustedApps.isTrusted(this, origin)) {
@@ -47,26 +47,61 @@ class VaultImportActivity : AppCompatActivity() {
             .setView(ProgressBar(this).apply { isIndeterminate = true; setPadding(0, dp(16), 0, dp(16)) })
             .setCancelable(false)
             .show()
-        val app = applicationContext
-        Thread {
-            val saved = runCatching { copyIn(app, uri) }.getOrNull()
-            runOnUiThread {
-                dialog?.dismiss()
-                if (saved != null) {
-                    Toast.makeText(this, "Saved in VB Player's 🔒 Private, under “Saved from other apps”.", Toast.LENGTH_LONG).show()
-                    setResult(Activity.RESULT_OK, Intent().putExtra(Intent.EXTRA_TITLE, saved.name))
-                } else {
-                    Toast.makeText(this, "Couldn't save that video into the private area.", Toast.LENGTH_LONG).show()
-                    setResult(Activity.RESULT_CANCELED)
-                }
-                finish()
-            }
-        }.start()
+        // The copy belongs to the process, not this screen: a screen made again (or after Android
+        // closed VB Player, a new copy) picks it up and answers when it is done.
+        this.uri = uri
+        Job.start(applicationContext, uri) { saved -> if (!isFinishing && !isDestroyed) done(saved) }
+    }
+
+    private fun done(saved: File?) {
+        dialog?.dismiss()
+        if (saved != null) {
+            Toast.makeText(this, "Saved in VB Player's 🔒 Private, under “Saved from other apps”.", Toast.LENGTH_LONG).show()
+            setResult(Activity.RESULT_OK, Intent().putExtra(Intent.EXTRA_TITLE, saved.name))
+        } else {
+            Toast.makeText(this, "Couldn't save that video into the private area.", Toast.LENGTH_LONG).show()
+            setResult(Activity.RESULT_CANCELED)
+        }
+        finish()
     }
 
     override fun onDestroy() {
         dialog?.dismiss()
+        if (!isFinishing) Job.detach(uri)
         super.onDestroy()
+    }
+
+    /** The copies in progress (by the video's address), and who to tell when each ends. */
+    private object Job {
+        private class State { var result: Result<File>? = null; var listener: ((File?) -> Unit)? = null }
+        private val jobs = HashMap<String, State>()
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+        fun start(context: android.content.Context, u: Uri, onDone: (File?) -> Unit) {
+            val key = u.toString()
+            jobs[key]?.let { st ->
+                // Already copying (or copied) this one: answer now if it's done.
+                st.listener = onDone
+                st.result?.let { deliver(key, it) }
+                return
+            }
+            // Nothing copying in this process: halfway files are left from a copy Android stopped.
+            if (jobs.isEmpty()) VideoFiles.fromAppsDir(context).listFiles()?.filter { it.name.startsWith(".in-") }?.forEach { it.delete() }
+            val st = State().also { it.listener = onDone; jobs[key] = it }
+            Thread {
+                val r = runCatching { copyIn(context, u) }
+                main.post { st.result = r; deliver(key, r) }
+            }.start()
+        }
+
+        private fun deliver(key: String, r: Result<File>) {
+            val st = jobs[key] ?: return
+            val l = st.listener ?: return // told when a screen for it comes back
+            jobs.remove(key)
+            l(r.getOrNull())
+        }
+
+        fun detach(u: Uri?) { u?.let { jobs[it.toString()]?.listener = null } }
     }
 
     companion object {

@@ -278,9 +278,9 @@ object Walkthroughs {
         )),
         Guide("hide", "Hide a video", listOf(
             Step("Long-press a video to pick it.", "lib:first") { (it as? MainActivity)?.picking() == true || privateCount() > (active?.privateAtStart ?: Int.MAX_VALUE) },
-            Step("Tap ⋯, then 🔒 Hide in VB Player. The first time, you choose a PIN.", "lib:pickmore") { privateCount() > (active?.privateAtStart ?: Int.MAX_VALUE) },
+            Step("Tap 🔒 Hide. The first time, you choose a PIN.", "lib:hide") { privateCount() > (active?.privateAtStart ?: Int.MAX_VALUE) },
             Step("It's hidden. Tap 🔒 Private and give your PIN to see it.", "chip:private") { it is PrivateActivity },
-            Step("Here are your hidden videos. Long-press one, then ⋯ → 🔓 to bring it back to the library."),
+            Step("Here are your hidden videos. Long-press one, then 🔓 Unhide to bring it back to the library."),
         )),
         Guide("subs", "Add subtitles from a file", listOf(
             playOne,

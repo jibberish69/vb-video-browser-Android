@@ -21,6 +21,17 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = BackgroundSound.session
 
+    /**
+     * Started again by a player screen with a session of its own (another player screen, say):
+     * that session is the one the notification and headset reach now; the one before goes.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val current = BackgroundSound.session
+        for (s in sessions) if (s !== current) removeSession(s)
+        if (current != null && current !in sessions) addSession(current)
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     /** VB Player swiped away from the recent apps: its sound stops with it. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         pauseAllPlayersAndStopSelf()

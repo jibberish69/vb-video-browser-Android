@@ -62,6 +62,7 @@ import app.videobrowser.player.data.TrustedApps
 import app.videobrowser.player.data.VaultLinks
 import app.videobrowser.player.data.VaultProvider
 import app.videobrowser.player.player.TrimMath
+import app.videobrowser.player.player.BackgroundSound
 import app.videobrowser.player.ui.VaultImportActivity
 import app.videobrowser.player.ui.VaultShare
 import app.videobrowser.player.util.dp
@@ -685,8 +686,44 @@ class ScreensTest {
         Walkthroughs.start(home, "hide"); idle()
         assertEquals("lib:first", Coach.of(home)!!.target())
         named(home, "lib:first")!!.performLongClick(); idle(); tick(700); idle()
-        assertEquals("lib:pickmore", Coach.of(home)!!.target())
+        assertEquals("lib:hide", Coach.of(home)!!.target())
         Walkthroughs.stop(home)
+    }
+
+    @Test fun picksCanBeHiddenAndUnhiddenFromTheBar() {
+        grant()
+        Privacy.setPin("2468")
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        grid.getChildAt(0).performLongClick(); idle()
+        grid.getChildAt(1).performClick(); idle()
+        // The bar: how many, 🔒 Hide and ▦ Play side by side.
+        val bar = treeText(home.window.decorView)
+        assertTrue(bar, bar.contains("2 picked") && bar.contains("🔒 Hide") && bar.contains("▦ Play"))
+        shot(home, "62-picked-hide")
+        named(home, "lib:hide")!!.performClick(); idle()
+        assertTrue(Store.isPrivate(ref(0).key) && Store.isPrivate(ref(1).key))
+        assertTrue("gone from the library", !treeText(home.window.decorView).contains(names[0]))
+        // In the private area the same place says 🔓 Unhide.
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val pgrid = findView(priv.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        pgrid.getChildAt(0).performLongClick(); idle()
+        assertTrue(treeText(priv.window.decorView).contains("🔓 Unhide"))
+        named(priv, "lib:hide")!!.performClick(); idle()
+        assertEquals("one back in the library", 1, listOf(ref(0), ref(1)).count { !Store.isPrivate(it.key) })
+    }
+
+    @Test fun hidingWithoutAPinAsksForOneFirst() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!.getChildAt(0).performLongClick(); idle()
+        named(home, "lib:hide")!!.performClick(); idle()
+        assertTrue("asks for a PIN", ShadowDialog.getLatestDialog()?.isShowing == true)
+        assertTrue(!Store.isPrivate(ref(0).key))
     }
 
     /** Types into the clip-times box and presses Save. */
@@ -816,7 +853,7 @@ class ScreensTest {
         for (i in 1..3) { grid.getChildAt(i).performClick(); idle() }
         assertTrue(treeText(home.window.decorView).contains("4 picked"))
         shot(home, "02c-library-picked")
-        val play = findAll(home.window.decorView).first { it is android.widget.TextView && it.text.toString() == "▦ Play together" }
+        val play = findAll(home.window.decorView).first { it is android.widget.TextView && it.text.toString() == "▦ Play" }
         play.performClick()
         val started = shadowOf(home).nextStartedActivity
         assertEquals(PlayerActivity::class.java.name, started.component?.className)
@@ -1866,6 +1903,53 @@ class ScreensTest {
         assertTrue("${small.width}×${small.height}", small.width <= 92 && small.height <= 52 && full.isRecycled)
     }
 
+    @Test fun aSaveIntoThePrivateAreaAnswersEvenIfItsScreenIsMadeAgain() {
+        val auth = "com.robert.clipcutter.files"
+        installSigned("com.robert.clipcutter", byteArrayOf(5, 6, 7), arrayOf(android.content.pm.ProviderInfo().apply {
+            authority = auth; packageName = "com.robert.clipcutter"; name = "androidx.core.content.FileProvider"
+        }))
+        TrustedApps.accept(app, TrustedApps.app("com.robert.clipcutter")!!)
+        ClipOut.file = File(app.cacheDir, "cut.mp4").apply { writeBytes(ByteArray(5000) { 3 }) }
+        Robolectric.setupContentProvider(ClipOut::class.java, auth)
+        val dir = VideoFiles.fromAppsDir(app).apply { deleteRecursively(); mkdirs() }
+        // A halfway file from a copy Android stopped with VB Player.
+        File(dir, ".in-123.part").writeBytes(ByteArray(10))
+        val c = Robolectric.buildActivity(VaultImportActivity::class.java, Intent(VaultShare.ACTION_SAVE).setDataAndType(android.net.Uri.parse("content://$auth/out/2"), "video/mp4"))
+        controllers += c
+        ClipOut.gate = java.util.concurrent.CountDownLatch(1)
+        c.setup()
+        // Made again (Android brought it back) while the copy is still going.
+        c.recreate()
+        ClipOut.gate!!.countDown()
+        ClipOut.gate = null
+        val a = c.get()
+        repeat(100) { if (!a.isFinishing) { Thread.sleep(20); idle() } }
+        assertTrue("answers", a.isFinishing)
+        assertEquals(android.app.Activity.RESULT_OK, shadowOf(a).resultCode)
+        val files = dir.listFiles()!!.map { it.name }
+        assertEquals("one copy, no halfway file: $files", listOf("Beach clip.mp4"), files)
+    }
+
+    @Test fun theBackgroundSoundServiceFollowsTheNewestPlayerScreen() {
+        val p1 = androidx.media3.exoplayer.ExoPlayer.Builder(app).build()
+        val p2 = androidx.media3.exoplayer.ExoPlayer.Builder(app).build()
+        val s1 = androidx.media3.session.MediaSession.Builder(app, p1).setId("one").build()
+        val s2 = androidx.media3.session.MediaSession.Builder(app, p2).setId("two").build()
+        try {
+            BackgroundSound.session = s1
+            val sc = Robolectric.buildService(PlaybackService::class.java).create().startCommand(0, 1)
+            assertEquals(listOf(s1), sc.get().sessions)
+            // A second player screen makes its own session and starts the service again.
+            BackgroundSound.session = s2
+            sc.startCommand(0, 2)
+            assertEquals(listOf(s2), sc.get().sessions)
+            sc.destroy()
+        } finally {
+            BackgroundSound.session = null
+            s1.release(); s2.release(); p1.release(); p2.release()
+        }
+    }
+
     @Test fun tipsShowOnlyWhenAskedForOrTurnedOn() {
         app.getSharedPreferences("prefs", 0).edit().remove("tips").commit()
         assertTrue("off unless turned on", !Prefs.tips)
@@ -2366,7 +2450,7 @@ class ScreensTest {
         idle()
         assertTrue("selection bar gone", findAll(home.window.decorView).none { it is android.widget.TextView && it.text.toString().contains("picked") && it.isShown })
         // Play together has nothing left to open in an unlocked player.
-        findAll(home.window.decorView).filterIsInstance<android.widget.TextView>().firstOrNull { it.text.toString().contains("Play together") }?.performClick()
+        findAll(home.window.decorView).filterIsInstance<android.widget.TextView>().firstOrNull { it.text.toString() == "▦ Play" }?.performClick()
         idle()
         assertEquals(null, shadowOf(home).nextStartedActivity)
     }
@@ -2472,7 +2556,7 @@ class ScreensTest {
         grid.getChildAt(0).performLongClick(); idle() // the PC link
         chips.first { it.tag == "all" }.performClick(); idle()
         grid.getChildAt(0).performClick(); idle() // a phone video
-        findAll(home.window.decorView).first { it is android.widget.TextView && it.text.toString() == "▦ Play together" }.performClick()
+        findAll(home.window.decorView).first { it is android.widget.TextView && it.text.toString() == "▦ Play" }.performClick()
         val started = shadowOf(home).nextStartedActivity
         val refs = androidx.core.content.IntentCompat.getParcelableArrayListExtra(started, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!
         assertEquals(listOf("Holiday.mp4", "Beach Day 2026.mp4"), refs.map { it.name })
@@ -2917,12 +3001,19 @@ class ScreensTest {
 
 /** Stands in for another app's file provider: one cut clip. */
 class ClipOut : android.content.ContentProvider() {
-    companion object { var file: File? = null }
+    companion object {
+        var file: File? = null
+        /** While set, reading waits for it (a copy still going). */
+        var gate: java.util.concurrent.CountDownLatch? = null
+    }
     override fun onCreate() = true
     override fun query(uri: android.net.Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor =
         android.database.MatrixCursor(arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>("Beach clip.mp4", file!!.length())) }
     override fun getType(uri: android.net.Uri) = "video/mp4"
-    override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+    override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor {
+        gate?.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+    }
     override fun insert(uri: android.net.Uri, values: android.content.ContentValues?): android.net.Uri? = null
     override fun delete(uri: android.net.Uri, selection: String?, selectionArgs: Array<out String>?) = 0
     override fun update(uri: android.net.Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0

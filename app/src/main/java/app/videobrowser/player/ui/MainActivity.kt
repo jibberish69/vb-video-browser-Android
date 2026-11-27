@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
     private fun firstTips(force: Boolean = false) {
         if (isFinishing || isDestroyed || window.decorView.findNamed("lib:first") == null && !force) return
         Tips.show(this, "library", listOf(
-            Tips.Step("lib:first", "Tap a video to play it. Long-press one to pick several, then ▦ Play together, or ⋯ for favorites, hiding, info and deleting."),
+            Tips.Step("lib:first", "Tap a video to play it. Long-press one to pick it (tap more to pick several), then 🔒 Hide or ▦ Play, or ⋯ for favorites, info and deleting."),
             Tips.Step("tab:clips", "The parts of videos you save are in Clips, with the clip wall. Edits, next to it, are videos with the boring parts cut out."),
             Tips.Step("chip:private", "Videos you hide are behind your PIN here."),
             Tips.Step("lib:menu", "⋮ has Open a file, Open a link, ⚙ Settings and ❓ Help, with the tutorials."),

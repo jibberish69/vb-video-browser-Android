@@ -103,6 +103,7 @@ class LibraryPanel(
     private val messageBox: LinearLayout
     private val spinner: ProgressBar
     private val selectBar: LinearLayout
+    private val selectHint: TextView
     private val selectLabel: TextView
     private val adapter = TileAdapter()
     private val main = Handler(Looper.getMainLooper())
@@ -211,15 +212,23 @@ class LibraryPanel(
         body.addView(spinner, flp(WRAP, WRAP, Gravity.CENTER))
         addView(body, lp(MATCH, 0, 1f))
 
-        // Selection bar: long-press tiles to pick up to four, then play them together.
+        // Selection bar: long-press tiles to pick up to four, then play them together, or hide them.
         selectLabel = context.text("", 15f, R.color.text, bold = true)
+        selectHint = context.text("", 12f, R.color.muted)
         selectBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(8), dp(8))
+            setPadding(dp(14), dp(8), dp(6), dp(8))
             setBackgroundColor(context.color(R.color.surface))
-            addView(selectLabel, lp(0, WRAP, 1f))
-            addView(context.pill("▦ Play together", primary = true) { playSelected() })
+            addView(LinearLayout(context).apply {
+                orientation = VERTICAL
+                addView(selectLabel)
+                addView(selectHint)
+            }, lp(0, WRAP, 1f))
+            // 🔒 Hide (🔓 Unhide in the private area), right there, not only under ⋯.
+            addView(context.pill(if (privateMode) "🔓 Unhide" else "🔒 Hide") { privateSelected(!privateMode) }.named("lib:hide"),
+                lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(context.pill("▦ Play", primary = true) { playSelected() }.named("lib:playpicked"))
             addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, hide, info, delete") { selectionMenu(it) }.named("lib:pickmore"))
             addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); selectedRefs.clear(); paintSelection() })
             visibility = GONE
@@ -468,11 +477,8 @@ class LibraryPanel(
             selectBar.visibility = GONE
         } else {
             selectBar.visibility = VISIBLE
-            selectLabel.text = when (selected.size) {
-                1 -> "1 picked. Tap up to 3 more"
-                4 -> "4 picked"
-                else -> "${selected.size} picked. Tap up to ${4 - selected.size} more"
-            }
+            selectLabel.text = "${selected.size} picked"
+            selectHint.text = if (selected.size >= 4) "Most at once" else "Tap up to ${4 - selected.size} more"
         }
         adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
     }

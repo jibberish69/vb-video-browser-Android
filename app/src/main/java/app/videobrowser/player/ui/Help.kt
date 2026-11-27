@@ -36,7 +36,7 @@ object Help {
 • Tap a video to play it. It picks up where you left off.<br>
 • The tabs at the bottom: <b>Videos</b>, <b>Clips</b> (the parts you saved, and the clip wall) and <b>Edits</b> (videos with the boring parts cut out).<br>
 • Above the videos: search, sort, the size of the tiles, and <b>All videos</b>, <b>Favorites</b>, <b>Private</b>, <b>Recent</b> and your folders.<br>
-• <b>Long-press</b> a video to pick it, tap more to pick several, then <b>▦ Play together</b> or ⋯ for favorites, hiding, info and deleting.<br>
+• <b>Long-press</b> a video to pick it, tap more to pick several, then <b>🔒 Hide</b>, <b>▦ Play</b> (together), or ⋯ for favorites, info and deleting.<br>
 • ⋮ has Open a file, Open a link, ⚙ Settings and this help.<br>
 • When a video ends it plays again. ⚙ Settings → Playback can make it stop instead.
 """),
@@ -72,7 +72,7 @@ object Help {
 • Only one video plays sound: tap the speaker on the one you want to hear.
 """),
         Topic("several", "▦", "Up to four videos at once", """
-• In the library, <b>long-press</b> a video, tap up to three more, then <b>▦ Play together</b>.<br>
+• In the library, <b>long-press</b> a video, tap up to three more, then <b>▦ Play</b>.<br>
 • Or, while a video plays, tap <b>＋</b> to add another. With four playing, a new one replaces the last.<br>
 • Each video zooms, jumps, pauses and changes speed on its own.<br>
 • With two videos, drag the bar between them to give one more room. Double-tap the bar to even them up.<br>

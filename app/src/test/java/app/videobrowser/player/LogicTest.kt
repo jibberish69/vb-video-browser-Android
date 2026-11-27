@@ -546,4 +546,12 @@ class LogicTest {
         assertEquals(null, tm.handleAt(200f, 50f, 80f, 20f))
         assertEquals('B', tm.handleAt(52f, null, 60f, 20f))
     }
+
+    @Test fun anEndPastTheVideoIsCheckedAfterItIsTakenToTheEnd() {
+        val cp = app.videobrowser.player.player.ClipPlan
+        // 0:09.9 to 0:11 in a 10 s video: to its end would be 0.1 s, too short.
+        assertTrue(cp.readTimes("0:09.9", "0:11", 10_000) is app.videobrowser.player.player.ClipPlan.Times.Wrong)
+        val ok = cp.readTimes("0:08", "0:11", 10_000) as app.videobrowser.player.player.ClipPlan.Times.Ok
+        assertEquals(10_000L, ok.end)
+    }
 }
