@@ -18,6 +18,24 @@ object Format {
         else String.format(Locale.US, "%d:%02d", m, s)
     }
 
+    /**
+     * ✏ A time typed in: "2:48.8", "1:02:03.5", "168.8" (seconds), "2:48"; a comma works as the
+     * decimal point. Null if it isn't one.
+     */
+    fun parseTime(text: String): Long? {
+        val t = text.trim().replace(',', '.')
+        if (t.isEmpty()) return null
+        val parts = t.split(':')
+        if (parts.size > 3 || parts.any { it.isEmpty() }) return null
+        val secs = parts.last().toDoubleOrNull()?.takeIf { it >= 0 && it.isFinite() } ?: return null
+        val whole = parts.dropLast(1).map { p -> p.toLongOrNull()?.takeIf { it >= 0 } ?: return null }
+        // After the first part, minutes and seconds go up to 59.
+        if (whole.isNotEmpty() && secs >= 60) return null
+        if (whole.size == 2 && whole[1] >= 60) return null
+        val total = whole.fold(0.0) { acc, v -> acc * 60 + v } * 60 + secs
+        return Math.round(total * 1000)
+    }
+
     /** 1:05.3, for clip marks where tenths matter. */
     fun precise(ms: Long): String {
         val tenths = (maxOf(ms, 0L) % 1000) / 100

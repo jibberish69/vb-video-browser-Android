@@ -680,6 +680,47 @@ class ScreensTest {
         Walkthroughs.stop(home)
     }
 
+    /** Types into the clip-times box and presses Save. */
+    private fun typeTimes(start: String, end: String): androidx.appcompat.app.AlertDialog {
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val v = d.window!!.decorView
+        (v.findNamed("times:start") as android.widget.EditText).setText(start)
+        (v.findNamed("times:end") as android.widget.EditText).setText(end)
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        return d
+    }
+
+    @Test fun clipTimesCanBeTyped() {
+        val v = longRef("Closet.mp4", 266_000)
+        val c = Store.addClip(v, 168_800, 173_800, 1, 3, null)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        a.onClips(a.tiles[0]); idle()
+        val panel = findView(a.window.decorView, ClipPanel::class.java)!!
+        // A saved clip: ⋯ → ✏ Edit start and end times. Filled in as it is.
+        panel.editTimes(v.key, c); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertEquals("2:48.8", (d.window!!.decorView.findNamed("times:start") as android.widget.EditText).text.toString())
+        shot(d.window!!.decorView, "49-clip-times")
+        // Something that isn't right: it says so and stays open.
+        typeTimes("2:55", "2:50")
+        assertTrue(d.isShowing)
+        assertTrue(treeText(d.window!!.decorView).contains("The end must come after the start"))
+        // Revised: saved in place, keeping its stars.
+        typeTimes("2:47.5", "2:56")
+        assertTrue(!d.isShowing)
+        val saved = Store.clips(v.key).single()
+        assertEquals(167_500L, saved.start)
+        assertEquals(176_000L, saved.end)
+        assertEquals(3, saved.rating)
+        // A and B in the clip tools: a tap on their time types them, and the picture goes to A.
+        named(a, "clip:timeA")!!.performClick(); idle()
+        typeTimes("1:00", "1:04.5")
+        assertEquals(60_000L to 64_500L, panel.marks())
+        assertEquals(60_000L, a.tiles[0].player.currentPosition)
+        a.finish()
+    }
+
     @Test fun privateClipsShowInTheClipsTabOnceUnlocked() {
         Privacy.setPin("2468")
         Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)

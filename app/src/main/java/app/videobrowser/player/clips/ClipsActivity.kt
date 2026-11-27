@@ -269,6 +269,7 @@ class ClipsActivity : AppCompatActivity() {
             menu.add(0, 3, 3, "▶ Play the whole video")
             menu.add(0, 6, 3, "🔁 Loop all clips of this video")
             menu.add(0, 7, 3, "🎬 Add to an edit…")
+            menu.add(0, 8, 4, "✏ Edit start and end times…")
             menu.add(0, 4, 4, "★ Stars…")
             menu.add(0, 5, 5, "🗑 Delete")
             setOnMenuItemClickListener {
@@ -278,6 +279,10 @@ class ClipsActivity : AppCompatActivity() {
                     3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).putExtra(PlayerActivity.EXTRA_WHOLE, true).privateFor(c))
                     6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).privateFor(c))
                     7 -> addToEdit(c)
+                    8 -> ClipTimes.ask(this@ClipsActivity, "✏ Clip times", c.clip.start, c.clip.end, c.video.durationMs) { s, e ->
+                        Store.updateClip(c.video.key, c.clip.copy(start = s, end = e))
+                        refresh()
+                    }
                     4 -> {
                         val labels = arrayOf("No stars", "★", "★★", "★★★", "★★★★", "★★★★★")
                         AlertDialog.Builder(this@ClipsActivity)

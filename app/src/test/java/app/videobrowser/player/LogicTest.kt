@@ -154,6 +154,26 @@ class LogicTest {
         assertEquals(0.3f, z.normalized().second, 0.001f)
     }
 
+    @Test fun typedTimesAreRead() {
+        val f = app.videobrowser.player.util.Format
+        assertEquals(168_800L, f.parseTime("2:48.8"))
+        assertEquals(168_800L, f.parseTime(" 2:48,8 "))
+        assertEquals(168_000L, f.parseTime("2:48"))
+        assertEquals(168_800L, f.parseTime("168.8"))
+        assertEquals(3_723_500L, f.parseTime("1:02:03.5"))
+        assertEquals(0L, f.parseTime("0"))
+        for (bad in listOf("", "abc", "2:", ":5", "1:2:3:4", "2:75", "1:60:00", "-3")) assertEquals(bad, null, f.parseTime(bad))
+        // What's shown reads back the same.
+        assertEquals(168_800L, f.parseTime(f.precise(168_800)))
+        assertEquals(app.videobrowser.player.player.ClipPlan.Times.Ok(168_800, 173_800), app.videobrowser.player.player.ClipPlan.readTimes("2:48.8", "2:53.8", 180_000))
+        assertEquals(app.videobrowser.player.player.ClipPlan.Times.Ok(170_000, 180_000), app.videobrowser.player.player.ClipPlan.readTimes("2:50", "3:30", 180_000))
+        assertTrue(app.videobrowser.player.player.ClipPlan.readTimes("2:53.8", "2:48.8", 180_000) is app.videobrowser.player.player.ClipPlan.Times.Wrong)
+        assertTrue(app.videobrowser.player.player.ClipPlan.readTimes("2:48.8", "2:48.9", 180_000) is app.videobrowser.player.player.ClipPlan.Times.Wrong)
+        assertTrue(app.videobrowser.player.player.ClipPlan.readTimes("3:10", "3:20", 180_000) is app.videobrowser.player.player.ClipPlan.Times.Wrong)
+        assertTrue(app.videobrowser.player.player.ClipPlan.readTimes("x", "2:00", 0) is app.videobrowser.player.player.ClipPlan.Times.Wrong)
+        assertEquals(app.videobrowser.player.player.ClipPlan.Times.Ok(10_000, 20_000), app.videobrowser.player.player.ClipPlan.readTimes("10", "20", 0))
+    }
+
     @Test fun aCutOffPictureMovesAlongTheWayItIsCutOff() {
         val z = ZoomState()
         // Fitted in the tile: nothing out of sight, so a drag is a swipe either way.

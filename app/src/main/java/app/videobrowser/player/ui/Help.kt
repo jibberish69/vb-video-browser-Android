@@ -83,6 +83,7 @@ object Help {
 • In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⚡ Quick: A now, B a few seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>
 • <b>🔁 Loop A–B</b> repeats that part until you tap ✕. <b>★ Save clip</b> keeps it, with your zoom and stars.<br>
 • Save as many parts of a video as you like: A–B, C–D, and so on.<br>
+• <b>✏ Type the times</b>: tap the A or B time in the clip tools to type both (like 2:48.8). For a saved clip, ⋯ → ✏ Edit start and end times (also in the Clips tab).<br>
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
 • The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.
 """),

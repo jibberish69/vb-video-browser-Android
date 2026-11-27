@@ -282,6 +282,25 @@ object ClipPlan {
     /** Shortest clip worth playing (the clip panel saves nothing shorter). */
     const val MIN_CLIP_MS = 200L
 
+    /** ✏ Start and end times as typed: the two in ms, or what's wrong with them. */
+    sealed class Times {
+        data class Ok(val start: Long, val end: Long) : Times()
+        data class Wrong(val why: String) : Times()
+    }
+
+    /** Reads typed start and end times for a clip of a video [durationMs] long (0: not known). */
+    fun readTimes(startText: String, endText: String, durationMs: Long): Times {
+        val start = app.videobrowser.player.util.Format.parseTime(startText)
+            ?: return Times.Wrong("The start isn't a time like 2:48.8")
+        val end = app.videobrowser.player.util.Format.parseTime(endText)
+            ?: return Times.Wrong("The end isn't a time like 2:53.8")
+        if (durationMs > 0 && start >= durationMs) return Times.Wrong("The video is only ${app.videobrowser.player.util.Format.precise(durationMs)} long")
+        if (end <= start) return Times.Wrong("The end must come after the start")
+        if (end - start < MIN_CLIP_MS) return Times.Wrong("A clip must be at least 0.2 s long")
+        // Past the end of the video: to its end.
+        return Times.Ok(start, if (durationMs > 0) minOf(end, durationMs) else end)
+    }
+
     /**
      * Each video's clips that are on, in time order, each played as many times as it is set to
      * (its "Plays N×"); a video without any plays whole. The tile loops the lot until stopped.

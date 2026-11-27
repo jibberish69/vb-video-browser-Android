@@ -140,8 +140,26 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun mark(which: Char) = context.text("", 15f, R.color.text, bold = true).apply {
         setPadding(dp(4), dp(8), dp(4), dp(8))
-        setOnClickListener { target = which; paint() }
+        // ✏ A tap types the times; the one tapped is also the one −1 s … +1 s moves.
+        setOnClickListener { target = which; paint(); typeMarks() }
+        contentDescription = "Type the clip's start and end times"
+        named("clip:time$which")
     }
+
+    /** ✏ Typing A and B (as 2:48.8); the picture goes to A to show it. */
+    private fun typeMarks() {
+        val t = tile ?: return
+        val p = t.position()
+        val d = t.duration()
+        ClipTimes.ask(context, "✏ Clip times", if (a >= 0) a else p, if (b >= 0) b else -1, d) { s, e ->
+            a = s; b = e
+            tile?.player?.seekTo(s)
+            paint()
+        }
+    }
+
+    /** For tests and the walkthrough: A and B (−1: not set). */
+    fun marks() = a to b
 
     fun bind(t: VideoTile) {
         if (tile !== t || videoKey != t.ref?.key) {
@@ -304,10 +322,20 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         t.startLoop(c.start, c.end, times, label)
     }
 
+    /** ✏ A saved clip's start and end, typed; saved in place (its stars, zoom and plays stay). */
+    fun editTimes(key: String, c: Clip) {
+        ClipTimes.ask(context, "✏ Clip times", c.start, c.end, tile?.duration() ?: 0) { s, e ->
+            Store.updateClip(key, c.copy(start = s, end = e))
+            paintList()
+            Toast.makeText(context, "Clip now ${Format.precise(s)}–${Format.precise(e)}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun rowMenu(anchor: View, key: String, c: Clip) {
         android.widget.PopupMenu(context, anchor).apply {
             menu.add(0, 1, 1, "Set A and B from this clip (to trim it)")
             menu.add(0, 2, 2, if (c.on) "Turn off (leave out of loops, the wall and My clips)" else "Turn on")
+            menu.add(0, 5, 1, "✏ Edit start and end times…")
             menu.add(0, 3, 3, "Use the current zoom")
             menu.add(0, 4, 4, "🗑 Delete")
             setOnMenuItemClickListener {
@@ -319,6 +347,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                         paint()
                     }
                     2 -> { Store.updateClip(key, c.copy(on = !c.on)); paintList() }
+                    5 -> editTimes(key, c)
                     3 -> tile?.let { t -> Store.updateClip(key, c.copy(zoom = t.currentZoom().takeIf { z -> z.isZoomed })); paintList() }
                     4 -> AlertDialog.Builder(context)
                         .setMessage("Delete the clip ${Format.precise(c.start)}–${Format.precise(c.end)}?")
