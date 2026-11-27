@@ -104,6 +104,12 @@ class LibraryPanel(
     private val spinner: ProgressBar
     private val selectBar: LinearLayout
     private val selectHint: TextView
+    /** How many may be picked: in the picker, the room left in the player. */
+    var pickLimit = MAX_PICKS
+        set(v) { field = v.coerceIn(1, MAX_PICKS) }
+
+    /** ＋ Add N: the picker's button for the videos picked. */
+    private val addPicked: TextView by lazy { context.pill("＋ Add", primary = true) { playSelected() }.apply { named("lib:addpicked") } }
     private val selectLabel: TextView
     private val adapter = TileAdapter()
     private val main = Handler(Looper.getMainLooper())
@@ -226,10 +232,12 @@ class LibraryPanel(
                 addView(selectHint)
             }, lp(0, WRAP, 1f))
             // 🔒 Hide (🔓 Unhide in the private area), right there, not only under ⋯.
-            addView(context.pill(if (privateMode) "🔓 Unhide" else "🔒 Hide") { privateSelected(!privateMode) }.named("lib:hide"),
+            if (!pickMode) addView(context.pill(if (privateMode) "🔓 Unhide" else "🔒 Hide") { privateSelected(!privateMode) }.named("lib:hide"),
                 lp(WRAP, WRAP).apply { marginEnd = dp(6) })
-            addView(context.pill("▦ Play", primary = true) { playSelected() }.named("lib:playpicked"))
-            addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, hide, info, delete") { selectionMenu(it) }.named("lib:pickmore"))
+            if (!pickMode) addView(context.pill("▦ Play", primary = true) { playSelected() }.named("lib:playpicked"))
+            if (!pickMode) addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, hide, info, delete") { selectionMenu(it) }.named("lib:pickmore"))
+            // Adding videos to the player: all the picked ones at once.
+            if (pickMode) addView(addPicked, lp(WRAP, WRAP))
             addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); selectedRefs.clear(); paintSelection() })
             visibility = GONE
         }
@@ -473,12 +481,13 @@ class LibraryPanel(
     }
 
     private fun paintSelection() {
-        if (pickMode || selected.isEmpty()) {
+        if (selected.isEmpty()) {
             selectBar.visibility = GONE
         } else {
             selectBar.visibility = VISIBLE
             selectLabel.text = "${selected.size} picked"
-            selectHint.text = if (selected.size >= MAX_PICKS) "The most at once" else "Tap up to ${MAX_PICKS - selected.size} more"
+            selectHint.text = if (selected.size >= pickLimit) (if (pickMode) "No room for more" else "The most at once") else "Tap up to ${pickLimit - selected.size} more"
+            if (pickMode) addPicked.text = "＋ Add ${selected.size}"
         }
         adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
     }
@@ -593,8 +602,8 @@ class LibraryPanel(
         if (selected.remove(ref.uri)) {
             selectedRefs.remove(ref.uri)
         } else {
-            if (selected.size >= MAX_PICKS) {
-                android.widget.Toast.makeText(context, "Up to $MAX_PICKS videos at once", android.widget.Toast.LENGTH_SHORT).show()
+            if (selected.size >= pickLimit) {
+                android.widget.Toast.makeText(context, if (pickMode) "Room for $pickLimit more" else "Up to $MAX_PICKS videos at once", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
             selected += ref.uri
@@ -605,8 +614,9 @@ class LibraryPanel(
 
     private fun onTileTap(ref: VideoRef) {
         when {
-            pickMode -> listener.onPick(ref)
             selected.isNotEmpty() -> toggleSelect(ref)
+            // Adding: a tap adds that one at once; a long-press starts picking several.
+            pickMode -> listener.onPick(ref)
             else -> listener.onPlay(listOf(ref))
         }
     }
@@ -614,8 +624,13 @@ class LibraryPanel(
     /** Long-press picks videos to play together (up to twelve); tapping then adds more. */
     @Suppress("UNUSED_PARAMETER")
     private fun onTileLongPress(ref: VideoRef, anchor: View) {
-        if (pickMode) { listener.onPick(ref); return }
         toggleSelect(ref)
+    }
+
+    /** The picker opens again: nothing picked yet. */
+    fun clearSelection() {
+        if (selected.isEmpty()) return
+        selected.clear(); selectedRefs.clear(); paintSelection()
     }
 
     /* ---------- tiles ---------- */

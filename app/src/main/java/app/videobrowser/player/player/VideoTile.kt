@@ -1576,6 +1576,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val more = c.iconButton(R.drawable.ic_more, "More: everything else for this video") { host.onMore(this, it) }.named("tile:more")
         if (compact) {
             compactSlot.addView(soundButton)
+            // ＋ stays in sight on the first video (with several, the others keep just sound and ⋯).
+            if (host.isFirst(this) && (width == 0 || width >= dp(170))) {
+                compactSlot.addView(c.iconButton(R.drawable.ic_add, "Add videos") { host.onAdd(this@VideoTile) }.named("tile:add"))
+            }
             compactSlot.addView(more)
             buttonsRow.visibility = GONE
             time.visibility = if (width in 1 until dp(330)) GONE else VISIBLE

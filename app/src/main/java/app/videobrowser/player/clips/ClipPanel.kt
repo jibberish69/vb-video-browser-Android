@@ -56,6 +56,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val repeatButton: TextView
     private val starsRow = LinearLayout(context)
     private val list = LinearLayout(context)
+    /** ✂ Marking a new clip, and ▤ the saved clips (tabs). */
+    private val markBox = LinearLayout(context)
+    private val savedBox = LinearLayout(context)
+    private lateinit var markTab: TextView
+    private lateinit var savedTab: TextView
+    private var showingSaved = false
+    /** Each saved clip's own short timeline (the playing place moves along them). */
+    private val rowBars = ArrayList<TrimBar>()
     private val listTitle: TextView
     private val loopAll: TextView
     /** ⬇ All this video's clips as one new video file. */
@@ -68,7 +76,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         override fun run() {
             val t = tile ?: return
             trim.setVideo(t.ref?.uri, t.duration())
-            trim.playhead = t.position()
+            val at = t.position()
+            trim.playhead = at
+            for (b in rowBars) b.playhead = at
             postDelayed(this, 200)
         }
     }
@@ -89,6 +99,17 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         addView(top, lp(MATCH, WRAP))
 
+        // Two tabs: ✂ marking a new clip, and ▤ the clips saved (each with its own short timeline).
+        markTab = context.pill("✂ Mark a clip") { showTab(false) }.apply { named("clips:tab:mark") }
+        savedTab = context.pill("▤ Saved clips") { showTab(true) }.apply { named("clips:tab:saved") }
+        addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(markTab, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            addView(savedTab, lp(0, WRAP, 1f))
+        }, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
+
+        markBox.orientation = VERTICAL
         aLabel = mark('A')
         bLabel = mark('B')
         val marks = LinearLayout(context).apply {
@@ -100,8 +121,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(context.pill("Set B") { setMark('B') }.named("clip:b"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(context.pill("⚡ Quick") { quick() })
         }
-        addView(marks, lp(MATCH, WRAP))
-        addView(trim, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        markBox.addView(marks, lp(MATCH, WRAP))
+        markBox.addView(trim, lp(MATCH, WRAP).apply { topMargin = dp(4) })
 
         targetLabel = context.text("", 13f, R.color.muted)
         val nudges = LinearLayout(context).apply {
@@ -114,7 +135,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         zoomButton = context.barButton("🔍", "Close up on the clip in the strip (again: the whole video)") { toggleZoom() }.apply { textSize = 14f; named("clip:zoom") }
         nudges.addView(zoomButton)
-        addView(nudges, lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        markBox.addView(nudges, lp(MATCH, WRAP).apply { topMargin = dp(2) })
 
         repeatButton = context.barButton("1×", "How many times the clip plays") { cycleRepeat() }.apply { textSize = 14f }
         val actions = LinearLayout(context).apply {
@@ -123,7 +144,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
             addView(context.pill("★ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f))
         }
-        addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        markBox.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
         val extras = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -133,27 +154,32 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(context.text("Stars", 13f, R.color.muted).apply { setPadding(0, 0, dp(4), 0) })
             addView(starsRow)
         }
-        addView(extras, lp(MATCH, WRAP))
+        markBox.addView(extras, lp(MATCH, WRAP))
         paintStars()
+        addView(ScrollView(context).apply { addView(markBox) }, lp(MATCH, 0, 1f))
 
-        listTitle = context.text("", 13f, R.color.muted).apply { setPadding(0, dp(8), 0, dp(2)) }
+        // ▤ Saved clips: each with the frames of its own stretch, and A and B to fine-tune.
+        savedBox.orientation = VERTICAL
+        listTitle = context.text("", 13f, R.color.muted).apply { setPadding(0, dp(2), 0, dp(2)) }
         // All the saved clips of this video, one after another, round and round (remembered for this video).
-        loopAll = context.pill("🔁 Loop all saved clips") { tile?.let { activity.loopClipsOf(it) } }
+        loopAll = context.pill("🔁 Loop all") { tile?.let { activity.loopClipsOf(it) } }
         saveAll = context.pill("⬇ Save as a video") { tile?.ref?.let { activity.saveClipsAsVideo(listOf(it)) } }.named("clip:saveall")
-        addView(LinearLayout(context).apply {
+        savedBox.addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(listTitle, lp(0, WRAP, 1f))
-            addView(saveAll, lp(WRAP, WRAP).apply { topMargin = dp(6); marginEnd = dp(6) })
-            addView(loopAll, lp(WRAP, WRAP).apply { topMargin = dp(6) })
+            addView(saveAll, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(loopAll, lp(WRAP, WRAP))
         }, lp(MATCH, WRAP))
         list.orientation = VERTICAL
-        addView(ScrollView(context).apply { addView(list) }, lp(MATCH, 0, 1f))
+        savedBox.addView(ScrollView(context).apply { addView(list) }, lp(MATCH, 0, 1f))
+        addView(savedBox, lp(MATCH, 0, 1f))
+        showTab(false)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        // At most a little over half the screen, so the video stays in view above.
-        val cap = (resources.displayMetrics.heightPixels * 0.55f).toInt()
+        // At most a little over half the screen, so the video stays in view above (the saved clips, a bit more).
+        val cap = (resources.displayMetrics.heightPixels * (if (showingSaved) 0.66f else 0.55f)).toInt()
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST))
     }
 
@@ -197,7 +223,21 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         tile = null
         removeCallbacks(tick)
         trim.release()
+        rowBars.forEach { it.release() }
     }
+
+    /** ✂ Mark a clip, or ▤ the saved clips. */
+    fun showTab(saved: Boolean) {
+        showingSaved = saved
+        (markBox.parent as? View)?.visibility = if (saved) GONE else VISIBLE
+        savedBox.visibility = if (saved) VISIBLE else GONE
+        markTab.alpha = if (saved) 0.55f else 1f
+        savedTab.alpha = if (saved) 1f else 0.55f
+        requestLayout()
+    }
+
+    /** For tests: the saved clips' timelines, top to bottom. */
+    internal fun clipBars(): List<TrimBar> = rowBars.toList()
 
     /** For tests: the strip. */
     internal fun trimBar() = trim
@@ -355,9 +395,12 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun paintList() {
         list.removeAllViews()
+        rowBars.forEach { it.release() }
+        rowBars.clear()
         val key = videoKey ?: return
         val clips = Store.clips(key).sortedBy { it.start }
-        listTitle.text = if (clips.isEmpty()) "No clips saved for this video yet." else "Saved clips (${clips.size})"
+        listTitle.text = if (clips.isEmpty()) "No clips saved for this video yet." else "${clips.size} saved · drag A and B to fine-tune"
+        if (::savedTab.isInitialized) savedTab.text = "▤ Saved clips (${clips.size})"
         loopAll.visibility = if (clips.any { it.on }) VISIBLE else GONE
         saveAll.visibility = loopAll.visibility
         clips.forEachIndexed { i, c -> list.addView(clipRow(i + 1, key, c)) }
@@ -365,26 +408,55 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         trim.setMarks(a, b, clips.filter { it.on }.map { it.start to it.end })
     }
 
+    private fun rowText(n: Int, c: Clip, start: Long, end: Long) =
+        "$n. ${Format.precise(start)}–${Format.precise(end)} · " + String.format(java.util.Locale.US, "%.1f s", (end - start) / 1000.0) + "  " +
+            Format.stars(c.rating) + (if (c.repeat > 1) "  ${c.repeat}×" else "") +
+            (c.zoom?.let { "  🔍" + String.format(java.util.Locale.US, "%.1f×", it.s) } ?: "") +
+            (if (!c.on) "  (off)" else "")
+
+    /** A saved clip: its times, buttons, and a short timeline of its own stretch with A and B to drag. */
     private fun clipRow(n: Int, key: String, c: Clip): View {
         val c0 = context
-        val label = c0.text(
-            "$n. ${Format.precise(c.start)}–${Format.precise(c.end)}  " +
-                Format.stars(c.rating) + (if (c.repeat > 1) "  ${c.repeat}×" else "") +
-                (c.zoom?.let { "  🔍" + String.format(java.util.Locale.US, "%.1f×", it.s) } ?: "") +
-                (if (!c.on) "  (off)" else ""),
-            14f, if (c.on) R.color.text else R.color.muted,
-        )
+        var cur = c
+        val label = c0.text(rowText(n, c, c.start, c.end), 14f, if (c.on) R.color.text else R.color.muted)
         val label2 = Format.dur(c.start) + "–" + Format.dur(c.end)
-        return LinearLayout(c0).apply {
+        val buttons = LinearLayout(c0).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(label, lp(0, WRAP, 1f))
-            addView(c0.iconButton(R.drawable.ic_play, "Play this clip") { playClip(c, c.repeat, label2) })
-            addView(c0.iconButton(R.drawable.ic_repeat, "Repeat this clip") { playClip(c, -1, label2) })
+            addView(c0.iconButton(R.drawable.ic_play, "Play this clip") { playClip(cur, cur.repeat, label2) })
+            addView(c0.iconButton(R.drawable.ic_repeat, "Repeat this clip") { playClip(cur, -1, label2) })
             addView(c0.barButton("★", "Change the stars") {
-                Store.updateClip(key, c.copy(rating = (c.rating + 1) % 6)); paintList()
+                Store.updateClip(key, cur.copy(rating = (cur.rating + 1) % 6)); paintList()
             }.apply { setTextColor(context.color(R.color.gold)) })
-            addView(c0.iconButton(R.drawable.ic_more, "More") { v -> rowMenu(v, key, c) })
+            addView(c0.iconButton(R.drawable.ic_more, "More") { v -> rowMenu(v, key, cur) })
+        }
+        lateinit var bar: TrimBar
+        bar = TrimBar(c0, object : TrimBar.Listener {
+            override fun onMark(which: Char, ms: Long, done: Boolean) {
+                val t = tile ?: return
+                label.text = rowText(n, cur, bar.a, bar.b)
+                show(t, ms, done)
+                if (done && (bar.a != cur.start || bar.b != cur.end)) {
+                    cur = cur.copy(start = bar.a, end = bar.b)
+                    Store.updateClip(key, cur)
+                    trim.setMarks(a, b, Store.clips(key).filter { it.on }.map { it.start to it.end })
+                }
+            }
+            override fun onScrub(ms: Long, done: Boolean) { tile?.let { show(it, ms, done) } }
+        }, stripDp = 40).apply { named("clip:row$n") }
+        val d = tile?.duration()?.takeIf { it > 0 } ?: c.end
+        bar.setVideo(tile?.ref?.uri, maxOf(d, c.end))
+        // Close up on the clip, with a little either side to move into.
+        val pad = maxOf((c.end - c.start) / 4, 1_000L)
+        bar.zoomTo((c.start - pad).coerceAtLeast(0)..(c.end + pad).coerceAtMost(maxOf(d, c.end)))
+        bar.setMarks(c.start, c.end, emptyList())
+        rowBars += bar
+        return LinearLayout(c0).apply {
+            orientation = VERTICAL
+            setPadding(0, dp(6), 0, dp(4))
+            addView(buttons, lp(MATCH, WRAP))
+            addView(bar, lp(MATCH, WRAP))
         }
     }
 

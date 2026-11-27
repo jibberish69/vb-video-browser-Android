@@ -62,8 +62,9 @@ object Privacy {
         fun expectReturn() { expectReturn = true }
 
         fun create() {
-            // No screenshots, and a blank preview in the recent-apps list.
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            // No screenshots, and a blank preview in the recent-apps list (unless ⚙ allows screenshots here).
+            if (Prefs.privateScreenshots && !Prefs.secureEverywhere) activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            else activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
 
         fun start(): Boolean {

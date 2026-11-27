@@ -2170,6 +2170,122 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun withSeveralVideosTheMoreMenuStartsWithAddingThem() {
+        val one = player(0)
+        assertEquals("✂ Clips and edits", one.moreMenu(one.tiles[0]).filled().first().title)
+        one.finish()
+        val two = player(0, 1)
+        val first = two.moreMenu(two.tiles[0]).filled().first()
+        assertEquals("▦ Videos on screen", first.title)
+        assertEquals(6, first.items.first().id)
+        two.finish()
+    }
+
+    @Test fun onAClipWallPlusAddsSeveralPickedVideos() {
+        grant()
+        for (i in 0 until 4) Store.addClip(ref(i), 1_000, 4_000, 1, 0, null)
+        Store.addClip(ref(5), 2_000, 6_000, 1, 0, null)
+        Prefs.wallTiles = 4
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle(); idle(10)
+        assertEquals(4, a.tiles.size)
+        // ＋ shows on the first tile, even with the small tiles' controls.
+        val plus = named(a, "tile:add")
+        assertTrue("＋ in sight", plus != null && plus.isShown)
+        assertEquals("⋯ starts with adding", 6, a.moreMenu(a.tiles[0]).filled().first().items.first().id)
+        // ＋ opens the list; long-press one, tap another, then ＋ Add 2.
+        plus!!.performClick(); idle(20)
+        val picker = findAll(a.window.decorView).filterIsInstance<LibraryPanel>().first { it.isShown }
+        val grid = findView(picker, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        idle(20)
+        fun item(i: Int): View { grid.scrollToPosition(i); idle(); return grid.findViewHolderForAdapterPosition(i)!!.itemView }
+        item(5).performLongClick(); idle()
+        item(6).performClick(); idle()
+        assertTrue(treeText(picker), treeText(picker).contains("＋ Add 2") && treeText(picker).contains("Tap up to 6 more"))
+        shot(a, "65-wall-add-several")
+        named(a, "lib:addpicked")!!.performClick(); idle()
+        assertEquals(6, a.tiles.size)
+        // One with clips loops them; one without plays whole.
+        val added = a.tiles.takeLast(2)
+        assertEquals(setOf(names[5], names[6]), added.map { it.ref?.name }.toSet())
+        assertEquals(VideoTile.Mode.CLIPS, added.first { it.ref?.name == names[5] }.mode)
+        assertEquals(VideoTile.Mode.NORMAL, added.first { it.ref?.name == names[6] }.mode)
+        // ⋯ → another clip tile, as before.
+        a.onMoreItem(a.tiles[0], 43, a.tiles[0]); idle()
+        assertEquals(7, a.tiles.size)
+        a.finish()
+    }
+
+    @Test fun aTapInTheListStillAddsOneAtOnce() {
+        grant()
+        val a = player(0)
+        a.onAdd(a.tiles[0]); idle(20)
+        val picker = findAll(a.window.decorView).filterIsInstance<LibraryPanel>().first { it.isShown }
+        val grid = findView(picker, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        idle(20)
+        grid.findViewHolderForAdapterPosition(3)!!.itemView.performClick(); idle()
+        assertEquals(2, a.tiles.size)
+        assertEquals(names[3], a.tiles[1].ref?.name)
+        a.finish()
+    }
+
+    @Test fun savedClipsEachHaveATimelineToFineTune() {
+        val v = longRef("Match.mp4", 600_000)
+        // Twelve clips, 40 s apart, 6 s long.
+        for (i in 0 until 12) Store.addClip(v, 20_000L + i * 40_000L, 26_000L + i * 40_000L, 1, 0, null)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        a.onClips(t); idle()
+        val panel = findView(a.window.decorView, ClipPanel::class.java)!!
+        assertTrue(treeText(panel), treeText(panel).contains("▤ Saved clips (12)"))
+        named(a, "clips:tab:saved")!!.performClick(); idle(10)
+        val bars = panel.clipBars()
+        assertEquals(12, bars.size)
+        // Each timeline shows its own clip, close up, with a little either side.
+        for ((i, bar) in bars.withIndex()) {
+            val w = bar.window()
+            assertTrue("$i: $w", w.first < 20_000L + i * 40_000L && w.last > 26_000L + i * 40_000L && w.last - w.first < 20_000)
+            assertEquals(20_000L + i * 40_000L, bar.a)
+        }
+        shot(a, "66-saved-clips")
+        // Fine-tune the third clip's end: drag its B handle a second later.
+        val bar = bars[2]
+        val w = bar.window()
+        val left = bar.dp(14).toFloat(); val right = bar.width - left
+        fun x(ms: Long) = TrimMath.xAt(ms, left, right, w.first, w.last)
+        for ((act, ms) in listOf(MotionEvent.ACTION_DOWN to 106_000L, MotionEvent.ACTION_MOVE to 106_500L, MotionEvent.ACTION_UP to 107_000L)) {
+            val e = MotionEvent.obtain(0, 0, act, x(ms), bar.dp(14).toFloat(), 0); bar.dispatchTouchEvent(e); e.recycle()
+        }
+        idle()
+        val third = Store.clips(v.key).sortedBy { it.start }[2]
+        assertEquals(100_000L, third.start)
+        assertEquals(107_000.0, third.end.toDouble(), 300.0)
+        assertEquals("the video shows the new end", third.end.toDouble(), t.position().toDouble(), 300.0)
+        // Back to marking a new clip.
+        named(a, "clips:tab:mark")!!.performClick(); idle()
+        assertTrue(named(a, "clip:save")!!.isShown)
+        a.finish()
+    }
+
+    @Test fun screenshotsCanBeAllowedInThePrivateArea() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val blocked = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle()
+        assertTrue("blocked unless allowed", blocked.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+        blocked.finish()
+        Prefs.privateScreenshots = true
+        Privacy.unlock()
+        val allowed = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle()
+        assertTrue(allowed.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
+        val player = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
+        idle()
+        assertTrue(player.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
+        Prefs.privateScreenshots = false
+    }
+
     @Test fun tipsShowOnlyWhenAskedForOrTurnedOn() {
         app.getSharedPreferences("prefs", 0).edit().remove("tips").commit()
         assertTrue("off unless turned on", !Prefs.tips)

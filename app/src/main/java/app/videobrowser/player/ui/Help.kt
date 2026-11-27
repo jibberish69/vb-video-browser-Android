@@ -87,6 +87,7 @@ object Help {
 • <b>✏ Type the times</b>: tap the A or B time in the clip tools to type both (like 2:48.8). For a saved clip, ⋯ → ✏ Edit start and end times (also in the Clips tab).<br>
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
 • The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.
+• The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own stretch; drag its A or B to fine-tune it (the video above shows the exact frame), ▶ plays it, ⋯ has more.<br>
 """),
         Topic("loops", "🔁", "Clip loops and the clip wall", """
 • <b>🔁 Loop all saved clips</b> (in ✂, or ⋯ → Clips and edits) plays a video's clips in order, then starts again. The video remembers this and opens that way next time; ⋯ → ▶ Play normally stops it.<br>
@@ -111,7 +112,7 @@ object Help {
 • Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, you choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
 • To hide videos, long-press them in the library, then ⋯ → <b>🔒 Hide in VB Player</b>. They leave the library, Recent, Favorites and Clips, and only show here. ⋯ → 🔓 here brings them back.<br>
 • <b>⋮ → Find hidden videos</b> looks through the phone for videos other apps have hidden. It needs “All files access”, and only reads your files.<br>
-• No screenshots in the private area, and leaving the app locks it again.<br>
+• No screenshots in the private area (⚙ Settings → Private area can allow them), and leaving the app locks it again.<br>
 • A video you hide stops playing anywhere outside the private area.<br>
 • Hiding doesn't move the file, so the phone's gallery still shows a video that was in it. Videos found by Find hidden videos, made in VB Player, or saved here from other apps aren't in the gallery.<br>
 • <b>🔐 Open in Astra VB Player</b> or <b>✂ Open in Clip Cutter</b> (long-press a video here, then ⋯; or ⋯ in the player): only these apps, checked by their signing key, and only that video, for 12 hours. Nothing goes in the gallery or a share sheet. A clip cut there comes back here, under “Saved from other apps”. ⚙ Settings → Private area → Stop sharing now ends every link at once.<br>

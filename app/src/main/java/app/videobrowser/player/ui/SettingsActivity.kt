@@ -197,7 +197,7 @@ class SettingsActivity : AppCompatActivity() {
 
         section("🛡 Privacy")
         toggle("Don't keep watch history", "No resume points, views, play time or Recently watched while this is on. Favorites and clips are still kept.", Prefs.incognito) { Prefs.incognito = it }
-        toggle("Block screenshots everywhere", "Also hides VB Player in the recent-apps view. Always on in the private area.", Prefs.secureEverywhere) {
+        toggle("Block screenshots everywhere", "Also hides VB Player in the recent-apps view. In the private area they're blocked unless allowed under Private area.", Prefs.secureEverywhere) {
             Prefs.secureEverywhere = it
             Secure.apply(this)
         }
@@ -220,6 +220,9 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
             add(pill("Change the PIN") { PinDialogs.changePin(this) { build() } }, "change the pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            toggle("📷 Allow screenshots in the private area",
+                "On: screenshots and screen recording work there too, and its screens show in the recent-apps view. Screenshots go to the phone's gallery, where other apps can see them.",
+                Prefs.privateScreenshots) { Prefs.privateScreenshots = it }
             // 🔐 Private videos opened in Astra VB Player or Clip Cutter: each link lasts 12 hours.
             val links = app.videobrowser.player.data.VaultLinks.count(this)
             add(text(

@@ -250,6 +250,11 @@ object Prefs {
         set(v) = sp.edit().putBoolean("incognito", v).apply()
 
     /** Block screenshots and the recent-apps preview on every screen (always on in the private area). */
+    /** 📷 Screenshots (and screen recording) allowed in the private area too. Off unless turned on. */
+    var privateScreenshots: Boolean
+        get() = sp.getBoolean("privateScreenshots", false)
+        set(v) = sp.edit().putBoolean("privateScreenshots", v).apply()
+
     var secureEverywhere: Boolean
         get() = sp.getBoolean("secureEverywhere", false)
         set(v) = sp.edit().putBoolean("secureEverywhere", v).apply()

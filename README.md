@@ -35,7 +35,8 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - **When a video or clip ends, it plays again** (⚙ Settings → Playback → "When a video or clip ends": Play it again, or Stop). A clip keeps going round until you stop it; with Stop, it plays its "Plays N×" and stops at B.
 
 **Up to 12 videos at once**
-- In the library, long-press a tile, tap up to eleven more, then ▦ Play (🔒 Hide sits beside it). Or tap ＋ in the player; with 12 playing, a new one replaces the last.
+- In the library, long-press a tile, tap up to eleven more, then ▦ Play (🔒 Hide sits beside it). Or tap ＋ in the player: tap one video in the list to add it, or long-press to pick several, then ＋ Add N (as many as there's room for). With 12 playing, a new one replaces the last. ＋ stays on the first video even when the tiles are small, and with several videos ⋯ starts with ▦ Videos on screen (add, move, only this, close).
+- On a clip wall, ＋ adds the videos picked (each loops its clips, or plays whole if it has none); ⋯ → Add a tile with another clip adds one more clip tile.
 - Sideways: two side by side, three across, four in a **2×2 grid**.
 - **Five to twelve** make the grid that gives each picture the most room (sideways 3+2, 3×3, 4×3; upright two across), a short last row centred. Small tiles show compact controls (sound and ⋯).
 - How many really play at once depends on the phone: each video needs a decoder; when the hardware ones run out VB Player falls back to software ones (slower), and a tile that still can't start says so. All the videos share one read-ahead budget (40 % of the memory Android gives VB Player, split between them, each keeping at least 3 s), so many videos, or a few big 4K ones, don't run VB Player out of memory.
@@ -60,7 +61,7 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 **⚙ Settings**
 - The group names along the top jump to a group; **Search settings** shows only the settings with your words; **Reset settings to defaults** (at the bottom) puts gestures, playback, subtitles, screen and clips back as VB Player came, leaving privacy, the private area and everything saved alone.
-- Gestures (above); playback: resume, start muted, start speed, play again or stop at the end (videos and clips), precise or quick jumps, picture-in-picture when leaving the app, video decoding (automatic, hardware only, software first); screen: controls timeout, rotation (turns with the phone, follows the video, always sideways or upright), time left, grow and fill, 2×2; clips: Quick clip length, clip wall repeat; privacy: don't keep watch history, block screenshots everywhere, and the private area.
+- Gestures (above); playback: resume, start muted, start speed, play again or stop at the end (videos and clips), precise or quick jumps, picture-in-picture when leaving the app, video decoding (automatic, hardware only, software first); screen: controls timeout, rotation (turns with the phone, follows the video, always sideways or upright), time left, grow and fill, 2×2; clips: Quick clip length, clip wall repeat; privacy: don't keep watch history, block screenshots everywhere, allow screenshots in the private area (off unless turned on), and the private area.
 
 **❓ Help, tips and tutorials**
 - **👋 Welcome cards** the first time VB Player opens: five cards to swipe through (or skip), with a drawing of where to touch a video.
@@ -72,6 +73,7 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - Long-press any button to see its name.
 
 **Clips (✂)**
+- **Two tabs**: ✂ Mark a clip (below) and **▤ Saved clips**: every clip of the video, each with a short timeline of its own stretch (a little either side) showing its pictures, A and B to drag to fine-tune it (the video above jumps to the exact frame; let go and it's saved), ▶, 🔁, ★ and ⋯. The panel takes a bit more of the screen on that tab so several clips show at once; the rest scroll.
 - **🎞 The strip**: the video's pictures in a row, with A and B as handles to drag (the picture follows, paused on the exact frame when you let go). A tap on the strip goes there; saved clips show as marks under it; 🔍 closes up on the clip for fine changes. The pictures are made on the phone in the background and kept in memory only.
 - Set A and B (or ⚡ Quick: A now, B five seconds later), nudge them by ±1 s or ±0.1 s (the picture jumps to the exact frame), 🔁 Loop A–B to repeat that part until you stop it, then ★ Save clip with stars, a repeat count and the current zoom. Save as many as you like (A–B, C–D, ...): they're your bookmarks for that video, kept on the phone.
 - Each saved clip: ▶ play (its repeat count), 🔁 loop, ★ stars, and ⋯ (trim by loading A and B, turn off, use the current zoom, delete).

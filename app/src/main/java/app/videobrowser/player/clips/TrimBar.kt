@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
  * the clip tools close.
  */
 @SuppressLint("ViewConstructor")
-class TrimBar(context: Context, private val listener: Listener) : View(context) {
+class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 52) : View(context) {
     interface Listener {
         /** A handle was dragged to [ms] (already kept in order); [done] when let go. */
         fun onMark(which: Char, ms: Long, done: Boolean)
@@ -56,7 +56,7 @@ class TrimBar(context: Context, private val listener: Listener) : View(context) 
     private var generation = 0
     private val main = Handler(Looper.getMainLooper())
 
-    private val stripH = dp(52).toFloat()
+    private val stripH = dp(stripDp).toFloat()
     private val pad = dp(14).toFloat()
     private val handleW = dp(14).toFloat()
     private val reach = dp(26).toFloat()

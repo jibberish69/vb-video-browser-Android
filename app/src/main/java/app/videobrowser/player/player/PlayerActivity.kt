@@ -592,16 +592,38 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onBack() = finish()
 
-    override fun onAdd(tile: VideoTile) {
-        if (wall != null) {
-            if (grid.order.size < TileMath.MAX_TILES) {
-                val t = addTile()
-                nextClip(t)?.let { t.openWall(it) } ?: grid.remove(t)
-                paintAllSound()
-            } else Toast.makeText(this, "${TileMath.MAX_TILES} is the most", Toast.LENGTH_SHORT).show()
-            return
+    /** ＋ Add: pick one video or several (on a clip wall too: each gets a tile, playing its clips). */
+    override fun onAdd(tile: VideoTile) = showPicker()
+
+    /** ▦ On a clip wall: one more tile, with another clip from the wall. */
+    private fun addClipTile() {
+        if (wall == null) return
+        if (grid.order.size < TileMath.MAX_TILES) {
+            val t = addTile()
+            nextClip(t)?.let { t.openWall(it) } ?: grid.remove(t)
+            paintAllSound()
+        } else Toast.makeText(this, "${TileMath.MAX_TILES} is the most", Toast.LENGTH_SHORT).show()
+    }
+
+    /** A video added to the screen: its clips loop on a clip wall (if it has any), else it plays as itself. */
+    private fun openAdded(t: VideoTile, ref: VideoRef) {
+        if (wall != null && Store.loopableClips(ref.key).isNotEmpty()) t.openClips(listOf(ref)) else openRemembered(t, ref)
+    }
+
+    /** ＋ Add with several picked: each in a tile of its own, as many as there's room for. */
+    private fun pickedSeveral(refs: List<VideoRef>) {
+        if (refs.isEmpty()) return
+        if (refs.size == 1 || pickFor != null) { picked(refs.first()); return }
+        hidePicker()
+        val room = TileMath.MAX_TILES - grid.order.size
+        val adding = refs.filter { allowed(it) }.take(room.coerceAtLeast(0))
+        for (r in adding) openAdded(addTile(), r)
+        if (adding.size < refs.size) {
+            Toast.makeText(this, "Added ${adding.size}: ${TileMath.MAX_TILES} videos is the most at once", Toast.LENGTH_LONG).show()
         }
-        showPicker()
+        app.videobrowser.player.util.CrashLog.note("player: added ${adding.size} picked, ${grid.order.size} showing")
+        paintAllSound()
+        setControls(true)
     }
 
     override fun onClose(tile: VideoTile) {
@@ -802,6 +824,20 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val inEdit = tile.mode == VideoTile.Mode.EDIT
         val m = MoreMenu()
 
+        // ▦ With several videos (or a clip wall), adding, moving and closing come first.
+        fun videosOnScreen() {
+            m.section("▦ Videos on screen")
+            m.add(6, "➕", if (wall != null) "Add videos to the wall…" else "Add a video…")
+            if (wall != null) m.add(43, "▦", "Add a tile with another clip")
+            if (many) {
+                m.add(7, "", "Move one place", icon = R.drawable.ic_swap)
+                m.add(8, "", "Only this video", icon = R.drawable.ic_solo)
+                m.add(11, "✕", "Close this video")
+            }
+        }
+        val videosFirst = many || wall != null
+        if (videosFirst) videosOnScreen()
+
         m.section("✂ Clips and edits")
         if (tile.mode == VideoTile.Mode.NORMAL) m.add(1, "✂", "Clips: mark A and B")
         if (tile.mode == VideoTile.Mode.NORMAL) m.add(29, "🎬", "Cut out boring parts (make an edit)")
@@ -853,13 +889,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             if (tile.zoom.k > 1.01f) m.add(35, "📷", "Save what's showing (zoomed in)")
         }
 
-        m.section("▦ Videos on screen")
-        m.add(6, "➕", if (wall != null) "Add a clip tile" else "Add a video")
-        if (many) {
-            m.add(7, "", "Move one place", icon = R.drawable.ic_swap)
-            m.add(8, "", "Only this video", icon = R.drawable.ic_solo)
-            m.add(11, "✕", "Close this video")
-        }
+        if (!videosFirst) videosOnScreen()
 
         m.section("↗ Share and more")
         val shareable = tile.ref?.let { it.isRemote || it.uri.startsWith("content://") || it.uri.startsWith("file://") } == true
@@ -917,6 +947,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             12 -> Help.show(this, tutorials = !isPrivate)
             40 -> app.videobrowser.player.ui.Tutorials.practice(this)
             41 -> root.post { firstTips(force = true) }
+            43 -> addClipTile()
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
@@ -1261,7 +1292,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private fun showPicker() {
         app.videobrowser.player.util.CrashLog.note("player: picker opened")
         val p = picker ?: LibraryPanel(this, pickMode = true, privateMode = isPrivate, listener = object : LibraryPanel.Listener {
-            override fun onPlay(refs: List<VideoRef>) { refs.firstOrNull()?.let { picked(it) } }
+            override fun onPlay(refs: List<VideoRef>) = pickedSeveral(refs)
             override fun onPick(ref: VideoRef) = picked(ref)
             override fun onBack() = hidePicker()
             override fun onRequestAccess() = askAccess.launch(MediaRepo.permissions())
@@ -1270,11 +1301,14 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             pickerBox.addView(it, flp(MATCH, MATCH))
             it.reload()
         }
+        p.clearSelection()
+        // As many as there's room for (with none left, one replaces the last).
+        p.pickLimit = if (pickFor != null) 1 else (TileMath.MAX_TILES - grid.order.size).coerceAtLeast(1)
         p.setPickHint(
             when {
                 pickFor?.mode == VideoTile.Mode.EDIT -> "Pick a video to add to the edit"
                 pickFor != null -> "Pick a video to play next"
-                else -> "Pick a video to add"
+                else -> "Tap to add · long-press for several"
             },
         )
         p.refresh(keepScroll = true)
@@ -1302,9 +1336,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             Toast.makeText(this, "Plays next: ${ref.name}", Toast.LENGTH_SHORT).show()
         } else if (grid.order.size >= TileMath.MAX_TILES) {
             // With the most playing, a new one replaces the last.
-            openRemembered(grid.order.last(), ref)
+            openAdded(grid.order.last(), ref)
         } else {
-            openRemembered(addTile(), ref)
+            openAdded(addTile(), ref)
         }
         paintAllSound()
         setControls(true)

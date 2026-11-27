@@ -21,6 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("▤", "Clip tools: a Saved clips tab lists every clip with its own timeline of pictures; drag A and B to fine-tune each one."),
+        Line("➕", "＋ picks several videos at once (long-press in the list), on a clip wall too; with several videos, ⋯ starts with adding."),
+        Line("📷", "⚙ Settings → Private area can allow screenshots there."),
         Line("🎬", "Edits start with trimming: drag the handles on the strip to where the new video starts and ends, then ⬇ Save as a video, right in the edit tools."),
         Line("⬇", "Saving a video file works on Android 15 and later (it closed VB Player). A saved clip's ⋯ can save just that clip as a file."),
         Line("🔐", "Private videos open in Astra VB Player or Clip Cutter, and nowhere else: in 🔒 Private, ⋯ → Open in. Clips cut there come back into 🔒 Private, never the gallery."),
