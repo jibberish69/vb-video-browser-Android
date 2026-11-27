@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
@@ -81,11 +82,14 @@ class Exporter(private val context: Context) {
         transformer = null
     }
 
-    private fun composition(e: Edit, size: Pair<Int, Int>): Composition {
+    internal fun composition(e: Edit, size: Pair<Int, Int>): Composition {
         val items = e.parts.map { item(it, size) }
-        return Composition.Builder(EditedMediaItemSequence.Builder(items).build())
-            // Parts without sound get silence, so the file has sound all the way through.
-            .experimentalSetForceAudioTrack(true)
+        // Picture and sound, said up front (Media3 1.9): parts without sound get silence, so the
+        // file has sound all the way through.
+        val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+            .addItems(items)
+            .build()
+        return Composition.Builder(sequence)
             // HDR videos (newer phones film in HDR) are turned into ordinary colour for H.264.
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()

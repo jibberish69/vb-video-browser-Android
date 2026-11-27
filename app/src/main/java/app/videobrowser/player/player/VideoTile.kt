@@ -129,8 +129,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         private set
     var mode = Mode.NORMAL
         private set
+    /**
+     * The A–B loop, if any. While one is on, the whole video doesn't repeat by itself (the loop
+     * goes round at B, even when B is the very end); off again, ⚙ When a video ends applies.
+     */
     var loop: Loop? = null
-        private set
+        private set(v) {
+            field = v
+            if (mode == Mode.NORMAL) player.repeatMode = if (v == null && Prefs.atEnd == "repeat") Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        }
     /** Clip wall: the clip playing now. */
     var wallClip: ClipRef? = null
         private set

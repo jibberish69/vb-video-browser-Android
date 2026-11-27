@@ -574,8 +574,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     private fun releaseSession() {
         val s = session ?: return
         session = null
-        if (BackgroundSound.session === s) BackgroundSound.session = null
-        runCatching { stopService(Intent(this, PlaybackService::class.java)) }
+        // Only the screen whose session the service plays stops it: another player screen may have the sound now.
+        if (BackgroundSound.session === s) {
+            BackgroundSound.session = null
+            runCatching { stopService(Intent(this, PlaybackService::class.java)) }
+        }
         s.release()
     }
 

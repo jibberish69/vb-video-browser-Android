@@ -897,7 +897,7 @@ class DeviceTest {
         val t = main { a.tiles.single() }
         waitFor("playing from the link") { playing(t) }
         main { t.player.seekTo(10_000) }
-        waitFor("seeked in the link") { main { t.player.currentPosition } in 10_000..15_000 }
+        waitFor("seeked in the link") { t.player.currentPosition in 10_000..15_000 }
         main { a.finish() }
         // ⏹ Stop sharing: no more reading.
         app.videobrowser.player.data.VaultLinks.revokeAll(ctx)

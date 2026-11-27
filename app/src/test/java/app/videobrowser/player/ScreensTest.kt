@@ -43,6 +43,7 @@ import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.edits.EditsActivity
 import app.videobrowser.player.edits.ExportService
+import app.videobrowser.player.edits.Exporter
 import app.videobrowser.player.edits.Exports
 import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.player.EditPlan.Mark
@@ -2043,6 +2044,49 @@ class ScreensTest {
         assertEquals(listOf(names[0] to 1_000L, names[1] to 5_000L), e.parts.map { it.video.name to it.start })
         Exports.cancel(app, e.id)
         Prefs.clipMinStars = 0
+    }
+
+    @Test fun anEditsExportIsSetUpWithPictureAndSound() {
+        // Media3 1.9 wants the kinds of track said up front; a sequence without them threw on export.
+        val e = Edit(Store.newEditId(), "Mix", listOf(EditPart(ref(0), 0, 5_000), EditPart(ref(1), 2_000, 6_000, speed = 2f)))
+        val c = Exporter(app).composition(e, 1280 to 720)
+        assertEquals(1, c.sequences.size)
+        assertEquals(2, c.sequences[0].editedMediaItems.size)
+    }
+
+    @Test fun anABLoopGoesRoundAtBEvenWhenVideosPlayAgainAtTheEnd() {
+        Prefs.atEnd = "repeat"
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Walk.mp4", 120_000)))))
+        idle()
+        val t = a.tiles[0]
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_ONE, t.player.repeatMode)
+        // A loop ending at the very end: the whole video doesn't repeat by itself meanwhile.
+        t.startLoop(1_000, t.duration(), -1, "A–B")
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_OFF, t.player.repeatMode)
+        t.stopLoop()
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_ONE, t.player.repeatMode)
+        a.finish()
+    }
+
+    @Test fun closingAnOlderPlayerLeavesTheNewerOnesBackgroundSound() {
+        Prefs.backgroundSound = true
+        val c1 = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))))
+        controllers += c1
+        c1.setup(); idle()
+        val c2 = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(1))))
+        controllers += c2
+        c2.setup(); idle()
+        assertTrue("the newer screen's session", BackgroundSound.session != null && BackgroundSound.session!!.player === c2.get().sessionPlayer())
+        while (shadowOf(app).nextStoppedService != null) Unit
+        // Android closes the older screen: the service keeps playing the newer one's sound.
+        c1.pause().stop().destroy()
+        controllers -= c1
+        assertEquals(null, shadowOf(app).nextStoppedService)
+        assertTrue(BackgroundSound.session != null)
+        c2.pause().stop().destroy()
+        controllers -= c2
+        assertEquals(PlaybackService::class.java.name, shadowOf(app).nextStoppedService?.component?.className)
+        Prefs.backgroundSound = false
     }
 
     @Test fun tipsShowOnlyWhenAskedForOrTurnedOn() {
