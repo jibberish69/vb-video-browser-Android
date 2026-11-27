@@ -34,12 +34,16 @@ object VideoFiles {
     fun safeName(shown: String?, mime: String?): String {
         var n = (shown ?: "").substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\u0000-\\u001f:*?\"<>|]"), "_").trim().trimStart('.')
         if (n.isEmpty()) n = "Video"
-        val ext = n.substringAfterLast('.', "").lowercase()
-        if (ext !in videoExtensions) {
+        var ext = n.substringAfterLast('.', "").lowercase()
+        if (ext in videoExtensions) {
+            n = n.substringBeforeLast('.')
+        } else {
             val fromMime = mime?.substringAfter("video/", "")?.let { if (it == "quicktime") "mov" else if (it == "x-matroska") "mkv" else it }
-            n += "." + (fromMime?.takeIf { it in videoExtensions } ?: "mp4")
+            ext = fromMime?.takeIf { it in videoExtensions } ?: "mp4"
         }
-        return n.take(120)
+        // A long name is shortened before its extension, which it always keeps (the private list needs it).
+        n = n.take(120).trimEnd().trimEnd('.').ifEmpty { "Video" }
+        return "$n.$ext"
     }
 
     fun isPrivateFile(context: Context, uri: String): Boolean {

@@ -162,7 +162,7 @@ class TrimBar(context: Context, private val listener: Listener) : View(context) 
                     val at = start + (end - start) * (2 * i + 1) / (2L * n)
                     val bmp = runCatching {
                         if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, w, h)
-                        else r.getFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        else r.getFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { small(it, w, h) }
                     }.getOrNull() ?: continue
                     main.post { if (gen == generation && i < frames.size) { frames[i] = bmp; invalidate() } }
                 }
@@ -254,6 +254,15 @@ class TrimBar(context: Context, private val listener: Listener) : View(context) 
     }
 
     companion object {
+        /** Android 8.0 gives full-size pictures: shrunk to fit [w]×[h] (keeping its shape), and the big one let go. */
+        internal fun small(full: Bitmap, w: Int, h: Int): Bitmap {
+            val k = minOf(w.toFloat() / full.width, h.toFloat() / full.height, 1f)
+            if (k >= 1f) return full
+            val s = Bitmap.createScaledBitmap(full, maxOf(1, (full.width * k).toInt()), maxOf(1, (full.height * k).toInt()), true)
+            if (s !== full) full.recycle()
+            return s
+        }
+
         /** One thread makes the pictures for whichever strip asks, newest request first in line. */
         private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-trim-frames").apply { isDaemon = true } }
     }

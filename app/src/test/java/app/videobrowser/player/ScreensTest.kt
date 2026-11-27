@@ -24,6 +24,7 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.clips.ClipPanel
+import app.videobrowser.player.clips.TrimBar
 import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Edit
@@ -1740,7 +1741,7 @@ class ScreensTest {
         crash.record(app, "main", IllegalStateException("can't open content://media/external/video/media/42 or /storage/emulated/0/Movies/Secret party.mp4"))
         val report = crash.pending(app)!!
         assertTrue(report, "player: video 2 added" in report && "IllegalStateException" in report)
-        assertTrue(report, "Secret party" !in report && "media/42" !in report)
+        assertTrue(report, "Secret" !in report && "party" !in report && "media/42" !in report)
         val home = open(Robolectric.buildActivity(MainActivity::class.java))
         idle()
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
@@ -1851,6 +1852,18 @@ class ScreensTest {
         val no = save("content://com.example.files/out/1")
         assertEquals(android.app.Activity.RESULT_CANCELED, shadowOf(no).resultCode)
         assertEquals(1, dir.listFiles()!!.count { it.isFile })
+    }
+
+    @Test fun namesOfVideosHandedBackKeepTheirExtensionAndFramesAreSmall() {
+        val long = VideoFiles.safeName("Holiday ".repeat(30) + "clip.mp4", "video/mp4")
+        assertTrue(long, long.endsWith(".mp4") && long.length <= 124)
+        assertEquals("Party.mov", VideoFiles.safeName("../../Party", "video/quicktime"))
+        assertEquals("Video.mp4", VideoFiles.safeName(null, null))
+        assertEquals("Beach clip.mp4", VideoFiles.safeName("Beach clip.mp4", "video/mp4"))
+        // Android 8.0's full-size frames are shrunk for the strip, and the big one let go.
+        val full = android.graphics.Bitmap.createBitmap(3840, 2160, android.graphics.Bitmap.Config.ARGB_8888)
+        val small = TrimBar.small(full, 92, 52)
+        assertTrue("${small.width}×${small.height}", small.width <= 92 && small.height <= 52 && full.isRecycled)
     }
 
     @Test fun tipsShowOnlyWhenAskedForOrTurnedOn() {

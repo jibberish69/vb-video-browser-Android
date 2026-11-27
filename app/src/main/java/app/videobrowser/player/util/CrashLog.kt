@@ -67,10 +67,13 @@ object CrashLog {
         File(context.filesDir, FILE).writeText(text)
     }
 
-    /** An error's message can quote a video's address or path: those are left out of the report. */
+    /**
+     * An error's message can quote a video's address or path: those are left out of the report,
+     * to the end of the line (names have spaces; a stack trace's own lines don't start with them).
+     */
     internal fun withoutNames(text: String): String = text
-        .replace(Regex("""\b(content|file|https?)://[^\s"')\]]+"""), "<$1 address>")
-        .replace(Regex("""(/storage|/sdcard|/mnt|/data/user|/data/data)/[^\s"')\]]+"""), "<a file>")
+        .replace(Regex("""\b(content|file|https?)://[^\n\r]*"""), "<$1 address>")
+        .replace(Regex("""(/storage|/sdcard|/mnt|/data/user|/data/data|/data/media)/[^\n\r]*"""), "<a file>")
 
     /** The report of the last time VB Player stopped, if it hasn't been dealt with. */
     fun pending(context: Context): String? = runCatching { File(context.filesDir, FILE).takeIf { it.isFile }?.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
