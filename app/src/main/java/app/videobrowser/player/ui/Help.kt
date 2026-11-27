@@ -134,7 +134,8 @@ object Help {
         Topic("settings", "⚙", "Settings and tips", """
 • ⚙ Settings (⋮ in the library) has every option. The names along the top jump to a group, and the search box finds a setting by its words.<br>
 • <b>Reset settings to defaults</b> (at the bottom) puts the gestures, playback, subtitle, screen and clip settings back. Your videos, clips, edits and the private area stay as they are.<br>
-• A <b>tip</b> shows the first time you use each screen. ⚙ Settings → Help and tips turns them off, or shows them all again.
+• A <b>tip</b> shows the first time you use each screen. ⚙ Settings → Help and tips turns them off, or shows them all again.<br>
+• If VB Player ever closes by itself, the next time the library opens it offers a <b>report</b> of what went wrong: <b>Share the report</b> or <b>Copy it</b> to send it to whoever helps you with VB Player. It says which phone and which part of VB Player, not which videos. Nothing is sent unless you share it.
 """),
     )
 

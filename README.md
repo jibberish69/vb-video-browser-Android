@@ -103,6 +103,9 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - In the Video Browser app, "↗ Play in another app" → VB Player. If VB Player isn't in that list (it depends on how Video Browser hands the link over, which hasn't been tried yet), use ⋮ → Open a link and paste a play link. The PC must be on and the phone on the home Wi-Fi; Video Browser's play links last 12 hours.
 - Plain `http://` is allowed because Video Browser serves the home network without HTTPS.
 
+**If it closes by itself**
+- VB Player keeps a report of the error inside the app (the phone, Android version, the part of VB Player and the last few steps, such as how many videos were showing). Addresses and file paths in the error are left out. The next time the library opens it offers **Share the report**, **Copy it** or **Delete it**, once. Nothing is sent unless it's shared.
+
 ## What it doesn't do (yet)
 
 - It does **not** convert formats for playing. Whatever the phone's own decoders can't play (often WMV, some AVI) shows a clear message; use Video Browser, which converts on the PC. (Saving an edit as a video file needs the phone to decode its videos too.)
