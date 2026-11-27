@@ -1321,10 +1321,15 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     /* ---------- audio focus: other apps' sound pauses us, and ours pauses theirs ---------- */
 
+    /** False while another app has the sound for a while (a call, a voice note): Play has to ask again. */
+    private var focusHeld = false
+
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            focusHeld = false
             grid.order.forEach { it.pause() }
         }
+        if (change == AudioManager.AUDIOFOCUS_GAIN) focusHeld = true
         // Lost for good: the next Play has to ask for it again, so the other app stops.
         if (change == AudioManager.AUDIOFOCUS_LOSS) abandonFocus()
     }
@@ -1343,20 +1348,24 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     private fun requestFocus(): Boolean {
-        if (focus != null) return true
+        if (focus != null && focusHeld) return true
+        // Taken for a while by another app: ask again (Android says no while a call goes on).
+        focus?.let { audio.abandonAudioFocusRequest(it) }
+        focus = null
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
             .setOnAudioFocusChangeListener(focusListener)
             .setWillPauseWhenDucked(false)
             .build()
         val granted = audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        if (granted) focus = req
+        if (granted) { focus = req; focusHeld = true }
         return granted
     }
 
     private fun abandonFocus() {
         focus?.let { audio.abandonAudioFocusRequest(it) }
         focus = null
+        focusHeld = false
     }
 
     /* ---------- lifecycle ---------- */

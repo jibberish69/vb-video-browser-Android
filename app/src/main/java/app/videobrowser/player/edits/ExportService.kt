@@ -80,7 +80,7 @@ class ExportService : Service() {
             else -> 0
         }
         ServiceCompat.startForeground(this, NOTE_PROGRESS, progressNote(Exports.current), type)
-        if (intent?.action == ACTION_CANCEL) cancelCurrent()
+        if (intent?.action == ACTION_CANCEL) cancelCurrent(intent.getStringExtra(EXTRA_JOB))
         if (!working) startNext()
         return START_NOT_STICKY
     }
@@ -182,8 +182,10 @@ class ExportService : Service() {
         startNext()
     }
 
-    private fun cancelCurrent() {
+    /** [attempt]: the job the cancel was meant for (another may have started since); null: whichever is being made. */
+    private fun cancelCurrent(attempt: String?) {
         val job = Exports.current ?: return
+        if (attempt != null && attempt != job.madeName) return
         job.cancelled = true
         exporter?.cancel()
         exporter = null
@@ -213,7 +215,7 @@ class ExportService : Service() {
 
     /** Android 15 limits how long this kind of work may run each day: stop cleanly when told. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        cancelCurrent()
+        cancelCurrent(null)
         while (Exports.next() != null) Unit
         Exports.changed()
         stopAll()
@@ -248,7 +250,7 @@ class ExportService : Service() {
 
     private fun progressNote(job: Exports.Job?): Notification {
         val cancel = PendingIntent.getService(
-            this, 1, Intent(this, ExportService::class.java).setAction(ACTION_CANCEL),
+            this, 1, Intent(this, ExportService::class.java).setAction(ACTION_CANCEL).apply { job?.let { putExtra(EXTRA_JOB, it.madeName) } },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val p = job?.progress ?: -1
@@ -294,6 +296,8 @@ class ExportService : Service() {
     companion object {
         const val ACTION_START = "app.videobrowser.player.export.START"
         const val ACTION_CANCEL = "app.videobrowser.player.export.CANCEL"
+        /** Which attempt a cancel is for ([Exports.Job.madeName]). */
+        const val EXTRA_JOB = "job"
         private const val CHANNEL = "exports"
         private const val NOTE_PROGRESS = 41
         private const val NOTE_DONE = 42

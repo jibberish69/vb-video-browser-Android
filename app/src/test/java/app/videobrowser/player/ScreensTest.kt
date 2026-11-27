@@ -1919,6 +1919,24 @@ class ScreensTest {
         assertTrue("its own file: ${first.madeName} / ${again.madeName}", first.madeName != again.madeName)
     }
 
+    @Test fun aCancelMeantForAFinishedExportLeavesTheNextOneGoing() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000))))
+        // Being made now (an earlier one, finished, started it).
+        val job = Exports.Job(e.id, e.name, false)
+        Exports.current = job
+        val sc = Robolectric.buildService(ExportService::class.java).create()
+        // A cancel for an earlier attempt arrives late: this one goes on.
+        sc.withIntent(Intent(app, ExportService::class.java).setAction(ExportService.ACTION_CANCEL).putExtra(ExportService.EXTRA_JOB, "export-old-1.mp4")).startCommand(0, 2)
+        assertTrue(Exports.current === job && !job.cancelled)
+        // The one for it stops it.
+        Exports.cancel(app, e.id)
+        val sent = shadowOf(app).nextStartedService
+        assertEquals(job.madeName, sent.getStringExtra(ExportService.EXTRA_JOB))
+        sc.withIntent(sent).startCommand(0, 3)
+        assertTrue(Exports.current == null && job.cancelled)
+        sc.destroy()
+    }
+
     @Test fun filesLeftByUnfinishedExportsAreClearedAway() {
         // VB Player was closed while making a video: its file is left in the cache.
         val left = File(app.cacheDir, "export-e1-7.mp4").apply { writeBytes(ByteArray(10)) }
@@ -2547,6 +2565,25 @@ class ScreensTest {
         a.toggleSound(t)
         idle()
         assertEquals(1f, t.player.volume, 0f)
+        a.finish()
+    }
+
+    @Test fun soundTakenForAWhileIsAskedForAgainOnPlay() {
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        val a = player(0)
+        idle()
+        val t = a.tiles[0]
+        val asked = shadowOf(am).lastAudioFocusRequest!!
+        // Another app takes the sound for a while (a voice note): the video pauses.
+        asked.listener.onAudioFocusChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        idle()
+        assertTrue(!t.player.playWhenReady)
+        // Play before it gives the sound back: asked again, and while Android says no, muted.
+        shadowOf(am).setNextFocusRequestResponse(android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        t.player.play()
+        idle()
+        assertTrue("asked again", shadowOf(am).lastAudioFocusRequest !== asked)
+        assertEquals("muted rather than play over it", 0f, t.player.volume, 0f)
         a.finish()
     }
 

@@ -71,8 +71,9 @@ object Exports {
     /** Stops the export of this edit (or takes it off the waiting list). */
     fun cancel(context: Context, editId: String) {
         if (waiting.removeAll { it.editId == editId }) changed()
-        if (current?.editId == editId) {
-            context.startService(Intent(context, ExportService::class.java).setAction(ExportService.ACTION_CANCEL))
+        // Names the attempt: if it finishes and the next starts before this arrives, the next one goes on.
+        current?.takeIf { it.editId == editId }?.let { job ->
+            context.startService(Intent(context, ExportService::class.java).setAction(ExportService.ACTION_CANCEL).putExtra(ExportService.EXTRA_JOB, job.madeName))
         }
     }
 
