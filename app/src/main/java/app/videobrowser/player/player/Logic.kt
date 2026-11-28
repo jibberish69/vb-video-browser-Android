@@ -1215,3 +1215,37 @@ object MarkMath {
     fun shares(marks: List<Long>, durationMs: Long): FloatArray =
         if (durationMs <= 0) FloatArray(0) else marks.filter { it in 0..durationMs }.map { it.toFloat() / durationMs }.toFloatArray()
 }
+
+/** 📊 Watch stats: time by day, and how it's said. */
+object StatsMath {
+    /** Days of watch time kept (older ones are let go). */
+    const val DAYS_KEPT = 90
+
+    /** The day [ms] falls on, yyyy-mm-dd in [zone]. */
+    fun day(ms: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
+        val c = java.util.Calendar.getInstance(zone).apply { timeInMillis = ms }
+        return String.format(java.util.Locale.US, "%04d-%02d-%02d", c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH))
+    }
+
+    /** The last [n] days up to [now] (oldest first): each day and the time watched on it. */
+    fun lastDays(days: Map<String, Long>, now: Long, n: Int = 7, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): List<Pair<String, Long>> =
+        (n - 1 downTo 0).map { back ->
+            val c = java.util.Calendar.getInstance(zone).apply { timeInMillis = now; add(java.util.Calendar.DAY_OF_MONTH, -back) }
+            val d = day(c.timeInMillis, zone)
+            d to (days[d] ?: 0L)
+        }
+
+    /** "2 h 5 min", "45 min", "under a minute", "nothing". */
+    fun said(ms: Long): String {
+        if (ms <= 0) return "nothing"
+        val min = ms / 60_000
+        if (min == 0L) return "under a minute"
+        val h = min / 60
+        val m = min % 60
+        return when {
+            h == 0L -> "$m min"
+            m == 0L -> "$h h"
+            else -> "$h h $m min"
+        }
+    }
+}

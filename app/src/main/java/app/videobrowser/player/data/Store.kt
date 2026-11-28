@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.MarkMath
+import app.videobrowser.player.player.StatsMath
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -25,6 +26,8 @@ object Store {
     private val edits = LinkedHashMap<String, Edit>()
     /** 📃 Playlists, by id. */
     private val playlists = LinkedHashMap<String, Playlist>()
+    /** 📊 Time watched each day (yyyy-mm-dd, the phone's time zone), of ordinary videos only. */
+    private val days = java.util.TreeMap<String, Long>()
     /** The last time stamp given to a saved edit (each save gets a later one, even within a millisecond). */
     private var lastEditStamp = 0L
     private var file: File? = null
@@ -44,6 +47,7 @@ object Store {
             runCatching { Codec.decodePrivate(text) }.getOrNull()?.let { privateKeys.addAll(it) }
             runCatching { Codec.decodeEdits(text) }.getOrNull()?.forEach { edits[it.id] = it }
             runCatching { Codec.decodePlaylists(text) }.getOrNull()?.forEach { playlists[it.id] = it }
+            runCatching { Codec.decodeDays(text) }.getOrNull()?.let { days.putAll(it) }
         }
     }
 
@@ -64,7 +68,7 @@ object Store {
 
     private fun writeNow() {
         val target = file ?: return
-        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList()) }
+        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days) }
         writer.execute {
             runCatching {
                 val tmp = File(target.parentFile, "$FILE.tmp")
@@ -163,9 +167,21 @@ object Store {
 
     fun addPlayTime(ref: VideoRef, ms: Long) {
         if (ms <= 0 || !keepHistory() || builtIn(ref)) return
-        touch(ref).playMs += ms
+        synchronized(this) {
+            touch(ref).playMs += ms
+            // 📊 By day, for the stats: the private area's time is left out.
+            if (ref.key !in privateKeys) {
+                val day = StatsMath.day(System.currentTimeMillis())
+                days[day] = (days[day] ?: 0L) + ms
+                while (days.size > StatsMath.DAYS_KEPT) days.remove(days.firstKey())
+            }
+        }
         changed()
     }
+
+    /** 📊 Time watched each day (ordinary videos), by yyyy-mm-dd. */
+    @Synchronized
+    fun dayTotals(): Map<String, Long> = HashMap(days)
 
     fun isFavorite(key: String) = get(key)?.fav == true
 
@@ -499,6 +515,7 @@ object Store {
     /** Forgets resume points, views and play time; keeps favorites and clips. */
     fun clearHistory() {
         synchronized(this) {
+            days.clear()
             val it = records.values.iterator()
             while (it.hasNext()) {
                 val r = it.next()
@@ -516,6 +533,7 @@ object Store {
         privateKeys.clear()
         edits.clear()
         playlists.clear()
+        days.clear()
         movedKeys.clear()
         movedUris.clear()
         file = null
@@ -554,7 +572,7 @@ object Store {
             Zoom(it.optDouble("s", 1.0).toFloat(), it.optDouble("x", 0.5).toFloat(), it.optDouble("y", 0.5).toFloat())
         }
 
-        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(), playlists: List<Playlist> = emptyList()): String {
+        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(), playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap()): String {
             val vids = JSONObject()
             for ((key, r) in records) {
                 val o = putRef(JSONObject(), r.ref)
@@ -611,7 +629,12 @@ object Store {
                 )
             }
             return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
-                .put("edits", ed).put("playlists", pl).toString()
+                .put("edits", ed).put("playlists", pl).put("days", JSONObject().apply { days.forEach { (d, ms) -> put(d, ms) } }).toString()
+        }
+
+        fun decodeDays(text: String): Map<String, Long> {
+            val o = JSONObject(text).optJSONObject("days") ?: return emptyMap()
+            return o.keys().asSequence().associateWith { o.optLong(it) }.filterValues { it > 0 }
         }
 
         fun decodePlaylists(text: String): List<Playlist> {

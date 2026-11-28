@@ -74,6 +74,7 @@ import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.ui.VaultStorageActivity
 import app.videobrowser.player.ui.LibraryMath
+import app.videobrowser.player.ui.StatsActivity
 import app.videobrowser.player.ui.DuplicatesActivity
 import app.videobrowser.player.player.Gesture
 import app.videobrowser.player.player.PracticePlan
@@ -1198,6 +1199,27 @@ class ScreensTest {
         while (FakeMedia.deleted.isEmpty() && System.currentTimeMillis() < end2) { Thread.sleep(20); idle() }
         assertEquals(listOf(android.net.Uri.parse(a.uri)), FakeMedia.deleted)
         assertEquals("the kept copy's mark stays", listOf(20_000L), Store.marks(b.key))
+    }
+
+    @Test fun watchStatsShowTodayTheWeekAndTheMostWatchedButNothingPrivate() {
+        Store.addPlayTime(ref(0), 50 * 60_000L)
+        Store.addPlayTime(ref(1), 5 * 60_000L)
+        Store.setPrivate(listOf(ref(2)), true)
+        Store.addPlayTime(ref(2), 90 * 60_000L)
+        Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
+        Store.addMark(ref(1), 30_000)
+        val a = open(Robolectric.buildActivity(StatsActivity::class.java))
+        idle()
+        shot(a, "95-watch-stats")
+        val t = treeText(a.window.decorView)
+        assertTrue(t, t.contains("Today: 55 min"))
+        assertTrue(t.contains("In all: 55 min"))
+        assertTrue("most watched first", treeText(named(a, "stats:top0")!!).contains(ref(0).name))
+        assertTrue(!t.contains(ref(2).name) && !t.contains("2 h"))
+        assertTrue(treeText(named(a, "stats:saved")!!).contains("✂ 1 clip · 📍 1 mark"))
+        // Tap one: it plays.
+        named(a, "stats:top0")!!.performClick()
+        assertEquals(PlayerActivity::class.java.name, shadowOf(a).nextStartedActivity.component?.className)
     }
 
     @Test fun aPlaylistWithAHiddenVideoIsOnlyInThePrivateArea() {

@@ -79,6 +79,19 @@ class StoreTest {
         assertEquals(listOf(40_000L), Store.marks(ref.key))
     }
 
+    @Test fun timeWatchedIsKeptByDayForOrdinaryVideosOnly() {
+        val secret = VideoRef("content://s", "Secret.mp4", 9)
+        Store.setPrivate(listOf(secret), true)
+        Store.addPlayTime(ref, 120_000)
+        Store.addPlayTime(secret, 600_000)
+        val today = app.videobrowser.player.player.StatsMath.day(System.currentTimeMillis())
+        assertEquals("the private area's time isn't in the days", mapOf(today to 120_000L), Store.dayTotals())
+        assertEquals(600_000L, Store.get(secret.key)!!.playMs)
+        assertEquals(mapOf(today to 120_000L), Store.Codec.decodeDays(Store.Codec.encode(emptyMap(), days = Store.dayTotals())))
+        Store.clearHistory()
+        assertTrue(Store.dayTotals().isEmpty())
+    }
+
     @Test fun noWatchHistoryWhileIncognito() {
         app.videobrowser.player.data.Prefs.init(ApplicationProvider.getApplicationContext())
         app.videobrowser.player.data.Prefs.incognito = true

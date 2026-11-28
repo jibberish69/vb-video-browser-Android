@@ -659,6 +659,23 @@ class LogicTest {
         assertTrue("unreadable: left out", app.videobrowser.player.data.Duplicates.find(listOf(a, a2)) { null }.isEmpty())
     }
 
+    @Test fun watchStatsSayTimeByDayAndInWords() {
+        val sm = app.videobrowser.player.player.StatsMath
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val now = 1_795_000_000_000L // 2026-11-18 UTC
+        assertEquals("2026-11-18", sm.day(now, utc))
+        val week = sm.lastDays(mapOf("2026-11-18" to 600_000L, "2026-11-12" to 60_000L, "2026-11-01" to 9L), now, zone = utc)
+        assertEquals(7, week.size)
+        assertEquals("2026-11-12" to 60_000L, week.first())
+        assertEquals("today last", "2026-11-18" to 600_000L, week.last())
+        assertEquals(660_000L, week.sumOf { it.second })
+        assertEquals("nothing", sm.said(0))
+        assertEquals("under a minute", sm.said(30_000))
+        assertEquals("45 min", sm.said(45 * 60_000L))
+        assertEquals("2 h", sm.said(120 * 60_000L))
+        assertEquals("2 h 5 min", sm.said(125 * 60_000L))
+    }
+
     @Test fun videosShareOneReadAheadBudget() {
         val bm = app.videobrowser.player.player.BufferMath
         val heap = 512L * 1024 * 1024
