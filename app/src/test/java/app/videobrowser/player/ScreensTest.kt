@@ -3541,6 +3541,39 @@ class ScreensTest {
         assertEquals(1, unlocked.tiles.size)
     }
 
+    @Test fun theDecoyPinNeverPlaysAPrivateVideo() {
+        // A gallery video hidden with "Only hide in VB Player", known to another app by its address.
+        Store.setPrivate(listOf(ref(3)), true)
+        val asPrivate = Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(ref(3).uri), "video/mp4")
+            .setClass(app, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true)
+        // The area open with the 🎭 decoy PIN: another app asking for a private player gets nothing.
+        Privacy.unlock(decoy = true)
+        val asked = open(Robolectric.buildActivity(PlayerActivity::class.java, Intent(asPrivate)))
+        idle()
+        assertTrue("refused", asked.isFinishing && asked.tiles.isEmpty())
+        val inApp = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(3))).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
+        idle()
+        assertTrue("nor asked for as VB Player does", inApp.isFinishing && inApp.tiles.isEmpty())
+        // A private player left open from a real session, picked from Recents after the decoy PIN.
+        Privacy.lock(); Privacy.unlock()
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(3))).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+        controllers += c
+        c.setup(); idle()
+        assertEquals("the real PIN plays it", 1, c.get().tiles.size)
+        val saved = android.os.Bundle()
+        c.pause().saveInstanceState(saved).stop(); idle()
+        Privacy.lock(); Privacy.unlock(decoy = true)
+        c.restart().start(); idle()
+        assertTrue("back from Recents: closed", c.get().isFinishing)
+        assertTrue(c.get().tiles.none { it.player.playWhenReady })
+        // Or recreated by Android from what it remembered: nothing comes back.
+        val again = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(3))).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+        controllers += again
+        again.setup(saved); idle()
+        assertTrue("restored: closed", again.get().isFinishing && again.get().tiles.isEmpty())
+        Privacy.lock()
+    }
+
     @Test fun aVideoHiddenWhileAnExportWaitsIsSavedPrivately() {
         val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000), EditPart(ref(2), 0, 5_000))))
         Exports.start(app, e)

@@ -227,8 +227,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             }
         })
 
-        if (isPrivate && !Privacy.unlocked) {
-            // The private area is locked: open nothing (not even for the moment before the lock closes this).
+        if (privateRefused()) {
+            // The private area is locked, or open with the 🎭 decoy PIN: open nothing (not even for the
+            // moment before the lock closes this), whatever asked for it or was on screen before.
             finish()
             return
         }
@@ -342,6 +343,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
      * private videos it made (whose files only it can read). Asked for by name too, since this
      * screen can be started by other apps.
      */
+    /**
+     * A private player has nothing to show: the area is locked, or it was opened with the 🎭 decoy
+     * PIN, which shows the private area empty. This screen can be started by other apps, so the
+     * request saying "private" is never enough.
+     */
+    private fun privateRefused() = isPrivate && (!Privacy.unlocked || Privacy.decoy)
+
     private fun allowed(ref: VideoRef): Boolean {
         if (isPrivate) return true
         val u = Uri.parse(ref.uri)
@@ -1809,6 +1817,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         app.videobrowser.player.util.CrashLog.note("player: start, ${grid.order.size} showing")
         leavingForOwnScreen = false
         leftPip = false
+        // 🎭 Left open from a real session and picked from Recents once the decoy PIN opened the area:
+        // its private videos don't come back.
+        if (isPrivate && Privacy.decoy) { if (::grid.isInitialized) grid.order.forEach { it.pause() }; finish(); return }
         if (isPrivate) guard.start()
         if (::grid.isInitialized) {
             closeNowPrivate()
