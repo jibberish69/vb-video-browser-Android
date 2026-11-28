@@ -632,6 +632,22 @@ class LogicTest {
         assertEquals("up to four", 4, lm.nextColumns(4, 1))
     }
 
+    @Test fun marksAreMomentsInOrderWithNextAndPrevious() {
+        val mm = app.videobrowser.player.player.MarkMath
+        assertEquals(listOf(10_000L, 40_000L), mm.add(listOf(40_000L), 10_000))
+        assertEquals("the same moment twice: no", null, mm.add(listOf(40_000L), 40_600))
+        assertEquals(listOf(0L), mm.add(emptyList(), -50))
+        val marks = listOf(10_000L, 40_000L, 90_000L)
+        assertEquals(40_000L, mm.next(marks, 10_000))
+        assertEquals(null, mm.next(marks, 89_800))
+        assertEquals("back from just after one: the one before it", 10_000L, mm.previous(marks, 40_500))
+        assertEquals(40_000L, mm.previous(marks, 60_000))
+        assertEquals(null, mm.previous(marks, 10_400))
+        assertEquals(listOf(0.1f, 0.4f), mm.shares(marks, 100_000).toList().take(2))
+        assertEquals("past the end: left out", 2, mm.shares(marks, 50_000).size)
+        assertEquals(0, mm.shares(marks, 0).size)
+    }
+
     @Test fun videosShareOneReadAheadBudget() {
         val bm = app.videobrowser.player.player.BufferMath
         val heap = 512L * 1024 * 1024

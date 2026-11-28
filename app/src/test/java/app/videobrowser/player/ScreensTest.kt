@@ -1113,6 +1113,41 @@ class ScreensTest {
         assertTrue(!panel.picking())
     }
 
+    @Test fun marksAreMadeWhileWatchingShowOnTheBarAndJumpBackAndForth() {
+        val v = longRef("Lecture.mp4", 200_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles.single()
+        // ⋯ → 📍 Mark this moment, twice.
+        t.player.seekTo(50_000); idle()
+        a.onMoreItem(t, 47, t); idle()
+        t.player.seekTo(150_000); idle()
+        a.onMoreItem(t, 47, t); idle()
+        assertEquals(listOf(50_000L, 150_000L), Store.marks(v.key))
+        // Ticks on the bar, where they are in the video.
+        a.onUserActivity(); idle(); tick(300); idle()
+        val bar = findAll(t).filterIsInstance<app.videobrowser.player.player.FineSeekBar>().single()
+        assertEquals(listOf(0.25f, 0.75f), bar.marks.toList())
+        // The list: ⏮ from 2:40 goes to 2:30's mark, again to 0:50's.
+        t.player.seekTo(160_000); idle()
+        var d = a.showMarks(t); idle()
+        shot(d.window!!.decorView, "92-marks")
+        d.window!!.decorView.findNamed("marks:prev")!!.performClick(); idle()
+        assertEquals(150_000L, t.player.currentPosition)
+        assertTrue(t.toMark(next = false)); idle()
+        assertEquals(50_000L, t.player.currentPosition)
+        assertTrue("none before the first", !t.toMark(next = false))
+        assertTrue(t.toMark(next = true)); idle()
+        assertEquals(150_000L, t.player.currentPosition)
+        // ✕ deletes one; it comes off the bar.
+        d = a.showMarks(t); idle()
+        d.window!!.decorView.findNamed("marks:del0")!!.performClick(); idle()
+        assertEquals(listOf(150_000L), Store.marks(v.key))
+        tick(300); idle()
+        assertEquals(listOf(0.75f), bar.marks.toList())
+        a.finish()
+    }
+
     @Test fun aPlaylistWithAHiddenVideoIsOnlyInThePrivateArea() {
         grant()
         val trip = Store.newPlaylist("Secret trip", listOf(ref(0), ref(1)), private = false)

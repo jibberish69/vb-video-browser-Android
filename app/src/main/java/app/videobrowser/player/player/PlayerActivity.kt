@@ -44,6 +44,7 @@ import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.flp
+import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.named
@@ -921,6 +922,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if ((tile.ref?.let { app.videobrowser.player.ui.ClipChooser.clipsOf(it).size } ?: 0) > 1) m.add(44, "▤", "Pick a clip to play…")
         }
         if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(44, "▤", "Play one of its clips…")
+        if (tile.canMark()) {
+            m.add(47, "📍", "Mark this moment")
+            val n = tile.marks().size
+            if (n > 0) m.add(48, "📍", "Marks: jump to one…", "$n")
+        }
         if (inEdit) {
             m.add(26, "✂", "Edit tools: cut out parts")
             if (tile.editParts.size > 1) m.add(2, "⏭", "Next part")
@@ -1027,6 +1033,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             45 -> if (sync != null) stopSync() else startSync(fromStart = false)
             46 -> startSync(fromStart = true)
             44 -> pickClip(tile)
+            47 -> Toast.makeText(this, tile.markHere()?.let { "📍 Marked ${app.videobrowser.player.util.Format.dur(it)}" } ?: "There's a mark there already", Toast.LENGTH_SHORT).show()
+            48 -> showMarks(tile)
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
@@ -1460,6 +1468,42 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     /** 🌙 Pauses everything after a while. */
+    /** 📍 A video's marks: ⏮ ⏭, then each one (tap to go there, ✕ to delete it), and ＋ one here. */
+    internal fun showMarks(tile: VideoTile): androidx.appcompat.app.AlertDialog {
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(8), 0) }
+        fun paint() {
+            list.removeAllViews()
+            list.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(pill("⏮ Previous") { if (!tile.toMark(next = false)) Toast.makeText(this@PlayerActivity, "No mark before this", Toast.LENGTH_SHORT).show() else dialog.dismiss() }.named("marks:prev"),
+                    lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                addView(pill("Next ⏭") { if (!tile.toMark(next = true)) Toast.makeText(this@PlayerActivity, "No mark after this", Toast.LENGTH_SHORT).show() else dialog.dismiss() }.named("marks:next"),
+                    lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                addView(pill("＋ Here", primary = true) { tile.markHere(); paint() }.named("marks:add"))
+            }, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            tile.marks().forEachIndexed { i, ms ->
+                list.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    addView(text("📍 ${app.videobrowser.player.util.Format.dur(ms)}", 16f, R.color.text).apply {
+                        setPadding(dp(4), dp(10), dp(4), dp(10))
+                        setOnClickListener { tile.seekToMark(ms); dialog.dismiss() }
+                        named("marks:go$i")
+                    }, lp(0, WRAP, 1f))
+                    addView(iconButton(R.drawable.ic_close, "Delete the mark at ${app.videobrowser.player.util.Format.dur(ms)}") { tile.deleteMark(ms); paint() }.named("marks:del$i"))
+                }, lp(MATCH, WRAP))
+            }
+        }
+        paint()
+        dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("📍 Marks in ${tile.ref?.name ?: "this video"}")
+            .setView(android.widget.ScrollView(this).apply { addView(list) })
+            .setNegativeButton("Close", null)
+            .show()
+        return dialog
+    }
+
     private fun chooseSleep() {
         val mins = intArrayOf(0, 5, 15, 30, 45, 60, 90, 120)
         val labels = mins.map { if (it == 0) "Off" else "$it minutes" }.toTypedArray()

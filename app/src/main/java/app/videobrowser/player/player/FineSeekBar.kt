@@ -19,6 +19,23 @@ class FineSeekBar(context: Context) : SeekBar(context) {
     /** Told when the fineness changes during a drag. */
     var onFineness: ((Float) -> Unit)? = null
 
+    /** 📍 Where the video's marks are, as shares of the bar (0..1): drawn as small ticks. */
+    var marks: FloatArray = FloatArray(0)
+        set(v) { if (!field.contentEquals(v)) { field = v; invalidate() } }
+    private val markPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFD54F.toInt() }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        if (marks.isEmpty()) return
+        val d = resources.displayMetrics.density
+        val track = (width - paddingLeft - paddingRight).toFloat()
+        val cy = height / 2f
+        for (m in marks) {
+            val x = paddingLeft + track * m
+            canvas.drawRoundRect(x - 1.5f * d, cy - 6 * d, x + 1.5f * d, cy + 6 * d, 1.5f * d, 1.5f * d, markPaint)
+        }
+    }
+
     private var relative = false
     private var lastX = 0f
     private var exact = 0f

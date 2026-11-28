@@ -66,6 +66,19 @@ class StoreTest {
         assertNull(Store.playlist(mine.id))
     }
 
+    @Test fun marksAreKeptInOrderSavedAndSurviveClearingHistory() {
+        assertTrue(Store.addMark(ref, 40_000))
+        assertTrue(Store.addMark(ref, 10_000))
+        assertTrue("one that close: no", !Store.addMark(ref, 10_400))
+        assertEquals(listOf(10_000L, 40_000L), Store.marks(ref.key))
+        val back = Store.Codec.decode(Store.Codec.encode(mapOf(ref.key to Store.get(ref.key)!!)))
+        assertEquals(listOf(10_000L, 40_000L), back[ref.key]!!.marks)
+        Store.clearHistory()
+        assertEquals("marks, like clips, stay", listOf(10_000L, 40_000L), Store.marks(ref.key))
+        Store.removeMark(ref.key, 10_000)
+        assertEquals(listOf(40_000L), Store.marks(ref.key))
+    }
+
     @Test fun noWatchHistoryWhileIncognito() {
         app.videobrowser.player.data.Prefs.init(ApplicationProvider.getApplicationContext())
         app.videobrowser.player.data.Prefs.incognito = true

@@ -1190,3 +1190,28 @@ object DecodeMath {
     /** Is a failure at [atMs] a new one (not the one at [lastMs], or −1 for none yet, again)? */
     fun afresh(lastMs: Long, atMs: Long) = lastMs < 0 || abs(atMs - lastMs) > AFRESH_MS
 }
+
+/** 📍 Marks in a video: moments to come back to. */
+object MarkMath {
+    /** Two marks closer than this are the same moment. */
+    const val SAME_MS = 1_000L
+    /** ⏮ goes to the mark before this far behind (so pressed again, it keeps going back). */
+    const val BACK_SLACK_MS = 1_500L
+
+    /** [marks] with [ms] added, in time order; null if one is that close already. */
+    fun add(marks: List<Long>, ms: Long): List<Long>? {
+        val at = maxOf(0L, ms)
+        if (marks.any { kotlin.math.abs(it - at) < SAME_MS }) return null
+        return (marks + at).sorted()
+    }
+
+    /** The first mark after [pos] (null if none). */
+    fun next(marks: List<Long>, pos: Long): Long? = marks.sorted().firstOrNull { it > pos + 500 }
+
+    /** The last mark before [pos], a little before it so it can be pressed again (null if none). */
+    fun previous(marks: List<Long>, pos: Long): Long? = marks.sorted().lastOrNull { it < pos - BACK_SLACK_MS }
+
+    /** Where the marks go on a bar [durationMs] long, as shares of it (0..1); none past its end. */
+    fun shares(marks: List<Long>, durationMs: Long): FloatArray =
+        if (durationMs <= 0) FloatArray(0) else marks.filter { it in 0..durationMs }.map { it.toFloat() / durationMs }.toFloatArray()
+}

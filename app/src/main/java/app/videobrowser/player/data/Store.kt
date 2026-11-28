@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import app.videobrowser.player.player.EditPlan
+import app.videobrowser.player.player.MarkMath
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -235,6 +236,28 @@ object Store {
         synchronized(this) { touch(ref).clips += c }
         changed()
         return c
+    }
+
+    /* ---------- 📍 marks ---------- */
+
+    @Synchronized
+    fun marks(key: String): List<Long> = records[key]?.marks?.toList().orEmpty()
+
+    /** 📍 Marks [ms] in [ref] (kept like clips, even with history off). False if one is that close already. */
+    fun addMark(ref: VideoRef, ms: Long): Boolean {
+        if (builtIn(ref)) return false
+        synchronized(this) {
+            val r = touch(ref)
+            val now = MarkMath.add(r.marks, ms) ?: return false
+            r.marks.clear(); r.marks.addAll(now)
+        }
+        changed()
+        return true
+    }
+
+    fun removeMark(key: String, ms: Long) {
+        synchronized(this) { records[key]?.marks?.remove(ms) ?: return }
+        changed()
     }
 
     fun updateClip(key: String, clip: Clip) {
@@ -480,7 +503,7 @@ object Store {
             while (it.hasNext()) {
                 val r = it.next()
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0
-                if (!r.fav && r.clips.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.ref.key !in privateKeys) it.remove()
+                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.ref.key !in privateKeys) it.remove()
             }
         }
         changed()
@@ -544,6 +567,7 @@ object Store {
                 if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
                 if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
                 if (r.sound > 0) o.put("sound", r.sound)
+                if (r.marks.isNotEmpty()) o.put("marks", JSONArray(r.marks))
                 val clips = JSONArray()
                 for (c in r.clips) {
                     val co = JSONObject()
@@ -680,6 +704,7 @@ object Store {
                     subsShiftMs = o.optLong("subsShift"),
                     look = o.optJSONObject("look")?.let { l -> Look(l.optString("shape"), l.optInt("turn"), l.optBoolean("mirror")) } ?: Look(),
                     sound = o.optInt("sound"),
+                    marks = o.optJSONArray("marks")?.let { a -> (0 until a.length()).map { a.optLong(it) }.filter { it >= 0 }.sorted().toMutableList() } ?: mutableListOf(),
                 )
             }
             return out

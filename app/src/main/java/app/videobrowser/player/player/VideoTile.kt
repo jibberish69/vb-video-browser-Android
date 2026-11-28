@@ -957,6 +957,51 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     private fun barDuration(): Long = if (mode == Mode.EDIT) EditPlan.totalMs(editParts) else duration()
 
+    /* ---------- 📍 marks ---------- */
+
+    /** Ticks on the bar where this video is marked (playing it whole: the bar is the whole video). */
+    private fun paintMarks() {
+        val r = ref
+        seek.marks = if (mode == Mode.NORMAL && r != null) MarkMath.shares(Store.marks(r.key), duration()) else FloatArray(0)
+    }
+
+    /** Marks can be made and used: a whole video playing (not a clip loop, an edit or the wall). */
+    fun canMark(): Boolean = mode == Mode.NORMAL && ref != null && !ref!!.uri.startsWith("android.resource:")
+
+    /** 📍 Marks the moment playing now; the time, or null if one is that close already. */
+    fun markHere(): Long? {
+        val r = ref?.takeIf { canMark() } ?: return null
+        val at = player.currentPosition
+        if (!Store.addMark(r, at)) return null
+        paintMarks()
+        return at
+    }
+
+    /** This video's marks, in time order. */
+    fun marks(): List<Long> = ref?.let { Store.marks(it.key) }.orEmpty()
+
+    /** ⏭ / ⏮ to the next or previous mark; false if there's none that way. */
+    fun toMark(next: Boolean): Boolean {
+        if (!canMark()) return false
+        val pos = player.currentPosition
+        val to = if (next) MarkMath.next(marks(), pos) else MarkMath.previous(marks(), pos)
+        to ?: return false
+        seekToMark(to)
+        return true
+    }
+
+    fun seekToMark(ms: Long) {
+        if (!canMark()) return
+        player.seekTo(ms)
+        host.onUserActivity()
+    }
+
+    fun deleteMark(ms: Long) {
+        val r = ref ?: return
+        Store.removeMark(r.key, ms)
+        paintMarks()
+    }
+
     private fun seekOnBar(t: Long) {
         if (mode == Mode.EDIT) {
             val (i, o) = EditPlan.locate(editParts, t)
@@ -2412,6 +2457,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     private fun tick() {
         val pos = player.currentPosition
+        if (controlsShown) paintMarks()
         // An edit plays each part at its own speed, held to should anything else change it (not while
         // touch and hold plays fast).
         if (mode == Mode.EDIT && !holding) {
