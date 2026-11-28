@@ -387,6 +387,27 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun aDecoderThatFailsWhilePlayingIsTriedAgainFromThereBeforeGivingUp() {
+        val a = player(0, 1)
+        val t = a.tiles[0]
+        val failed = androidx.media3.common.PlaybackException("hiccup", null, androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED)
+        t.handleError(failed)
+        assertEquals("no message while trying again", null, t.messageText())
+        t.handleError(failed)
+        assertEquals(null, t.messageText())
+        // A third time at the same place: it gives up and says so.
+        t.handleError(failed)
+        assertTrue(t.messageText() != null)
+        // Taken back by the phone: tried again too, and leaving meanwhile says why it isn't playing.
+        val u = a.tiles[1]
+        val reclaimed = androidx.media3.common.PlaybackException("reclaimed", null, androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED)
+        u.handleError(reclaimed)
+        assertEquals(null, u.messageText())
+        u.pause()
+        assertTrue(u.messageText() != null)
+        a.finish()
+    }
+
     @Test fun fourVideosUprightAndWide() {
         val a = player(0, 1, 2, 7)
         assertEquals(4, a.tiles.size)

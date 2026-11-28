@@ -466,7 +466,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         addPlayTime(SystemClock.elapsedRealtime())
         this.ref = ref
         mode = Mode.NORMAL
-        cancelDecoderRetry(); decoderRetries = 0
+        cancelDecoderRetry(); freshDecoder()
         clearClipsLoop()
         // ⚙ When a video ends: stop, or play it again.
         player.repeatMode = if (Prefs.atEnd == "repeat") Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -498,7 +498,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         saveProgress()
         addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.WALL
-        cancelDecoderRetry(); decoderRetries = 0
+        cancelDecoderRetry(); freshDecoder()
         clearClipsLoop()
         loop = null
         wallItems.clear()
@@ -527,10 +527,22 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /**
      * A decoder that couldn't start is tried again a moment later (twice at most): with several
-     * videos starting together, another one's decoder is often just being freed.
+     * videos starting together, another one's decoder is often just being freed. One that fails
+     * while playing (the phone took it back for a moment, or it hiccuped with several playing) is
+     * tried again from where it was, twice at most for the same place: a failure well on from the
+     * last one starts afresh, so a damaged file still ends in its message rather than going round.
      */
     private var decoderRetries = 0
+    private var decodeRetries = 0
+    private var lastDecodeFailMs = -1L
     private var retryingAfter: PlaybackException? = null
+
+    /** A new video: no tries used yet. */
+    private fun freshDecoder() {
+        decoderRetries = 0
+        decodeRetries = 0
+        lastDecodeFailMs = -1L
+    }
     private val retryDecoder = Runnable {
         retryingAfter = null
         if (!released && player.playbackState == Player.STATE_IDLE) player.prepare()
@@ -682,7 +694,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         saveProgress()
         addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.CLIPS
-        cancelDecoderRetry(); decoderRetries = 0
+        cancelDecoderRetry(); freshDecoder()
         removeCallbacks(recoverClips)
         clipFailures = 0
         loop = null
@@ -743,7 +755,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         saveProgress()
         addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.EDIT
-        cancelDecoderRetry(); decoderRetries = 0
+        cancelDecoderRetry(); freshDecoder()
         loop = null
         wallClip = null
         wallItems.clear()
@@ -2263,6 +2275,18 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             removeCallbacks(retryDecoder)
             postDelayed(retryDecoder, 1000L * decoderRetries)
             return
+        }
+        if (mode != Mode.WALL && (error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED || error.errorCode == PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED)) {
+            val at = player.currentPosition
+            if (DecodeMath.afresh(lastDecodeFailMs, at)) decodeRetries = 0
+            lastDecodeFailMs = at
+            if (decodeRetries < DecodeMath.TRIES) {
+                decodeRetries++
+                retryingAfter = error
+                removeCallbacks(retryDecoder)
+                postDelayed(retryDecoder, 1000L * decodeRetries)
+                return
+            }
         }
         cancelDecoderRetry()
         showError(error)

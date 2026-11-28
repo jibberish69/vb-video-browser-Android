@@ -1177,3 +1177,16 @@ object StruggleMath {
     /** More videos than the phone's decoders take at once ([max], if known)? */
     fun tooMany(videos: Int, max: Int?): Boolean = max != null && max > 0 && videos > max
 }
+
+/**
+ * 🎞 A decoder failing while a video plays is tried again from where it was, twice at most for the
+ * same place. A failure this far from the last one is a new one, with tries of its own; so a
+ * damaged file still ends in its message, and a long watch survives the odd hiccup.
+ */
+object DecodeMath {
+    const val AFRESH_MS = 5_000L
+    const val TRIES = 2
+
+    /** Is a failure at [atMs] a new one (not the one at [lastMs], or −1 for none yet, again)? */
+    fun afresh(lastMs: Long, atMs: Long) = lastMs < 0 || abs(atMs - lastMs) > AFRESH_MS
+}

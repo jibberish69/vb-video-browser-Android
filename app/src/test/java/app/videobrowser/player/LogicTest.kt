@@ -584,6 +584,16 @@ class LogicTest {
         assertTrue(five[3].left > 0 && 2200 - five[4].right == five[3].left)
     }
 
+    @Test fun aDecoderFailingWellOnFromItsLastFailureGetsTriesOfItsOwn() {
+        val dm = app.videobrowser.player.player.DecodeMath
+        assertTrue("the first", dm.afresh(-1, 0))
+        assertTrue("the same place again", !dm.afresh(40_000, 40_000))
+        assertTrue("just on (it played a moment)", !dm.afresh(40_000, 44_000))
+        assertTrue("well on", dm.afresh(40_000, 46_000))
+        assertTrue("well back (sought back)", dm.afresh(40_000, 10_000))
+        assertEquals(2, dm.TRIES)
+    }
+
     @Test fun videosShareOneReadAheadBudget() {
         val bm = app.videobrowser.player.player.BufferMath
         val heap = 512L * 1024 * 1024
