@@ -1109,7 +1109,7 @@ class DeviceTest {
         s.onActivity { home = it }
         val actions = MainActivity::class.java.getDeclaredField("actions").apply { isAccessible = true }.get(home) as app.videobrowser.player.ui.VideoActions
         var now: app.videobrowser.player.data.VideoRef? = null
-        main { actions.renameNow(ref, "vbtest_blue renamed.mp4", { now = it }, askAgain = false) }
+        main { actions.onRenamed = { _, to -> now = to }; actions.renameNow(ref, "vbtest_blue renamed.mp4", askAgain = false) }
         waitFor("renamed", 20_000) { now != null }
         assertEquals("the same video, renamed", listOf(uri.lastPathSegment), inGallery("vbtest_blue renamed.mp4").map { it.first.lastPathSegment })
         assertTrue("not under the old name", inGallery("vbtest_blue.mp4").isEmpty())

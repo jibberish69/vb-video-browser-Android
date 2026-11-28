@@ -870,6 +870,33 @@ class ScreensTest {
         assertTrue(treeText(home.window.decorView).contains("Beach day with Sam"))
     }
 
+    @Test fun aRenameOutlivesItsScreen() {
+        grant()
+        seedHistory() // ref(0): two clips
+        val c = Robolectric.buildActivity(MainActivity::class.java)
+        val home = open(c)
+        idle(40)
+        val field = MainActivity::class.java.getDeclaredField("actions").apply { isAccessible = true }
+        val actions = field.get(home) as VideoActions
+        // Finished after the screen closed: the clips still follow the new name.
+        actions.renameNow(ref(0), "Beach, renamed.mp4", askAgain = false)
+        c.pause().stop().destroy()
+        idle(40)
+        assertEquals(2, Store.clips(VideoRef.keyOf("Beach, renamed.mp4", ref(0).size)).size)
+        // Waiting for Android's OK while the screen is recreated: still waiting on the new one.
+        val c2 = Robolectric.buildActivity(MainActivity::class.java)
+        val a2 = open(c2)
+        idle(20)
+        val waiting = VideoActions::class.java.getDeclaredField("renameWaiting").apply { isAccessible = true }
+        waiting.set(field.get(a2), ref(1) to "Concert, renamed.mp4")
+        val saved = Bundle()
+        c2.saveInstanceState(saved).pause().stop().destroy()
+        val c3 = Robolectric.buildActivity(MainActivity::class.java)
+        controllers += c3
+        c3.setup(saved); idle(20)
+        assertEquals(ref(1) to "Concert, renamed.mp4", waiting.get(field.get(c3.get())))
+    }
+
     @Test fun aClipCanBeNamedFoundByItsNameAndShowsIt() {
         grant()
         seedHistory()
@@ -892,6 +919,24 @@ class ScreensTest {
         Store.updateClip(named.video.key, named.clip.copy(name = ""))
         assertEquals("${Format.precise(named.clip.start)}–${Format.precise(named.clip.end)}",
             Format.clipTitle(Store.clips(named.video.key).single { it.id == named.clip.id }))
+    }
+
+    @Test fun twoDifferentVideosWithTheSameNameAndSizeEachGetTheirOwnVaultCopy() {
+        // The same name and size in two folders, but different videos.
+        val a = ref(0)
+        val b = a.copy(uri = "content://media/external/video/media/77", folder = "Download", mediaId = 77)
+        FakeMedia.refs = FakeMedia.refs + b
+        FakeMedia.dataOf[a.mediaId] = ByteArray(40_000) { 1 }
+        FakeMedia.dataOf[b.mediaId] = ByteArray(40_000) { 2 }
+        Vault.copyIn(app, a)
+        Vault.copyIn(app, b)
+        val copies = Vault.entries(app)
+        assertEquals("one copy each", 2, copies.size)
+        assertTrue("the second keeps its own bytes", copies.single { it.from == b.uri }.file.readBytes().all { it == 2.toByte() })
+        // A copy is reused only for its own gallery entry, while that still holds the same bytes.
+        assertEquals(copies.single { it.from == a.uri }.file, Vault.copyOf(app, a)!!.file)
+        FakeMedia.dataOf[a.mediaId] = ByteArray(40_000) { 9 }
+        assertTrue("changed since: not the same video", Vault.copyOf(app, a) == null)
     }
 
     @Test fun aVaultVideoKeepsItsNewNameWhenItGoesBack() {
@@ -3606,15 +3651,16 @@ class ScreensTest {
     class FakeMedia : ContentProvider() {
         companion object {
             var refs: List<VideoRef> = emptyList()
-            /** What a video's file holds, when read (made up). */
+            /** What a video's file holds, when read (made up); [dataOf] for one video in particular. */
             var data: ByteArray = ByteArray(0)
+            val dataOf = HashMap<Long, ByteArray>()
             /** Off: Android doesn't let VB Player remove videos other apps made (it has to ask). */
             var deleteAllowed = true
             val deleted = mutableListOf<Uri>()
             /** Videos put in: what was asked for, and the file written. */
             class Put(val values: ContentValues, val file: File)
             val inserted = mutableListOf<Put>()
-            fun reset() { data = ByteArray(0); deleteAllowed = true; deleted.clear(); inserted.clear() }
+            fun reset() { data = ByteArray(0); dataOf.clear(); deleteAllowed = true; deleted.clear(); inserted.clear() }
         }
 
         override fun onCreate() = true
@@ -3652,15 +3698,15 @@ class ScreensTest {
             inserted.firstOrNull { it.values.getAsLong("_id") == id }?.let {
                 return ParcelFileDescriptor.open(it.file, if (mode.contains("w")) ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE else ParcelFileDescriptor.MODE_READ_ONLY)
             }
-            if (data.isEmpty() || refs.none { it.mediaId == id }) throw java.io.FileNotFoundException(uri.toString())
+            if ((dataOf[id] ?: data).isEmpty() || refs.none { it.mediaId == id }) throw java.io.FileNotFoundException(uri.toString())
             val f = File(context!!.cacheDir, "video$id.mp4")
-            synchronized(FakeMedia::class.java) { f.writeBytes(data) }
+            synchronized(FakeMedia::class.java) { f.writeBytes(dataOf[id] ?: data) }
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
         }
 
         override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?): AssetFileDescriptor? {
             // The video itself, when a test gave it bytes (Android's thumbnails ask for a picture).
-            if (data.isNotEmpty() && !mimeTypeFilter.startsWith("image/")) return openAssetFile(uri, "r")
+            if ((data.isNotEmpty() || dataOf.isNotEmpty()) && !mimeTypeFilter.startsWith("image/")) return openAssetFile(uri, "r")
             val id = uri.lastPathSegment?.toIntOrNull() ?: return null
             val f = File(context!!.cacheDir, "thumb$id.png")
             // Several thumbnail threads can ask at once: write whole files only (a half-written

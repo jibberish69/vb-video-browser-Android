@@ -57,6 +57,7 @@ class VideoActions(
             Bundle().apply {
                 putParcelableArrayList("waiting", ArrayList(waiting))
                 putParcelableArrayList("removing", ArrayList(removing))
+                renameWaiting?.let { (r, n) -> putParcelable("renameRef", r); putString("renameName", n) }
             }
         }
         activity.lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
@@ -64,6 +65,9 @@ class VideoActions(
                 registry.consumeRestoredStateForKey(STATE_KEY)?.let { b ->
                     androidx.core.os.BundleCompat.getParcelableArrayList(b, "waiting", VideoRef::class.java)?.let { waiting = it }
                     androidx.core.os.BundleCompat.getParcelableArrayList(b, "removing", VideoRef::class.java)?.let { removing = it }
+                    val r = androidx.core.os.BundleCompat.getParcelable(b, "renameRef", VideoRef::class.java)
+                    val n = b.getString("renameName")
+                    if (r != null && n != null) renameWaiting = r to n
                 }
             }
             // 🔒 A move into the vault carries on while the screen is turned or left: show how it's going, or finish it.
@@ -222,21 +226,24 @@ class VideoActions(
 
     /* ---------- ✏ rename ---------- */
 
-    /** A rename waiting for Android's OK to change a video another app made. */
-    private var renameWaiting: Triple<VideoRef, String, (VideoRef) -> Unit>? = null
+    /**
+     * ✏ A rename waiting for Android's OK to change a video another app made (kept if the screen is
+     * turned or recreated meanwhile, so the answer still renames it).
+     */
+    private var renameWaiting: Pair<VideoRef, String>? = null
+
+    /** ✏ Where this screen shows a rename: the video before and after (set by the screen). */
+    var onRenamed: ((VideoRef, VideoRef) -> Unit)? = null
 
     private val askWrite = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val w = renameWaiting ?: return@registerForActivityResult
         renameWaiting = null
-        if (result.resultCode == AppCompatActivity.RESULT_OK) renameNow(w.first, w.second, w.third, askAgain = false)
+        if (result.resultCode == AppCompatActivity.RESULT_OK) renameNow(w.first, w.second, askAgain = false)
         else Toast.makeText(activity, "Not renamed: Android needs your OK to rename a video another app made", Toast.LENGTH_LONG).show()
     }
 
-    /**
-     * ✏ Renames a video's file (keeping its type), with its clips, edits and history following it.
-     * [onRenamed] gets it under its new name.
-     */
-    fun rename(ref: VideoRef, onRenamed: (VideoRef) -> Unit) {
+    /** ✏ Renames a video's file (keeping its type), with its clips, edits and history following it. */
+    fun rename(ref: VideoRef) {
         val u = Uri.parse(ref.uri)
         val why = when {
             ref.isRemote -> "Videos on the PC are renamed in Video Browser on the PC."
@@ -248,24 +255,25 @@ class VideoActions(
         if (why != null) { Toast.makeText(activity, why, Toast.LENGTH_LONG).show(); return }
         Rename.ask(activity, "✏ Rename the video", Rename.baseName(ref.name), "Name") { typed ->
             val name = Rename.fileName(typed, ref.name) ?: return@ask
-            if (name != ref.name) renameNow(ref, name, onRenamed, askAgain = true)
+            if (name != ref.name) renameNow(ref, name, askAgain = true)
         }
     }
 
-    internal fun renameNow(ref: VideoRef, name: String, onRenamed: (VideoRef) -> Unit, askAgain: Boolean) {
+    internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean) {
         val app = activity.applicationContext
         io.execute {
             val result = runCatching { renameFile(app, ref, name) }
             main.post {
+                // The file has its new name: its clips, edits and history follow it, whatever became of this screen.
+                result.onSuccess { to -> Store.relocate(ref, to, private = Store.isPrivate(ref.key)) }
                 if (activity.isDestroyed) return@post
                 result.onSuccess { to ->
-                    Store.relocate(ref, to, private = Store.isPrivate(ref.key))
-                    onRenamed(to)
+                    onRenamed?.invoke(ref, to)
                     Toast.makeText(activity, "✏ Renamed to “${to.name}”", Toast.LENGTH_SHORT).show()
                 }.onFailure { e ->
                     val sender = if (askAgain && e is SecurityException) writeRequest(Uri.parse(ref.uri), e) else null
                     if (sender != null) {
-                        renameWaiting = Triple(ref, name, onRenamed)
+                        renameWaiting = ref to name
                         beforeSystemPrompt()
                         askWrite.launch(IntentSenderRequest.Builder(sender).build())
                     } else {
@@ -564,8 +572,8 @@ class VideoActions(
 
     /* ---------- info ---------- */
 
-    /** ℹ️ A video's details; with [onRenamed], a ✏ Rename button too. */
-    fun showInfo(ref: VideoRef, onRenamed: ((VideoRef) -> Unit)? = null) {
+    /** ℹ️ A video's details; with [canRename], a ✏ Rename button too. */
+    fun showInfo(ref: VideoRef, canRename: Boolean = false) {
         val app = activity.applicationContext
         io.execute {
             val rows = infoRows(ref, app)
@@ -583,7 +591,7 @@ class VideoActions(
                     .setTitle("ℹ️ ${ref.name}")
                     .setView(ScrollView(activity).apply { addView(tv) })
                     .setPositiveButton("OK", null)
-                    .apply { if (onRenamed != null && !ref.isRemote) setNeutralButton("✏ Rename") { _, _ -> rename(ref, onRenamed) } }
+                    .apply { if (canRename && !ref.isRemote) setNeutralButton("✏ Rename") { _, _ -> rename(ref) } }
                     .show()
             }
         }

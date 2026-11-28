@@ -56,6 +56,8 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // ✏ A rename (also one Android asked about while this screen was being recreated) shows here.
+        actions.onRenamed = { old, now -> library.renamed(old, now) }
         Prefs.init(this)
         Store.init(this)
         guard.create()
@@ -142,8 +144,8 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onPutBack(refs: List<VideoRef>) = actions.confirmPutBack(refs)
     override fun onMoveIntoVault(refs: List<VideoRef>) = actions.moveIntoVault(refs)
 
-    override fun onInfo(ref: VideoRef) = actions.showInfo(ref) { library.renamed(ref, it) }
-    override fun onRename(ref: VideoRef) = actions.rename(ref) { library.renamed(ref, it) }
+    override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
+    override fun onRename(ref: VideoRef) = actions.rename(ref)
 
     /** 💡 What's where in the private area: when ? is tapped ([force]), or once if tips are on. */
     private fun privateTips(force: Boolean = false) {

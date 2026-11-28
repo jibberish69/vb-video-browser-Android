@@ -56,6 +56,8 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // ✏ A rename (also one Android asked about while this screen was being recreated) shows here.
+        actions.onRenamed = { old, now -> library.renamed(old, now) }
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)
@@ -169,8 +171,8 @@ class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
     override fun onDelete(refs: List<VideoRef>) = actions.confirmDelete(refs)
     override fun onHide(refs: List<VideoRef>): Boolean { actions.confirmHide(refs) { library.privacyChanged() }; return true }
 
-    override fun onInfo(ref: VideoRef) = actions.showInfo(ref) { library.renamed(ref, it) }
-    override fun onRename(ref: VideoRef) = actions.rename(ref) { library.renamed(ref, it) }
+    override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
+    override fun onRename(ref: VideoRef) = actions.rename(ref)
 
     override fun onLoopClips(refs: List<VideoRef>) {
         startActivity(PlayerActivity.loopIntent(this, refs))

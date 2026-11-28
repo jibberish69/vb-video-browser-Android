@@ -154,6 +154,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // ✏ A rename (also one Android asked about while this screen was being recreated) shows here.
+        actions.onRenamed = { old, now -> renamed(old, now) }
         Prefs.init(this)
         Store.init(this)
         if (isPrivate) guard.create() else app.videobrowser.player.ui.Secure.apply(this)
@@ -993,8 +995,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             13 -> tile.seekBy(-back * 1000L)
             14 -> tile.seekBy(ahead * 1000L)
             15 -> toggleGridLayout()
-            16 -> (tile.wallClip?.video ?: tile.ref)?.let { r -> actions.showInfo(r) { now -> renamed(r, now) } }
-            39 -> tile.ref?.let { r -> actions.rename(r) { now -> renamed(r, now) } }
+            16 -> (tile.wallClip?.video ?: tile.ref)?.let { r -> actions.showInfo(r, canRename = true) }
+            39 -> tile.ref?.let { r -> actions.rename(r) }
             17 -> tile.ref?.let { r ->
                 tile.pause()
                 actions.confirmDelete(listOf(r))

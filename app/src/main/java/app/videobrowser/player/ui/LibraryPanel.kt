@@ -350,6 +350,8 @@ class LibraryPanel(
             val made = VideoFiles.privateVideos(app) { f ->
                 Store.get(VideoRef.keyOf(f.name, f.length()))?.ref?.durationMs ?: 0
             }
+            // Gallery videos the vault already has copies of (by the gallery entry, never by name).
+            val copied = Vault.copiedFrom(app)
             val phone = if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList()
             main.post {
                 spinner.visibility = GONE
@@ -358,9 +360,8 @@ class LibraryPanel(
                 Store.setPrivate(made, true)
                 // 🔒 Hidden videos still in the gallery: other apps see them there. One already
                 // copied into the vault (Android wasn't allowed to remove the gallery's) shows once.
-                val kept = made.mapTo(HashSet()) { it.key }
                 stillInGallery = phone.filter { Store.isPrivate(it.key) }
-                val inGallery = stillInGallery.filter { it.key !in kept }
+                val inGallery = stillInGallery.filter { it.uri !in copied }
                 // Clips, edits and history point at the vault's copy, or at the gallery's video if it's only there.
                 Store.syncWithLibrary(made + inGallery)
                 showGalleryNote()

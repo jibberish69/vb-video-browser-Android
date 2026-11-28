@@ -50,6 +50,8 @@ object Vault {
         val path: String?,
         val taken: Long,
         val mime: String,
+        /** The gallery entry it was copied from. */
+        val from: String?,
     )
 
     /** A video in the phone's media library: it can be moved in. */
@@ -57,7 +59,37 @@ object Vault {
 
     fun entries(context: Context): List<Entry> = (dir(context).listFiles() ?: emptyArray()).mapNotNull { read(it) }
 
-    fun entryFor(context: Context, key: String): Entry? = entries(context).firstOrNull { it.ref.key == key }
+    /**
+     * The vault's copy of the gallery video [ref], if it has one: copied from that very gallery
+     * entry, and still the same bytes (checked at both ends and in size). Two different videos can
+     * share a name and size, so those alone never decide it.
+     */
+    fun copyOf(context: Context, ref: VideoRef): Entry? {
+        val e = entries(context).firstOrNull { it.from == ref.uri } ?: return null
+        return if (sameBytes(context, Uri.parse(ref.uri), e.file)) e else null
+    }
+
+    private fun sameBytes(context: Context, src: Uri, f: File): Boolean = runCatching {
+        val pfd = context.contentResolver.openFileDescriptor(src, "r") ?: return false
+        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { a ->
+            java.io.FileInputStream(f).use { b ->
+                val size = f.length()
+                if (pfd.statSize >= 0 && pfd.statSize != size) return false
+                val span = minOf(size, CHECK_BYTES.toLong()).toInt()
+                fun read(ch: java.nio.channels.FileChannel, at: Long): ByteArray {
+                    val buf = java.nio.ByteBuffer.allocate(span)
+                    ch.position(at)
+                    while (buf.hasRemaining() && ch.read(buf) > 0) Unit
+                    return buf.array().copyOf(buf.position())
+                }
+                val ends = listOf(0L, maxOf(0L, size - span)).distinct()
+                ends.all { at -> read(a.channel, at).contentEquals(read(b.channel, at)) }
+            }
+        }
+    }.getOrDefault(false)
+
+    /** How much of each end of a video [copyOf] compares. */
+    private const val CHECK_BYTES = 1 shl 20
 
     fun entryAt(context: Context, uri: String): Entry? = entries(context).firstOrNull { it.ref.uri == uri }
 
@@ -83,6 +115,7 @@ object Vault {
             path = o.optString("path").ifEmpty { null },
             taken = o.optLong("taken"),
             mime = o.optString("mime").ifEmpty { "video/mp4" },
+            from = o.optString("from").ifEmpty { null },
         )
     }
 
@@ -91,11 +124,14 @@ object Vault {
         for (f in dir(context).listFiles() ?: emptyArray()) if (f.isDirectory && read(f) == null) f.deleteRecursively()
     }
 
-    /** Bytes still to be copied for these videos (ones already in the vault need none). */
+    /** Bytes still to be copied for these videos (at most: ones already copied in need none). */
     fun bytesToCopy(context: Context, refs: List<VideoRef>): Long {
-        val have = entries(context).mapTo(HashSet()) { it.ref.key }
-        return refs.filter { canMoveIn(it) && it.key !in have }.sumOf { maxOf(0L, it.size) }
+        val have = entries(context).mapNotNullTo(HashSet()) { it.from }
+        return refs.filter { canMoveIn(it) && it.uri !in have }.sumOf { maxOf(0L, it.size) }
     }
+
+    /** The gallery entries the vault has copies of (their originals may still be in the gallery). */
+    fun copiedFrom(context: Context): Set<String> = entries(context).mapNotNullTo(HashSet()) { it.from }
 
     /** Room left in VB Player's storage (the same space the gallery uses, on most phones). */
     fun freeBytes(context: Context): Long = runCatching { VideoFiles.privateDir(context).apply { mkdirs() }.usableSpace }.getOrDefault(0L)
@@ -128,8 +164,9 @@ object Vault {
      * the same saved clips and history). The gallery's original is left for the screen to remove.
      */
     fun copyIn(context: Context, ref: VideoRef, progress: (Long) -> Unit = {}, cancelled: () -> Boolean = { false }): VideoRef {
-        entryFor(context, ref.key)?.let { return it.ref }
         require(canMoveIn(ref)) { "not a video in the phone's library" }
+        // Already copied from this very gallery entry (Android wasn't allowed to remove it then).
+        copyOf(context, ref)?.let { return it.ref }
         val src = Uri.parse(ref.uri)
         val d = details(context, src)
         val folder = File(dir(context), UUID.randomUUID().toString().substring(0, 12))
