@@ -131,7 +131,8 @@ class VaultStorageActivity : VBActivity() {
                     addView(text("${g.size} copies of “${g.first().ref!!.name}” · ${Format.size(g.first().bytes)} each", 15f, R.color.text))
                     addView(text("Keeping the first saved; the others free ${Format.size(extra.sumOf { it.bytes })}.", 13f, R.color.muted))
                     addView(pill("🗑 Delete ${extra.size} extra cop${if (extra.size == 1) "y" else "ies"}") {
-                        actions.confirmDelete(extra.map { it.ref!! })
+                        // Their clips, history and timeline parts stay, with the copy kept.
+                        actions.confirmDelete(extra.map { it.ref!! }, copiesOf = g.first().ref!!)
                     }.named("storage:dupe$i"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
                 }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
             }

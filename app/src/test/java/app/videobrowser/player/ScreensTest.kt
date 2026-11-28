@@ -3924,6 +3924,45 @@ class ScreensTest {
         assertTrue(VaultStorage.scan(app).items.isEmpty())
     }
 
+    @Test fun deletingAnExtraCopyWithTheSameNameKeepsTheClipsAndTimelinePartsOfTheCopyKept() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        // The same video twice, under the same name: one saved record (name and size) for both.
+        val body = ByteArray(1_200_000) { (it % 241).toByte() }
+        val kept = File(VideoFiles.privateDir(app).apply { mkdirs() }, "Trip.mp4").apply { writeBytes(body); setLastModified(1_000_000) }
+        val extra = File(VideoFiles.fromAppsDir(app).apply { deleteRecursively(); mkdirs() }, "Trip.mp4").apply { writeBytes(body); setLastModified(2_000_000) }
+        val keptUri = android.net.Uri.fromFile(kept).toString()
+        val extraRef = VideoRef(android.net.Uri.fromFile(extra).toString(), "Trip.mp4", body.size.toLong(), durationMs = 60_000, width = 1280, height = 720)
+        // Played from the extra copy: its clip, and a timeline part, point there.
+        Store.touch(extraRef).pos = 12_000
+        Store.setPrivate(listOf(extraRef), true)
+        val clip = Store.addClip(extraRef, 5_000, 9_000, 1, 0, null)
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Trip bits", listOf(EditPart(extraRef, 5_000, 9_000))))
+        val a = open(Robolectric.buildActivity(VaultStorageActivity::class.java))
+        fun waitScan() { val end = System.currentTimeMillis() + 5_000; while (a.summaryForTest() == null && System.currentTimeMillis() < end) { Thread.sleep(20); idle() } }
+        waitScan()
+        assertEquals(listOf(listOf(keptUri, extraRef.uri)), a.duplicatesForTest().map { g -> g.map { it.ref!!.uri } })
+        named(a, "storage:dupe0")!!.performClick(); idle()
+        val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(said(ask), said(ask).contains("stay, with the copy kept"))
+        ask.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        val end = System.currentTimeMillis() + 5_000
+        while (extra.exists() && System.currentTimeMillis() < end) { Thread.sleep(20); idle() }
+        idle()
+        assertTrue(!extra.exists() && kept.exists())
+        // What was saved stays, on the copy kept, still private; its length is still known for trimming.
+        val r = Store.get(extraRef.key)
+        assertTrue("record kept", r != null)
+        assertEquals(keptUri, r!!.ref.uri)
+        assertEquals(60_000L, r.ref.durationMs)
+        assertEquals(12_000L, r.pos)
+        assertEquals(listOf(clip.id), r.clips.map { it.id })
+        assertTrue(Store.isPrivate(extraRef.key))
+        val part = Store.edit(e.id)!!.parts.single()
+        assertEquals(keptUri, part.video.uri)
+        assertEquals(60_000L, part.video.durationMs)
+    }
+
     @Test fun quickLockTurningThePhoneFaceDownOrShakingItLocksAndLeaves() {
         // The detector: face down for half a second; three hard jolts.
         val flip = QuickLock.Detector(flip = true, shake = false)
@@ -4306,8 +4345,10 @@ class ScreensTest {
         shadowOf(app).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         pics.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
         val end = System.currentTimeMillis() + 5_000
-        while (folder.listFiles().isNullOrEmpty() && System.currentTimeMillis() < end) { Thread.sleep(50); idle() }
-        assertEquals(listOf("Beach 0-12.jpg"), folder.listFiles()!!.map { it.name })
+        // Until the copy is in place: it's written to a hidden staging file first, then renamed.
+        fun names() = folder.listFiles()?.map { it.name }.orEmpty()
+        while (names() != listOf("Beach 0-12.jpg") && System.currentTimeMillis() < end) { Thread.sleep(50); idle() }
+        assertEquals(listOf("Beach 0-12.jpg"), names())
         assertTrue(Privacy.unlocked)
         folder.deleteRecursively()
     }

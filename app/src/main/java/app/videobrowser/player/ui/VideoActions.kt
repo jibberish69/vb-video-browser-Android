@@ -44,6 +44,8 @@ class VideoActions(
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var waiting: List<VideoRef> = emptyList()
+    /** 💾 The copy kept when [waiting] are extra copies of it (their saved data moves onto it). */
+    private var waitingCopiesOf: VideoRef? = null
     /** 🔒 Gallery originals of videos copied into the vault, waiting for Android's OK to remove them. */
     private var removing: List<VideoRef> = emptyList()
     private var progress: AlertDialog? = null
@@ -56,6 +58,7 @@ class VideoActions(
         registry.registerSavedStateProvider(STATE_KEY) {
             Bundle().apply {
                 putParcelableArrayList("waiting", ArrayList(waiting))
+                waitingCopiesOf?.let { putParcelable("copiesOf", it) }
                 putParcelableArrayList("removing", ArrayList(removing))
                 renameWaiting?.let { (r, n) -> putParcelable("renameRef", r); putString("renameName", n) }
             }
@@ -64,6 +67,7 @@ class VideoActions(
             override fun onCreate(owner: androidx.lifecycle.LifecycleOwner) {
                 registry.consumeRestoredStateForKey(STATE_KEY)?.let { b ->
                     androidx.core.os.BundleCompat.getParcelableArrayList(b, "waiting", VideoRef::class.java)?.let { waiting = it }
+                    waitingCopiesOf = androidx.core.os.BundleCompat.getParcelable(b, "copiesOf", VideoRef::class.java)
                     androidx.core.os.BundleCompat.getParcelableArrayList(b, "removing", VideoRef::class.java)?.let { removing = it }
                     val r = androidx.core.os.BundleCompat.getParcelable(b, "renameRef", VideoRef::class.java)
                     val n = b.getString("renameName")
@@ -90,17 +94,22 @@ class VideoActions(
 
     private val askSystem = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val refs = waiting
+        val copiesOf = waitingCopiesOf
         waiting = emptyList()
+        waitingCopiesOf = null
         if (result.resultCode == AppCompatActivity.RESULT_OK) {
             // Android 11+: the system deleted them. Android 10: allowed now, so try again.
-            if (Build.VERSION.SDK_INT >= 30) finished(refs, emptyList()) else deleteNow(refs)
+            if (Build.VERSION.SDK_INT >= 30) finished(refs, emptyList(), copiesOf) else deleteNow(refs, copiesOf)
         }
     }
 
     /* ---------- delete ---------- */
 
-    /** Asks first, then deletes the files from the phone. */
-    fun confirmDelete(refs: List<VideoRef>) {
+    /**
+     * Asks first, then deletes the files from the phone. [copiesOf]: they're extra copies of that
+     * video, which stays; their clips, history and timeline parts move onto it instead of going.
+     */
+    fun confirmDelete(refs: List<VideoRef>, copiesOf: VideoRef? = null) {
         val links = refs.filter { it.isRemote }
         val local = refs - links.toSet()
         if (local.isEmpty()) {
@@ -111,16 +120,17 @@ class VideoActions(
         AlertDialog.Builder(activity)
             .setTitle("Delete $what?")
             .setMessage(
-                "This deletes the file${if (local.size == 1) "" else "s"} from the phone, with ${if (local.size == 1) "its" else "their"} clips and history in VB Player. It can't be undone." +
+                if (copiesOf != null) "This deletes the extra cop${if (local.size == 1) "y" else "ies"} from the phone. Clips, history and timeline parts stay, with the copy kept. It can't be undone."
+                else "This deletes the file${if (local.size == 1) "" else "s"} from the phone, with ${if (local.size == 1) "its" else "their"} clips and history in VB Player. It can't be undone." +
                     if (links.isNotEmpty()) "\n\n${links.size} video${if (links.size == 1) "" else "s"} from the PC will be left alone." else ""
             )
-            .setPositiveButton("Delete") { _, _ -> deleteNow(local) }
+            .setPositiveButton("Delete") { _, _ -> deleteNow(local, copiesOf) }
             .setNegativeButton("Keep", null)
             .show()
     }
 
     /** Deletes without asking (after [confirmDelete], or for tests). */
-    fun deleteNow(refs: List<VideoRef>) {
+    fun deleteNow(refs: List<VideoRef>, copiesOf: VideoRef? = null) {
         val media = refs.filter { it.uri.startsWith("content://media/") }
         val others = refs - media.toSet()
         io.execute {
@@ -134,9 +144,9 @@ class VideoActions(
                 main.post {
                     // The screen was recreated (turned) while deleting: its launcher and views are gone.
                     // Keep the saved data tidy; the new screen reloads its list, and the rest can be deleted again.
-                    if (activity.isDestroyed) { if (done.isNotEmpty()) Store.forget(done); return@post }
-                    if (needAsk.isNotEmpty()) askToDelete(needAsk)
-                    if (done.isNotEmpty() || failed.isNotEmpty()) finished(done, failed)
+                    if (activity.isDestroyed) { if (done.isNotEmpty()) forget(done, copiesOf); return@post }
+                    if (needAsk.isNotEmpty()) askToDelete(needAsk, copiesOf)
+                    if (done.isNotEmpty() || failed.isNotEmpty()) finished(done, failed, copiesOf)
                 }
             }
         }
@@ -174,7 +184,7 @@ class VideoActions(
     }
 
     /** Android asks the user itself before an app deletes videos it didn't make. */
-    private fun askToDelete(refs: List<VideoRef>) {
+    private fun askToDelete(refs: List<VideoRef>, copiesOf: VideoRef?) {
         val uris = refs.map { Uri.parse(it.uri) }
         val sender = runCatching {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -184,18 +194,19 @@ class VideoActions(
                 Android10.deleteRequest(activity.contentResolver, uris[0])
             } else null
         }.getOrNull()
-        if (sender == null) { finished(emptyList(), refs); return }
+        if (sender == null) { finished(emptyList(), refs, copiesOf); return }
         waiting = refs
+        waitingCopiesOf = copiesOf
         beforeSystemPrompt()
         askSystem.launch(IntentSenderRequest.Builder(sender).build())
     }
 
-    private fun finished(done: List<VideoRef>, failed: List<VideoRef>) {
+    private fun finished(done: List<VideoRef>, failed: List<VideoRef>, copiesOf: VideoRef?) {
         if (done.isNotEmpty()) {
             // Close what shows them first: a closing player tile saves its place, which would bring
             // the saved record back (and, for a private video, outside the private area).
             onDeleted(done)
-            Store.forget(done)
+            forget(done, copiesOf)
         }
         val msg = when {
             failed.isEmpty() -> "Deleted ${if (done.size == 1) "1 video" else "${done.size} videos"}"
@@ -203,6 +214,20 @@ class VideoActions(
             else -> "Deleted ${done.size}; couldn't delete ${failed.size}"
         }
         Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * Deleted videos are forgotten, unless they were extra copies of [copiesOf]: then what was saved
+     * for them moves onto it. A copy with the same name and size shares its saved record, which
+     * forgetting would take from the copy kept.
+     */
+    private fun forget(done: List<VideoRef>, copiesOf: VideoRef?) {
+        if (copiesOf == null) { Store.forget(done); return }
+        val private = Store.isPrivate(copiesOf.key) || done.any { Store.isPrivate(it.key) }
+        // The same video: its length and size as saved (a storage list doesn't read them), for trimming.
+        val known = (listOf(copiesOf) + done).mapNotNull { Store.get(it.key)?.ref }.firstOrNull { it.durationMs > 0 }
+        val kept = if (copiesOf.durationMs <= 0 && known != null) copiesOf.copy(durationMs = known.durationMs, width = known.width, height = known.height) else copiesOf
+        for (r in done) if (r.uri != kept.uri) Store.relocate(r, kept, private)
     }
 
     /** Android 10's way of asking to delete another app's video. */
