@@ -385,9 +385,10 @@ class TimelineActivity : AppCompatActivity() {
     internal fun trimTo(i: Int, a: Long, z: Long, clipToo: Boolean = false) {
         val p = blocks.getOrNull(i)?.part ?: return
         val clip = if (clipToo) Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end } else null
+        // The clip as trimmed, before it may join the block next to it (which moves the blocks after it up).
+        val now = TimelineMath.trimmed(p, a, z, p.video.durationMs)
         blocks = TimelineMath.trim(blocks, i, a, z, p.video.durationMs)
-        val now = blocks.getOrNull(i)?.part
-        if (clip != null && now != null) Store.updateClip(p.video.key, clip.copy(start = now.start, end = now.end))
+        if (clip != null) Store.updateClip(p.video.key, clip.copy(start = now.start, end = now.end))
         changed()
         paintShelf()
     }

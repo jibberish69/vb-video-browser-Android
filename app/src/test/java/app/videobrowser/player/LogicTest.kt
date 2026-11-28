@@ -729,6 +729,16 @@ class LogicTest {
         assertEquals(listOf(a to 3), tm.trim(bl, 1, 10_000, 15_000).map { it.part to it.repeat })
     }
 
+    @Test fun aGifWithAPartWhosePicturesCantBeReadIsNotSaved() {
+        val g = app.videobrowser.player.edits.GifPlan
+        assertEquals(null, g.unreadPart(intArrayOf(10, 10), intArrayOf(10, 9)))
+        assertEquals("the second gave none", 1, g.unreadPart(intArrayOf(10, 10), intArrayOf(10, 0)))
+        assertEquals("a part too short to be asked for any is fine", null, g.unreadPart(intArrayOf(10, 0, 5), intArrayOf(10, 0, 5)))
+        // The trimmed part, worked out before it may join its neighbour.
+        val v = VideoRef("content://media/external/video/media/1", "A.mp4", durationMs = 60_000)
+        assertEquals(58_000L to 60_000L, app.videobrowser.player.player.TimelineMath.trimmed(EditPart(v, 0, 1_000), 58_000, 70_000, 60_000).let { it.start to it.end })
+    }
+
     @Test fun gifsAreWrittenSoOtherReadersShowThemExactly() {
         val w = 200; val h = 150
         val rnd = Random(7)

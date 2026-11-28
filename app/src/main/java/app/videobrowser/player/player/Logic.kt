@@ -957,10 +957,16 @@ object TimelineMath {
      */
     fun trim(blocks: List<Block>, i: Int, start: Long, end: Long, durationMs: Long = 0): List<Block> {
         if (i !in blocks.indices) return blocks
+        val p = trimmed(blocks[i].part, start, end, durationMs)
+        return tidy(blocks.toMutableList().also { it[i] = it[i].copy(part = p) })
+    }
+
+    /** ✂ [p] made to run from [start] to [end] as [trim] does it (before it may join the block next to it). */
+    fun trimmed(p: EditPart, start: Long, end: Long, durationMs: Long = 0): EditPart {
         var s = minOf(start, end).coerceAtLeast(0)
         var e = maxOf(start, end, s + EditPlan.MIN_PART_MS)
         if (durationMs > 0 && e > durationMs) { e = durationMs; s = s.coerceAtMost((e - EditPlan.MIN_PART_MS).coerceAtLeast(0)) }
-        return tidy(blocks.toMutableList().also { it[i] = it[i].copy(part = it[i].part.copy(start = s, end = e)) })
+        return p.copy(start = s, end = e)
     }
 
     /** Moves a block (while dragging, without joining neighbours: [tidy] once it's let go). */

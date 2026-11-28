@@ -3160,6 +3160,21 @@ class ScreensTest {
         assertTrue(plain.none { item -> item.effects.videoEffects.any { it is FadeMatrix } })
     }
 
+    @Test fun aClipTrimmedIntoTheOneBeforeItChangesItsOwnSavedClip() {
+        grant()
+        val c0 = Store.addClip(ref(0), 10_000, 15_000, 1, 0, null)
+        val c1 = Store.addClip(ref(0), 20_000, 24_000, 1, 0, null)
+        val c2 = Store.addClip(ref(1), 30_000, 34_000, 1, 0, null)
+        val a = open(Robolectric.buildActivity(TimelineActivity::class.java, TimelineActivity.intent(app)))
+        idle(20)
+        a.add(ClipRef(ref(0), c0)); a.add(ClipRef(ref(0), c1)); a.add(ClipRef(ref(1), c2)); idle()
+        // The second trimmed to just what the first is: they join (one block, played twice).
+        a.trimTo(1, 10_000, 15_000, clipToo = true); idle()
+        assertEquals(listOf(ref(0).key to 2, ref(1).key to 1), a.blocksForTest().map { it.part.video.key to it.repeat })
+        assertEquals("its own saved clip", 10_000L to 15_000L, Store.clips(ref(0).key).single { it.id == c1.id }.let { it.start to it.end })
+        assertEquals("not the one after it", 30_000L to 34_000L, Store.clips(ref(1).key).single { it.id == c2.id }.let { it.start to it.end })
+    }
+
     @Test fun aTimelineReopensRightAfterItsEditWasRemovedTurnedPrivateOrTheScreenRecreated() {
         grant()
         Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
@@ -3903,6 +3918,30 @@ class ScreensTest {
         assertEquals(listOf("Trip (2).mp4", "Trip.mp4"), movies.listFiles()!!.map { it.name }.sorted())
         assertEquals(6_000L, File(movies, "Trip (2).mp4").length())
         movies.deleteRecursively()
+    }
+
+    @Test @Config(sdk = [28])
+    fun onAndroid9APrivatePictureAsksForStorageBeforeGoingToTheGallery() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        PrivatePictures.save(app, Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }, "Beach 0-12.jpg")
+        val pics = open(Robolectric.buildActivity(PicturesActivity::class.java))
+        idle(20)
+        (named(pics, "pictures:grid") as androidx.recyclerview.widget.RecyclerView).getChildAt(0).performClick(); idle(20)
+        named(pics, "pictures:gallery")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val asked = shadowOf(pics).lastRequestedPermission
+        assertTrue("asks first", asked.requestedPermissions.contains(Manifest.permission.WRITE_EXTERNAL_STORAGE))
+        val folder = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "VB Player")
+        assertTrue("nothing copied before the answer", folder.listFiles().isNullOrEmpty())
+        // Allowed: the copy goes ahead, and the private area stayed open through the prompt.
+        shadowOf(app).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        pics.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
+        val end = System.currentTimeMillis() + 5_000
+        while (folder.listFiles().isNullOrEmpty() && System.currentTimeMillis() < end) { Thread.sleep(50); idle() }
+        assertEquals(listOf("Beach 0-12.jpg"), folder.listFiles()!!.map { it.name })
+        assertTrue(Privacy.unlocked)
+        folder.deleteRecursively()
     }
 
     @Test @Config(sdk = [28])

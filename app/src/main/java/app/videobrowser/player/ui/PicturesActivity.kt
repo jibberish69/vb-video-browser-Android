@@ -209,14 +209,33 @@ class PicturesActivity : AppCompatActivity() {
             .setTitle("Put a copy in the gallery?")
             .setMessage("The copy goes in Pictures/VB Player, where WhatsApp, Photos and other apps can see it. This one stays here too.")
             .setPositiveButton("Copy it") { _, _ ->
-                val app = applicationContext
-                io.execute {
-                    val ok = runCatching { PrivatePictures.copyToGallery(app, f) }.isSuccess
-                    main.post { Toast.makeText(this, if (ok) "📷 Copied to Pictures/VB Player" else "Couldn't copy it", Toast.LENGTH_SHORT).show() }
-                }
+                // Android 8 and 9: the gallery's folders need the storage permission first.
+                if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    copyWaiting = f
+                    guard.expectReturn()
+                    askWrite.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else copyToGallery(f)
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** The picture to copy once Android answers the storage permission prompt. */
+    private var copyWaiting: File? = null
+
+    private val askWrite = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        val f = copyWaiting ?: return@registerForActivityResult
+        copyWaiting = null
+        if (ok) copyToGallery(f)
+        else Toast.makeText(this, "VB Player needs the storage permission to put a copy in Pictures", Toast.LENGTH_LONG).show()
+    }
+
+    private fun copyToGallery(f: File) {
+        val app = applicationContext
+        io.execute {
+            val ok = runCatching { PrivatePictures.copyToGallery(app, f) }.isSuccess
+            main.post { Toast.makeText(this, if (ok) "📷 Copied to Pictures/VB Player" else "Couldn't copy it", Toast.LENGTH_SHORT).show() }
+        }
     }
 
     private fun decode(f: File, want: Int): Bitmap? {
