@@ -1040,9 +1040,15 @@ class DeviceTest {
             "errors ${main { tiles.mapNotNull { it.messageText() } }}; read-ahead share ${app.videobrowser.player.player.BufferBudget.share() / 1024 / 1024} MB of ${Runtime.getRuntime().maxMemory() / 1024 / 1024} MB")
         screenshot("twelve-videos")
         assertEquals("all twelve playing", 12, playingNow)
-        // Still going a while later (no stalls once they all read from the shared budget).
+        // Still going a while later (no stalls once they all read from the shared budget): each one's
+        // place has moved on. Not "playing" at one instant: twelve decoders on this emulator make a tile
+        // rebuffer for a moment now and then, which is not a stall.
+        val before = main { tiles.map { it.player.currentPosition } }
         Thread.sleep(3_000)
-        assertEquals(12, main { tiles.count { it.player.isPlaying } })
+        val after = main { tiles.map { it.player.currentPosition } }
+        val moved = before.indices.map { abs(after[it] - before[it]) }
+        log("twelve: moved over 3 s (ms) $moved; playing now ${main { tiles.count { it.player.isPlaying } }}")
+        assertTrue("all twelve moved on: $moved", moved.all { it > 500 })
     }
 
     @Test fun theSceneFinderFindsWhereThePictureChanges() {

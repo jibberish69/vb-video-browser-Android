@@ -1066,8 +1066,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /* ---------- 🔗 in sync ---------- */
 
-    /** Videos playing in sync: each one's place when it began, and the one leading now. */
-    private class Sync(val offsets: LinkedHashMap<VideoTile, Long>, var leader: VideoTile)
+    /**
+     * Videos playing in sync: each one's place when it began, the one leading now, and the speed
+     * they all play at ([speed]: as chosen, apart from the small catch-up nudges sync gives the others).
+     */
+    private class Sync(val offsets: LinkedHashMap<VideoTile, Long>, var leader: VideoTile, var speed: Float)
     private var sync: Sync? = null
     /** The tile a finger last came down on. */
     private var lastTouched: VideoTile? = null
@@ -1089,7 +1092,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val offsets = LinkedHashMap<VideoTile, Long>()
         tiles.forEach { offsets[it] = if (fromStart) 0L else it.player.currentPosition }
         if (fromStart) tiles.forEach { it.stopLoop(); it.player.setSeekParameters(SeekParameters.EXACT); it.player.seekTo(0) }
-        sync = Sync(offsets, leader)
+        sync = Sync(offsets, leader, leader.player.playbackParameters.speed)
         root.removeCallbacks(syncTick)
         root.post(syncTick)
         Toast.makeText(this, "🔗 ${tiles.size} videos in sync: play, pause or move any one and the others follow. ⋯ → Play in sync turns it off.", Toast.LENGTH_LONG).show()
@@ -1099,8 +1102,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val s = sync ?: return
         sync = null
         root.removeCallbacks(syncTick)
-        val speed = s.leader.player.playbackParameters.speed
-        s.offsets.keys.filter { it in grid.order }.forEach { it.setSpeed(speed) }
+        s.offsets.keys.filter { it in grid.order }.forEach { it.setSpeed(s.speed) }
         if (!quiet) Toast.makeText(this, "🔗 Not in sync any more", Toast.LENGTH_SHORT).show()
     }
 
@@ -1113,9 +1115,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val s = sync ?: return false
         val tiles = s.offsets.keys.filter { it in grid.order && it.mode == VideoTile.Mode.NORMAL }
         if (tiles.size < 2) { stopSync(); return false }
-        val lead = s.leader.takeIf { it in tiles } ?: tiles.first().also { s.leader = it }
+        val lead = s.leader.takeIf { it in tiles } ?: tiles.first().also { s.leader = it; it.setSpeed(s.speed) }
         val playing = lead.player.playWhenReady
-        val speed = lead.player.playbackParameters.speed
+        // The leader is never nudged: a new speed on it is one chosen, for all of them.
+        if (lead.player.playbackParameters.speed != s.speed) s.speed = lead.player.playbackParameters.speed
+        val speed = s.speed
         val at = lead.player.currentPosition
         for (t in tiles) {
             if (t === lead) continue
@@ -1138,8 +1142,14 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     override fun onTileTouched(tile: VideoTile) {
         lastTouched = tile
-        sync?.let { if (tile in it.offsets) it.leader = tile }
+        sync?.let { s ->
+            // A follower may be nudged faster or slower just now: it leads at the speed chosen.
+            if (tile in s.offsets && tile !== s.leader) { s.leader = tile; tile.setSpeed(s.speed) }
+        }
     }
+
+    /** For tests: the speed the videos in sync play at. */
+    internal fun syncSpeedForTest(): Float? = sync?.speed
 
     /* ---------- 📉 when the phone can't keep up ---------- */
 

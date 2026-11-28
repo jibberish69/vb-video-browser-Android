@@ -612,7 +612,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 wallClip = wallClip?.let { if (hit(it.video)) ClipRef(now, it.clip) else it }
                 if (moved) repoint(old.uri) { id -> wallItems[id]?.let { wallItem(it) } }
             }
-            Mode.NORMAL -> Unit
+            // The whole video, moved (a video VB Player made, renamed): its source follows it, at the same place.
+            Mode.NORMAL -> if (moved) repoint(old.uri) { _ -> player.currentMediaItem?.buildUpon()?.setUri(now.uri)?.build() }
         }
         if (ref?.let { hit(it) } == true) {
             ref = now

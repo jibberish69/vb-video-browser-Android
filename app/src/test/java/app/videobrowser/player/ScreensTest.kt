@@ -3374,6 +3374,45 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun inSyncTheSpeedChosenStaysWhoeverLeads() {
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Left.mp4", 600_000), longRef("Right.mp4", 600_000)))))
+        idle()
+        val (t0, t1) = a.tiles[0] to a.tiles[1]
+        a.onMoreItem(t0, 46, t0); idle()
+        // The follower is being nudged slower just as it's touched: it leads at the speed chosen.
+        t1.setSpeed(0.92f); idle()
+        val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 5f, 5f, 0)
+        t1.dispatchTouchEvent(down); down.recycle()
+        // Let go at once (held, it would play fast until let go).
+        val up = MotionEvent.obtain(0, 10, MotionEvent.ACTION_UP, 5f, 5f, 0)
+        t1.dispatchTouchEvent(up); up.recycle()
+        tick(600); idle()
+        assertEquals(1f, a.syncSpeedForTest()!!, 0.001f)
+        assertEquals(1f, t1.player.playbackParameters.speed, 0.001f)
+        assertEquals(1f, t0.player.playbackParameters.speed, 0.001f)
+        // A speed chosen on the leader is for all of them, and stays once sync ends.
+        t1.setSpeed(1.5f); tick(600); idle()
+        assertEquals(1.5f, a.syncSpeedForTest()!!, 0.001f)
+        assertEquals(1.5f, t0.player.playbackParameters.speed, 0.001f)
+        a.stopSync()
+        assertEquals(listOf(1.5f, 1.5f), a.tiles.map { it.player.playbackParameters.speed })
+        a.finish()
+    }
+
+    @Test fun aPlayingVideoRenamedToANewPlaceKeepsPlayingFromThere() {
+        val old = longRef("Made.mp4", 600_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(old))))
+        idle()
+        val t = a.tiles[0]
+        t.player.seekTo(42_000); idle()
+        val now = old.copy(uri = android.net.Uri.fromFile(File(app.cacheDir, "missing-Renamed.mp4")).toString(), name = "Renamed.mp4")
+        t.renamed(old, now); idle()
+        assertEquals(now.uri, t.player.currentMediaItem?.localConfiguration?.uri?.toString())
+        assertEquals(42_000.0, t.player.currentPosition.toDouble(), 50.0)
+        assertEquals("Renamed.mp4", t.ref?.name)
+        a.finish()
+    }
+
     @Test fun whenThePhoneCantKeepUpTheVideosNotWatchedCanPause() {
         val refs = (0 until 3).map { longRef("V$it.mp4", 600_000) }
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, refs)))
