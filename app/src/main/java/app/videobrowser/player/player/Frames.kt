@@ -62,8 +62,16 @@ object Frames {
         return Bitmap.createBitmap(b, c[0], c[1], c[2] - c[0], c[3] - c[1])
     }
 
-    /** Saves it as a JPEG in Pictures/VB Player, where the gallery sees it. Android 8 and 9 need the storage permission. */
-    fun save(context: Context, b: Bitmap, fileName: String): Uri {
+    /** The video it's from was hidden while the picture was being saved: it must be kept privately instead. */
+    class BecamePrivate : Exception("its video was hidden meanwhile")
+
+    /**
+     * Saves it as a JPEG in Pictures/VB Player, where the gallery sees it. Android 8 and 9 need the
+     * storage permission. [staysPrivate] is asked at the last moment, with the saved data's lock
+     * held (hiding takes it too): if its video was hidden meanwhile, nothing shows up and
+     * [BecamePrivate] is thrown.
+     */
+    fun save(context: Context, b: Bitmap, fileName: String, staysPrivate: () -> Boolean = { false }): Uri {
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
@@ -77,7 +85,11 @@ object Frames {
             try {
                 resolver.openOutputStream(uri)?.use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
                     ?: throw IllegalStateException("Android didn't open the picture for writing")
-                resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                // Still pending, so unseen: shown only if its video is still not private.
+                synchronized(app.videobrowser.player.data.Store) {
+                    if (staysPrivate()) throw BecamePrivate()
+                    resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                }
             } catch (e: Exception) {
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
@@ -86,9 +98,20 @@ object Frames {
         }
         @Suppress("DEPRECATION")
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), FOLDER).apply { mkdirs() }
-        val name = app.videobrowser.player.player.ExportPlan.unique(fileName) { File(dir, it).exists() }
-        val f = File(dir, name)
-        f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        // Written under a name the gallery passes over (it starts with a dot), then given its own.
+        val part = File.createTempFile(".vb-", ".part", dir)
+        lateinit var f: File
+        try {
+            part.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            synchronized(app.videobrowser.player.data.Store) {
+                if (staysPrivate()) throw BecamePrivate()
+                f = File(dir, app.videobrowser.player.player.ExportPlan.unique(fileName) { File(dir, it).exists() })
+                if (!part.renameTo(f)) throw java.io.IOException("couldn't name the picture")
+            }
+        } catch (e: Exception) {
+            part.delete()
+            throw e
+        }
         MediaScannerConnection.scanFile(context, arrayOf(f.path), arrayOf("image/jpeg"), null)
         return Uri.fromFile(f)
     }

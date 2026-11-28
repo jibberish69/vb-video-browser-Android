@@ -16,7 +16,8 @@ adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow || adb shell appop
 # Two big, high-bitrate videos like a phone camera's (1080p at 60 Mbit/s, 20 s, about 150 MB each),
 # for the test of adding a second video to one playing (the reported crash): the test videos
 # bundled with the tests are tiny, so they never fill a player's read-ahead.
-command -v ffmpeg >/dev/null || sudo apt-get install -y ffmpeg >/dev/null || true
+# (Not on GitHub's machines: installed here, after refreshing the package lists, which may be stale.)
+command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; } || true
 for n in 1 2; do
   if command -v ffmpeg >/dev/null; then
     ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1920x1080:rate=30,noise=alls=40:allf=t+u" \

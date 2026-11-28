@@ -1183,19 +1183,25 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                     val exact = Frames.exact(app, r.uri, at)?.let { Frames.applyLook(it, look) }
                     val full = exact ?: shown?.let { Frames.applyLook(it, look, shape = false) } ?: throw IllegalStateException("no picture to save")
                     val pic = if (zoomed) Frames.crop(full, z) else full
-                    if (keepPrivate) Uri.fromFile(PrivatePictures.save(app, pic, FrameMath.fileName(r.name, at)))
-                    else Frames.save(app, pic, FrameMath.fileName(r.name, at))
+                    val name = FrameMath.fileName(r.name, at)
+                    if (keepPrivate) Uri.fromFile(PrivatePictures.save(app, pic, name)) to true
+                    else try {
+                        // Hidden while its frame was being read: it stays private after all.
+                        Frames.save(app, pic, name, staysPrivate = { Store.isPrivate(r.key) || Store.isPrivateUri(r.uri) }) to false
+                    } catch (_: Frames.BecamePrivate) {
+                        Uri.fromFile(PrivatePictures.save(app, pic, name)) to true
+                    }
                 }
                 runOnUiThread {
                     if (!isDestroyed) {
                         val msg = when {
                             result.isFailure -> "Couldn't save the picture"
-                            keepPrivate -> "📷 Saved privately: 🔒 Private → ⋮ → 📷 Pictures"
+                            result.getOrNull()?.second == true -> "📷 Saved privately: 🔒 Private → ⋮ → 📷 Pictures"
                             else -> "📷 Saved in Pictures/${Frames.FOLDER}"
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    done?.invoke(result.getOrNull())
+                    done?.invoke(result.getOrNull()?.first)
                 }
             }.start()
         }

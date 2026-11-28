@@ -41,6 +41,7 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Vault
+import app.videobrowser.player.player.Frames
 import app.videobrowser.player.ui.PicturesActivity
 import app.videobrowser.player.data.PrivatePictures
 import app.videobrowser.player.edits.JobsActivity
@@ -3024,6 +3025,33 @@ class ScreensTest {
         assertTrue("$picked", ref(0).key !in picked)
         assertTrue(wall.tiles.none { it.wallClip?.video?.key == ref(0).key })
         wall.finish()
+    }
+
+    @Test fun aFrameWhoseVideoWasHiddenMeanwhileNeverReachesTheGallery() {
+        val b = Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        // Hidden while the picture was being made: it doesn't show up, and the caller keeps it privately.
+        val threw = runCatching { Frames.save(app, b, "Beach 0-12.jpg") { true } }.exceptionOrNull()
+        assertTrue("$threw", threw is Frames.BecamePrivate)
+        val put = FakeMedia.inserted.single()
+        assertTrue("the pending picture was taken back out", FakeMedia.deleted.any { it.lastPathSegment == put.values.getAsLong("_id").toString() })
+        // Not hidden: it's published.
+        Frames.save(app, b, "Lake 0-05.jpg") { false }
+        assertEquals(2, FakeMedia.inserted.size)
+    }
+
+    @Test fun privatePicturesSavedAtOnceEachGetTheirOwnFile() {
+        val pics = (0 until 6).map { k -> Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(k * 40, 0, 0)) } }
+        // Warm the image encoder on this thread first (see setUp).
+        PrivatePictures.save(app, pics[0], "warm.jpg").delete()
+        val start = java.util.concurrent.CountDownLatch(1)
+        val saved = java.util.Collections.synchronizedList(ArrayList<File>())
+        val threads = pics.map { b -> Thread { start.await(); saved += PrivatePictures.save(app, b, "Same second.jpg") } }
+        threads.forEach { it.start() }
+        start.countDown()
+        threads.forEach { it.join(10_000) }
+        assertEquals(6, saved.map { it.name }.toSet().size)
+        assertEquals(6, PrivatePictures.list(app).size)
+        assertTrue("no half-written files left", PrivatePictures.dir(app).listFiles()!!.none { it.name.endsWith(".part") })
     }
 
     @Test fun anEditSavedAgainIsMadeInAFileOfItsOwn() {

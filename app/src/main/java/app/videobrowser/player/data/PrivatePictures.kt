@@ -20,20 +20,30 @@ object PrivatePictures {
     /** Newest first. */
     fun list(context: Context): List<File> =
         (dir(context).listFiles() ?: emptyArray())
-            .filter { it.isFile && it.name.endsWith(".jpg", ignoreCase = true) && it.length() > 0 }
+            .filter { it.isFile && !it.name.startsWith(".") && it.name.endsWith(".jpg", ignoreCase = true) && it.length() > 0 }
             .sortedByDescending { it.lastModified() }
 
     fun count(context: Context) = list(context).size
 
-    /** Saves [b] as [fileName] (or a free name like it); written whole or not at all. */
+    /**
+     * Saves [b] as [fileName] (or a free name like it); written whole or not at all. Each save
+     * writes a file of its own, and the name is picked when it's done (one at a time), so two
+     * saves at once never share either.
+     */
     fun save(context: Context, b: Bitmap, fileName: String): File {
         val d = dir(context).apply { mkdirs() }
-        val name = ExportPlan.unique(fileName) { File(d, it).exists() }
-        val tmp = File(d, ".$name.part")
-        tmp.outputStream().use { if (!b.compress(Bitmap.CompressFormat.JPEG, 95, it)) throw IOException("couldn't make the picture") }
-        val f = File(d, name)
-        if (!tmp.renameTo(f)) { tmp.delete(); throw IOException("couldn't save the picture") }
-        return f
+        val tmp = File.createTempFile(".pic-", ".part", d)
+        try {
+            tmp.outputStream().use { if (!b.compress(Bitmap.CompressFormat.JPEG, 95, it)) throw IOException("couldn't make the picture") }
+            synchronized(this) {
+                val f = File(d, ExportPlan.unique(fileName) { File(d, it).exists() })
+                if (!tmp.renameTo(f)) throw IOException("couldn't save the picture")
+                return f
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
     }
 
     fun delete(context: Context, f: File): Boolean =
