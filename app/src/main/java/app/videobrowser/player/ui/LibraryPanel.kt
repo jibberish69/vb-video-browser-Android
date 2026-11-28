@@ -178,8 +178,7 @@ class LibraryPanel(
                 override fun afterTextChanged(s: Editable?) {
                     query = s?.toString()?.trim() ?: ""
                     // The way into the private area: type its PIN here.
-                    if (!privateMode && !pickMode && Privacy.isValidPin(query) && Privacy.check(query)) {
-                        Privacy.unlock()
+                    if (!privateMode && !pickMode && Privacy.isValidPin(query) && Privacy.open(query)) {
                         setText("")
                         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
                         listener.onOpenPrivate()
@@ -353,6 +352,8 @@ class LibraryPanel(
             loaded = true
             buildChips()
             refresh()
+            // A search asked for finds nothing, as an empty phone would.
+            listener.onScanned(HiddenRepo.Result(emptyList(), emptyMap(), searchedPhone = Prefs.privateScanAll))
             return
         }
         spinner.visibility = VISIBLE
@@ -373,6 +374,16 @@ class LibraryPanel(
 
     /** The private area: hidden files found on the phone, plus phone videos hidden in VB Player. */
     private fun reloadPrivate() {
+        // 🎭 A decoy session: an empty private area (the phone isn't searched, nothing is changed).
+        if (Privacy.decoy) {
+            stillInGallery = emptyList()
+            all = emptyList()
+            loaded = true
+            showGalleryNote()
+            buildChips()
+            refresh()
+            return
+        }
         spinner.visibility = VISIBLE
         val app = context.applicationContext
         io.execute {

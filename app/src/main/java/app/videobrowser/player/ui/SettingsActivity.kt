@@ -239,6 +239,12 @@ class SettingsActivity : VBActivity() {
                 }
             }
             add(pill("Change the PIN") { PinDialogs.changePin(this) { build() } }, "change the pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            add(pill(if (app.videobrowser.player.data.Privacy.hasDecoy()) "🎭 Decoy PIN: change or remove" else "🎭 Set a decoy PIN") { PinDialogs.decoyPin(this) { build() } },
+                "decoy pin second pin empty private area forced", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            add(text("A decoy PIN opens the private area looking empty, for when someone makes you open it.", 13f, R.color.muted), "decoy pin empty")
+            val ql = app.videobrowser.player.data.QuickLock.choices
+            choice("📴 Quick lock: lock and leave at once when you…", ql.map { it.second }, ql.indexOfFirst { it.first == Prefs.quickLock }.coerceAtLeast(0)) { Prefs.quickLock = ql[it].first }
+            add(text("While the private area shows, it locks, closes and goes to the phone's home screen.", 13f, R.color.muted), "quick lock flip face down shake")
             val times = app.videobrowser.player.data.Privacy.lockTimes
             choice("⏱ Lock after leaving VB Player", listOf("At once", "1 min", "5 min", "15 min"),
                 times.indexOf(Prefs.lockAfterMs).coerceAtLeast(0)) { Prefs.lockAfterMs = times[it] }

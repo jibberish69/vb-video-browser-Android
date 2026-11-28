@@ -35,6 +35,37 @@ object Privacy {
         return MessageDigest.isEqual(hash(pin, salt), want)
     }
 
+    /* ---------- 🎭 the decoy PIN ---------- */
+
+    fun hasDecoy() = Prefs.decoyHash.isNotEmpty()
+
+    /** A second PIN that opens an empty-looking private area. Never the same as the real one. */
+    fun setDecoyPin(pin: String) {
+        require(isValidPin(pin) && !check(pin))
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        Prefs.decoySalt = Base64.encodeToString(salt, Base64.NO_WRAP)
+        Prefs.decoyHash = Base64.encodeToString(hash(pin, salt), Base64.NO_WRAP)
+    }
+
+    fun clearDecoy() { Prefs.decoySalt = ""; Prefs.decoyHash = "" }
+
+    fun checkDecoy(pin: String): Boolean {
+        if (!hasDecoy() || !isValidPin(pin)) return false
+        val salt = runCatching { Base64.decode(Prefs.decoySalt, Base64.NO_WRAP) }.getOrNull() ?: return false
+        val want = runCatching { Base64.decode(Prefs.decoyHash, Base64.NO_WRAP) }.getOrNull() ?: return false
+        return MessageDigest.isEqual(hash(pin, salt), want)
+    }
+
+    /**
+     * Opens with [pin]: the real PIN opens the private area; the decoy PIN opens it looking empty
+     * ([decoy]). False for any other.
+     */
+    fun open(pin: String): Boolean = when {
+        check(pin) -> { unlock(); true }
+        checkDecoy(pin) -> { unlock(decoy = true); true }
+        else -> false
+    }
+
     private fun hash(pin: String, salt: ByteArray): ByteArray =
         SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
             .generateSecret(PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, 256)).encoded
@@ -57,12 +88,24 @@ object Privacy {
     /** Left for a system screen (the folder picker, Android's settings): open this long at most, if the lock timer is shorter. */
     const val SYSTEM_SCREEN_MS = 3 * 60_000L
 
-    fun unlock() { unlocked = true; leftAt = 0L }
+    /**
+     * 🎭 Opened with the decoy PIN: everything private looks empty (lists read nothing, the phone
+     * isn't searched for hidden files). Nothing private is changed; the real PIN or a fingerprint
+     * opens it as it is.
+     */
+    var decoy = false
+        private set
+
+    fun unlock(decoy: Boolean = false) { unlocked = true; leftAt = 0L; this.decoy = decoy }
 
     fun lock() {
         unlocked = false
         leftAt = 0L
+        decoy = false
     }
+
+    /** What a private list shows: nothing in a decoy session. */
+    fun <T> shown(list: List<T>): List<T> = if (decoy) emptyList() else list
 
     /** The choices for ⚙ Lock timer, in milliseconds (0: at once). */
     val lockTimes = listOf(0L, 60_000L, 5 * 60_000L, 15 * 60_000L)
@@ -92,10 +135,12 @@ object Privacy {
             }
             if (!counted) { counted = true; showing++ }
             leftAt = 0L
+            QuickLock.showing(activity)
             return true
         }
 
         fun stop() {
+            QuickLock.gone(activity)
             if (counted) { counted = false; showing = maxOf(0, showing - 1) }
             if (showing == 0 && !activity.isChangingConfigurations) {
                 when {
@@ -111,5 +156,5 @@ object Privacy {
     }
 
     /** For tests. */
-    fun resetForTest() { unlocked = false; showing = 0; leftAt = 0L; allowMs = 0L }
+    fun resetForTest() { unlocked = false; showing = 0; leftAt = 0L; allowMs = 0L; decoy = false; QuickLock.resetForTest() }
 }

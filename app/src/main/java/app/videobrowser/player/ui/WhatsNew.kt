@@ -21,11 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🔗", "Play in sync: with two or more videos, ⋯ → Play in sync. Play, pause or move any one and the others follow, for several angles or a before and after."),
-        Line("👆", "Drag a finger sideways across a video's picture in the library to flip through it without opening it."),
-        Line("🗂", "The library in sections by date or folder, a compact list view, and sorting by smallest or shortest (the sort button)."),
-        Line("🎨", "Themes: Light, Dark or True black, six accent colours, and larger text (⚙ Settings → Look)."),
-        Line("📉", "Too many videos for the phone? VB Player notices the stutter and offers to pause the ones you're not watching."),
+        Line("📴", "Quick lock: turn the phone face down while the private area shows and it locks and goes to the home screen (or shake it: ⚙ Settings → Private area)."),
+        Line("🎭", "Decoy PIN: a second PIN that opens the private area looking empty, for when someone makes you open it (⚙ Settings → Private area)."),
+        Line("💾", "Private storage (🔒 Private → ⋮): how much room it takes, the biggest videos, and the same video kept twice, to delete the extra copies."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

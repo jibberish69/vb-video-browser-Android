@@ -36,6 +36,7 @@ object PinDialogs {
                 when {
                     !Privacy.isValidPin(p) -> Toast.makeText(context, "Use 4 to 8 digits", Toast.LENGTH_LONG).show()
                     p != b.text.toString() -> Toast.makeText(context, "The two PINs were different", Toast.LENGTH_LONG).show()
+                    Privacy.checkDecoy(p) -> Toast.makeText(context, "That's the decoy PIN: choose another", Toast.LENGTH_LONG).show()
                     else -> {
                         Privacy.setPin(p)
                         Toast.makeText(context, "PIN saved. Type it in the library's search box to open the private area.", Toast.LENGTH_LONG).show()
@@ -45,6 +46,34 @@ object PinDialogs {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /**
+     * 🎭 The decoy PIN: set, changed or removed, after the real PIN (so someone who only knows the
+     * decoy can't change it).
+     */
+    fun decoyPin(context: Context, onDone: () -> Unit = {}) {
+        if (!Privacy.hasPin()) { Toast.makeText(context, "Set the private area's PIN first", Toast.LENGTH_LONG).show(); return }
+        confirmPin(context, "🎭 Decoy PIN", "Your real PIN first.") {
+            val a = pinField(context, "Decoy PIN (4 to 8 digits)")
+            val b = pinField(context, "The same PIN again")
+            AlertDialog.Builder(context)
+                .setTitle(if (Privacy.hasDecoy()) "🎭 Change the decoy PIN" else "🎭 Set a decoy PIN")
+                .setMessage("If someone makes you open the private area, type this one instead: it opens it looking empty. Your hidden videos, clips, edits and pictures stay as they are, out of sight. Your real PIN and your fingerprint open it as usual.")
+                .setView(box(context, a, b))
+                .setPositiveButton("Save") { _, _ ->
+                    val p = a.text.toString()
+                    when {
+                        !Privacy.isValidPin(p) -> Toast.makeText(context, "Use 4 to 8 digits", Toast.LENGTH_LONG).show()
+                        p != b.text.toString() -> Toast.makeText(context, "The two PINs were different", Toast.LENGTH_LONG).show()
+                        Privacy.check(p) -> Toast.makeText(context, "That's your real PIN: choose another", Toast.LENGTH_LONG).show()
+                        else -> { Privacy.setDecoyPin(p); Toast.makeText(context, "🎭 Decoy PIN saved", Toast.LENGTH_SHORT).show(); onDone() }
+                    }
+                }
+                .apply { if (Privacy.hasDecoy()) setNeutralButton("Remove it") { _, _ -> Privacy.clearDecoy(); onDone() } }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
     }
 
     /**
@@ -82,7 +111,7 @@ object PinDialogs {
             .setTitle("Private area")
             .setView(box(context, a))
             .setPositiveButton("Open") { _, _ ->
-                if (Privacy.check(a.text.toString())) { Privacy.unlock(); onOk() }
+                if (Privacy.open(a.text.toString())) onOk()
                 else Toast.makeText(context, "Wrong PIN", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)

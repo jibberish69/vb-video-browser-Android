@@ -219,7 +219,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         // Changed elsewhere meanwhile (the edit tools, the Edits tab): show it as it is now. One that has
         // become private (or no longer is) belongs to the other mode; one deleted meanwhile (its video
         // deleted) isn't kept or saved back: either way another timeline opens.
-        val e = Store.edit(editId)
+        val e = Store.edit(editId)?.takeUnless { isPrivate && Privacy.decoy }
         when {
             e != null && Store.isPrivateEdit(e) == isPrivate -> load(e)
             e != null || blocks.isNotEmpty() -> open("")
@@ -243,7 +243,8 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
 
     /** Opens [id] (or, if it's gone, the last one changed; or a new, empty one). */
     private fun open(id: String) {
-        val e = Store.edit(id)?.takeIf { Store.isPrivateEdit(it) == isPrivate } ?: timelines().firstOrNull()
+        // 🎭 A decoy session: no private timeline, however it was remembered.
+        val e = (if (isPrivate && Privacy.decoy) null else Store.edit(id)?.takeIf { Store.isPrivateEdit(it) == isPrivate }) ?: timelines().firstOrNull()
         if (e != null) load(e) else startNew()
     }
 

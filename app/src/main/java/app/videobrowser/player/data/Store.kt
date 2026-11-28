@@ -264,7 +264,7 @@ object Store {
 
     /** Edits of normal videos, or (private = true) the ones with a private video; last changed first. */
     @Synchronized
-    fun edits(private: Boolean = false): List<Edit> =
+    fun edits(private: Boolean = false): List<Edit> = if (private && Privacy.decoy) emptyList() else
         edits.values.filter { isPrivateEdit(it) == private }.sortedWith(compareByDescending<Edit> { it.updated }.thenByDescending { it.created })
 
     @Synchronized
@@ -293,21 +293,22 @@ object Store {
 
     /** Clips from normal videos, or (private = true) only from private ones. */
     @Synchronized
-    fun allClips(private: Boolean = false): List<ClipRef> =
+    fun allClips(private: Boolean = false): List<ClipRef> = if (private && Privacy.decoy) emptyList() else
         records.values.filter { (it.ref.key in privateKeys) == private }
             .flatMap { r -> r.clips.filter { it.on }.map { ClipRef(r.ref, it) } }
             .sortedByDescending { it.clip.created }
 
     /** 🏷 Every tag on these clips (normal ones, or private ones), with how many clips have it, most used first. */
     @Synchronized
-    fun allTags(private: Boolean = false): List<Pair<String, Int>> =
+    fun allTags(private: Boolean = false): List<Pair<String, Int>> = if (private && Privacy.decoy) emptyList() else
         records.values.filter { (it.ref.key in privateKeys) == private }
             .flatMap { r -> r.clips.flatMap { it.tags } }
             .groupingBy { it }.eachCount().toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
 
     /** Records of normal videos, or (private = true) only of private ones. */
     @Synchronized
-    fun all(private: Boolean = false): List<VideoRecord> = records.values.filter { (it.ref.key in privateKeys) == private }
+    fun all(private: Boolean = false): List<VideoRecord> =
+        if (private && Privacy.decoy) emptyList() else records.values.filter { (it.ref.key in privateKeys) == private }
 
     @Synchronized
     fun isPrivate(key: String) = key in privateKeys

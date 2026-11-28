@@ -110,9 +110,11 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     private fun paint() {
         Exports.refreshPrivacy()
         list.removeAllViews()
-        val now = Exports.current
-        val waiting = Exports.waitingJobs()
-        val done = Exports.history()
+        // 🎭 A decoy session: private jobs aren't there at all.
+        val decoy = Privacy.decoy
+        val now = Exports.current?.takeUnless { decoy && it.private }
+        val waiting = Exports.waitingJobs().filterNot { decoy && it.private }
+        val done = Exports.history().filterNot { decoy && it.private }
         if (now == null && waiting.isEmpty() && done.isEmpty()) {
             list.addView(text(
                 "Nothing being saved.\n\nSave clips or an edit as a video file: ⬇ in the clip tools, the Clips tab's ⬇ Save as one video, or an edit's ⋯ → ⬇ Save as a video file. It shows here while it's made, with ⏹ Cancel.",

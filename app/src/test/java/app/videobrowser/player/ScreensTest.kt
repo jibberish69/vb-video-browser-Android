@@ -32,6 +32,8 @@ import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.QuickLock
+import app.videobrowser.player.data.VaultStorage
 import app.videobrowser.player.util.color
 import app.videobrowser.player.util.Looks
 import org.junit.Assert.assertNotEquals
@@ -70,6 +72,7 @@ import app.videobrowser.player.player.PlaybackService
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.ui.VaultStorageActivity
 import app.videobrowser.player.ui.LibraryMath
 import app.videobrowser.player.player.Gesture
 import app.videobrowser.player.player.PracticePlan
@@ -2872,7 +2875,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Play in sync"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Decoy PIN"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
@@ -3406,6 +3409,22 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun aVideoHiddenWhileItPlaysInTheBackgroundIsClosedAtOnce() {
+        Prefs.backgroundSound = true
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0), ref(1))))
+        controllers += c
+        val a = c.setup().get(); idle()
+        a.tiles.forEach { it.player.playWhenReady = true }
+        c.pause().stop(); idle()
+        // Hidden from the library meanwhile: its tile goes now, not when the player comes back.
+        Store.setPrivate(listOf(ref(0)), true); idle()
+        assertEquals(listOf(ref(1).key), a.tiles.map { it.ref?.key })
+        // The last one hidden too: the screen ends, and with it the session and its notification.
+        Store.setPrivate(listOf(ref(1)), true); idle()
+        assertTrue(a.isFinishing)
+        Prefs.backgroundSound = false
+    }
+
     @Test fun inSyncTheSpeedChosenStaysWhoeverLeads() {
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Left.mp4", 600_000), longRef("Right.mp4", 600_000)))))
         idle()
@@ -3813,6 +3832,116 @@ class ScreensTest {
     }
 
     /* ---------- private area ---------- */
+
+    @Test fun theDecoyPinOpensThePrivateAreaLookingEmptyAndChangesNothing() {
+        grant()
+        Privacy.setPin("2468")
+        Privacy.setDecoyPin("1357")
+        assertTrue("never the real PIN", runCatching { Privacy.setDecoyPin("2468") }.isFailure)
+        Store.setPrivate(listOf(ref(1)), true)
+        Store.addClip(ref(1), 1_000, 5_000, 1, 0, null)
+        Store.saveEdit(Edit(Store.newEditId(), "Secret edit", listOf(EditPart(ref(1), 0, 5_000))))
+        PrivatePictures.save(app, Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888), "Secret 0-01.jpg")
+        // The decoy PIN typed in the library's search opens it.
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        findView(home.window.decorView, android.widget.EditText::class.java)!!.setText("1357"); idle()
+        assertTrue(Privacy.unlocked && Privacy.decoy)
+        // Everything private looks empty.
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(40)
+        assertTrue(findView(priv.window.decorView, LibraryPanel::class.java)!!.rowsForTest().isEmpty())
+        assertTrue(!treeText(priv.window.decorView).contains(ref(1).name))
+        shot(priv, "85-private-decoy")
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java, Intent(app, ClipsActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
+        idle(20)
+        assertTrue(clips.shownForTest().isEmpty())
+        val edits = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app, private = true)))
+        idle(20)
+        assertTrue(!treeText(edits.window.decorView).contains("Secret edit"))
+        val pics = open(Robolectric.buildActivity(PicturesActivity::class.java))
+        idle(20)
+        assertEquals(0, (named(pics, "pictures:grid") as androidx.recyclerview.widget.RecyclerView).adapter!!.itemCount)
+        // Nothing was changed: the real PIN opens it as it was.
+        Privacy.lock()
+        assertTrue(Privacy.open("2468") && !Privacy.decoy)
+        assertTrue(Store.isPrivate(ref(1).key))
+        assertEquals(1, Store.allClips(private = true).size)
+        assertEquals(1, Store.edits(private = true).size)
+        assertEquals(1, PrivatePictures.list(app).size)
+        // A wrong PIN opens nothing; the decoy can be removed.
+        Privacy.lock()
+        assertTrue(!Privacy.open("9999"))
+        Privacy.clearDecoy()
+        assertTrue(!Privacy.open("1357"))
+    }
+
+    @Test fun privateStorageShowsWhatTakesRoomAndDeletesExtraCopies() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val dir = VideoFiles.privateDir(app).apply { mkdirs() }
+        val body = ByteArray(1_500_000) { (it % 251).toByte() }
+        val first = File(dir, "Party.mp4").apply { writeBytes(body); setLastModified(1_000_000) }
+        val copy = File(dir, "Party (2).mp4").apply { writeBytes(body); setLastModified(2_000_000) }
+        File(dir, "Small.mp4").writeBytes(ByteArray(200_000) { 7 })
+        PrivatePictures.save(app, Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888), "Frame 0-01.jpg")
+        val a = open(Robolectric.buildActivity(VaultStorageActivity::class.java))
+        fun waitScan() { val end = System.currentTimeMillis() + 5_000; while (a.summaryForTest() == null && System.currentTimeMillis() < end) { Thread.sleep(20); idle() } }
+        waitScan()
+        val s = a.summaryForTest()!!
+        assertEquals(3, s.count(VaultStorage.Kind.MADE))
+        assertEquals(1, s.count(VaultStorage.Kind.PICTURE))
+        assertEquals(listOf("Party.mp4", "Party (2).mp4", "Small.mp4").toSet(), s.videos.map { it.ref!!.name }.toSet())
+        assertEquals("biggest first", "Small.mp4", s.videos.last().ref!!.name)
+        assertEquals(listOf(listOf("Party.mp4", "Party (2).mp4")), a.duplicatesForTest().map { g -> g.map { it.ref!!.name } })
+        assertTrue(treeText(a.window.decorView).contains("2 copies of “Party.mp4”"))
+        shot(a, "86-private-storage")
+        // 🗑 the extra copy: the first saved stays.
+        named(a, "storage:dupe0")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        val end = System.currentTimeMillis() + 5_000
+        while (copy.exists() && System.currentTimeMillis() < end) { Thread.sleep(20); idle() }
+        assertTrue(!copy.exists() && first.exists())
+        // 🎭 In a decoy session: nothing.
+        Privacy.lock(); Privacy.setDecoyPin("1357"); Privacy.open("1357")
+        assertTrue(VaultStorage.scan(app).items.isEmpty())
+    }
+
+    @Test fun quickLockTurningThePhoneFaceDownOrShakingItLocksAndLeaves() {
+        // The detector: face down for half a second; three hard jolts.
+        val flip = QuickLock.Detector(flip = true, shake = false)
+        assertTrue("face up", !flip.sample(0, 0f, 0f, 9.8f))
+        assertTrue("just turned over", !flip.sample(100, 0f, 0.5f, -9.7f))
+        assertTrue("not yet half a second", !flip.sample(400, 0f, 0.5f, -9.7f))
+        assertTrue(flip.sample(620, 0.2f, 0.3f, -9.8f))
+        assertTrue("held upright, then down only briefly: no", !flip.sample(700, 0f, 9.8f, 0f) && !flip.sample(800, 0f, 0f, -9.8f) && !flip.sample(1_000, 0f, 9.8f, 0f))
+        val shake = QuickLock.Detector(flip = false, shake = true)
+        assertTrue("one jolt", !shake.sample(0, 30f, 0f, 9.8f))
+        assertTrue("the same jolt, a moment later, counts once", !shake.sample(50, 30f, 0f, 9.8f))
+        assertTrue(!shake.sample(300, -30f, 0f, 9.8f))
+        assertTrue(shake.sample(600, 30f, 0f, 9.8f))
+        assertTrue("walking along: never", (0 until 100).none { shake.sample(2_000L + it * 20, 3f, 2f, 11f) })
+        // On a private screen: locks, closes it, and goes to the phone's home screen.
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val c = Robolectric.buildActivity(PrivateActivity::class.java)
+        val priv = open(c); idle(20)
+        shadowOf(app).clearNextStartedActivities()
+        for (t in 0L..700L step 50) QuickLock.feed(t, 0f, 0f, -9.8f)
+        idle()
+        assertTrue(!Privacy.unlocked)
+        assertTrue(priv.isFinishing)
+        val home = shadowOf(app).nextStartedActivity
+        assertEquals(Intent.ACTION_MAIN, home?.action)
+        assertTrue(home!!.hasCategory(Intent.CATEGORY_HOME))
+        // Off in ⚙: nothing happens.
+        Prefs.quickLock = QuickLock.OFF
+        Privacy.unlock()
+        val again = open(Robolectric.buildActivity(PrivateActivity::class.java)); idle(20)
+        for (t in 0L..700L step 50) QuickLock.feed(t, 0f, 0f, -9.8f)
+        assertTrue(Privacy.unlocked && !again.isFinishing)
+        Prefs.quickLock = QuickLock.FLIP
+    }
 
     @Test fun typingThePinInSearchOpensThePrivateArea() {
         grant()

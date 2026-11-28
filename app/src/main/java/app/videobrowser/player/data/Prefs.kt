@@ -87,6 +87,19 @@ object Prefs {
         set(v) = sp.edit().putInt("clipMinStars", v).apply()
 
     /** Private area PIN: salted hash only (never the PIN itself). */
+    /** 📴 Quick lock: "flip" (face down), "shake", "both" or "off". */
+    var quickLock: String
+        get() = sp.getString("quickLock", QuickLock.FLIP) ?: QuickLock.FLIP
+        set(v) = sp.edit().putString("quickLock", v).apply()
+
+    /** 🎭 The decoy PIN: salted hash only, like the real one. */
+    var decoySalt: String
+        get() = sp.getString("decoySalt", "") ?: ""
+        set(v) = sp.edit().putString("decoySalt", v).apply()
+    var decoyHash: String
+        get() = sp.getString("decoyHash", "") ?: ""
+        set(v) = sp.edit().putString("decoyHash", v).apply()
+
     var pinSalt: String
         get() = sp.getString("pinSalt", "") ?: ""
         set(v) = sp.edit().putString("pinSalt", v).apply()

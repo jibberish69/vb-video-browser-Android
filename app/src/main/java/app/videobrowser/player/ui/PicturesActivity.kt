@@ -152,7 +152,7 @@ class PicturesActivity : VBActivity() {
     }
 
     private fun reload() {
-        files = PrivatePictures.list(this)
+        files = app.videobrowser.player.data.Privacy.shown(PrivatePictures.list(this))
         empty.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
         grid.adapter?.notifyDataSetChanged()
         if (showing >= files.size) close()

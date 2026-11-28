@@ -102,6 +102,9 @@
         <activity
             android:name=".ui.PicturesActivity"
             android:exported="false" />
+        <activity
+            android:name=".ui.VaultStorageActivity"
+            android:exported="false" />
 
         <!-- 🎧 Lets the sound play on with the player in the background, and media controls (the
              notification, lock screen, headphones, Bluetooth) reach it. -->

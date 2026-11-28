@@ -193,6 +193,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         kidsLock = KidsLock(this) { setControls(true) }
         root.addView(kidsLock, flp(MATCH, MATCH))
         setContentView(root)
+        // 🔒 A video hidden while this plays (as background sound, say): closed at once, with its
+        // notification and lock-screen controls, not only once the screen comes back.
+        if (!isPrivate) Store.addListener(privacyWatch)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, root).apply {
@@ -1781,7 +1784,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (keep == null) abandonFocus()
     }
 
+    /** Store changes can come from any thread: looked at on the main one. */
+    private val privacyWatch: () -> Unit = { root.post { if (!isFinishing && !isDestroyed) closeNowPrivate() } }
+
     override fun onDestroy() {
+        Store.removeListener(privacyWatch)
         root.removeCallbacks(syncTick)
         root.removeCallbacks(watchDecoders)
         root.removeCallbacks(hide)

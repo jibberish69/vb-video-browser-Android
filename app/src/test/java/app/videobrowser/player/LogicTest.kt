@@ -848,6 +848,24 @@ class LogicTest {
         assertTrue("unknown: never said", !st.tooMany(12, null))
     }
 
+    @Test fun theSameVideoKeptTwiceIsFoundByItsLengthAndBothEnds() {
+        val dir = java.nio.file.Files.createTempDirectory("vbstore").toFile()
+        val rnd = Random(3)
+        val body = ByteArray(3_000_000).also { rnd.nextBytes(it) }
+        fun file(name: String, bytes: ByteArray, at: Long) = java.io.File(dir, name).apply { writeBytes(bytes); setLastModified(at) }
+        val a = file("a.mp4", body, 1_000_000)
+        val b = file("b.mp4", body, 2_000_000)
+        val c = file("c.mp4", body.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }, 3_000_000) // same length, last byte differs
+        val d = file("d.mp4", body.copyOf(2_000_000), 4_000_000)
+        val vs = app.videobrowser.player.data.VaultStorage
+        fun item(f: java.io.File) = app.videobrowser.player.data.VaultStorage.Item(f, f.length(), app.videobrowser.player.data.VaultStorage.Kind.MADE, VideoRef("file://" + f.path, f.name, f.length()))
+        val groups = vs.duplicates(listOf(item(c), item(b), item(a), item(d)))
+        assertEquals("one pair: a and b, the first saved first", listOf(listOf("a.mp4", "b.mp4")), groups.map { g -> g.map { it.file.name } })
+        assertEquals(vs.fingerprint(a), vs.fingerprint(b))
+        assertNotEquals(vs.fingerprint(a), vs.fingerprint(c))
+        dir.deleteRecursively()
+    }
+
     @Test fun scrubbingSlowsOffTheBarAndStepsAFrame() {
         val sm = app.videobrowser.player.player.ScrubMath
         assertEquals(1f, sm.fineness(10f))
