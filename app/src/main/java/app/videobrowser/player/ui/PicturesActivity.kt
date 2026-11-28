@@ -63,6 +63,8 @@ class PicturesActivity : VBActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Turned while Android asked for the storage permission: the picture to copy once it answers.
+        savedInstanceState?.getString(STATE_COPY)?.let { p -> copyWaiting = File(p).takeIf { it.isFile } }
         Prefs.init(this)
         guard.create()
         val top = LinearLayout(this).apply {
@@ -227,8 +229,13 @@ class PicturesActivity : VBActivity() {
             .show()
     }
 
-    /** The picture to copy once Android answers the storage permission prompt. */
+    /** The picture to copy once Android answers the storage permission prompt (kept if the screen is made again meanwhile). */
     private var copyWaiting: File? = null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        copyWaiting?.let { outState.putString(STATE_COPY, it.path) }
+    }
 
     private val askWrite = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
         val f = copyWaiting ?: return@registerForActivityResult
@@ -281,6 +288,8 @@ class PicturesActivity : VBActivity() {
     }
 
     companion object {
+        private const val STATE_COPY = "vbplayer.pictures.copyWaiting"
+
         fun intent(context: Context) = Intent(context, PicturesActivity::class.java)
     }
 }

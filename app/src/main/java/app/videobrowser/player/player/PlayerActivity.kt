@@ -374,7 +374,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 return true
             }
             i.getStringExtra(EXTRA_MODE) == MODE_WALL -> {
-                return startWall(i.getIntExtra(EXTRA_MIN_STARS, 0), i.getStringExtra(EXTRA_QUERY) ?: "", i.getBooleanExtra(EXTRA_IN_ORDER, false))
+                return startWall(i.getIntExtra(EXTRA_MIN_STARS, 0), i.getStringExtra(EXTRA_QUERY) ?: "", i.getBooleanExtra(EXTRA_IN_ORDER, false), i.getStringExtra(EXTRA_TAG) ?: "")
             }
         }
         i.getStringExtra(EXTRA_EDIT)?.let { id ->
@@ -481,14 +481,15 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /* ---------- clip wall ---------- */
 
-    private fun startWall(minStars: Int, query: String, inOrder: Boolean): Boolean {
+    /** [tag]: 🏷 only clips with this tag, kept apart from [query]'s words (a tag may have spaces: "best of"). */
+    private fun startWall(minStars: Int, query: String, inOrder: Boolean, tag: String = ""): Boolean {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
         val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
             (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
             else Store.allClips(private = isPrivate)
         val clips = pool.filter { c ->
-            c.clip.rating >= minStars && words.all { w ->
+            c.clip.rating >= minStars && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
                 (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
             }
         }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
@@ -1815,6 +1816,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         const val EXTRA_MIN_STARS = "minStars"
         const val EXTRA_QUERY = "query"
         const val EXTRA_IN_ORDER = "inOrder"
+        /** 🏷 The wall plays only clips with this tag. */
+        const val EXTRA_TAG = "tag"
         const val EXTRA_ALL_CLIPS = "allClips"
         const val EXTRA_LOOP_START = "loopStart"
         const val EXTRA_LOOP_END = "loopEnd"
@@ -1861,11 +1864,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         /** One tile looping each video's clips (or the whole video, if it has none), one after another. */
         fun loopIntent(context: Context, refs: List<VideoRef>): Intent = intent(context, refs).putExtra(EXTRA_LOOP_CLIPS, true)
 
-        fun wallIntent(context: Context, minStars: Int, query: String, inOrder: Boolean): Intent =
+        fun wallIntent(context: Context, minStars: Int, query: String, inOrder: Boolean, tag: String = ""): Intent =
             Intent(context, PlayerActivity::class.java)
                 .putExtra(EXTRA_MODE, MODE_WALL)
                 .putExtra(EXTRA_MIN_STARS, minStars)
                 .putExtra(EXTRA_QUERY, query)
                 .putExtra(EXTRA_IN_ORDER, inOrder)
+                .putExtra(EXTRA_TAG, tag)
     }
 }

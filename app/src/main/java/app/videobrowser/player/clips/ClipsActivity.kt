@@ -179,10 +179,10 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             setPadding(dp(10), dp(2), dp(10), dp(4))
             // (In a row that scrolls sideways, with the private button there may be more than fit.)
             addView(pill("▦ Clip wall", primary = true) {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, wallQuery(), inOrder = false).forWall())
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query.trim(), inOrder = false, tag = tagFilter).forWall())
             }.named("clips:wall"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(pill("▶ Play these in order") {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, wallQuery(), inOrder = true).forWall())
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query.trim(), inOrder = true, tag = tagFilter).forWall())
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
             addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
@@ -433,9 +433,6 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             .setNegativeButton("Keep", null)
             .show()
     }
-
-    /** What the wall and ▶ in order play: the search, and the tag chosen. */
-    private fun wallQuery() = (query + if (tagFilter.isNotEmpty()) " #$tagFilter" else "").trim()
 
     /** For tests: the clips showing. */
     internal fun shownForTest() = shown

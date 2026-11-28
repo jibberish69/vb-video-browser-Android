@@ -1256,6 +1256,27 @@ class ScreensTest {
         assertTrue(clips.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
     }
 
+    @Test fun aTagWithSpacesChosenInClipsIsWhatTheWallPlays() {
+        val best = Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
+        Store.updateClip(ref(0).key, best.copy(tags = listOf("best of")))
+        Store.addClip(ref(2), 2_000, 6_000, 1, 0, null)
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        named(clips, "clips:tag:best of")!!.performClick(); idle()
+        // ▶ in order and the wall: the tag goes as it is, apart from the search words.
+        click(clips.window.decorView, "▶ Play these in order")
+        val inOrder = shadowOf(clips).nextStartedActivity
+        assertEquals("best of", inOrder.getStringExtra(PlayerActivity.EXTRA_TAG))
+        assertEquals("", inOrder.getStringExtra(PlayerActivity.EXTRA_QUERY))
+        click(clips.window.decorView, "▦ Clip wall")
+        assertEquals("best of", shadowOf(clips).nextStartedActivity.getStringExtra(PlayerActivity.EXTRA_TAG))
+        // The player finds the clip with that tag, and only it.
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, inOrder))
+        idle()
+        assertTrue("it plays", !wall.isFinishing && wall.tiles.isNotEmpty())
+        assertTrue(wall.tiles.all { it.wallClip?.clip?.id == best.id })
+    }
+
     @Test fun aWallWithTheirPrivateClipsPlaysThemAll() {
         Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
         Store.addClip(ref(2), 2_000, 6_000, 1, 0, null)
@@ -4404,6 +4425,33 @@ class ScreensTest {
         c.restart().start().resume(); idle(20)
         assertTrue("viewer closed", named(pics, "pictures:big") == null)
         Prefs.lockAfterMs = 0
+    }
+
+    @Test @Config(sdk = [28])
+    fun onAndroid9TurningThePhoneWhileAskedForStorageStillCopiesThePicture() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        PrivatePictures.save(app, Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }, "Beach 0-12.jpg")
+        val c = Robolectric.buildActivity(PicturesActivity::class.java)
+        val pics = open(c)
+        idle(20)
+        (named(pics, "pictures:grid") as androidx.recyclerview.widget.RecyclerView).getChildAt(0).performClick(); idle(20)
+        named(pics, "pictures:gallery")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val asked = shadowOf(pics).lastRequestedPermission
+        assertTrue(asked.requestedPermissions.contains(Manifest.permission.WRITE_EXTERNAL_STORAGE))
+        // Turned while Android asks: the screen is made again, and the answer comes to the new one.
+        c.recreate(); idle(20)
+        val again = c.get()
+        assertTrue(again !== pics)
+        shadowOf(app).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        again.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(android.content.pm.PackageManager.PERMISSION_GRANTED))
+        val folder = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "VB Player")
+        fun names() = folder.listFiles()?.map { it.name }.orEmpty()
+        val end = System.currentTimeMillis() + 5_000
+        while (names() != listOf("Beach 0-12.jpg") && System.currentTimeMillis() < end) { Thread.sleep(50); idle() }
+        assertEquals("copied all the same", listOf("Beach 0-12.jpg"), names())
+        folder.deleteRecursively()
     }
 
     @Test @Config(sdk = [28])
