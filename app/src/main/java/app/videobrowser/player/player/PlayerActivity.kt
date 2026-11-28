@@ -990,6 +990,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         m.section("❓ Help")
         m.add(41, "💡", "What the buttons do")
         m.add(12, "❓", "Help and tutorials")
+        if (!isPrivate) m.add(49, "🎓", "How do I…? (step by step)")
         if (!isPrivate && tile.mode == VideoTile.Mode.NORMAL) m.add(40, "👆", "Practice the gestures")
         return m
     }
@@ -1029,6 +1030,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             11 -> onClose(tile)
             12 -> Help.show(this, tutorials = !isPrivate)
             40 -> app.videobrowser.player.ui.Tutorials.practice(this)
+            49 -> app.videobrowser.player.ui.Walkthroughs.chooser(this)
             41 -> root.post { firstTips(force = true) }
             43 -> addClipTile()
             45 -> if (sync != null) stopSync() else startSync(fromStart = false)

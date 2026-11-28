@@ -114,6 +114,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
 
     /** Are videos picked (after a long-press)? */
     internal fun picking() = library.picking()
+    internal fun showingList() = library.showingList()
 
     override fun onRestart() {
         super.onRestart()

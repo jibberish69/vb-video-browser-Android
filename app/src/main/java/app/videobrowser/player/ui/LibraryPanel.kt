@@ -116,6 +116,12 @@ class LibraryPanel(
 
     private val search: EditText
     private val chips: ChipGroup
+    /** 🎓 How do I…?: shown with tutorial mode on. */
+    private val howTo: View by lazy {
+        context.iconButton(R.drawable.ic_school, "How do I…? Step-by-step guides") { (context as? android.app.Activity)?.let { Walkthroughs.chooser(it) } }
+            .apply { named("lib:howto"); visibility = if (Prefs.tutorialMode) VISIBLE else GONE }
+    }
+
     /** 📃 Over a playlist's videos: its name, ▶ Play, 🔀 Shuffle and ⋯ (rename, delete). */
     private val listBar: LinearLayout
     private val listLabel: TextView
@@ -206,6 +212,8 @@ class LibraryPanel(
         top.addView(context.iconButton(R.drawable.ic_sort, "Sort") { showSort(it) })
         top.addView(context.iconButton(R.drawable.ic_filter, "Filter: length, shape, quality, watched") { showFilters() }.named("lib:filter"))
         top.addView(context.iconButton(R.drawable.ic_grid, "Tile size") { cycleColumns() })
+        // 🎓 Tutorial mode (⚙ Settings → Help and tips): the step-by-step guides, a tap away.
+        if (!pickMode && !privateMode) top.addView(howTo)
         if (!pickMode) top.addView(context.iconButton(R.drawable.ic_help, "What the buttons do") { listener.onHelp() }.named("lib:help"))
         if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, if (privateMode) "More: find hidden videos, add a folder, PIN, lock" else "More: open a file or link, settings, help") { listener.onMenu(it) }.named("lib:menu"))
         addView(top, lp(MATCH, WRAP))
@@ -638,6 +646,7 @@ class LibraryPanel(
         rows = LibraryMath.rows(list, group, System.currentTimeMillis(), oldestFirst = Prefs.sort == "oldest")
         paintShelves(byKey, readable)
         paintListBar()
+        if (!pickMode && !privateMode) howTo.visibility = if (Prefs.tutorialMode) VISIBLE else GONE
         adapter.notifyDataSetChanged()
         if (!keepScroll) grid.scrollToPosition(0)
         paintMessage()
@@ -950,6 +959,9 @@ class LibraryPanel(
     }
 
     private fun count(n: Int) = if (n == 1) "1 video" else "$n videos"
+
+    /** Is a 📃 playlist's chip chosen (for the 👣 guide)? */
+    fun showingList() = currentList() != null
 
     /** For tests: the playlist chosen. */
     internal fun listForTest() = currentList()

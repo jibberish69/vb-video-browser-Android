@@ -29,6 +29,7 @@ object WhatsNew {
         Line("🧹", "⋮ → Find videos kept twice: the same video saved more than once, to delete the extra copies."),
         Line("📊", "⋮ → Watch stats: today, this week, in all, and what you watch most."),
         Line("🧩", "A Continue watching widget for the home screen (hold the home screen → Widgets → VB Player)."),
+        Line("🎓", "Tutorial mode (⚙ Settings → Help and tips): a 🎓 button opens How do I…?, step-by-step guides that show you each tap."),
         Line("🏠", "Hold VB Player's icon for ▶ Continue, ▦ Clip wall and ✂ Clips. ⚙ Settings: 🎨 an accent from your wallpaper (Android 12+) and 📳 a light buzz on taps."),
     )
 

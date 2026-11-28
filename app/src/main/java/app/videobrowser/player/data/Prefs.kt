@@ -131,6 +131,11 @@ object Prefs {
         set(v) = sp.edit().putBoolean("privateScanAll", v).apply()
 
     /** Private area: folders picked by the user (document-tree addresses). */
+    /** 🎓 Tutorial mode: a 🎓 How do I…? button on the library, for the step-by-step guides. */
+    var tutorialMode: Boolean
+        get() = sp.getBoolean("tutorialMode", false)
+        set(v) = sp.edit().putBoolean("tutorialMode", v).apply()
+
     /** 📳 A light buzz for jumps, A and B, marks, picking videos. */
     var haptics: Boolean
         get() = sp.getBoolean("haptics", true)

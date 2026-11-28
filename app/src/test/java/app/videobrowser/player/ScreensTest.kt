@@ -832,6 +832,55 @@ class ScreensTest {
         Walkthroughs.stop(home)
     }
 
+    @Test fun tutorialModeShowsHowDoIAndItsGuidesFollowWhatYouDo() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        assertTrue("off by default: no 🎓", named(home, "lib:howto") == null)
+        // ⚙ Settings → 🎓 Tutorial mode.
+        val settings = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        assertTrue(treeText(settings.window.decorView).contains("🎓 Tutorial mode"))
+        Prefs.tutorialMode = true
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        panel.refresh(); idle()
+        // 🎓 → How do I…?, by where you'd use it.
+        named(home, "lib:howto")!!.performClick(); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val t = treeText(d.window!!.decorView)
+        assertTrue(t, t.contains("📚 YOUR LIBRARY") && t.contains("Make a playlist") && t.contains("Put Continue watching on the home screen"))
+        shot(d.window!!.decorView, "96-how-do-i")
+        // 👣 Show only some videos: it notices each step done.
+        d.window!!.decorView.findNamed("howto:filter")!!.performClick(); idle()
+        assertEquals("filter", Walkthroughs.active?.guide?.id)
+        assertEquals("lib:filter", Coach.of(home)!!.target())
+        Prefs.libraryFilters = LibraryMath.Filters(length = "short"); panel.refresh(); idle(); tick(700); idle()
+        assertEquals(1, Walkthroughs.active?.index)
+        assertEquals("chip:filters", Coach.of(home)!!.target())
+        named(home, "chip:filters")!!.performClick(); idle(); tick(700); idle()
+        assertEquals("the last step", 2, Walkthroughs.active?.index)
+        Coach.of(home)!!.press("Done"); idle()
+        assertTrue(Walkthroughs.active == null)
+        // 👣 Make a playlist: the chip it rings is the new playlist's, whatever it's called.
+        Walkthroughs.start(home, "playlist"); idle()
+        named(home, "lib:first")!!.performLongClick(); idle(); tick(700); idle()
+        assertEquals("lib:pickmore", Coach.of(home)!!.target())
+        val made = Store.newPlaylist("Road trip", listOf(ref(0)), private = false); idle(); tick(700); idle()
+        assertEquals("chip:list:*", Coach.of(home)!!.target())
+        panel.clearSelection(); idle()
+        named(home, "chip:list:${made.id}")!!.performClick(); idle(); tick(700); idle()
+        assertEquals("lib:listplay", Coach.of(home)!!.target())
+        Walkthroughs.stop(home)
+        // 👣 One done outside VB Player (the home screen): read each step, then Next.
+        Walkthroughs.start(home, "widget"); idle()
+        Coach.of(home)!!.press("Next"); idle()
+        Coach.of(home)!!.press("Next"); idle()
+        assertEquals(2, Walkthroughs.active?.index)
+        Coach.of(home)!!.press("Done"); idle()
+        assertTrue(Walkthroughs.active == null)
+        Prefs.tutorialMode = false
+    }
+
     @Test fun picksCanBeHiddenAndUnhiddenFromTheBar() {
         grant()
         Privacy.setPin("2468")

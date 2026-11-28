@@ -132,6 +132,17 @@ class DuplicatesActivity : VBActivity() {
     /** For tests: what was found. */
     internal fun groupsForTest() = groups
 
+    // 👣 A step-by-step guide showing goes on here.
+    override fun onResume() {
+        super.onResume()
+        Walkthroughs.attach(this)
+    }
+
+    override fun onPause() {
+        Walkthroughs.detach(this)
+        super.onPause()
+    }
+
     companion object {
         fun intent(context: Context) = Intent(context, DuplicatesActivity::class.java)
     }

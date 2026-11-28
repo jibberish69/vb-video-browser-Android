@@ -263,6 +263,7 @@ object Help {
             val found = search(q)
             if (q.isBlank() && tutorials && activity != null) {
                 box.addView(heading("🎓 Tutorials"))
+                box.addView(row("🎓", "How do I…? (step by step)", "help:howto") { dialog.dismiss(); Walkthroughs.chooser(activity) })
                 box.addView(row("👋", "Welcome: what VB Player does", "help:welcome") { dialog.dismiss(); Welcome.show(activity) })
                 box.addView(row("👆", "Practice the gestures", "help:practice") { dialog.dismiss(); Tutorials.practice(activity) })
                 for (g in Walkthroughs.guides) {

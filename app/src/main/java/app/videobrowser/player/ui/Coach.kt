@@ -239,15 +239,28 @@ object Tips {
  * press; it moves on by itself when that has been done, across screens (library, player, …).
  */
 object Walkthroughs {
-    class Step(val text: String, val target: String? = null, val done: (Activity) -> Boolean = { false })
-    class Guide(val id: String, val title: String, val steps: List<Step>)
-    class Running(val guide: Guide, var index: Int, val clipsAtStart: Int, val privateAtStart: Int)
+    /** One step: what to do, the button to ring, and how it knows it's done (null: read it, then Next). */
+    class Step(val text: String, val target: String? = null, val done: ((Activity) -> Boolean)? = null)
+    /** [group]: where it's listed in 🎓 How do I…? */
+    class Guide(val id: String, val title: String, val steps: List<Step>, val group: String = WATCHING)
+    class Running(val guide: Guide, var index: Int, val clipsAtStart: Int, val privateAtStart: Int, val base: Map<String, Int> = emptyMap())
+
+    const val WATCHING = "▶ Watching"
+    const val LIBRARY = "📚 Your library"
+    const val HOME = "🏠 Your home screen"
 
     var active: Running? = null
         private set
 
     private fun clipCount() = Store.all().sumOf { it.clips.size }
     private fun privateCount() = Store.all().count { Store.isPrivate(it.ref.key) }
+    /** What a guide compares with to know it's done: how many of each there were when it started. */
+    private fun counts() = mapOf(
+        "playlists" to Store.playlists(private = false).size,
+        "marks" to Store.all().sumOf { it.marks.size },
+        "hidden" to Prefs.hiddenFolders.size,
+    )
+    private fun more(what: String) = (counts()[what] ?: 0) > (active?.base?.get(what) ?: Int.MAX_VALUE)
     private fun player(a: Activity) = a as? PlayerActivity
     private fun tile(a: Activity): VideoTile? = player(a)?.tiles?.firstOrNull()
 
@@ -288,7 +301,79 @@ object Walkthroughs {
             Step("Tap 💬 Subtitles, then “A subtitle file…”, and pick your .srt file.", "more:32") { tile(it)?.subtitleFile() != null },
             Step("They show over the picture. Out of step? ⋯ → Subtitles → ⏱ Timing moves them earlier or later. They are remembered for this video."),
         )),
+        Guide("mark", "Mark a moment to come back to", listOf(
+            playOne,
+            Step("Play, or drag the bar, to the moment. Then tap ⋯.", "tile:more") { p -> player(p)?.moreShowing() == true || more("marks") },
+            Step("Tap 📍 Mark this moment.", "more:47") { more("marks") },
+            Step("A yellow tick on the bar shows the mark. ⋯ → 📍 Marks lists them: tap one to go there, ✕ to delete it, ⏮ ⏭ for the one before or after."),
+        )),
+        Guide("playlist", "Make a playlist", listOf(
+            Step("Long-press a video to pick it. Tap more to add them too.", "lib:first") { (it as? MainActivity)?.picking() == true || more("playlists") },
+            Step("Tap ⋯ on the bar below, then 📃 Add to a playlist… → ＋ New playlist, and give it a name.", "lib:pickmore") { more("playlists") },
+            Step("Your playlist has its own chip above the videos, next to Favorites. Tap it.", "chip:list:*") { (it as? MainActivity)?.showingList() == true || tile(it)?.listName != null },
+            Step("Its videos, in its order. Tap ▶ Play: one tile plays them whole, one after another (🔀 Shuffle mixes them).", "lib:listplay") { tile(it)?.listName != null },
+            Step("Playing your playlist. The chip on the video says which one is on. To change the order, long-press videos in the playlist, then ⋯ → Move to the top."),
+        ), group = LIBRARY),
+        Guide("filter", "Show only some videos", listOf(
+            Step("Tap 🔎 next to sort. Pick a length, a shape, a quality or how far watched, then Show.", "lib:filter") { Prefs.libraryFilters.any },
+            Step("Only those show now, and the 🔎 chip says which. Tap ✕ on it to see all your videos again.", "chip:filters") { !Prefs.libraryFilters.any },
+            Step("All of them again. Filters are remembered until you clear them."),
+        ), group = LIBRARY),
+        Guide("folder", "Leave a folder out of the library", listOf(
+            Step("Hold a folder's chip (📁) above the videos, then tap Leave out.", "chip:folder:*") { more("hidden") },
+            Step("Its videos are left out here; they stay on the phone. To bring the folder back: ⋮ → ⚙ Settings → 📚 Library → Show again."),
+        ), group = LIBRARY),
+        Guide("dupes", "Find videos kept twice", listOf(
+            Step("Tap ⋮, then 🧹 Find videos kept twice.", "lib:menu") { it is DuplicatesActivity },
+            Step("Each group is one video kept more than once. The oldest is kept; tap another copy to keep that one instead. 🗑 deletes the extra copies, and their clips and marks move to the one kept."),
+        ), group = LIBRARY),
+        Guide("stats", "See how much you watch", listOf(
+            Step("Tap ⋮, then 📊 Watch stats.", "lib:menu") { it is StatsActivity },
+            Step("Today, a bar for each of the last seven days, and the videos you watch most (tap one to play it). Private videos are never counted here."),
+        ), group = LIBRARY),
+        Guide("widget", "Put Continue watching on the home screen", listOf(
+            Step("Go to your phone's home screen and hold an empty spot until a menu shows."),
+            Step("Tap Widgets, find VB Player, and drag Continue watching onto the home screen."),
+            Step("It shows the last videos you stopped part way; tap one to carry on. Private videos never show there."),
+        ), group = HOME),
+        Guide("shortcuts", "Use the shortcuts on VB Player's icon", listOf(
+            Step("Go to your phone's home screen (or the list of apps) and hold VB Player's icon."),
+            Step("Tap ▶ Continue to carry on with your last video, ▦ Clip wall, or ✂ Clips. To keep one on the home screen, drag it out of the list."),
+        ), group = HOME),
     )
+
+    /** The guides in [group], in order. */
+    fun inGroup(group: String) = guides.filter { it.group == group }
+
+    /**
+     * 🎓 How do I…?: every guide, by where you'd use it, and the gesture practice. Tap one and it
+     * shows you each tap, moving on by itself once you've done it.
+     */
+    fun chooser(activity: Activity): androidx.appcompat.app.AlertDialog {
+        lateinit var d: androidx.appcompat.app.AlertDialog
+        val box = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(activity.dp(18), activity.dp(4), activity.dp(18), activity.dp(8))
+        }
+        fun row(glyph: String, label: String, name: String, go: () -> Unit) = box.addView(activity.text("$glyph  $label", 15f, R.color.text).apply {
+            setPadding(0, activity.dp(10), 0, activity.dp(10))
+            setOnClickListener { d.dismiss(); go() }
+            named(name)
+        })
+        for (g in listOf(WATCHING, LIBRARY, HOME)) {
+            box.addView(activity.text(g.uppercase(), 12f, R.color.muted, bold = true).apply { setPadding(0, activity.dp(12), 0, activity.dp(2)) })
+            for (guide in inGroup(g)) row("👣", guide.title, "howto:${guide.id}") { start(activity, guide.id) }
+        }
+        box.addView(activity.text("MORE", 12f, R.color.muted, bold = true).apply { setPadding(0, activity.dp(12), 0, activity.dp(2)) })
+        row("👆", "Practice the gestures", "howto:practice") { Tutorials.practice(activity) }
+        row("❓", "Every help page", "howto:help") { Help.show(activity) }
+        d = androidx.appcompat.app.AlertDialog.Builder(activity)
+            .setTitle("🎓 How do I…?")
+            .setView(android.widget.ScrollView(activity).apply { addView(box) })
+            .setNegativeButton("Close", null)
+            .show()
+        return d
+    }
 
     fun start(activity: Activity, id: String) {
         val g = guides.firstOrNull { it.id == id } ?: return
@@ -297,7 +382,7 @@ object Walkthroughs {
             return start(activity, "clip")
         }
         stop(activity)
-        active = Running(g, 0, clipCount(), privateCount())
+        active = Running(g, 0, clipCount(), privateCount(), counts())
         attach(activity)
     }
 
@@ -312,13 +397,18 @@ object Walkthroughs {
             val s = steps[r.index]
             val last = r.index == steps.lastIndex
             val next = { r.index++; show() }
+            val done = s.done
             coach.set(
                 s.text, s.target, "👣 ${r.guide.title}: step ${r.index + 1} of ${steps.size}",
-                if (last) listOf("Done" to { stop(activity) })
-                else listOf("Stop" to { stop(activity) }, "Skip this step" to next),
+                when {
+                    last -> listOf("Done" to { stop(activity) })
+                    // Something to read (or do outside VB Player): Next when ready.
+                    done == null -> listOf("Stop" to { stop(activity) }, "Next" to next)
+                    else -> listOf("Stop" to { stop(activity) }, "Skip this step" to next)
+                },
             )
-            coach.onPoll = if (last) null else {
-                { if (active === r && r.guide.steps[r.index] === s && runCatching { s.done(activity) }.getOrDefault(false)) next() }
+            coach.onPoll = if (last || done == null) null else {
+                { if (active === r && r.guide.steps[r.index] === s && runCatching { done(activity) }.getOrDefault(false)) next() }
             }
         }
         show()

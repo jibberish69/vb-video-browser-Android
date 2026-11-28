@@ -113,7 +113,9 @@ fun <T : View> T.named(name: String): T = apply { setTag(R.id.guide_tag, name) }
 /** The view named [name] under this one (shown ones only), if any. */
 fun View.findNamed(name: String): View? {
     if (visibility != View.VISIBLE) return null
-    if (getTag(R.id.guide_tag) == name) return this
+    // A name ending in * is the first whose name starts so ("chip:folder:*": the first folder's chip).
+    val tag = getTag(R.id.guide_tag) as? String
+    if (tag == name || (name.endsWith("*") && tag != null && tag.startsWith(name.dropLast(1)))) return this
     if (this is ViewGroup) for (i in 0 until childCount) getChildAt(i).findNamed(name)?.let { return it }
     return null
 }

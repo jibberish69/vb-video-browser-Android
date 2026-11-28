@@ -284,6 +284,10 @@ class SettingsActivity : VBActivity() {
 
         section("💡 Help and tips")
         add(text("Any time: tap ? on a screen to see what its buttons do. In the player it's next to ♡ on the first video, and in ⋯ → 💡 What the buttons do.", 13f, R.color.muted), "help tips question mark buttons")
+        toggle("🎓 Tutorial mode", "A 🎓 button on the library opens How do I…?: step-by-step guides that ring each button to tap and move on as you do it. (Also in the player's ⋯ → Help.)", Prefs.tutorialMode) {
+            Prefs.tutorialMode = it
+            if (it) android.widget.Toast.makeText(this, "🎓 Tap 🎓 at the top of the library for the guides", android.widget.Toast.LENGTH_LONG).show()
+        }
         toggle("Show tips by themselves", "Off: tips show only when you tap ?. On: once on each screen, the first time you use it.", Prefs.tips) { Prefs.tips = it }
         add(pill("Show the tips again") {
             Prefs.tipsSeen = emptySet()
