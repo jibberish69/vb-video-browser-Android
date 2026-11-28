@@ -1077,9 +1077,14 @@ class DeviceTest {
         waitFor("twelve tiles", 10_000) { a.tiles.size == 12 }
         val tiles = main { a.tiles.toList() }
         // As many as the phone can decode: on this emulator, all twelve.
+        // All twelve playing at the same moment, judged on the one look that found it (a second look
+        // could catch a tile rebuffering for a moment, which the check after this allows for).
         val end = SystemClock.uptimeMillis() + 60_000
-        while (SystemClock.uptimeMillis() < end && main { tiles.count { playing(it) } } < 12) Thread.sleep(500)
-        val playingNow = main { tiles.count { playing(it) } }
+        var playingNow = main { tiles.count { playing(it) } }
+        while (playingNow < 12 && SystemClock.uptimeMillis() < end) {
+            Thread.sleep(500)
+            playingNow = main { tiles.count { playing(it) } }
+        }
         log("twelve: $playingNow playing; decoders ${main { tiles.map { it.decoderUsed() }.groupingBy { it }.eachCount() }}; " +
             "errors ${main { tiles.mapNotNull { it.messageText() } }}; read-ahead share ${app.videobrowser.player.player.BufferBudget.share() / 1024 / 1024} MB of ${Runtime.getRuntime().maxMemory() / 1024 / 1024} MB")
         screenshot("twelve-videos")

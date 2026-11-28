@@ -137,6 +137,8 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
         if (done == reported) return
         reported = done
         if (done.private != isPrivate || done.error == Exports.CANCELLED) return
+        // 🎭 A decoy session shows the private area empty: what a private export made isn't told there.
+        if (done.private && Privacy.decoy) return
         val msg = when {
             done.error != null -> "“${done.name}” couldn't be saved: ${done.error}"
             done.private -> "Saved: ${done.video?.name}. It's in the private area, under Made in VB Player."

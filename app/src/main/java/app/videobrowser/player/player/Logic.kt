@@ -1227,6 +1227,29 @@ object StatsMath {
         return String.format(java.util.Locale.US, "%04d-%02d-%02d", c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH))
     }
 
+    /**
+     * Time watched over the [ms] before [endMs], by local day ([day]): split at each midnight, so
+     * watching from 23:30 to 00:30 is half an hour on each day. (Days with a clock change are as long
+     * as they really are.)
+     */
+    fun split(endMs: Long, ms: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): Map<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        var at = endMs - maxOf(0L, ms)
+        while (at < endMs) {
+            val midnight = java.util.Calendar.getInstance(zone).apply {
+                timeInMillis = at
+                add(java.util.Calendar.DAY_OF_MONTH, 1)
+                set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val to = minOf(midnight, endMs)
+            val d = day(at, zone)
+            out[d] = (out[d] ?: 0L) + (to - at)
+            at = to
+        }
+        return out
+    }
+
     /** The last [n] days up to [now] (oldest first): each day and the time watched on it. */
     fun lastDays(days: Map<String, Long>, now: Long, n: Int = 7, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): List<Pair<String, Long>> =
         (n - 1 downTo 0).map { back ->

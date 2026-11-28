@@ -1311,6 +1311,28 @@ class ScreensTest {
         assertTrue("none to be had: cleared too", thumb.drawable !is android.graphics.drawable.BitmapDrawable)
     }
 
+    @Test fun theWidgetsRowsAndAFinishedExportsNotificationEachOpenTheirOwnVideo() {
+        val awm = android.appwidget.AppWidgetManager.getInstance(app)
+        val id = shadowOf(awm).createWidget(ContinueWidget::class.java, R.layout.widget_continue)
+        for (i in listOf(0, 1, 2)) { Store.addView(ref(i)); Store.savePosition(ref(i), 70_000L + i, ref(i).durationMs); Thread.sleep(2) }
+        ContinueWidget.update(app); idle()
+        fun uris(i: Intent) = androidx.core.content.IntentCompat.getParcelableArrayListExtra(i, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!.map { it.uri }
+        // A video saved meanwhile: its notification opens it (made as ExportService makes it, request code 3).
+        val note = android.app.PendingIntent.getActivity(app, 3, PlayerActivity.intent(app, listOf(ref(5))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        // Each of the widget's rows still opens the video it shows.
+        val shown = ContinueWidget.picks().map { it.ref.uri }
+        assertEquals(3, shown.size)
+        val v = shadowOf(awm).getViewFor(id)
+        for ((i, row) in listOf(R.id.widget_item1, R.id.widget_item2, R.id.widget_item3).withIndex()) {
+            v.findViewById<View>(row).performClick(); idle()
+            assertEquals("row ${i + 1}", listOf(shown[i]), uris(shadowOf(app).nextStartedActivity))
+        }
+        // And the widget brought up to date again: the notification still opens what was saved.
+        ContinueWidget.update(app); idle()
+        assertEquals(listOf(ref(5).uri), uris(shadowOf(note).savedIntent))
+    }
+
     @Test fun theAppIconsShortcutsCarryOnAndNeverShowAPrivateVideo() {
         Store.addView(ref(0)); Store.savePosition(ref(0), 70_000, ref(0).durationMs)
         Shortcuts.update(app)
@@ -2314,6 +2336,27 @@ class ScreensTest {
         idle(60)
         assertTrue(treeText(priv.window.decorView).contains("Secret"))
         assertTrue(priv.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+    }
+
+    @Test fun aPrivateVideoSavedDuringADecoySessionIsNotAnnounced() {
+        // Started with the real PIN, then the area locked and opened with the decoy PIN.
+        Privacy.unlock(decoy = true)
+        val priv = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app, private = true)))
+        idle()
+        org.robolectric.shadows.ShadowToast.reset()
+        Exports.last = Exports.Done("e1", "Secret trip", true, ref(4).copy(name = "Secret trip.mp4"), null)
+        Exports.changed(); idle()
+        Exports.last = Exports.Done("e2", "Secret night", true, null, "no room")
+        Exports.changed(); idle()
+        assertEquals("nothing said of either", 0, org.robolectric.shadows.ShadowToast.shownToastCount())
+        // The real PIN: told as usual.
+        priv.finish(); Privacy.lock(); Privacy.unlock()
+        open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app, private = true)))
+        idle()
+        Exports.last = Exports.Done("e3", "Secret trip", true, ref(4).copy(name = "Secret trip.mp4"), null)
+        Exports.changed(); idle()
+        assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().contains("Secret trip"))
+        Privacy.lock()
     }
 
     @Test fun aDeletedVideoLeavesThePlayingEdit() {

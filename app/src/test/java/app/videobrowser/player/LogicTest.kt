@@ -676,6 +676,26 @@ class LogicTest {
         assertEquals("2 h 5 min", sm.said(125 * 60_000L))
     }
 
+    @Test fun timeWatchedAcrossMidnightCountsOnEachDay() {
+        val sm = app.videobrowser.player.player.StatsMath
+        val ny = java.util.TimeZone.getTimeZone("America/New_York")
+        fun at(y: Int, m: Int, d: Int, h: Int, min: Int) = java.util.Calendar.getInstance(ny).apply {
+            clear(); set(y, m - 1, d, h, min)
+        }.timeInMillis
+        val hour = 3_600_000L
+        // 23:30 to 00:30: half an hour on each day.
+        assertEquals(mapOf("2026-11-17" to hour / 2, "2026-11-18" to hour / 2), sm.split(at(2026, 11, 18, 0, 30), hour, ny))
+        // Within one day: all of it on that day.
+        assertEquals(mapOf("2026-11-18" to hour), sm.split(at(2026, 11, 18, 21, 0), hour, ny))
+        // 23:00 to 01:00 two days later: across two midnights.
+        assertEquals(mapOf("2026-11-16" to hour, "2026-11-17" to 24 * hour, "2026-11-18" to hour), sm.split(at(2026, 11, 18, 1, 0), 26 * hour, ny))
+        // 8 March 2026, clocks go forward in New York: that day is 23 hours long.
+        val dst = sm.split(at(2026, 3, 9, 1, 0), 25 * hour, ny)
+        assertEquals(mapOf("2026-03-07" to hour, "2026-03-08" to 23 * hour, "2026-03-09" to hour), dst)
+        assertEquals("nothing lost or added", 25 * hour, dst.values.sum())
+        assertTrue(sm.split(at(2026, 11, 18, 1, 0), 0, ny).isEmpty())
+    }
+
     @Test fun videosAlikeAtBothEndsButNotInTheMiddleAreNotCopies() {
         // 3 MB each: the same first and last megabyte, different footage between.
         val dir = java.nio.file.Files.createTempDirectory("vb-dupes").toFile()

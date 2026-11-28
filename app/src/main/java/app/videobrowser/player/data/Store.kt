@@ -178,8 +178,8 @@ object Store {
             touch(ref).playMs += ms
             // 📊 By day, for the stats: the private area's time is left out.
             if (ref.key !in privateKeys) {
-                val day = StatsMath.day(System.currentTimeMillis())
-                days[day] = (days[day] ?: 0L) + ms
+                // Split at midnight: what was watched before it counts for the day before.
+                for ((day, part) in StatsMath.split(System.currentTimeMillis(), ms)) days[day] = (days[day] ?: 0L) + part
                 while (days.size > StatsMath.DAYS_KEPT) days.remove(days.firstKey())
             }
         }

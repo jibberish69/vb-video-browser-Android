@@ -68,10 +68,16 @@ class ContinueWidget : AppWidgetProvider() {
             }
         }
 
+        /** How the widget opens a screen (so it's never taken for another app's "open with"). */
+        const val ACTION = "app.videobrowser.player.WIDGET"
+
+        /** The address of row [i] (-1: the title), only so each PendingIntent is the widget's own. */
+        private fun row(i: Int): android.net.Uri = android.net.Uri.fromParts("vbplayer-widget", if (i < 0) "title" else "row$i", null)
+
         internal fun views(app: Context, picks: List<VideoRecord>, pictures: List<Bitmap?>?): RemoteViews =
             RemoteViews(app.packageName, R.layout.widget_continue).apply {
                 setOnClickPendingIntent(R.id.widget_title, PendingIntent.getActivity(app, 0,
-                    Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    Intent(app, MainActivity::class.java).setAction(ACTION).setData(row(-1)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 setViewVisibility(R.id.widget_empty, if (picks.isEmpty()) View.VISIBLE else View.GONE)
                 for (i in 0 until MAX) {
                     val r = picks.getOrNull(i)
@@ -85,7 +91,9 @@ class ContinueWidget : AppWidgetProvider() {
                     // (or none to be had), the last one is cleared, so a video hidden since can't linger.
                     val picture = pictures?.getOrNull(i)
                     if (picture != null) setImageViewBitmap(thumbs[i], picture) else setImageViewResource(thumbs[i], android.R.color.transparent)
-                    val play = PlayerActivity.intent(app, listOf(r.ref)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    // Its own action and address: a PendingIntent is told apart by those, not by what it
+                    // carries, so no notification or other screen's PendingIntent can take this one over.
+                    val play = PlayerActivity.intent(app, listOf(r.ref)).setAction(ACTION).setData(row(i)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     setOnClickPendingIntent(rows[i], PendingIntent.getActivity(app, i + 1, play, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 }
             }
