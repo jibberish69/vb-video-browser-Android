@@ -4364,6 +4364,36 @@ class ScreensTest {
         movies.deleteRecursively()
     }
 
+    @Test fun thePictureOnShowStaysTheOneDeletedWhenANewerOneIsSavedWhileAway() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        Prefs.lockAfterMs = 5 * 60_000L
+        val beach = PrivatePictures.save(app, Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }, "Beach 0-12.jpg").apply { setLastModified(1_000_000) }
+        val c = Robolectric.buildActivity(PicturesActivity::class.java)
+        val pics = open(c)
+        idle(20)
+        (named(pics, "pictures:grid") as androidx.recyclerview.widget.RecyclerView).getChildAt(0).performClick(); idle(20)
+        assertTrue(treeText(pics.window.decorView).contains("1 of 1 · Beach 0-12.jpg"))
+        // Away (the lock timer keeps the private area open): a newer one is saved, first in the list.
+        c.pause().stop(); idle()
+        val party = PrivatePictures.save(app, Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }, "Party 0-03.jpg").apply { setLastModified(2_000_000) }
+        c.restart().start().resume(); idle(20)
+        assertTrue(Privacy.unlocked)
+        val t = treeText(pics.window.decorView)
+        assertTrue(t, t.contains("2 of 2 · Beach 0-12.jpg"))
+        // 🗑 deletes the one on show, not the one now at its old place.
+        named(pics, "pictures:delete")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertTrue(!beach.exists() && party.exists())
+        assertTrue("the next one is shown", named(pics, "pictures:big") != null && treeText(pics.window.decorView).contains("1 of 1 · Party 0-03.jpg"))
+        // The one on show gone meanwhile: the viewer closes rather than show another.
+        c.pause().stop(); idle()
+        party.delete()
+        c.restart().start().resume(); idle(20)
+        assertTrue("viewer closed", named(pics, "pictures:big") == null)
+        Prefs.lockAfterMs = 0
+    }
+
     @Test @Config(sdk = [28])
     fun onAndroid9APrivatePictureAsksForStorageBeforeGoingToTheGallery() {
         Privacy.setPin("2468")

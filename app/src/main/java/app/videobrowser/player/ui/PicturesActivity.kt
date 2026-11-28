@@ -152,17 +152,24 @@ class PicturesActivity : VBActivity() {
     }
 
     private fun reload() {
+        // The picture on show stays the one 🗑 and ⬇ act on: one saved meanwhile (a GIF made while
+        // away) comes first in the list and moves it along; one gone closes it.
+        val was = files.getOrNull(showing)
         files = app.videobrowser.player.data.Privacy.shown(PrivatePictures.list(this))
         empty.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
         grid.adapter?.notifyDataSetChanged()
-        if (showing >= files.size) close()
+        if (showing < 0) return
+        val at = was?.let { files.indexOf(it) } ?: -1
+        if (at < 0) close() else { showing = at; caption.text = captionFor(at) }
     }
+
+    private fun captionFor(i: Int) = "${i + 1} of ${files.size} · ${files[i].name}"
 
     private fun show(i: Int) {
         if (i !in files.indices) return
         showing = i
         viewer.visibility = View.VISIBLE
-        caption.text = "${i + 1} of ${files.size} · ${files[i].name}"
+        caption.text = captionFor(i)
         big.setImageBitmap(null)
         val f = files[i]
         io.execute {
@@ -172,7 +179,7 @@ class PicturesActivity : VBActivity() {
             }.getOrNull() else null
             val b = if (moving == null) runCatching { decode(f, resources.displayMetrics.widthPixels) }.getOrNull() else null
             main.post {
-                if (showing != i) return@post
+                if (files.getOrNull(showing) != f) return@post
                 if (moving != null) {
                     big.setImageDrawable(moving)
                     if (Build.VERSION.SDK_INT >= 28) (moving as? android.graphics.drawable.AnimatedImageDrawable)?.start()
