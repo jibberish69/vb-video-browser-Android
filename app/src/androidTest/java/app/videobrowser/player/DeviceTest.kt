@@ -81,6 +81,13 @@ class DeviceTest {
 
     @After fun tearDown() {
         scenarios.forEach { runCatching { it.close() } }
+        // Opened without a scenario (see [playerBusy]): closed here, and gone before the next test.
+        opened.forEach { a ->
+            runCatching {
+                main { a.finish() }
+                waitFor("closed", 20_000) { a.isDestroyed }
+            }
+        }
         inserted.forEach { runCatching { ctx.contentResolver.delete(it, null, null) } }
         made.forEach { runCatching { it.deleteRecursively() } }
         app.videobrowser.player.data.Privacy.lock()
@@ -107,6 +114,36 @@ class DeviceTest {
             Thread.sleep(100)
         }
         throw AssertionError("Timed out waiting for: $what")
+    }
+
+    /** Players opened by [playerBusy], closed after each test. */
+    private val opened = ArrayList<Activity>()
+
+    /**
+     * Opens the player without waiting for the main thread to go idle, as [ActivityScenario] does
+     * (in launch and onActivity). With many videos playing it hardly ever is: the twelve-video test
+     * waited 4 to 8 minutes there, and once until the emulator ran its host out of memory.
+     */
+    private fun playerBusy(intent: Intent): PlayerActivity {
+        val application = ctx.applicationContext as android.app.Application
+        val got = java.util.concurrent.atomic.AtomicReference<PlayerActivity?>()
+        val watch = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) { if (activity is PlayerActivity) got.compareAndSet(null, activity) }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        application.registerActivityLifecycleCallbacks(watch)
+        try {
+            ctx.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            waitFor("the player open", 30_000) { got.get() != null }
+        } finally {
+            application.unregisterActivityLifecycleCallbacks(watch)
+        }
+        return got.get()!!.also { opened += it }
     }
 
     private fun player(intent: Intent): PlayerActivity {
@@ -1029,7 +1066,7 @@ class DeviceTest {
             made += f
             VideoRef(Uri.fromFile(f).toString(), name, f.length(), durationMs = 20_000)
         }
-        val a = player(PlayerActivity.intent(ctx, refs))
+        val a = playerBusy(PlayerActivity.intent(ctx, refs))
         waitFor("twelve tiles", 10_000) { a.tiles.size == 12 }
         val tiles = main { a.tiles.toList() }
         // As many as the phone can decode: on this emulator, all twelve.
