@@ -82,8 +82,6 @@ class EditsActivity : AppCompatActivity() {
             setPadding(dp(4), dp(6), dp(8), dp(2))
             addView(iconButton(R.drawable.ic_back, "Back") { finish() })
             addView(title, lp(0, WRAP, 1f))
-            // ⬇ The private area has no tabs: its jobs are here.
-            if (isPrivate) addView(barButton("⬇", "Private jobs: videos being saved, with Cancel") { startActivity(JobsActivity.intent(this@EditsActivity, private = true)) }.named("edits:jobs"))
             addView(iconButton(R.drawable.ic_help, "How edits work") { app.videobrowser.player.ui.Help.show(this@EditsActivity, "edits", tutorials = !isPrivate) })
         }
         empty = text("", 15f, R.color.muted).apply {
@@ -106,7 +104,7 @@ class EditsActivity : AppCompatActivity() {
             setBackgroundColor(color(R.color.bg))
             addView(top, lp(MATCH, WRAP))
             addView(body, lp(MATCH, 0, 1f))
-            if (!isPrivate) addView(app.videobrowser.player.ui.NavBar(this@EditsActivity, app.videobrowser.player.ui.NavBar.Tab.EDITS), lp(MATCH, WRAP))
+            addView(app.videobrowser.player.ui.NavBar(this@EditsActivity, app.videobrowser.player.ui.NavBar.Tab.EDITS, private = isPrivate), lp(MATCH, WRAP))
         }
         setContentView(rootView)
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
@@ -173,6 +171,7 @@ class EditsActivity : AppCompatActivity() {
             menu.add(0, 1, 1, "▶ Play")
             if (Exports.job(e.id) != null) menu.add(0, 7, 1, "⏹ Stop saving it as a video")
             else menu.add(0, 6, 1, "⬇ Save as a video file…")
+            menu.add(0, 8, 0, "🧩 Change it in the Timeline (order, repeats)")
             menu.add(0, 2, 2, if (e.loop) "✓ 🔁 Starts again after the last part" else "🔁 Start again after the last part")
             menu.add(0, 3, 3, "✏ Rename")
             menu.add(0, 4, 4, "⧉ Make a copy")
@@ -182,6 +181,7 @@ class EditsActivity : AppCompatActivity() {
                     1 -> play(e)
                     6 -> export.ask(e)
                     7 -> { Exports.cancel(this@EditsActivity, e.id); refresh() }
+                    8 -> startActivity(TimelineActivity.intent(this@EditsActivity, isPrivate, e.id))
                     2 -> { Store.saveEdit(e.copy(loop = !e.loop)); refresh() }
                     3 -> rename(e)
                     4 -> {

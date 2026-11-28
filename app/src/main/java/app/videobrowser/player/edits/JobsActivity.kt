@@ -67,7 +67,7 @@ class JobsActivity : AppCompatActivity() {
             setBackgroundColor(color(R.color.bg))
             addView(top, lp(MATCH, WRAP))
             addView(ScrollView(this@JobsActivity).apply { addView(list) }, lp(MATCH, 0, 1f))
-            if (!isPrivate) addView(app.videobrowser.player.ui.NavBar(this@JobsActivity, app.videobrowser.player.ui.NavBar.Tab.JOBS), lp(MATCH, WRAP))
+            addView(app.videobrowser.player.ui.NavBar(this@JobsActivity, app.videobrowser.player.ui.NavBar.Tab.JOBS, private = isPrivate), lp(MATCH, WRAP))
         }
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->

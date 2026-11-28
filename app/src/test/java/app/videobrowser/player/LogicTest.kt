@@ -617,6 +617,38 @@ class LogicTest {
         assertEquals("Beach (clips 2)", ep.defaultName(v, listOf("beach (clips)"), "clips"))
     }
 
+    @Test fun theWallQueueLeavesOutADeletedVideoFromThenOn() {
+        val q = app.videobrowser.player.player.WallQueue(listOf("a1", "b1", "c1", "a2", "b2"), { it.take(1) }, shuffle = false)
+        assertEquals("a1", q.next(emptySet()))
+        q.drop(setOf("a"))
+        val next = (0 until 12).map { q.next(emptySet()) }
+        assertTrue("$next", next.none { it!!.startsWith("a") })
+        assertEquals(listOf("b1", "c1", "b2"), next.take(3))
+    }
+
+    @Test fun aTimelineIsBlocksOfClipsEachPlayedSoManyTimes() {
+        val tm = app.videobrowser.player.player.TimelineMath
+        val v = VideoRef("content://media/external/video/media/1", "A.mp4", 100)
+        val w = VideoRef("content://media/external/video/media/2", "B.mp4", 200)
+        val a = EditPart(v, 0, 1_000); val b = EditPart(w, 0, 2_000); val c = EditPart(v, 5_000, 6_000)
+        // The same clip side by side is one block, however its video details read.
+        assertEquals(listOf(a to 2, b to 1, a to 1), tm.blocks(listOf(a, a.copy(video = v.copy(durationMs = 9)), b, a)).map { it.part.copy(video = it.part.video.copy(durationMs = 0)) to it.repeat })
+        var bl = tm.add(emptyList(), a)
+        bl = tm.add(bl, b, 3)
+        bl = tm.add(bl, b)
+        assertEquals(listOf(1, 4), bl.map { it.repeat })
+        bl = tm.add(bl, c)
+        // Moved next to the same clip: joined, plays added up.
+        bl = tm.tidy(tm.move(bl, 2, 0))
+        assertEquals(listOf(c to 1, a to 1, b to 4), bl.map { it.part to it.repeat })
+        assertEquals(listOf(c, a, b, b, b, b), tm.parts(bl))
+        assertEquals(1_000L + 1_000L + 4 * 2_000L, tm.length(bl))
+        assertEquals(listOf(a to 1, b to 4), tm.remove(bl, 0).map { it.part to it.repeat })
+        assertEquals(99, tm.setRepeat(bl, 2, 500)[2].repeat)
+        assertEquals(1, tm.setRepeat(bl, 2, 0)[2].repeat)
+        assertEquals("Timeline 3", tm.newName(listOf("Timeline 1", "timeline 2", "Holiday")))
+    }
+
     @Test fun keepOnlyLeavesWhatIsBetweenAAndB() {
         val ep = app.videobrowser.player.player.EditPlan
         val v = app.videobrowser.player.data.VideoRef("content://media/1", "Match.mp4", 100, durationMs = 1_200_000)

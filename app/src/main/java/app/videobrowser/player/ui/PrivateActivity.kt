@@ -76,6 +76,8 @@ class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
             setBackgroundColor(color(R.color.bg))
             addView(banner, lp(MATCH, WRAP))
             addView(library, lp(MATCH, 0, 1f))
+            // 🔒 Private mode: Clips, Timeline, Edits and Jobs of the private area, without unlocking again.
+            addView(NavBar(this@PrivateActivity, NavBar.Tab.VIDEOS, private = true), lp(MATCH, WRAP))
         }
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->

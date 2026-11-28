@@ -270,7 +270,7 @@ class ZoomState {
  * already on screen when that can be avoided.
  */
 class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private val shuffle: Boolean = true, private val random: java.util.Random = java.util.Random()) {
-    private val all = items.toList()
+    private var all = items.toList()
     private var list = order()
     private var i = 0
 
@@ -297,6 +297,14 @@ class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private v
         }
         // Nothing avoids the screen (fewer videos than tiles): just the next one.
         return list[i++]
+    }
+
+    /** 🗑 Videos deleted while the wall plays: their clips go from this round and every one after. */
+    fun drop(videos: Set<String>) {
+        all = all.filter { videoOf(it) !in videos }
+        i -= list.take(i).count { videoOf(it) in videos }
+        list.removeAll { videoOf(it) in videos }
+        i = i.coerceIn(0, list.size)
     }
 
     /** The first clips for [n] tiles, from different videos where possible. */
@@ -809,4 +817,64 @@ object BufferMath {
 
     /** May a video with [allocated] bytes and [bufferedUs] (playing time) read ahead load more? */
     fun mayLoad(allocated: Long, bufferedUs: Long, share: Long): Boolean = bufferedUs < KEEP_US || allocated < share
+}
+
+
+/**
+ * 🧩 The timeline builder: saved clips one after another, in any order, each played as many times
+ * as wanted. A timeline is kept as an ordinary edit whose parts repeat (so it plays, is edited and
+ * is saved as a video like any edit); here those repeats are shown as blocks: a clip and how many
+ * times in a row it plays.
+ */
+object TimelineMath {
+    const val MAX_REPEAT = 99
+
+    data class Block(val part: EditPart, val repeat: Int)
+
+    /** The same clip (video, stretch, speed and framing), whatever else its video details say. */
+    fun same(a: EditPart, b: EditPart) =
+        a.video.key == b.video.key && a.start == b.start && a.end == b.end && a.speed == b.speed && a.zoom == b.zoom
+
+    /** An edit's parts as blocks: the same clip in a row is one block. */
+    fun blocks(parts: List<EditPart>): List<Block> {
+        val out = ArrayList<Block>()
+        for (p in parts) {
+            val last = out.lastOrNull()
+            if (last != null && same(last.part, p) && last.repeat < MAX_REPEAT) out[out.size - 1] = last.copy(repeat = last.repeat + 1)
+            else out += Block(p, 1)
+        }
+        return out
+    }
+
+    /** The edit's parts: each block's clip, as many times as it repeats. */
+    fun parts(blocks: List<Block>): List<EditPart> = blocks.flatMap { b -> List(b.repeat.coerceIn(1, MAX_REPEAT)) { b.part } }
+
+    /** Blocks as they'd be kept (the same clip side by side becomes one block, its repeats added up). */
+    fun tidy(blocks: List<Block>): List<Block> = blocks(parts(blocks))
+
+    fun add(blocks: List<Block>, part: EditPart, times: Int = 1): List<Block> = tidy(blocks + Block(part, times.coerceIn(1, MAX_REPEAT)))
+
+    fun setRepeat(blocks: List<Block>, i: Int, times: Int): List<Block> =
+        if (i !in blocks.indices) blocks else blocks.toMutableList().also { it[i] = it[i].copy(repeat = times.coerceIn(1, MAX_REPEAT)) }
+
+    fun remove(blocks: List<Block>, i: Int): List<Block> = if (i !in blocks.indices) blocks else tidy(blocks.filterIndexed { k, _ -> k != i })
+
+    /** Moves a block (while dragging, without joining neighbours: [tidy] once it's let go). */
+    fun move(blocks: List<Block>, from: Int, to: Int): List<Block> {
+        if (from !in blocks.indices || to !in blocks.indices || from == to) return blocks
+        val m = blocks.toMutableList()
+        m.add(to, m.removeAt(from))
+        return m
+    }
+
+    /** How long it plays, in all (each part at its speed). */
+    fun length(blocks: List<Block>): Long = blocks.sumOf { b -> (b.part.length / b.part.speed).toLong() * b.repeat }
+
+    /** "Timeline 1", "Timeline 2"…: the first not taken. */
+    fun newName(taken: Collection<String>): String {
+        val names = taken.mapTo(HashSet()) { it.lowercase() }
+        var n = 1
+        while ("timeline $n" in names) n++
+        return "Timeline $n"
+    }
 }

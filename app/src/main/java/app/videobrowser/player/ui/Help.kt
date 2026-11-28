@@ -98,6 +98,13 @@ object Help {
 • In the library, long-press videos, then ⋯ → <b>🔁 Loop their clips</b> to play them like that one after another.<br>
 • <b>▦ Clip wall</b> (Clips tab) fills four tiles with your clips (⚙ Settings → Clips: from 1 to 12; ＋ adds more). Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
 """),
+        Topic("timeline", "🧩", "Timeline: your clips in any order", """
+• The <b>🧩 Timeline</b> tab builds a sequence from your saved clips. Tap a clip below to add it at the end (hold it to add it 2, 3, 5 or 10 times).<br>
+• Above, each clip in the timeline: drag <b>≡</b> to move it, <b>−</b> / <b>+</b> for how many times it plays in a row, <b>✕</b> to take it out. The same clip twice in a row becomes one, played twice.<br>
+• <b>▶ Play</b> plays it (🔁 Loop on: round and round); <b>⬇ Save</b> makes it a video file (follow it in ⬇ Jobs).<br>
+• It's saved as you build it, as an edit (so it's in the Edits tab too, and an edit's ⋯ → 🧩 Change it in the Timeline opens it here). Tap its name for another timeline, a new one, or to delete it.<br>
+• In private mode it's built from the private area's clips, and stays private.
+"""),
         Topic("edits", "🎬", "Edits: cut out the boring parts", """
 • In the player, ⋯ → <b>🎬 Cut out boring parts</b>. <b>1 · Trim</b> first: drag the left handle on the strip of pictures to where the new video should start and the right one to where it should end (or play to the place and tap <b>[ Start here</b> or <b>End here ]</b>). <b>⬇ Save as a video</b> then makes a new video file of it.<br>
 • <b>2 · Cut out parts inside</b>: set <b>A</b> where a boring stretch starts and <b>B</b> where it ends, then <b>✂ Cut A–B</b>. It plays on without that stretch, as one video. Cut as many as you like; <b>↩ Undo</b> brings the last one back.<br>
@@ -113,7 +120,8 @@ object Help {
 • Edits with private videos are saved privately, inside VB Player.
 """),
         Topic("private", "🔒", "Private area", """
-• Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint). The first time, you choose a PIN. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
+• Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint or face). The first time, you choose a PIN.<br>
+• <b>Private mode</b>: once it's open, the tabs at the bottom (Videos, Clips, Timeline, Edits, Jobs) are the private area's own, so you can go between them without unlocking again. <b>Lock</b> on the bar closes it and goes back to the main library; leaving VB Player locks it too. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
 • To hide videos, long-press them in the library, then <b>🔒 Hide</b> → <b>Move into the vault</b>. Videos from the phone's gallery move into VB Player's own storage, so WhatsApp, Photos, the Files app and other apps can't see them (Android may ask you to allow removing them from the gallery). They leave the library, Recent, Favorites and Clips, and only show here, with their clips and history. <b>🔓 Unhide</b> here puts a video back in the gallery.<br>
 • In the vault, videos live only in VB Player: uninstalling VB Player or clearing its storage deletes them. Unhide the ones you want to keep first.<br>
 • <b>⋮ → Find hidden videos</b> looks through the phone for videos other apps have hidden. It needs “All files access”, and only reads your files.<br>

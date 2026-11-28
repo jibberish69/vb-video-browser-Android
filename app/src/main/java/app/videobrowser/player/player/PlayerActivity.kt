@@ -133,14 +133,19 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     internal fun onVideosDeleted(gone: List<VideoRef>) {
         val keys = gone.map { it.key }.toSet()
+        wallGone += keys
+        wall?.drop(keys)
         grid.order.toList().forEach { t ->
             when (t.mode) {
                 VideoTile.Mode.CLIPS, VideoTile.Mode.EDIT -> if (!t.dropFromPlaylist(keys)) onClose(t)
                 VideoTile.Mode.NORMAL -> if (t.ref?.key in keys) onClose(t)
-                VideoTile.Mode.WALL -> Unit
+                VideoTile.Mode.WALL -> t.dropWallVideos(keys)
             }
         }
     }
+
+    /** 🗑 Videos deleted while the clip wall plays: their clips are left out from then on. */
+    private val wallGone = HashSet<String>()
 
     override fun onResume() {
         super.onResume()
@@ -487,7 +492,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         // Avoid what the other tiles show now and what they will show next.
         val onScreen = grid.order.filter { it !== tile }.flatMap { listOfNotNull(it.wallClip?.video?.key, it.upcomingClip()?.video?.key) }
         // Not a clip of a video hidden in the private area since the wall began.
-        repeat(MAX_WALL_SKIPS) { val c = q.next(onScreen) ?: return null; if (allowed(c.video)) return c }
+        repeat(MAX_WALL_SKIPS) { val c = q.next(onScreen) ?: return null; if (allowed(c.video) && c.video.key !in wallGone) return c }
         return null
     }
 

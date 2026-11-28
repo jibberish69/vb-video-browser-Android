@@ -206,7 +206,7 @@ class ClipsActivity : AppCompatActivity() {
             addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(stars) }, lp(MATCH, WRAP))
             addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(actions) }, lp(MATCH, WRAP))
             addView(body, lp(MATCH, 0, 1f))
-            if (!isPrivate) addView(app.videobrowser.player.ui.NavBar(this@ClipsActivity, app.videobrowser.player.ui.NavBar.Tab.CLIPS), lp(MATCH, WRAP))
+            addView(app.videobrowser.player.ui.NavBar(this@ClipsActivity, app.videobrowser.player.ui.NavBar.Tab.CLIPS, private = isPrivate), lp(MATCH, WRAP))
         }
         setContentView(rootView)
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->

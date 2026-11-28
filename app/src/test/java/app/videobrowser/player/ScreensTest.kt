@@ -36,6 +36,7 @@ import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.ui.PrivateActivity
 import app.videobrowser.player.ui.VideoActions
+import app.videobrowser.player.ui.Unlock
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
@@ -43,6 +44,7 @@ import app.videobrowser.player.data.Vault
 import app.videobrowser.player.ui.PicturesActivity
 import app.videobrowser.player.data.PrivatePictures
 import app.videobrowser.player.edits.JobsActivity
+import app.videobrowser.player.edits.TimelineActivity
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
@@ -463,11 +465,15 @@ class ScreensTest {
         idle()
         named(edits, "tab:videos")!!.performClick()
         assertTrue(edits.isFinishing)
-        // The private area's lists have no tabs.
+        // 🔒 Private mode: the private area's lists have the tabs too, for the private area, with Lock.
         Privacy.unlock()
         val priv = open(Robolectric.buildActivity(ClipsActivity::class.java, Intent(app, ClipsActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true)))
         idle()
-        assertTrue(named(priv, "tab:clips") == null)
+        assertTrue(named(priv, "tab:clips")!!.isSelected && named(priv, "tab:lock") != null)
+        named(priv, "tab:edits")!!.performClick()
+        val next = shadowOf(priv).nextStartedActivity
+        assertEquals(EditsActivity::class.java.name, next.component?.className)
+        assertTrue("still the private area's", next.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false))
     }
 
     @Test fun settingsCanBeSearchedAndReset() {
@@ -2912,6 +2918,112 @@ class ScreensTest {
         named(pics, "pictures:delete")!!.performClick(); idle()
         (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
         assertTrue(PrivatePictures.list(app).isEmpty())
+    }
+
+    @Test fun theTimelineBuildsASequenceOfClipsInAnyOrderWithRepeats() {
+        grant()
+        val c0 = Store.addClip(ref(0), 10_000, 15_000, 1, 0, null)
+        val c1 = Store.addClip(ref(1), 20_000, 24_000, 1, 0, null)
+        val c2 = Store.addClip(ref(2), 30_000, 36_000, 1, 0, null)
+        Store.updateClip(ref(2).key, c2.copy(name = "The goal"))
+        val a = open(Robolectric.buildActivity(TimelineActivity::class.java, TimelineActivity.intent(app)))
+        idle(20)
+        val shelf = named(a, "timeline:clips") as androidx.recyclerview.widget.RecyclerView
+        assertEquals(3, shelf.adapter!!.itemCount)
+        fun tapClip(video: VideoRef) {
+            val i = a.shelfForTest().indexOfFirst { it.video.key == video.key }
+            shelf.scrollToPosition(i); idle()
+            shelf.findViewHolderForAdapterPosition(i)!!.itemView.performClick(); idle()
+        }
+        tapClip(ref(0)); tapClip(ref(1)); tapClip(ref(2))
+        // + twice on the second: it plays three times in a row.
+        named(a, "timeline:more1")!!.performClick(); idle()
+        named(a, "timeline:more1")!!.performClick(); idle()
+        // "The goal" first, the first clip out, and "The goal" again at the end.
+        a.moveAndKeep(2, 0); idle()
+        named(a, "timeline:drop1")!!.performClick(); idle()
+        tapClip(ref(2))
+        val blocks = a.blocksForTest()
+        assertEquals(listOf(ref(2).key to 1, ref(1).key to 3, ref(2).key to 1), blocks.map { it.part.video.key to it.repeat })
+        // Kept as an edit: its parts repeat, in that order (it shows in Edits too).
+        val e = Store.edit(a.editIdForTest())!!
+        assertEquals(listOf(ref(2).key, ref(1).key, ref(1).key, ref(1).key, ref(2).key), e.parts.map { it.video.key })
+        assertEquals(c1.start, e.parts[1].start)
+        val t = treeText(a.window.decorView)
+        assertTrue(t, t.contains("The goal") && t.contains("×3") && t.contains("3 clips · 5 plays"))
+        shot(a, "70-timeline")
+        // ▶ plays it as an edit.
+        named(a, "timeline:play")!!.performClick(); idle()
+        val started = shadowOf(a).nextStartedActivity
+        assertEquals(PlayerActivity::class.java.name, started.component?.className)
+        assertEquals(e.id, started.getStringExtra(PlayerActivity.EXTRA_EDIT))
+        // Opened again later: the same timeline, as it was left.
+        val again = open(Robolectric.buildActivity(TimelineActivity::class.java, TimelineActivity.intent(app)))
+        idle(20)
+        assertEquals(e.id, again.editIdForTest())
+        assertEquals(blocks, again.blocksForTest())
+        assertTrue(c0.id.isNotEmpty())
+    }
+
+    @Test fun privateModeHasEveryTabForThePrivateAreaAndLocksFromTheBar() {
+        grant()
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        Store.setPrivate(listOf(ref(1)), true)
+        Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
+        Store.addClip(ref(1), 2_000, 6_000, 1, 0, null)
+        val home = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(40)
+        val t = treeText(home.window.decorView)
+        assertTrue(t, t.contains("Private mode") && t.contains("Timeline") && t.contains("Clips") && t.contains("Jobs"))
+        shot(home, "71-private-mode")
+        // A tab opens the private area's own: no unlocking again.
+        named(home, "tab:timeline")!!.performClick(); idle()
+        val next = shadowOf(home).nextStartedActivity
+        assertEquals(TimelineActivity::class.java.name, next.component?.className)
+        assertTrue(next.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false))
+        // Its clips to build from are the private ones only; the main timeline has the others only.
+        val tl = open(Robolectric.buildActivity(TimelineActivity::class.java, next))
+        idle(20)
+        assertEquals(listOf(ref(1).key), tl.shelfForTest().map { it.video.key })
+        assertTrue(Privacy.unlocked)
+        val main = open(Robolectric.buildActivity(TimelineActivity::class.java, TimelineActivity.intent(app)))
+        idle(20)
+        assertEquals(listOf(ref(0).key), main.shelfForTest().map { it.video.key })
+        // 🔒 Lock on the bar: locked, back to the main library.
+        named(tl, "tab:lock")!!.performClick(); idle()
+        assertTrue(!Privacy.unlocked)
+        assertEquals(MainActivity::class.java.name, shadowOf(tl).nextStartedActivity.component?.className)
+    }
+
+    @Test fun faceUnlockOpensWithoutAConfirmTap() {
+        assertTrue(!Unlock.promptInfo("Private area").isConfirmationRequired)
+    }
+
+    @Test fun aRenameReachesAPlayingEditsPartsAndUndoSteps() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(EditPart(ref(0), 0, 5_000), EditPart(ref(1), 0, 5_000), EditPart(ref(0), 10_000, 15_000))))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, e.id)))
+        idle()
+        val t = a.tiles[0]
+        val now = ref(0).copy(uri = "file:///data/moved/Beach.mp4", name = "Beach, renamed.mp4")
+        t.renamed(ref(0), now)
+        idle()
+        assertEquals(listOf(now.uri, ref(1).uri, now.uri), t.editParts.map { it.video.uri })
+        a.finish()
+    }
+
+    @Test fun aVideoDeletedDuringTheClipWallLeavesIt() {
+        for (i in 0 until 3) Store.addClip(ref(i), 1_000, 5_000, 1, 0, null)
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle(20)
+        wall.onVideosDeleted(listOf(ref(0)))
+        idle()
+        val t = wall.tiles[0]
+        val picked = (0 until 30).mapNotNull { wall.nextClip(t)?.video?.key }
+        assertTrue(picked.isNotEmpty())
+        assertTrue("$picked", ref(0).key !in picked)
+        assertTrue(wall.tiles.none { it.wallClip?.video?.key == ref(0).key })
+        wall.finish()
     }
 
     @Test fun anEditSavedAgainIsMadeInAFileOfItsOwn() {

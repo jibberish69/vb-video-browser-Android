@@ -291,6 +291,14 @@ object Prefs {
         set(v) = sp.edit().putStringSet("trustedKeys", HashSet(v)).apply()
 
     /** The version whose ✨ What's new was shown (0: none yet). */
+    /** 🧩 The timeline last built (an edit's id), in the main library and in private mode. */
+    var timelineEdit: String
+        get() = sp.getString("timelineEdit", "") ?: ""
+        set(v) = sp.edit().putString("timelineEdit", v).apply()
+    var privateTimelineEdit: String
+        get() = sp.getString("privateTimelineEdit", "") ?: ""
+        set(v) = sp.edit().putString("privateTimelineEdit", v).apply()
+
     var seenVersion: Long
         get() = sp.getLong("seenVersion", 0)
         set(v) = sp.edit().putLong("seenVersion", v).apply()

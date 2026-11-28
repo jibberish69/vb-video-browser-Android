@@ -552,11 +552,73 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             .build()
     }
 
-    /** ✏ [old] was renamed to [now]: this tile, if it shows it, goes on under the new name. */
+    /**
+     * ✏ [old] was renamed to [now]: everything this tile keeps of it follows (the edit, its undo
+     * steps, the clips playlist, the wall's queued clips). If its file moved (a private video's),
+     * the queued items are pointed at the new file, so the next ones still open.
+     */
     fun renamed(old: VideoRef, now: VideoRef) {
-        if (ref?.key != old.key && ref?.uri != old.uri) return
-        ref = now
-        if (mode == Mode.NORMAL) title.text = now.name
+        fun hit(v: VideoRef) = v.key == old.key || v.uri == old.uri
+        val moved = old.uri != now.uri
+        when (mode) {
+            Mode.EDIT -> edit?.let { e ->
+                val history = editHistory.map { h -> h.copy(parts = h.parts.map { if (hit(it.video)) it.copy(video = now) else it }) }
+                editHistory.clear()
+                editHistory.addAll(history)
+                if (e.parts.any { hit(it.video) }) {
+                    val fixed = e.copy(parts = e.parts.map { if (hit(it.video)) it.copy(video = now) else it })
+                    if (moved) {
+                        val m = editMark()
+                        loadEdit(fixed, EditPlan.timeAt(fixed.parts, m.index, m.at - fixed.parts[m.index].start), play = player.playWhenReady)
+                    } else edit = fixed
+                }
+            }
+            Mode.CLIPS -> {
+                entries.replaceAll { if (hit(it.video)) it.copy(video = now) else it }
+                parts.replaceAll { if (hit(it.seg.video)) it.copy(seg = it.seg.copy(video = now)) else it }
+                for (k in partItems.keys.toList()) partItems[k]?.let { p -> if (hit(p.seg.video)) partItems[k] = p.copy(seg = p.seg.copy(video = now)) }
+                segment = segment?.let { if (hit(it.video)) it.copy(video = now) else it }
+                if (moved) repoint(old.uri) { id -> partItems[id]?.let { partItem(it) } }
+            }
+            Mode.WALL -> {
+                for (k in wallItems.keys.toList()) wallItems[k]?.let { c -> if (hit(c.video)) wallItems[k] = ClipRef(now, c.clip) }
+                wallClip = wallClip?.let { if (hit(it.video)) ClipRef(now, it.clip) else it }
+                if (moved) repoint(old.uri) { id -> wallItems[id]?.let { wallItem(it) } }
+            }
+            Mode.NORMAL -> Unit
+        }
+        if (ref?.let { hit(it) } == true) {
+            ref = now
+            if (mode == Mode.NORMAL) title.text = now.name
+        }
+    }
+
+    /** Player items still reading [oldUri] are swapped for ones at the new address (the one playing goes on from where it was). */
+    private fun repoint(oldUri: String, rebuild: (String) -> MediaItem?) {
+        for (i in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(i)
+            if (item.localConfiguration?.uri?.toString() != oldUri) continue
+            val fresh = rebuild(item.mediaId) ?: continue
+            if (i == player.currentMediaItemIndex) {
+                val at = player.currentPosition
+                player.replaceMediaItem(i, fresh)
+                player.seekTo(i, at)
+            } else player.replaceMediaItem(i, fresh)
+        }
+    }
+
+    /**
+     * 🗑 Clip wall: videos deleted while it plays. Their queued clips go, and a tile showing one
+     * moves on to its next clip.
+     */
+    fun dropWallVideos(keys: Set<String>) {
+        if (mode != Mode.WALL) return
+        for (i in player.mediaItemCount - 1 downTo 0) {
+            if (i == player.currentMediaItemIndex) continue
+            val id = player.getMediaItemAt(i).mediaId
+            if (wallItems[id]?.video?.key in keys) { player.removeMediaItem(i); wallItems.remove(id) }
+        }
+        if (wallClip?.video?.key in keys) wallNext()
     }
 
     private fun showWallClip(c: ClipRef) {

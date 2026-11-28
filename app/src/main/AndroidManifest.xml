@@ -95,6 +95,10 @@
             android:name=".edits.JobsActivity"
             android:exported="false" />
         <activity
+            android:name=".edits.TimelineActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name=".ui.PicturesActivity"
             android:exported="false" />
 

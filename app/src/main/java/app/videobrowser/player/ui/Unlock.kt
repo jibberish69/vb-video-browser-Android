@@ -32,13 +32,19 @@ object Unlock {
                 if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON) onPin()
             }
         })
-        prompt.authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle(title)
-                .setSubtitle("Touch the fingerprint sensor")
-                .setNegativeButtonText("Use PIN")
-                .setAllowedAuthenticators(KINDS)
-                .build(),
-        )
+        prompt.authenticate(promptInfo(title))
     }
+
+    /**
+     * The system prompt: fingerprint or face. A recognised face opens it at once, without a
+     * Confirm tap (Android otherwise asks for one after face unlock).
+     */
+    fun promptInfo(title: String): BiometricPrompt.PromptInfo =
+        BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle("Use your fingerprint or face")
+            .setNegativeButtonText("Use PIN")
+            .setAllowedAuthenticators(KINDS)
+            .setConfirmationRequired(false)
+            .build()
 }
