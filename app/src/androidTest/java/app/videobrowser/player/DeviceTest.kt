@@ -391,21 +391,28 @@ class DeviceTest {
         val a = player(PlayerActivity.editIntent(ctx, e.id))
         val t = main { a.tiles.single() }
         waitFor("edit playing") { t.player.isPlaying }
-        // Snapshots of which part plays, where in it, and at what speed, each taken at one moment.
-        data class Snap(val at: Long, val part: Int, val pos: Long, val playing: Boolean, val speed: Float)
+        // Snapshots of which part plays, where in it, and at what speed, each taken at one moment, and
+        // in which time round the edit (it loops).
+        data class Snap(val at: Long, val part: Int, val pos: Long, val playing: Boolean, val speed: Float, val round: Int)
         val snaps = mutableListOf<Snap>()
         var greenSeen = false
-        val end = SystemClock.uptimeMillis() + 25_000
+        var round = 0
+        val end = SystemClock.uptimeMillis() + 45_000
         while (SystemClock.uptimeMillis() < end) {
-            val s = main { Snap(SystemClock.uptimeMillis(), t.editIndex(), t.player.currentPosition, t.player.isPlaying, t.player.playbackParameters.speed) }
-            snaps += s
+            val s = main { Snap(SystemClock.uptimeMillis(), t.editIndex(), t.player.currentPosition, t.player.isPlaying, t.player.playbackParameters.speed, round) }
+            if (s.part == 0 && snaps.lastOrNull()?.part == 2) round++
+            snaps += s.copy(round = round)
             if (!greenSeen && s.part == 1 && s.pos in 300..1_500) greenSeen = near(centreColour(t), colors.getValue("green.mp4"))
-            // Done once it has come round to the first part after the last.
-            if (s.part == 0 && snaps.any { it.part == 2 }) break
+            // Done once it has come round to the first part after the last, twice.
+            if (round == 2) break
             Thread.sleep(40)
         }
         val order = snaps.map { it.part }.fold(mutableListOf<Int>()) { acc, i -> if (acc.lastOrNull() != i) acc += i; acc }
-        fun inside(s: Snap, part: Int) = s.part == part && s.playing && s.pos in 250..(lens[part] - 250)
+        // Speeds are measured the second time round. The first is the run's first moments with video:
+        // the emulator is still settling after starting (other apps busy, VB Player's code checked as it
+        // is first used, its start-up profile installed), and the screen stood still for up to 2.4 s
+        // at a time in the middle part (CI run on 650e17a: measured 1.5× for 2×).
+        fun inside(s: Snap, part: Int) = s.round == 1 && s.part == part && s.playing && s.pos in 250..(lens[part] - 250)
         // Each moment (one snapshot to the next) inside a part.
         fun moments(part: Int) = snaps.zipWithNext().filter { (a, b) -> inside(a, part) && inside(b, part) }
         // Where the video's time stood still for a while. On the emulator the sound output now and
@@ -445,7 +452,7 @@ class DeviceTest {
             "(left out as the sound running dry: ${stalledMs(1)} / ${stalledMs(2)} ms), green=$greenSeen")
         // Each part's moments, for a look when it fails: clock ms : video ms.
         for (p in 1..2) log("edit part $p: " + moments(p).joinToString(" ") { (a, b) -> "${b.at - a.at}:${b.pos - a.pos}" })
-        assertEquals("in order, then round again", listOf(0, 1, 2, 0), order.take(4))
+        assertEquals("in order, then round again, twice", listOf(0, 1, 2, 0, 1, 2, 0), order.take(7))
         assertTrue("the middle part shows the green video", greenSeen)
         assertTrue("the middle part is set to 2×: ${middle.map { it.speed }}", middle.isNotEmpty() && middle.all { it.speed == 2f })
         assertTrue("the last part is set back to 1×: ${last.map { it.speed }}", last.isNotEmpty() && last.all { it.speed == 1f })
@@ -1084,8 +1091,13 @@ class DeviceTest {
         Thread.sleep(3_000)
         val after = main { tiles.map { it.player.currentPosition } }
         val moved = before.indices.map { abs(after[it] - before[it]) }
-        log("twelve: moved over 3 s (ms) $moved; playing now ${main { tiles.count { it.player.isPlaying } }}")
-        assertTrue("all twelve moved on: $moved", moved.all { it > 500 })
+        // The one with the sound keeps time by it, and the emulator's sound output stalls now and then
+        // ("device stall time corrected" in the log): it moved 487 to 836 ms in these 3 s on CI while
+        // the silent eleven moved 3.3 s or more. It has to move on (a video starved of what it reads
+        // stands still); the silent ones show that none is held back.
+        val withSound = main { tiles.indexOfFirst { a.isAudible(it) } }
+        log("twelve: moved over 3 s (ms) $moved; playing now ${main { tiles.count { it.player.isPlaying } }}; sound on tile $withSound")
+        assertTrue("all twelve moved on: $moved", moved.withIndex().all { (i, m) -> m > if (i == withSound) 100 else 500 })
     }
 
     @Test fun theSceneFinderFindsWhereThePictureChanges() {
