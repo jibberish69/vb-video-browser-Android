@@ -528,6 +528,30 @@ class DeviceTest {
         assertTrue("then green: $seen", near(colourAt(1_500), colors.getValue("green.mp4")))
     }
 
+    @Test fun twoVideosPlayInSync() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        val a = player(PlayerActivity.intent(ctx, listOf(red, green)))
+        val (t0, t1) = main { a.tiles[0] to a.tiles[1] }
+        waitFor("both playing") { playing(t0) && playing(t1) }
+        // Far apart to begin with; in sync from the start brings them together.
+        main { t1.player.seekTo(6_000) }
+        main { a.startSync(fromStart = true) }
+        Thread.sleep(1_500)
+        val gaps = (0 until 15).map { Thread.sleep(200); main { abs(t0.player.currentPosition - t1.player.currentPosition) } }
+        log("sync: gaps while playing (ms) $gaps")
+        assertTrue("in step: $gaps", gaps.count { it < 300 } >= 12)
+        // The first moves on: the other follows; paused, it pauses.
+        main { t0.player.seekTo(10_000) }
+        Thread.sleep(1_200)
+        val after = main { abs(t0.player.currentPosition - t1.player.currentPosition) }
+        log("sync: after a jump, ${after} ms apart")
+        assertTrue("followed the jump: $after", after < 300)
+        main { t0.player.playWhenReady = false }
+        Thread.sleep(700)
+        assertTrue("paused with it", !main { t1.player.playWhenReady })
+    }
+
     @Test fun anEditWithFadesDarkensThePictureAsItChangesPart() {
         val red = video("red.mp4")
         val green = video("green.mp4")

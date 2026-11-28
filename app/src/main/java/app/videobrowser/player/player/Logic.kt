@@ -909,6 +909,13 @@ object BufferMath {
         allocated < share -> true
         else -> bufferedUs < KEEP_US && allocated < 2 * share
     }
+
+    /**
+     * Should a video Media3 isn't yet starting (it waits for more read ahead) start anyway? Yes when
+     * our own limits ([mayLoad] says no) stop it reading more while it has something to play: what
+     * it holds is all it can get until some is played, so waiting would wait for ever.
+     */
+    fun startAnyway(bufferedUs: Long, canLoad: Boolean): Boolean = bufferedUs > 0 && !canLoad
 }
 
 
@@ -1118,4 +1125,55 @@ object TagMath {
      */
     fun apply(tags: List<String>, common: Set<String>, chosen: Set<String>): List<String> =
         (tags.filter { it !in common || it in chosen } + chosen).distinct()
+}
+
+/**
+ * 🔗 Videos playing in sync: the one last touched leads; each other one follows it, kept the
+ * distance apart it was when sync began. A small drift is taken up by playing a little faster or
+ * slower; a big one (or any, while paused) by jumping to the place.
+ */
+object SyncMath {
+    /** Close enough: nothing to do. */
+    const val NEAR_MS = 40L
+    /** Further off than this while playing: jump there. */
+    const val JUMP_MS = 350L
+    /** At most this much faster or slower to catch up. */
+    const val MAX_NUDGE = 0.08f
+
+    enum class Fix { NONE, NUDGE, JUMP }
+
+    /** What to do about a follower [driftMs] ahead (negative: behind) of where it should be. */
+    fun fix(driftMs: Long, playing: Boolean): Fix = when {
+        kotlin.math.abs(driftMs) <= NEAR_MS -> Fix.NONE
+        !playing || kotlin.math.abs(driftMs) > JUMP_MS -> Fix.JUMP
+        else -> Fix.NUDGE
+    }
+
+    /** The follower's speed: the leader's, a little slower when ahead, a little faster when behind. */
+    fun speed(leaderSpeed: Float, driftMs: Long): Float {
+        if (kotlin.math.abs(driftMs) <= NEAR_MS) return leaderSpeed
+        val k = (driftMs / 1000f).coerceIn(-MAX_NUDGE, MAX_NUDGE)
+        return leaderSpeed * (1f - k)
+    }
+
+    /** Where a follower kept [offsetMs] from the leader should be, the leader at [leaderMs] kept [leaderOffsetMs] from the start. */
+    fun target(leaderMs: Long, leaderOffsetMs: Long, offsetMs: Long): Long = leaderMs - leaderOffsetMs + offsetMs
+}
+
+/**
+ * 📉 Several videos at once on a phone that can't keep up: its decoders drop pictures. Looked at
+ * every couple of seconds; two looks in a row over the limit, with two or more videos playing,
+ * and it's struggling.
+ */
+object StruggleMath {
+    /** Pictures dropped a second (all the videos together) that show as stutter. */
+    const val DROPS_PER_SECOND = 8.0
+
+    fun rate(dropped: Long, ms: Long): Double = if (ms > 0) dropped * 1000.0 / ms else 0.0
+
+    fun struggling(recentRates: List<Double>, playing: Int): Boolean =
+        playing >= 2 && recentRates.size >= 2 && recentRates.takeLast(2).all { it >= DROPS_PER_SECOND }
+
+    /** More videos than the phone's decoders take at once ([max], if known)? */
+    fun tooMany(videos: Int, max: Int?): Boolean = max != null && max > 0 && videos > max
 }

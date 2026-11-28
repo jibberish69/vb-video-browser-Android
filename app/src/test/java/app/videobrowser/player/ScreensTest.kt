@@ -32,6 +32,8 @@ import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.util.color
+import app.videobrowser.player.util.Looks
 import org.junit.Assert.assertNotEquals
 import app.videobrowser.player.edits.FadeSound
 import app.videobrowser.player.edits.FadeMatrix
@@ -68,6 +70,7 @@ import app.videobrowser.player.player.PlaybackService
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.ui.LibraryMath
 import app.videobrowser.player.player.Gesture
 import app.videobrowser.player.player.PracticePlan
 import app.videobrowser.player.ui.Walkthroughs
@@ -199,6 +202,90 @@ class ScreensTest {
         Store.addClip(r1, 5_000, 9_000, 1, 5, null)
         Store.addClip(r7, 30_000, 36_000, 1, 2, Zoom(3f, 0.6f, 0.4f))
         Store.addClip(ref(3), 2_000, 6_000, 1, 0, null)
+    }
+
+    @Test fun theLookCanBeLightOrTrueBlackWithAnAccentAndLargerTextAndThePlayerStaysDark() {
+        grant()
+        seedHistory()
+        Looks.set(app, theme = Looks.LIGHT, accent = "blue", textScale = 1.3f)
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        shot(home, "80-library-light")
+        assertEquals("a light library", 0xFFF6F7F9.toInt(), home.color(R.color.bg))
+        assertEquals("the accent chosen", 0xFF3B82F6.toInt(), home.color(R.color.accent))
+        val title = findAll(home.window.decorView).filterIsInstance<android.widget.TextView>().first { it.text.isNotEmpty() }
+        assertEquals("larger text", 1.3f, home.resources.configuration.fontScale, 0.01f)
+        assertTrue(title.textSize > 0f)
+        // The player stays dark.
+        val player = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        assertEquals(app.getColor(R.color.bg), player.color(R.color.bg))
+        assertEquals("but takes the accent", 0xFF3B82F6.toInt(), player.color(R.color.accent))
+        player.finish()
+        // True black; and an open screen is made again when the look changes.
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        Looks.set(app, theme = Looks.BLACK, accent = "green", textScale = 1f)
+        val c = Robolectric.buildActivity(SettingsActivity::class.java)
+        controllers += c
+        val settings = c.setup().get(); idle()
+        shot(settings, "81-settings-black")
+        assertEquals(0xFF000000.toInt(), settings.color(R.color.bg))
+        assertTrue(treeText(settings.window.decorView).contains("Theme") && treeText(settings.window.decorView).contains("True black"))
+        Looks.set(app, theme = Looks.DARK)
+        assertEquals(0xFF0F1115.toInt(), app.getColor(R.color.bg))
+        clips.finish()
+    }
+
+    @Test fun theLibraryCanBeInSectionsOrAListAndSortedBySizeOrLength() {
+        grant()
+        Prefs.libraryGroup = "folder"
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val rows = panel.rowsForTest()
+        val headers = rows.filterIsInstance<LibraryMath.Header>()
+        assertTrue("$headers", headers.size >= 2)
+        assertEquals("every video once", rows.count { it is VideoRef }, headers.sumOf { it.count })
+        assertTrue(rows.first() is LibraryMath.Header)
+        assertTrue(treeText(home.window.decorView).contains(headers.first().title))
+        // ☰ A compact list.
+        panel.setListView(true); idle()
+        shot(home, "82-library-sections-list")
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        assertEquals(1, (grid.layoutManager as androidx.recyclerview.widget.GridLayoutManager).spanCount)
+        // Smallest first.
+        Prefs.libraryGroup = "none"; Prefs.sort = "smallest"; panel.refresh(); idle()
+        val sizes = panel.rowsForTest().filterIsInstance<VideoRef>().map { it.size }
+        assertEquals(sizes.sorted(), sizes)
+        Prefs.sort = "shortest"; panel.refresh(); idle()
+        val lengths = panel.rowsForTest().filterIsInstance<VideoRef>().map { it.durationMs }
+        assertEquals(lengths.sorted(), lengths)
+        panel.setListView(false)
+    }
+
+    @Test fun draggingAcrossALibraryTileFlipsThroughItsPicturesWithoutOpeningIt() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        val tile = grid.getChildAt(0)
+        val y = tile.height * 0.3f
+        fun send(act: Int, x: Float) { val e = MotionEvent.obtain(0, 0, act, x, y, 0); tile.dispatchTouchEvent(e); e.recycle() }
+        send(MotionEvent.ACTION_DOWN, tile.width * 0.2f)
+        for (k in 1..8) send(MotionEvent.ACTION_MOVE, tile.width * (0.2f + k * 0.08f))
+        idle()
+        val time = tile.findNamed("lib:scrubtime") as android.widget.TextView
+        assertTrue(time.text.toString(), time.text.contains(" / "))
+        shot(home, "83-library-tile-scrub")
+        send(MotionEvent.ACTION_UP, tile.width * 0.84f)
+        idle(); tick(1_000); idle()
+        assertTrue("the time goes once let go", tile.findNamed("lib:scrubtime") == null)
+        assertEquals("nothing opened", null, shadowOf(home).nextStartedActivity)
+        assertTrue("nothing picked", !treeText(home.window.decorView).contains("picked"))
+        // A tap still plays it.
+        tile.performClick(); idle()
+        assertEquals(PlayerActivity::class.java.name, shadowOf(home).nextStartedActivity?.component?.className)
     }
 
     @Test fun libraryWithoutAccess() {
@@ -2785,7 +2872,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Clip tags"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Play in sync"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
@@ -3261,6 +3348,57 @@ class ScreensTest {
         app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF)); idle()
         assertTrue(!Privacy.unlocked)
         Prefs.lockAfterMs = 0
+    }
+
+    @Test fun videosPlayInSyncFollowingTheOneLastTouched() {
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Left.mp4", 600_000), longRef("Right.mp4", 600_000)))))
+        idle()
+        val (t0, t1) = a.tiles[0] to a.tiles[1]
+        assertEquals("Play in sync (as they are now)", a.moreMenu(t0).find(45)?.label)
+        a.onMoreItem(t0, 46, t0); idle()
+        assertTrue("in sync", a.syncLeaderForTest() != null)
+        // The second one touched leads: paused and moved on, the first follows.
+        val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 5f, 5f, 0)
+        t1.dispatchTouchEvent(down); down.recycle()
+        assertTrue(a.syncLeaderForTest() === t1)
+        t1.player.playWhenReady = false
+        t1.player.seekTo(30_000); idle(); tick(400); idle()
+        assertTrue("paused too", !t0.player.playWhenReady)
+        assertEquals(30_000.0, t0.player.currentPosition.toDouble(), 50.0)
+        // Off again; with only one video left it ends by itself.
+        a.onMoreItem(t0, 45, t0); idle()
+        assertTrue(a.syncLeaderForTest() == null)
+        a.onMoreItem(t0, 45, t0); idle()
+        a.onClose(t1); idle(); tick(400); idle()
+        assertTrue(a.syncLeaderForTest() == null)
+        a.finish()
+    }
+
+    @Test fun whenThePhoneCantKeepUpTheVideosNotWatchedCanPause() {
+        val refs = (0 until 3).map { longRef("V$it.mp4", 600_000) }
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, refs)))
+        idle()
+        a.tiles.forEach { it.player.playWhenReady = true }
+        idle()
+        // The decoders drop pictures, look after look.
+        repeat(4) { a.tiles.forEach { it.dropForTest(30) }; tick(2_000); idle() }
+        val bar = named(a, "player:struggle")
+        assertTrue("asked", bar != null)
+        assertTrue(treeText(bar!!), treeText(bar).contains("can't keep up with 3 videos"))
+        shot(a, "84-player-struggling")
+        named(a, "player:pauseothers")!!.performClick(); idle()
+        assertEquals("only the one watched plays", 1, a.tiles.count { it.player.playWhenReady })
+        assertTrue(named(a, "player:struggle") == null)
+        a.finish()
+        // Set to do it by itself: no question.
+        Prefs.smartMulti = "pause"
+        val b = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, refs)))
+        idle()
+        b.tiles.forEach { it.player.playWhenReady = true }
+        repeat(4) { b.tiles.forEach { it.dropForTest(30) }; tick(2_000); idle() }
+        assertTrue(named(b, "player:struggle") == null)
+        assertEquals(1, b.tiles.count { it.player.playWhenReady })
+        b.finish()
     }
 
     @Test fun pausedTheTimeStepsAFrameAndDraggingUpOffTheBarScrubsFinely() {

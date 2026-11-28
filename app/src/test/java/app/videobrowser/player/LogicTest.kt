@@ -605,6 +605,16 @@ class LogicTest {
         assertEquals(2_000_000L, bm.playoutUs(8_000_000, 4f))
         assertTrue(bm.mayLoad(20_000_000, bm.playoutUs(8_000_000, 4f), 15_000_000, 60_000_000, ceil))
         assertTrue(!bm.mayLoad(20_000_000, bm.playoutUs(8_000_000, 1f), 15_000_000, 60_000_000, ceil))
+        // A big file from the PC at 3× on a small phone: the 64 MB ceiling holds 1.8 s of playing time,
+        // less than Media3 waits for after a pause. Our limits stop it reading, so it plays what it has.
+        val small = bm.ceiling(128L * 1024 * 1024)
+        val held = bm.playoutUs(5_400_000, 3f)
+        val canLoad = bm.mayLoad(small / 2, held, bm.perPlayer(128L * 1024 * 1024, 1), small, small)
+        assertTrue(!canLoad)
+        assertTrue("starts rather than waiting for ever", bm.startAnyway(held, canLoad))
+        // Still allowed to read: it waits for Media3 as usual; and with nothing read, there's nothing to play.
+        assertTrue(!bm.startAnyway(held, canLoad = true))
+        assertTrue(!bm.startAnyway(0, canLoad = false))
     }
 
     @Test fun clipsSavedAsAVideoAreEachClipOnceWithItsZoom() {
@@ -788,6 +798,54 @@ class LogicTest {
             maxOf(dr, maxOf(dg, db))
         }
         assertTrue("worst off by $worst", worst <= 16)
+    }
+
+    @Test fun theLibrarySplitsIntoSectionsByDateOrFolder() {
+        val lm = app.videobrowser.player.ui.LibraryMath
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val now = 1_795_000_000_000L // a Friday afternoon, November 2026 (UTC)
+        val day = 86_400_000L
+        assertEquals("Today", lm.dateSection(now - 3_600_000, now, utc))
+        assertEquals("Yesterday", lm.dateSection(now - day, now, utc))
+        assertEquals("This week", lm.dateSection(now - 4 * day, now, utc))
+        assertEquals("September 2026", lm.dateSection(now - 60 * day, now, utc))
+        assertEquals("Date unknown", lm.dateSection(0, now, utc))
+        fun v(name: String, modified: Long, folder: String = "Camera") = VideoRef("content://media/$name", name, modified = modified, folder = folder)
+        val list = listOf(v("a", now - 1_000), v("b", now - 60 * day, "Download"), v("c", now - 2_000, "Download"), v("d", now - 61 * day))
+        // By date: newest section first, each video staying in its order.
+        val byDate = lm.rows(list, "date", now)
+        assertEquals(listOf("Today", "a", "c", "September 2026", "b", "d"), byDate.map { if (it is VideoRef) it.name else (it as app.videobrowser.player.ui.LibraryMath.Header).title })
+        assertEquals(2, (byDate[0] as app.videobrowser.player.ui.LibraryMath.Header).count)
+        assertEquals("oldest first", "September 2026", (lm.rows(list, "date", now, oldestFirst = true)[0] as app.videobrowser.player.ui.LibraryMath.Header).title)
+        // By folder: by name; links from the PC together.
+        val byFolder = lm.rows(list + VideoRef("http://192.168.1.2:8000/v/1", "pc.mp4"), "folder", now)
+        assertEquals(listOf("Camera", "Download", "From the PC"), byFolder.filterIsInstance<app.videobrowser.player.ui.LibraryMath.Header>().map { it.title })
+        assertEquals("no sections: the list as it is", list, lm.rows(list, "none", now))
+        // 👆 Dragging across a tile: where along the picture is where in the video, in sixtieths.
+        assertEquals(0L, lm.scrubMs(-20f, 300, 600_000))
+        assertEquals(300_000L, lm.scrubMs(150f, 300, 600_000))
+        assertEquals("never the very end", 599_000L, lm.scrubMs(400f, 300, 600_000))
+    }
+
+    @Test fun videosInSyncFollowTheLeaderAndThePhoneStrugglingIsNoticed() {
+        val sm = app.videobrowser.player.player.SyncMath
+        // Kept apart as they were: the leader started 2 s in, the other 5 s in.
+        assertEquals(13_000L, sm.target(10_000, 2_000, 5_000))
+        assertEquals(app.videobrowser.player.player.SyncMath.Fix.NONE, sm.fix(30, playing = true))
+        assertEquals("a little off while playing: catch up gently", app.videobrowser.player.player.SyncMath.Fix.NUDGE, sm.fix(200, playing = true))
+        assertEquals(app.videobrowser.player.player.SyncMath.Fix.JUMP, sm.fix(-900, playing = true))
+        assertEquals("paused: always the same frame", app.videobrowser.player.player.SyncMath.Fix.JUMP, sm.fix(100, playing = false))
+        assertEquals("ahead: a little slower", 0.95f, sm.speed(1f, 50), 0.001f)
+        assertEquals("never more than 8 % off", 0.92f, sm.speed(1f, 100), 0.001f)
+        assertEquals("behind: a little faster", 2f * 1.08f, sm.speed(2f, -300), 0.001f)
+        assertEquals(1.5f, sm.speed(1.5f, 10), 0.001f)
+        val st = app.videobrowser.player.player.StruggleMath
+        assertEquals(20.0, st.rate(40, 2_000), 1e-9)
+        assertTrue(st.struggling(listOf(1.0, 12.0, 20.0), playing = 3))
+        assertTrue("once isn't enough", !st.struggling(listOf(0.0, 20.0, 2.0), playing = 3))
+        assertTrue("one video alone is just one video", !st.struggling(listOf(20.0, 20.0), playing = 1))
+        assertTrue(st.tooMany(9, 8))
+        assertTrue("unknown: never said", !st.tooMany(12, null))
     }
 
     @Test fun scrubbingSlowsOffTheBarAndStepsAFrame() {

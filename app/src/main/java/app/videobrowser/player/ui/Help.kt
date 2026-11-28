@@ -37,6 +37,8 @@ object Help {
 • The tabs at the bottom: <b>Videos</b>, <b>Clips</b> (the parts you saved, and the clip wall), <b>Timeline</b>, <b>Edits</b> (videos with the boring parts cut out) and <b>Jobs</b>.<br>
 • Above your videos: <b>▶ Continue watching</b> (from where you left off), <b>✂ Recent clips</b>, <b>🧩 Timelines and edits</b> (hold one to change it in the Timeline) and <b>♥ Favorites</b>. They scroll away with the videos.<br>
 • Above the videos: search, sort, the size of the tiles, and <b>All videos</b>, <b>Favorites</b>, <b>Private</b>, <b>Recent</b> and your folders.<br>
+• The sort button also has <b>🗂 Sections</b> (by date: Today, Yesterday, This week, then by month; or by folder) and <b>☰ List</b>, a compact list with a small picture and the details beside it. Sort by name, date, size (largest or smallest) or length (longest or shortest).<br>
+• <b>👆 Drag a finger sideways across a video's picture</b> to flip through it without opening it: the time shows at the top; let go and the picture comes back.<br>
 • <b>Long-press</b> a video to pick it, tap more to pick several, then <b>🔒 Hide</b>, <b>▦ Play</b> (together), or ⋯ for favorites, info and deleting.<br>
 • ⋮ has Open a file, Open a link, ⚙ Settings and this help.<br>
 • When a video ends it plays again. ⚙ Settings → Playback can make it stop instead.
@@ -79,6 +81,8 @@ object Help {
 • Each video zooms, jumps, pauses and changes speed on its own.<br>
 • With two videos, drag the bar between them to give one more room. Double-tap the bar to even them up.<br>
 • ⋯ → <b>Videos on screen</b>: move a video one place, show only this one, or close it.<br>
+• <b>🔗 Play in sync</b> (⋯ → Playback, with two or more videos): play, pause, jump or change the speed of any one and the others follow, for several angles of the same moment or a before and after. <b>Play in sync from the start</b> starts them all at the beginning; <b>as they are now</b> keeps each where it is, so line them up first. The one you touched last leads.<br>
+• <b>📉 When the phone can't keep up</b> (the videos stutter), VB Player offers to pause the ones you're not watching; ⚙ Settings → Playback can have it do that by itself, or never.<br>
 • Upright, three or four videos stack in rows. Sideways, four make a 2×2 grid. For 2×2 while upright: ⋯ → Picture → Four videos as a 2×2 grid. Five or more make the grid that gives each picture the most room (3×3, 3×4, …).<br>
 • How many play smoothly together depends on the phone: each video needs one of its video decoders, and after those run out VB Player uses slower software ones. A tile that can't start says so; close one, or pick smaller videos. Videos share the memory VB Player has for reading ahead, so more videos each read less far ahead.
 """),
@@ -166,6 +170,7 @@ object Help {
 • <b>Reset settings to defaults</b> (at the bottom) puts the gestures, playback, subtitle, screen and clip settings back. Your videos, clips, edits and the private area stay as they are.<br>
 • Tap <b>?</b> on any screen to see what its buttons do (in the player: next to ♡ on the first video, or ⋯ → 💡 What the buttons do). Tips don't show by themselves unless ⚙ Settings → Help and tips → <b>Show tips by themselves</b> is on.<br>
 • After an update, <b>✨ What's new</b> shows once. It's also in ⚙ Settings → Help and tips.<br>
+• <b>🎨 Look</b> (⚙ Settings): Dark, Light or True black (for OLED screens), six accent colours, and Large or Larger text. The player stays dark, so its controls show over the video.<br>
 • If VB Player ever closes by itself, the next time the library opens it offers a <b>report</b> of what went wrong: <b>Share the report</b> or <b>Copy it</b> to send it to whoever helps you with VB Player. It says which phone and which part of VB Player, not which videos. Nothing is sent unless you share it.
 """),
     )

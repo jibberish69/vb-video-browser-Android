@@ -57,7 +57,7 @@ import app.videobrowser.player.util.text
  * timeline is kept as an edit (it shows in Edits too), saved as it's built. In private mode, it's
  * built from the private area's clips and stays private.
  */
-class TimelineActivity : AppCompatActivity() {
+class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
     private val export = ExportStarter(this) { if (isPrivate) guard.expectReturn() }

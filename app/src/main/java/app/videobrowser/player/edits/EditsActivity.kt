@@ -41,7 +41,7 @@ import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.text
 
 /** 🎬 My edits: every saved edit. Tap one to play it; ⋯ to rename, copy, loop or delete it. */
-class EditsActivity : AppCompatActivity() {
+class EditsActivity : app.videobrowser.player.ui.VBActivity() {
     /** Opened from the private area: only edits with private videos, and the same lock. */
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)

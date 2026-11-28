@@ -67,6 +67,21 @@ object Prefs {
         get() = sp.getInt("columns", 2)
         set(v) = sp.edit().putInt("columns", v).apply()
 
+    /** 📉 When the phone can't keep up with several videos: "ask", "pause" (the ones not watched) or "off". */
+    var smartMulti: String
+        get() = sp.getString("smartMulti", "ask") ?: "ask"
+        set(v) = sp.edit().putString("smartMulti", v).apply()
+
+    /** 🗂 The library in sections: "none", "date" or "folder". */
+    var libraryGroup: String
+        get() = sp.getString("libraryGroup", "none") ?: "none"
+        set(v) = sp.edit().putString("libraryGroup", v).apply()
+
+    /** ☰ The library as a compact list instead of a grid of pictures. */
+    var libraryList: Boolean
+        get() = sp.getBoolean("libraryList", false)
+        set(v) = sp.edit().putBoolean("libraryList", v).apply()
+
     var clipMinStars: Int
         get() = sp.getInt("clipMinStars", 0)
         set(v) = sp.edit().putInt("clipMinStars", v).apply()

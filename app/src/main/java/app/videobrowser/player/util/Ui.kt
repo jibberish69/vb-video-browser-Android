@@ -19,7 +19,8 @@ import com.google.android.material.button.MaterialButton
 /** Small helpers for building screens in code. */
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 fun View.dp(v: Int): Int = context.dp(v)
-fun Context.color(id: Int): Int = ContextCompat.getColor(this, id)
+/** One of VB Player's colours, in the 🎨 look this screen has. */
+fun Context.color(id: Int): Int = Looks.color(this, id)
 
 const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -41,7 +42,7 @@ fun Context.barButton(label: String, desc: String, onClick: (View) -> Unit): Tex
         text = label
         contentDescription = desc
         tooltipText = desc
-        setTextColor(Color.WHITE)
+        setTextColor(color(R.color.text))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
         gravity = Gravity.CENTER
         minWidth = dp(40)
@@ -61,7 +62,7 @@ fun Context.iconButton(res: Int, desc: String, onClick: (View) -> Unit): ImageVi
         setImageResource(res)
         contentDescription = desc
         tooltipText = desc
-        imageTintList = ColorStateList.valueOf(Color.WHITE)
+        imageTintList = ColorStateList.valueOf(color(R.color.text))
         scaleType = ImageView.ScaleType.CENTER
         setPadding(dp(10), dp(10), dp(10), dp(10))
         minimumWidth = dp(44)

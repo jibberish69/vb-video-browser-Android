@@ -21,9 +21,11 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🏷", "Clip tags: tag clips (goals, funny…), tap a tag in the Clips tab to see only those, or search #goals. Long-press clips to pick several, then tag, star, add to a timeline or delete them all at once."),
-        Line("⬇", "Save options: choose the picture size (as filmed up to 4K, 1080p, 720p, 480p) and quality, see about how big the file will be, or save a short one as a GIF."),
-        Line("🧩", "Timeline: tap a clip to trim it right there, 🌗 fade through black between clips (in the saved video too), and a strip of the whole timeline to play from any part."),
+        Line("🔗", "Play in sync: with two or more videos, ⋯ → Play in sync. Play, pause or move any one and the others follow, for several angles or a before and after."),
+        Line("👆", "Drag a finger sideways across a video's picture in the library to flip through it without opening it."),
+        Line("🗂", "The library in sections by date or folder, a compact list view, and sorting by smallest or shortest (the sort button)."),
+        Line("🎨", "Themes: Light, Dark or True black, six accent colours, and larger text (⚙ Settings → Look)."),
+        Line("📉", "Too many videos for the phone? VB Player notices the stutter and offers to pause the ones you're not watching."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

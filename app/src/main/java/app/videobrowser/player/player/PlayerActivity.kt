@@ -1,5 +1,6 @@
 package app.videobrowser.player.player
 
+import androidx.media3.exoplayer.SeekParameters
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -44,10 +45,12 @@ import app.videobrowser.player.util.barButton
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.flp
 import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.pill
+import app.videobrowser.player.util.named
 import app.videobrowser.player.util.text
 
 /** The player: one to twelve videos at once, a clip wall, or a looping clip. */
-class PlayerActivity : AppCompatActivity(), VideoTile.Host {
+class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, app.videobrowser.player.util.Looks.AlwaysDark {
 
     private lateinit var root: FrameLayout
     private lateinit var grid: TileGrid
@@ -181,6 +184,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             addView(editPanel, lp(MATCH, WRAP))
         }
         root.addView(column, flp(MATCH, MATCH))
+        struggleBar = buildStruggleBar()
+        root.addView(struggleBar, flp(MATCH, WRAP, android.view.Gravity.TOP))
         morePanel = MorePanel(this) { scheduleHide() }
         root.addView(morePanel, flp(MATCH, MATCH))
         pickerBox = FrameLayout(this).apply { visibility = View.GONE }
@@ -460,6 +465,12 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         val t = VideoTile(this, this)
         grid.add(t)
         if (audible == null && grid.order.size == 1 && !Prefs.startMuted) audible = t
+        tilesChanged()
+        // 📉 More than the phone's video decoders take at once: said once.
+        if (!warnedTooMany && StruggleMath.tooMany(grid.order.size, decoderMax)) {
+            warnedTooMany = true
+            Toast.makeText(this, "This phone's video decoders take about $decoderMax videos at once: more may stutter or not start.", Toast.LENGTH_LONG).show()
+        }
         t.setControlsVisible(controlsShown, animate = false)
         t.setIdle(!controlsShown)
         return t
@@ -654,6 +665,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         if (editPanel.tile === tile) hideEdit()
         tile.release()
         grid.remove(tile)
+        tilesChanged()
+        if (lastTouched === tile) lastTouched = null
         if (audible === tile) audible = grid.order.firstOrNull()
         paintAllSound()
         if (grid.order.isEmpty()) finish()
@@ -914,6 +927,11 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
         m.section("▶ Playback")
         m.add(3, "⏱", if (inEdit) "This part's speed" else "Speed", app.videobrowser.player.util.Format.speed(speed))
+        // 🔗 Two or more whole videos: in sync.
+        if (wall == null && grid.order.count { it.mode == VideoTile.Mode.NORMAL } >= 2) {
+            m.add(45, "🔗", "Play in sync (as they are now)", MoreMenu.onOff(sync != null))
+            m.add(46, "⇤", "Play in sync from the start")
+        }
         m.add(13, "⏪", "Jump back ${tile.backSecs()} s")
         m.add(14, "⏩", "Jump ahead ${tile.fwdSecs()} s")
         if (tile.mode == VideoTile.Mode.NORMAL) m.add(9, "⏮", "Start over")
@@ -996,6 +1014,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             40 -> app.videobrowser.player.ui.Tutorials.practice(this)
             41 -> root.post { firstTips(force = true) }
             43 -> addClipTile()
+            45 -> if (sync != null) stopSync() else startSync(fromStart = false)
+            46 -> startSync(fromStart = true)
             44 -> pickClip(tile)
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
@@ -1041,6 +1061,168 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 grid.order.forEach { t -> t.setWallRepeat(wallRepeats()) }
                 Toast.makeText(this, if (Prefs.wallRepeat) "Each clip repeats until you tap ⏭" else "Each tile moves on when its clip ends", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    /* ---------- 🔗 in sync ---------- */
+
+    /** Videos playing in sync: each one's place when it began, and the one leading now. */
+    private class Sync(val offsets: LinkedHashMap<VideoTile, Long>, var leader: VideoTile)
+    private var sync: Sync? = null
+    /** The tile a finger last came down on. */
+    private var lastTouched: VideoTile? = null
+
+    private val syncTick = object : Runnable {
+        override fun run() { if (syncStep()) root.postDelayed(this, SYNC_MS) }
+    }
+
+    /**
+     * 🔗 The whole videos on screen play together: play, pause, a jump or a new speed on any one
+     * (the one last touched leads) and the others follow, each kept as far apart as it was when sync
+     * began ([fromStart]: all from the beginning instead).
+     */
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    internal fun startSync(fromStart: Boolean) {
+        val tiles = grid.order.filter { it.mode == VideoTile.Mode.NORMAL }
+        if (tiles.size < 2) return
+        val leader = tiles.firstOrNull { it === lastTouched } ?: tiles.first()
+        val offsets = LinkedHashMap<VideoTile, Long>()
+        tiles.forEach { offsets[it] = if (fromStart) 0L else it.player.currentPosition }
+        if (fromStart) tiles.forEach { it.stopLoop(); it.player.setSeekParameters(SeekParameters.EXACT); it.player.seekTo(0) }
+        sync = Sync(offsets, leader)
+        root.removeCallbacks(syncTick)
+        root.post(syncTick)
+        Toast.makeText(this, "🔗 ${tiles.size} videos in sync: play, pause or move any one and the others follow. ⋯ → Play in sync turns it off.", Toast.LENGTH_LONG).show()
+    }
+
+    internal fun stopSync() {
+        val s = sync ?: return
+        sync = null
+        root.removeCallbacks(syncTick)
+        val speed = s.leader.player.playbackParameters.speed
+        s.offsets.keys.filter { it in grid.order }.forEach { it.setSpeed(speed) }
+        Toast.makeText(this, "🔗 Not in sync any more", Toast.LENGTH_SHORT).show()
+    }
+
+    /** For tests: in sync, and which tile leads. */
+    internal fun syncLeaderForTest(): VideoTile? = sync?.leader
+
+    /** Brings the others to the leader. False once sync has ended (fewer than two videos left in it). */
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    private fun syncStep(): Boolean {
+        val s = sync ?: return false
+        val tiles = s.offsets.keys.filter { it in grid.order && it.mode == VideoTile.Mode.NORMAL }
+        if (tiles.size < 2) { stopSync(); return false }
+        val lead = s.leader.takeIf { it in tiles } ?: tiles.first().also { s.leader = it }
+        val playing = lead.player.playWhenReady
+        val speed = lead.player.playbackParameters.speed
+        val at = lead.player.currentPosition
+        for (t in tiles) {
+            if (t === lead) continue
+            if (t.player.playWhenReady != playing) t.player.playWhenReady = playing
+            val d = t.duration()
+            val target = SyncMath.target(at, s.offsets.getValue(lead), s.offsets.getValue(t)).let { if (d > 0) it.coerceIn(0L, d - 1) else maxOf(0L, it) }
+            val drift = t.player.currentPosition - target
+            when (SyncMath.fix(drift, playing)) {
+                SyncMath.Fix.NONE -> if (t.player.playbackParameters.speed != speed) t.setSpeed(speed)
+                SyncMath.Fix.NUDGE -> t.setSpeed(SyncMath.speed(speed, drift))
+                SyncMath.Fix.JUMP -> {
+                    t.player.setSeekParameters(SeekParameters.EXACT)
+                    t.player.seekTo(target)
+                    t.setSpeed(speed)
+                }
+            }
+        }
+        return true
+    }
+
+    override fun onTileTouched(tile: VideoTile) {
+        lastTouched = tile
+        sync?.let { if (tile in it.offsets) it.leader = tile }
+    }
+
+    /* ---------- 📉 when the phone can't keep up ---------- */
+
+    private lateinit var struggleBar: LinearLayout
+    private lateinit var struggleText: android.widget.TextView
+    private val decoderMax: Int? by lazy {
+        runCatching {
+            android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { !it.isEncoder && it.supportedTypes.any { t -> t.equals("video/avc", ignoreCase = true) } }
+                .maxOfOrNull { it.getCapabilitiesForType("video/avc").maxSupportedInstances }
+        }.getOrNull()
+    }
+    private var warnedTooMany = false
+    private var lastDropCheck = 0L
+    private var lastDropTotal = 0L
+    private val dropRates = ArrayDeque<Double>()
+    /** Asked (or acted) already, for the videos on screen now. */
+    private var struggleHandled = false
+
+    private val watchDecoders = object : Runnable {
+        override fun run() { checkDecoders(); root.postDelayed(this, WATCH_MS) }
+    }
+
+    /** The videos on screen changed: watched afresh. */
+    private fun tilesChanged() {
+        struggleHandled = false
+        dropRates.clear()
+        if (::struggleBar.isInitialized) struggleBar.visibility = View.GONE
+    }
+
+    /** Every couple of seconds: are the videos' decoders dropping pictures (the phone can't keep up)? */
+    internal fun checkDecoders() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val total = grid.order.sumOf { it.droppedTotal }
+        if (lastDropCheck > 0) {
+            dropRates.addLast(StruggleMath.rate(total - lastDropTotal, now - lastDropCheck))
+            while (dropRates.size > 5) dropRates.removeFirst()
+        }
+        lastDropCheck = now
+        lastDropTotal = total
+        // Meant to be playing (one stuttering may be waiting for its decoder just now).
+        val playing = grid.order.filter { it.player.playWhenReady }
+        if (struggleHandled || !StruggleMath.struggling(dropRates.toList(), playing.size)) return
+        struggleHandled = true
+        when (Prefs.smartMulti) {
+            "off" -> Unit
+            "pause" -> pauseUnwatched()
+            else -> {
+                struggleText.text = "📉 This phone can't keep up with ${playing.size} videos at once: they stutter."
+                struggleBar.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    /** The video being watched (the one with sound, or the one last touched). */
+    private fun watched(): VideoTile? = audible?.takeIf { it in grid.order } ?: lastTouched?.takeIf { it in grid.order } ?: grid.order.firstOrNull()
+
+    /** ⏸ All but the video being watched pause, so it plays smoothly; ▶ on any plays it again. */
+    internal fun pauseUnwatched() {
+        val keep = watched()
+        val paused = grid.order.filter { it !== keep && it.player.playWhenReady }
+        paused.forEach { it.pause() }
+        struggleBar.visibility = View.GONE
+        if (paused.isNotEmpty()) Toast.makeText(this, "⏸ Paused ${paused.size} so the one you're watching plays smoothly. ▶ on any plays it again.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun buildStruggleBar(): LinearLayout {
+        struggleText = text("", 14f, R.color.text, bold = true)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.panel_bg)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            visibility = View.GONE
+            isClickable = true
+            named("player:struggle")
+            addView(struggleText, lp(MATCH, WRAP))
+            addView(text("Pause the ones you're not watching, and the one you are plays smoothly. (⚙ Settings → Playback can do this by itself.)", 12f, R.color.muted), lp(MATCH, WRAP))
+            addView(LinearLayout(this@PlayerActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.END
+                addView(pill("Keep all playing") { struggleBar.visibility = View.GONE }.named("player:keepall"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                addView(pill("⏸ Pause the others", primary = true) { pauseUnwatched() }.named("player:pauseothers"))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
         }
     }
 
@@ -1560,6 +1742,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             // Back from sound only: the pictures again.
             grid.order.forEach { it.setPictureOff(false) }
             syncSession()
+            if (sync != null) { root.removeCallbacks(syncTick); root.post(syncTick) }
+            root.removeCallbacks(watchDecoders)
+            lastDropCheck = 0L
+            root.postDelayed(watchDecoders, WATCH_MS)
         }
     }
 
@@ -1567,6 +1753,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         super.onStop()
         app.videobrowser.player.util.CrashLog.note("player: stop, ${grid.order.size} showing")
         if (isPrivate) guard.stop()
+        if (::root.isInitialized) { root.removeCallbacks(syncTick); root.removeCallbacks(watchDecoders) }
         // 🎧 ⚙ Keep playing the sound: the video with sound plays on (sound only); the others pause.
         // Not when the small window was closed: that's stopping the video.
         val keep = if (!isChangingConfigurations && session != null && !isInPictureInPictureMode && !leftPip) audible?.takeIf { it.player.playWhenReady } else null
@@ -1578,6 +1765,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     }
 
     override fun onDestroy() {
+        root.removeCallbacks(syncTick)
+        root.removeCallbacks(watchDecoders)
         root.removeCallbacks(hide)
         root.removeCallbacks(sleep)
         releaseSession()
@@ -1591,6 +1780,10 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         private const val MAX_WALL_SKIPS = 200
         /** ⋯ ids for 🔐 Open in a trusted app (one per app). */
         private const val MORE_OPEN_IN = 50
+        /** 📉 How often the decoders are looked at. */
+        private const val WATCH_MS = 2_000L
+        /** 🔗 How often the videos in sync are brought together. */
+        private const val SYNC_MS = 200L
         const val EXTRA_REFS = "refs"
         const val EXTRA_PRIVATE = "private"
         const val EXTRA_MODE = "mode"

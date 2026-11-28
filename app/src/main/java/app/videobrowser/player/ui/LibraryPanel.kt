@@ -102,6 +102,8 @@ class LibraryPanel(
 
     private var all: List<VideoRef> = emptyList()
     private var shown: List<VideoRef> = emptyList()
+    /** What the grid shows: the videos, with 🗂 section headers ([LibraryMath.Header]) between them if grouped. */
+    private var rows: List<Any> = emptyList()
     private var filter = "all" // all | fav | recent | most | folder:<name>
     private var query = ""
     private val selected = LinkedHashSet<String>() // uris, in the order picked
@@ -241,7 +243,12 @@ class LibraryPanel(
         spinner = ProgressBar(context).apply { visibility = GONE }
 
         grid = RecyclerView(context).apply {
-            layoutManager = GridLayoutManager(context, columns())
+            layoutManager = GridLayoutManager(context, columns()).apply {
+                // A section header takes the whole width.
+                spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                    override fun getSpanSize(position: Int) = if (rows.getOrNull(position) is LibraryMath.Header) spanCount else 1
+                }
+            }
             adapter = this@LibraryPanel.adapter
             clipToPadding = false
             setPadding(dp(6), dp(4), dp(6), dp(24))
@@ -317,11 +324,14 @@ class LibraryPanel(
 
     private fun columns(): Int {
         val wide = resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
+        if (Prefs.libraryList) return if (wide) 2 else 1
         return (Prefs.columns + if (wide) 1 else 0).coerceIn(1, 5)
     }
 
+    /** ▦ Bigger or smaller pictures (the list goes back to pictures). */
     private fun cycleColumns() {
-        Prefs.columns = if (Prefs.columns >= 3) 1 else Prefs.columns + 1
+        if (Prefs.libraryList) Prefs.libraryList = false
+        else Prefs.columns = if (Prefs.columns >= 3) 1 else Prefs.columns + 1
         (grid.layoutManager as GridLayoutManager).spanCount = columns()
         adapter.notifyDataSetChanged()
     }
@@ -516,6 +526,9 @@ class LibraryPanel(
         }
         if (filter != "recent" && filter != "most") list = sorted(list)
         shown = list
+        // 🗂 In sections (not the watch lists, which are in the order watched).
+        val group = if (filter == "recent" || filter == "most") "none" else Prefs.libraryGroup
+        rows = LibraryMath.rows(list, group, System.currentTimeMillis(), oldestFirst = Prefs.sort == "oldest")
         paintShelves(byKey, readable)
         adapter.notifyDataSetChanged()
         if (!keepScroll) grid.scrollToPosition(0)
@@ -527,25 +540,52 @@ class LibraryPanel(
         "oldest" -> list.sortedBy { it.modified }
         "name" -> list.sortedBy { it.name.lowercase() }
         "largest" -> list.sortedByDescending { it.size }
+        "smallest" -> list.sortedBy { if (it.size > 0) it.size else Long.MAX_VALUE }
         "longest" -> list.sortedByDescending { it.durationMs }
+        "shortest" -> list.sortedBy { if (it.durationMs > 0) it.durationMs else Long.MAX_VALUE }
         "views" -> list.sortedByDescending { Store.get(it.key)?.views ?: 0 }
         "shuffle" -> list.sortedBy { it.uri }.shuffled(java.util.Random(shuffleSeed)) // stable until Shuffle is picked again
         else -> list.sortedByDescending { it.modified }
     }
 
+    /** Sort, 🗂 sections and ☰ list or ▦ pictures, in one menu. */
     private fun showSort(anchor: View) {
-        val opts = listOf("newest" to "Newest first", "oldest" to "Oldest first", "name" to "Name", "largest" to "Largest", "longest" to "Longest", "views" to "Most viewed", "shuffle" to "Shuffle")
+        val opts = listOf(
+            "newest" to "Newest first", "oldest" to "Oldest first", "name" to "Name", "largest" to "Largest", "smallest" to "Smallest",
+            "longest" to "Longest", "shortest" to "Shortest", "views" to "Most viewed", "shuffle" to "Shuffle",
+        )
+        val groups = listOf("none" to "No sections", "date" to "🗂 Sections by date", "folder" to "🗂 Sections by folder")
+        val views = listOf(false to "▦ Pictures", true to "☰ List")
         PopupMenu(context, anchor).apply {
-            opts.forEachIndexed { i, (id, label) -> menu.add(0, i, i, (if (Prefs.sort == id) "✓ " else "") + label) }
+            opts.forEachIndexed { i, (id, label) -> menu.add(1, i, i, (if (Prefs.sort == id) "✓ " else "") + label) }
+            groups.forEachIndexed { i, (id, label) -> menu.add(2, 100 + i, 100 + i, (if (Prefs.libraryGroup == id) "✓ " else "") + label) }
+            views.forEachIndexed { i, (list, label) -> menu.add(3, 200 + i, 200 + i, (if (Prefs.libraryList == list) "✓ " else "") + label) }
             setOnMenuItemClickListener { item ->
-                Prefs.sort = opts[item.itemId].first
-                shuffleSeed = System.nanoTime()
-                refresh()
+                when (item.itemId) {
+                    in 200..299 -> setListView(views[item.itemId - 200].first)
+                    in 100..199 -> { Prefs.libraryGroup = groups[item.itemId - 100].first; refresh() }
+                    else -> {
+                        Prefs.sort = opts[item.itemId].first
+                        shuffleSeed = System.nanoTime()
+                        refresh()
+                    }
+                }
                 true
             }
             show()
         }
     }
+
+    /** ☰ A compact list, or ▦ pictures. */
+    internal fun setListView(list: Boolean) {
+        Prefs.libraryList = list
+        (grid.layoutManager as GridLayoutManager).spanCount = columns()
+        grid.recycledViewPool.clear()
+        adapter.notifyDataSetChanged()
+    }
+
+    /** For tests: what the grid shows, headers and videos. */
+    internal fun rowsForTest() = rows
 
     private fun paintMessage() {
         val access = MediaRepo.access(context)
@@ -596,7 +636,7 @@ class LibraryPanel(
             selectHint.text = if (selected.size >= pickLimit) (if (pickMode) "No room for more" else "The most at once") else "Tap up to ${pickLimit - selected.size} more"
             if (pickMode) addPicked.text = "＋ Add ${selected.size}"
         }
-        adapter.notifyItemRangeChanged(0, shown.size, PAYLOAD_SELECTION)
+        adapter.notifyItemRangeChanged(0, rows.size, PAYLOAD_SELECTION)
     }
 
     /** Only picks that still belong here: one moved into (or out of) the private area meanwhile is left out. */
@@ -755,13 +795,37 @@ class LibraryPanel(
 
     /* ---------- tiles ---------- */
 
-    private inner class TileAdapter : RecyclerView.Adapter<TileHolder>() {
-        override fun getItemCount() = shown.size
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = TileHolder(TileView(parent.context))
-        override fun onBindViewHolder(holder: TileHolder, position: Int) = holder.bind(shown[position])
-        override fun onBindViewHolder(holder: TileHolder, position: Int, payloads: MutableList<Any>) {
-            if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_SELECTION }) holder.paintSelected(shown[position])
-            else holder.bind(shown[position])
+    private inner class TileAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemCount() = rows.size
+        override fun getItemViewType(position: Int) = when {
+            rows[position] is LibraryMath.Header -> TYPE_HEADER
+            Prefs.libraryList -> TYPE_ROW
+            else -> TYPE_TILE
+        }
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
+            if (viewType == TYPE_HEADER) HeaderHolder(parent.context.text("", 14f, R.color.muted, bold = true).apply {
+                setPadding(dp(8), dp(14), dp(8), dp(4))
+                layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+            })
+            else TileHolder(TileView(parent.context, list = viewType == TYPE_ROW))
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            when (val r = rows[position]) {
+                is LibraryMath.Header -> (holder as HeaderHolder).bind(r)
+                is VideoRef -> (holder as TileHolder).bind(r)
+            }
+        }
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+            val r = rows[position]
+            if (r !is VideoRef) { onBindViewHolder(holder, position); return }
+            if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_SELECTION }) (holder as TileHolder).paintSelected(r)
+            else (holder as TileHolder).bind(r)
+        }
+    }
+
+    private class HeaderHolder(val label: TextView) : RecyclerView.ViewHolder(label) {
+        fun bind(h: LibraryMath.Header) {
+            label.text = "${h.title} · ${h.count}"
+            label.named("lib:section")
         }
     }
 
@@ -797,6 +861,8 @@ class LibraryPanel(
                 tile.progress.progress = ((pos * 1000) / dur).toInt()
             } else tile.progress.visibility = GONE
             ThumbLoader.load(tile.image, ref)
+            tile.scrubRef = ref
+            tile.onScrubEnd = { ThumbLoader.load(tile.image, ref) }
             tile.setOnClickListener { onTileTap(ref) }
             tile.setOnLongClickListener { onTileLongPress(ref, tile); true }
             paintSelected(ref)
@@ -810,8 +876,9 @@ class LibraryPanel(
         }
     }
 
+    /** A video: a picture with its name under it, or ([list]) a small picture with its details beside it. */
     @SuppressLint("ViewConstructor")
-    private class TileView(context: Context) : LinearLayout(context) {
+    private class TileView(context: Context, list: Boolean = false) : LinearLayout(context) {
         val frame = AspectFrame(context, 16f / 9f)
         val image = ImageView(context)
         val duration: TextView
@@ -821,10 +888,23 @@ class LibraryPanel(
         val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
         val title: TextView
         val info: TextView
+        /** 👆 While a finger drags across the picture: the time it's at. */
+        val scrubTime: TextView
+
+        /** 👆 The video this tile shows, to flip through by dragging across its picture. */
+        var scrubRef: VideoRef? = null
+        /** The drag ended: the tile shows its own picture again. */
+        var onScrubEnd: (() -> Unit)? = null
+        private var downX = 0f
+        private var downY = 0f
+        private var onPicture = false
+        private var scrubbing = false
+        private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
 
         init {
-            orientation = VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(8))
+            orientation = if (list) HORIZONTAL else VERTICAL
+            if (list) gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), if (list) dp(4) else dp(8))
             val out = android.util.TypedValue()
             context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
             setBackgroundResource(out.resourceId)
@@ -832,7 +912,9 @@ class LibraryPanel(
             image.scaleType = ImageView.ScaleType.CENTER_CROP
             image.setBackgroundColor(context.color(R.color.surface))
             frame.addView(image, flp(MATCH, MATCH))
+            // Badges sit on the picture, on a dark backing: white in every theme.
             fun badge(gravity: Int) = context.text("", 12f, R.color.text, bold = true).apply {
+                setTextColor(Color.WHITE)
                 setBackgroundResource(R.drawable.badge_bg)
                 setPadding(dp(5), dp(1), dp(5), dp(1))
                 layoutParams = flp(WRAP, WRAP, gravity).apply { setMargins(dp(5), dp(5), dp(5), dp(7)) }
@@ -845,18 +927,78 @@ class LibraryPanel(
                 setBackgroundColor(context.color(R.color.accent))
                 setPadding(dp(12), dp(4), dp(12), dp(4))
             }
-            frame.addView(duration); frame.addView(clips); frame.addView(fav); frame.addView(check)
+            scrubTime = badge(Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { visibility = GONE; named("lib:scrubtime") }
+            frame.addView(duration); frame.addView(clips); frame.addView(fav); frame.addView(check); frame.addView(scrubTime)
             progress.max = 1000
             progress.progressTintList = android.content.res.ColorStateList.valueOf(context.color(R.color.accent))
             progress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.argb(120, 0, 0, 0))
             frame.addView(progress, flp(MATCH, dp(4), Gravity.BOTTOM))
-            addView(frame, lp(MATCH, WRAP))
+            addView(frame, if (list) lp(dp(128), WRAP) else lp(MATCH, WRAP))
 
-            title = context.text("", 13f, R.color.text).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), dp(4), dp(2), 0) }
-            info = context.text("", 11f, R.color.muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), dp(1), dp(2), 0) }
-            addView(title, lp(MATCH, WRAP))
-            addView(info, lp(MATCH, WRAP))
+            title = context.text("", if (list) 14f else 13f, R.color.text).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), dp(4), dp(2), 0) }
+            info = context.text("", 11f, R.color.muted).apply { maxLines = if (list) 2 else 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), dp(1), dp(2), 0) }
+            if (list) {
+                addView(LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    setPadding(dp(10), 0, dp(4), 0)
+                    addView(title, lp(MATCH, WRAP))
+                    addView(info, lp(MATCH, WRAP))
+                }, lp(0, WRAP, 1f))
+            } else {
+                addView(title, lp(MATCH, WRAP))
+                addView(info, lp(MATCH, WRAP))
+            }
         }
+
+        /**
+         * 👆 A finger dragged sideways across the picture flips through the video's pictures (where
+         * along the picture is where in the video); letting go puts the tile back as it was. A tap,
+         * a long press or scrolling the list up and down work as before.
+         */
+        override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+            val ref = scrubRef
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = e.x; downY = e.y; scrubbing = false
+                    onPicture = e.x >= frame.left && e.x <= frame.right && e.y >= frame.top && e.y <= frame.bottom
+                }
+                android.view.MotionEvent.ACTION_MOVE -> if (!scrubbing && onPicture && ref != null && ref.durationMs > 0 && !ref.isRemote) {
+                    val dx = e.x - downX; val dy = e.y - downY
+                    if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f) {
+                        scrubbing = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        // What the touch had started below (a press, a long press) is called off.
+                        val cancel = android.view.MotionEvent.obtain(e).apply { action = android.view.MotionEvent.ACTION_CANCEL }
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                        DragFrames.begin()
+                        scrubTime.visibility = VISIBLE
+                    }
+                }
+            }
+            if (!scrubbing) return super.dispatchTouchEvent(e)
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_MOVE -> scrubTo(e.x)
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    scrubbing = false
+                    scrubTime.visibility = GONE
+                    DragFrames.end()
+                    onScrubEnd?.invoke()
+                }
+            }
+            return true
+        }
+
+        private fun scrubTo(x: Float) {
+            val ref = scrubRef ?: return
+            val ms = LibraryMath.scrubMs(x - frame.left, frame.width, ref.durationMs)
+            scrubTime.text = "${Format.dur(ms)} / ${Format.dur(ref.durationMs)}"
+            val w = image.width.coerceAtLeast(dp(160)); val h = image.height.coerceAtLeast(dp(90))
+            DragFrames.ask(context, ref.uri, ms, w, h) { b -> if (scrubRef === ref) image.setImageBitmap(b) }
+        }
+
+        /** For tests: a finger is flipping through the pictures now. */
+        fun scrubbingForTest() = scrubbing
     }
 
     companion object {
@@ -871,6 +1013,9 @@ class LibraryPanel(
         const val MENU_PICK_CLIP = 6
         const val MENU_RENAME = 7
         private const val PAYLOAD_SELECTION = "sel"
+        private const val TYPE_TILE = 0
+        private const val TYPE_HEADER = 1
+        private const val TYPE_ROW = 2
         private val io = Executors.newSingleThreadExecutor()
     }
 }
@@ -882,5 +1027,78 @@ class AspectFrame(context: Context, private val ratio: Float) : FrameLayout(cont
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = (w / ratio).toInt()
         super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+    }
+}
+
+/** 🗂 The library in sections: by when the videos were made, or by folder. */
+object LibraryMath {
+    /** A section's heading, over [count] videos. */
+    data class Header(val title: String, val count: Int)
+
+    /** The section a video made at [modifiedMs] goes in, seen at [now]. */
+    fun dateSection(modifiedMs: Long, now: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
+        if (modifiedMs <= 0) return "Date unknown"
+        val cal = java.util.Calendar.getInstance(zone)
+        fun dayStart(t: Long): Long = cal.run {
+            timeInMillis = t
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+            timeInMillis
+        }
+        val today = dayStart(now)
+        val day = dayStart(modifiedMs)
+        val days = ((today - day) / 86_400_000L).toInt()
+        cal.timeInMillis = now
+        val (nowYear, nowMonth) = cal.get(java.util.Calendar.YEAR) to cal.get(java.util.Calendar.MONTH)
+        cal.timeInMillis = modifiedMs
+        val (year, month) = cal.get(java.util.Calendar.YEAR) to cal.get(java.util.Calendar.MONTH)
+        return when {
+            days <= 0 -> "Today"
+            days == 1 -> "Yesterday"
+            days < 7 -> "This week"
+            year == nowYear && month == nowMonth -> "This month"
+            else -> java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.US).apply { timeZone = zone }.format(java.util.Date(modifiedMs))
+        }
+    }
+
+    /**
+     * 👆 Where in a [durationMs] video a finger [x] along a picture [width] wide points: in steps of
+     * a sixtieth (so a few pixels' wobble doesn't ask for a new picture), never past the last second.
+     */
+    fun scrubMs(x: Float, width: Int, durationMs: Long): Long {
+        if (width <= 0 || durationMs <= 0) return 0
+        val share = (x / width).coerceIn(0f, 1f)
+        val step = maxOf(durationMs / 60, 100L)
+        return ((share * durationMs / step).toLong() * step).coerceIn(0L, maxOf(0L, durationMs - 1_000))
+    }
+
+    fun folderSection(v: VideoRef): String = when {
+        v.isRemote -> "From the PC"
+        v.folder.isBlank() -> "Other"
+        else -> v.folder
+    }
+
+    /**
+     * The videos (already sorted) with a [Header] before each section ([group]: "date", "folder",
+     * or "none" for no headers). Inside a section they keep their order. Date sections go newest
+     * first ([oldestFirst]: the other way); folder sections go by name.
+     */
+    fun rows(list: List<VideoRef>, group: String, now: Long, oldestFirst: Boolean = false): List<Any> {
+        if (group != "date" && group != "folder" || list.isEmpty()) return list
+        val sections = LinkedHashMap<String, MutableList<VideoRef>>()
+        val newest = HashMap<String, Long>()
+        for (v in list) {
+            val key = if (group == "date") dateSection(v.modified, now) else folderSection(v)
+            sections.getOrPut(key) { ArrayList() } += v
+            newest[key] = maxOf(newest[key] ?: Long.MIN_VALUE, v.modified)
+        }
+        val order = if (group == "folder") sections.keys.sortedBy { it.lowercase() }
+        else sections.keys.sortedBy { if (oldestFirst) newest[it] ?: 0 else -(newest[it] ?: 0) }
+        val out = ArrayList<Any>(list.size + order.size)
+        for (k in order) {
+            val vs = sections.getValue(k)
+            out.add(Header(k, vs.size))
+            out.addAll(vs)
+        }
+        return out
     }
 }

@@ -116,6 +116,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun onHelp() {}
         /** May this screen show that video now? (Outside the private area, not one hidden since.) */
         fun mayShow(video: VideoRef): Boolean = true
+        /** 🔗 A finger came down on this tile (in sync, it leads from now on). */
+        fun onTileTouched(tile: VideoTile) {}
     }
 
     /** NORMAL: one video. WALL: the clip wall. CLIPS: a video's saved clips (and any queued after it) in a loop. */
@@ -312,6 +314,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         player.setVideoTextureView(texture)
         player.addListener(PlayerEvents())
         player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                droppedTotal += droppedFrames
+            }
             override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
                 videoDecoder = decoderName
                 val mime = player.videoFormat?.sampleMimeType
@@ -790,6 +795,18 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             fadeVolume = level
             if (host.isAudible(this)) player.volume = level
         }
+    }
+
+    /** 📉 Pictures its decoder has dropped so far (it couldn't keep up). */
+    var droppedTotal = 0L
+        private set
+
+    /** For tests: as if the decoder had dropped [n] more pictures. */
+    fun dropForTest(n: Int) { droppedTotal += n }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) host.onTileTouched(this)
+        return super.dispatchTouchEvent(ev)
     }
 
     /** For tests: how dark the fade has made the picture (0: not at all). */

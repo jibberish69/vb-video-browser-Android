@@ -55,12 +55,22 @@ object BufferBudget {
         override fun getAllocator(playerId: PlayerId): Allocator = d.getAllocator(playerId)
         override fun getBackBufferDurationUs(playerId: PlayerId) = d.getBackBufferDurationUs(playerId)
         override fun retainBackBufferFromKeyframe(playerId: PlayerId) = d.retainBackBufferFromKeyframe(playerId)
-        override fun shouldStartPlayback(parameters: LoadControl.Parameters) = d.shouldStartPlayback(parameters)
+        override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+            if (d.shouldStartPlayback(parameters)) return true
+            // Media3 waits for more than our limits let this video read (a big file from the PC,
+            // played fast): it plays what it has, which frees room to read more.
+            return BufferMath.startAnyway(parameters.bufferedDurationUs, mayLoad(parameters))
+        }
         override fun shouldContinuePreloading(playerId: PlayerId, timeline: Timeline, mediaPeriodId: MediaSource.MediaPeriodId, bufferedDurationUs: Long) =
             d.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
 
         override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
             if (!d.shouldContinueLoading(parameters)) return false
+            return mayLoad(parameters)
+        }
+
+        /** Our own limits: may this video read more now? */
+        private fun mayLoad(parameters: LoadControl.Parameters): Boolean {
             val a = d.getAllocator(parameters.playerId)
             allocators[parameters.playerId] = a
             // In playing time: at 2× or 4×, Media3 waits for 2 s of playing time after a pause to load.

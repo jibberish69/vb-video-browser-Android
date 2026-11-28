@@ -46,7 +46,7 @@ import java.util.concurrent.Executors
  * the gallery). Tap one to see it full size; swipe for the next. 🗑 deletes it; ⬇ copies it to
  * the phone's gallery, only when asked.
  */
-class PicturesActivity : AppCompatActivity() {
+class PicturesActivity : VBActivity() {
     private val guard = Privacy.Guard(this)
     private var files: List<File> = emptyList()
     private lateinit var grid: RecyclerView

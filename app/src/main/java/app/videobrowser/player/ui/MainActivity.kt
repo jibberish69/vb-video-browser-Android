@@ -25,7 +25,7 @@ import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.findNamed
 
 /** Home: the library of videos on this phone. */
-class MainActivity : AppCompatActivity(), LibraryPanel.Listener {
+class MainActivity : VBActivity(), LibraryPanel.Listener {
     private lateinit var library: LibraryPanel
     private var askedOnce = false
     private val actions = VideoActions(this, onVaultChanged = { library.privacyChanged() }) { library.removeDeleted(it) }

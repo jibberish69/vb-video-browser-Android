@@ -7,5 +7,6 @@
     <color name="muted">#FF9AA1AD</color>
     <color name="accent">#FFE5383B</color>
     <color name="gold">#FFF5C542</color>
+    <color name="bg_light">#FFF6F7F9</color>
     <color name="icon_bg">#FF15171C</color>
 </resources>

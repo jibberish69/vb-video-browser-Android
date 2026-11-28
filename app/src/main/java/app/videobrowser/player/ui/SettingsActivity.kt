@@ -25,7 +25,7 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 
 /** ⚙ Settings for this phone. */
-class SettingsActivity : AppCompatActivity() {
+class SettingsActivity : VBActivity() {
     private lateinit var body: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var jumps: LinearLayout
@@ -163,6 +163,12 @@ class SettingsActivity : AppCompatActivity() {
         choice("Video decoding", dec.map { it.second }, dec.indexOfFirst { it.first == Prefs.decoder }.coerceAtLeast(0)) { Prefs.decoder = dec[it].first }
         note("Automatic: the phone's video chip first, software if it can't. Hardware: the chip only (fastest and coolest; a few files may not play). Software: the processor first (can play some files the chip can't; uses more battery, and very large videos may stutter). Applies to videos opened after the change. ⋯ → 📊 Playback stats shows which decoder is playing.")
 
+        val struggle = listOf("ask" to "Ask me", "pause" to "Pause the ones I'm not watching", "off" to "Do nothing")
+        choice("📉 When the phone can't keep up with several videos", struggle.map { it.second }, struggle.indexOfFirst { it.first == Prefs.smartMulti }.coerceAtLeast(0)) {
+            Prefs.smartMulti = struggle[it].first
+        }
+        note("VB Player notices when the videos stutter (their decoders drop pictures). The one being watched is the one with sound, or the one you touched last.")
+
         section("💬 Subtitles and sound")
         val sizes = listOf("Small", "Normal", "Large", "Huge")
         choice("Subtitle size", sizes, Prefs.subsSizes.indexOfFirst { it == Prefs.subsSize }.coerceAtLeast(1)) { Prefs.subsSize = Prefs.subsSizes[it] }
@@ -173,6 +179,19 @@ class SettingsActivity : AppCompatActivity() {
         choice("Subtitle look", looks.map { it.second }, looks.indexOfFirst { it.first == Prefs.subsStyle }.coerceAtLeast(0)) { Prefs.subsStyle = looks[it].first }
         toggle("Turn on subtitles in my language", "When a video has them in the phone's language. ⋯ → 💬 Subtitles in the player chooses any, or loads a subtitle file", Prefs.subsMyLanguage) { Prefs.subsMyLanguage = it }
         toggle("Sound in my language", "When a video has several sound tracks. ⋯ → 🔈 Sound track chooses any", Prefs.soundMyLanguage) { Prefs.soundMyLanguage = it }
+
+        section("🎨 Look")
+        val lk = app.videobrowser.player.util.Looks
+        choice("Theme", lk.themes.map { it.second }, lk.themes.indexOfFirst { it.first == lk.theme(this) }.coerceAtLeast(0)) {
+            lk.set(this, theme = lk.themes[it].first); recreate()
+        }
+        choice("Accent colour", lk.accents.map { it.second }, lk.accents.indexOfFirst { it.first == lk.accent(this) }.coerceAtLeast(0)) {
+            lk.set(this, accent = lk.accents[it].first); recreate()
+        }
+        choice("Text size", lk.textScales.map { it.second }, lk.textScales.indexOfFirst { it.first == lk.textScale(this) }.coerceAtLeast(0)) {
+            lk.set(this, textScale = lk.textScales[it].first); recreate()
+        }
+        note("The player stays dark whatever the theme, so its controls show over the video. Text size adds to the phone's own.")
 
         section("📱 Screen")
         choice("Hide the controls after", Prefs.hideChoices.map { "${it / 1000} s" }, Prefs.hideChoices.indexOf(Prefs.hideMs).coerceAtLeast(0)) {

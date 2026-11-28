@@ -35,7 +35,7 @@ import app.videobrowser.player.util.text
  * left), the ones waiting their turn, and how the recent ones went. Each can be cancelled; a
  * finished one plays from here. Private ones show without their names (except in the private area).
  */
-class JobsActivity : AppCompatActivity() {
+class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
     private lateinit var list: LinearLayout

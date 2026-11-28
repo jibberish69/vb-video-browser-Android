@@ -36,7 +36,7 @@ import app.videobrowser.player.util.text
  * 🔒 The private area: videos other apps have hidden on the phone, and videos hidden in
  * VB Player. Opened with the PIN; closes itself as soon as you leave the app.
  */
-class PrivateActivity : AppCompatActivity(), LibraryPanel.Listener {
+class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     private val guard = Privacy.Guard(this)
     private lateinit var library: LibraryPanel
     private var waitingForFilesAccess = false

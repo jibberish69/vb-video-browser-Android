@@ -25,7 +25,7 @@ import java.io.File
  * Movies or Android's media library. Adding a video doesn't show the private area, so no PIN is asked.
  * The result is RESULT_OK once it is saved, so the app can delete its own copy.
  */
-class VaultImportActivity : AppCompatActivity() {
+class VaultImportActivity : VBActivity() {
     private var dialog: AlertDialog? = null
     private var uri: Uri? = null
 

@@ -53,7 +53,7 @@ import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 
 /** ✂ My clips: every saved clip from every video, the clip wall, and play-all. */
-class ClipsActivity : AppCompatActivity() {
+class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
     /** Opened from the private area: only private clips, and the same lock. */
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
@@ -577,11 +577,13 @@ class ClipsActivity : AppCompatActivity() {
             image.setBackgroundColor(context.color(R.color.surface))
             frame.addView(image, flp(MATCH, MATCH))
             zoom = context.text("", 12f, R.color.text, bold = true).apply {
+                setTextColor(android.graphics.Color.WHITE)
                 setBackgroundResource(R.drawable.badge_bg)
                 setPadding(dp(5), dp(1), dp(5), dp(1))
             }
             frame.addView(zoom, flp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
             check = context.text("✓", 16f, R.color.text, bold = true).apply {
+                setTextColor(android.graphics.Color.WHITE)
                 setBackgroundResource(R.drawable.badge_bg)
                 setPadding(dp(7), dp(1), dp(7), dp(1))
                 visibility = GONE
