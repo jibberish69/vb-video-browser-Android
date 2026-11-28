@@ -3390,13 +3390,26 @@ class ScreensTest {
         assertEquals("only the one watched plays", 1, a.tiles.count { it.player.playWhenReady })
         assertTrue(named(a, "player:struggle") == null)
         a.finish()
+        // In sync: pausing the others ends sync first (or sync would play them again with the leader).
+        val s = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, refs)))
+        idle()
+        s.onMoreItem(s.tiles[0], 46, s.tiles[0]); idle()
+        s.tiles.forEach { it.player.playWhenReady = true }
+        repeat(4) { s.tiles.forEach { it.dropForTest(30) }; tick(2_000); idle() }
+        named(s, "player:pauseothers")!!.performClick(); idle(); tick(1_000); idle()
+        assertTrue("not in sync any more", s.syncLeaderForTest() == null)
+        assertEquals("still only the one watched plays", 1, s.tiles.count { it.player.playWhenReady })
+        s.finish()
         // Set to do it by itself: no question.
         Prefs.smartMulti = "pause"
         val b = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, refs)))
         idle()
+        b.onMoreItem(b.tiles[0], 46, b.tiles[0]); idle()
         b.tiles.forEach { it.player.playWhenReady = true }
         repeat(4) { b.tiles.forEach { it.dropForTest(30) }; tick(2_000); idle() }
+        tick(1_000); idle()
         assertTrue(named(b, "player:struggle") == null)
+        assertTrue("sync ended by itself too", b.syncLeaderForTest() == null)
         assertEquals(1, b.tiles.count { it.player.playWhenReady })
         b.finish()
     }

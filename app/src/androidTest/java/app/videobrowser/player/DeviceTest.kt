@@ -342,10 +342,14 @@ class DeviceTest {
     @Test fun anEditPlaysItsPartsInOrderAtTheirSpeeds() {
         val red = video("red.mp4")
         val green = video("green.mp4")
+        // The middle part plays 3 s (6 s at 2×): long enough to measure through a hiccup. This is the
+        // run's first test, and Android installs VB Player's start-up profile 5 s in, which can stall
+        // the screen for a few hundred milliseconds (a 1 s part was left with one moment to measure).
+        val lens = listOf(3_000L, 6_000L, 2_000L)
         val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(
             EditPart(red, 0, 3_000),
-            EditPart(green, 5_000, 7_000, speed = 2f),
-            EditPart(red, 10_000, 12_000),
+            EditPart(green, 5_000, 11_000, speed = 2f),
+            EditPart(red, 12_000, 14_000),
         )))
         val a = player(PlayerActivity.editIntent(ctx, e.id))
         val t = main { a.tiles.single() }
@@ -364,7 +368,7 @@ class DeviceTest {
             Thread.sleep(40)
         }
         val order = snaps.map { it.part }.fold(mutableListOf<Int>()) { acc, i -> if (acc.lastOrNull() != i) acc += i; acc }
-        fun inside(s: Snap, part: Int) = s.part == part && s.playing && s.pos in 250..1_750
+        fun inside(s: Snap, part: Int) = s.part == part && s.playing && s.pos in 250..(lens[part] - 250)
         // Each moment (one snapshot to the next) inside a part.
         fun moments(part: Int) = snaps.zipWithNext().filter { (a, b) -> inside(a, part) && inside(b, part) }
         // Where the video's time stood still for a while. On the emulator the sound output now and

@@ -1095,13 +1095,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         Toast.makeText(this, "🔗 ${tiles.size} videos in sync: play, pause or move any one and the others follow. ⋯ → Play in sync turns it off.", Toast.LENGTH_LONG).show()
     }
 
-    internal fun stopSync() {
+    internal fun stopSync(quiet: Boolean = false) {
         val s = sync ?: return
         sync = null
         root.removeCallbacks(syncTick)
         val speed = s.leader.player.playbackParameters.speed
         s.offsets.keys.filter { it in grid.order }.forEach { it.setSpeed(speed) }
-        Toast.makeText(this, "🔗 Not in sync any more", Toast.LENGTH_SHORT).show()
+        if (!quiet) Toast.makeText(this, "🔗 Not in sync any more", Toast.LENGTH_SHORT).show()
     }
 
     /** For tests: in sync, and which tile leads. */
@@ -1199,11 +1199,18 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** ⏸ All but the video being watched pause, so it plays smoothly; ▶ on any plays it again. */
     internal fun pauseUnwatched() {
+        // 🔗 Sync would start them again (it plays them all with the leader): it ends first.
+        val wasInSync = sync != null
+        stopSync(quiet = true)
         val keep = watched()
         val paused = grid.order.filter { it !== keep && it.player.playWhenReady }
         paused.forEach { it.pause() }
         struggleBar.visibility = View.GONE
-        if (paused.isNotEmpty()) Toast.makeText(this, "⏸ Paused ${paused.size} so the one you're watching plays smoothly. ▶ on any plays it again.", Toast.LENGTH_LONG).show()
+        if (paused.isNotEmpty()) Toast.makeText(
+            this,
+            "⏸ Paused ${paused.size} so the one you're watching plays smoothly${if (wasInSync) " (🔗 not in sync any more)" else ""}. ▶ on any plays it again.",
+            Toast.LENGTH_LONG,
+        ).show()
     }
 
     private fun buildStruggleBar(): LinearLayout {
