@@ -3869,6 +3869,23 @@ class ScreensTest {
         assertEquals(1, Store.allClips(private = true).size)
         assertEquals(1, Store.edits(private = true).size)
         assertEquals(1, PrivatePictures.list(app).size)
+        // Opened with the decoy, the PIN can't be changed without the real one (nor the folders seen).
+        Privacy.lock()
+        Prefs.privateFolders = setOf("content://com.android.externalstorage.documents/tree/primary%3AHidden")
+        assertTrue(Privacy.open("1357") && Privacy.decoy)
+        val again = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(20)
+        again.onMenu(again.window.decorView)
+        val menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()
+        assertTrue("no folders shown", menu.menu.findItem(3) == null)
+        shadowOf(menu).onMenuItemClickListener.onMenuItemClick(menu.menu.findItem(5)); idle()
+        val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(said(ask), said(ask).contains("Change the PIN"))
+        findAll(ask.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText("1357")
+        ask.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertTrue("no new PIN asked for", ShadowDialog.getLatestDialog() === ask)
+        assertTrue("the real PIN is still the real PIN", Privacy.check("2468"))
+        Prefs.privateFolders = emptySet()
         // A wrong PIN opens nothing; the decoy can be removed.
         Privacy.lock()
         assertTrue(!Privacy.open("9999"))

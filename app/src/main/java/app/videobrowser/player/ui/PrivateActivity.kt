@@ -187,7 +187,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 1, "🔍 Find hidden videos on the phone")
             menu.add(0, 2, 2, "📂 Add a folder…")
-            if (Prefs.privateFolders.isNotEmpty()) menu.add(0, 3, 3, "Forget the added folders")
+            // 🎭 Not in a decoy session: it would show there are folders (and change them).
+            if (Prefs.privateFolders.isNotEmpty() && !Privacy.decoy) menu.add(0, 3, 3, "Forget the added folders")
             menu.add(0, 4, 4, "✂ Private clips")
             menu.add(0, 7, 4, "🎬 Private edits")
             menu.add(0, 9, 4, "📷 Pictures (${app.videobrowser.player.data.Privacy.shown(app.videobrowser.player.data.PrivatePictures.list(this@PrivateActivity)).size})")
@@ -206,7 +207,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                     9 -> startActivity(PicturesActivity.intent(this@PrivateActivity))
                     11 -> startActivity(VaultStorageActivity.intent(this@PrivateActivity))
                     10 -> startActivity(app.videobrowser.player.edits.JobsActivity.intent(this@PrivateActivity, private = true))
-                    5 -> PinDialogs.setPin(this@PrivateActivity)
+                    // The current PIN first, even in here: open with the 🎭 decoy PIN, nobody may set a real one.
+                    5 -> PinDialogs.changePin(this@PrivateActivity)
                     6 -> { Privacy.lock(); finish() }
                     8 -> Help.show(this@PrivateActivity, "private", tutorials = false)
                 }
