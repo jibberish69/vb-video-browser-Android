@@ -1,5 +1,7 @@
 package app.videobrowser.player.player
 
+import kotlin.math.sign
+import kotlin.math.roundToLong
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
@@ -178,6 +180,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     val loopSegments: List<Segment> get() = parts.map { it.seg }
 
     private val viewport = FrameLayout(context)
+    private val fadeShade = View(context)
     /** 💬 Subtitles: the video's own, or a subtitle file's. Above the picture, so zooming leaves them readable. */
     private val subtitleView = SubtitleView(context)
     private var shownCues: List<Cue> = emptyList()
@@ -324,6 +327,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         viewport.addView(texture, flp(MATCH, MATCH, Gravity.CENTER))
         viewport.setOnTouchListener { _, e -> onViewportTouch(e) }
         addView(viewport, flp(MATCH, MATCH))
+        // 🌗 Darkens the picture as an edit fades from one part to the next.
+        addView(fadeShade.apply { setBackgroundColor(Color.BLACK); alpha = 0f; isClickable = false; named("tile:fade") }, flp(MATCH, MATCH))
         applySubtitleStyle()
         addView(subtitleView, flp(MATCH, MATCH))
 
@@ -759,7 +764,36 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         player.prepare()
         player.playWhenReady = play
         showEditPart(index)
+        removeCallbacks(fadeTick)
+        if (e.fadeMs > 0 && e.parts.size > 1) post(fadeTick) else paintFade(1f)
     }
+
+    /** 🌗 How loud the fade lets the sound be now (1 away from a change of part). */
+    private var fadeVolume = 1f
+
+    /** 🌗 While an edit with fades plays: darker and quieter near each change of part. */
+    private val fadeTick = object : Runnable {
+        override fun run() {
+            val e = edit
+            if (released || mode != Mode.EDIT || e == null || e.fadeMs <= 0 || e.parts.size < 2) { paintFade(1f); return }
+            val i = editIndex()
+            val p = e.parts.getOrNull(i)
+            val inPart = editPosition() - EditPlan.startOf(e.parts, i)
+            paintFade(if (p == null) 1f else EditPlan.fadeLevel(i, e.parts.size, inPart, EditPlan.playMs(p), e.fadeMs))
+            postDelayed(this, 33)
+        }
+    }
+
+    private fun paintFade(level: Float) {
+        fadeShade.alpha = 1f - level
+        if (fadeVolume != level) {
+            fadeVolume = level
+            if (host.isAudible(this)) player.volume = level
+        }
+    }
+
+    /** For tests: how dark the fade has made the picture (0: not at all). */
+    fun fadeForTest() = fadeShade.alpha
 
     /**
      * The edit was changed (a cut, a part moved, a speed…): saves it and plays on from [atMs]
@@ -1589,7 +1623,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (player.playWhenReady) player.playWhenReady = false
         val frame = ScrubMath.frameMs(player.videoFormat?.frameRate ?: -1f)
         val d = barDuration()
-        val t = (barPosition() + n * frame).coerceIn(0L, if (d > 0) d else Long.MAX_VALUE)
+        // In an edit the bar runs in the edit's time: a part at 3× shows a frame of its video in a third
+        // of the time, so a step is one frame of the video itself.
+        val speed = if (mode == Mode.EDIT) editParts.getOrNull(editIndex())?.speed?.coerceIn(0.1f, 16f) ?: 1f else 1f
+        val step = (n * frame / speed).roundToLong().let { if (it == 0L && n != 0) n.sign.toLong() else it }
+        val t = (barPosition() + step).coerceIn(0L, if (d > 0) d else Long.MAX_VALUE)
         player.setSeekParameters(SeekParameters.EXACT)
         seekOnBar(t)
         if (d > 0) seek.progress = ((t * SEEK_MAX) / d).toInt()
@@ -1649,7 +1687,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun paintSound() {
         val audible = host.isAudible(this)
-        player.volume = if (audible) 1f else 0f
+        player.volume = if (audible) fadeVolume else 0f
         // A muted tile doesn't decode its sound at all: four videos then need five decoders instead
         // of eight, which phones (and their batteries) may not have to spare.
         val params = player.trackSelectionParameters
@@ -2427,6 +2465,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         removeCallbacks(ticker)
         removeCallbacks(queueNext)
         removeCallbacks(recoverWall)
+        removeCallbacks(fadeTick)
         removeCallbacks(recoverClips)
         removeCallbacks(retryDecoder)
         removeCallbacks(hideBubble)

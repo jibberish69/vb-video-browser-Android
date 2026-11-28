@@ -59,6 +59,8 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
     /** The video time of each picture slot. */
     private var frameTimes: LongArray = LongArray(0)
     private var framesFor: String? = null
+    /** The video [frames] are pictures of. */
+    private var framesUri: String? = null
     /** Pictures wanted while the strip was off screen: made once it scrolls into view. */
     private var pending = false
     @Volatile private var generation = 0
@@ -131,6 +133,7 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
         frames = emptyArray()
         frameTimes = LongArray(0)
         framesFor = null
+        framesUri = null
         pending = false
         uri = null
         invalidate()
@@ -182,14 +185,17 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
         val exact = (end - start) / n < EXACT_BELOW_MS
         val times = LongArray(n) { i -> start + (end - start) * (2 * i + 1) / (2L * n) }
         if (key != framesFor) {
-            // Kept ones at once; until the rest come, the nearest picture showing now stands in (no grey gaps).
-            val old = frames; val oldTimes = frameTimes
+            // Kept ones at once; until the rest come, the nearest picture showing now stands in (no grey
+            // gaps), but only one of this same video: another video's pictures never stand in.
+            val old = if (framesUri == u) frames else emptyArray()
+            val oldTimes = if (framesUri == u) frameTimes else LongArray(0)
             frames = Array(n) { i ->
                 cache.get(frameKey(u, times[i], exact, w, h))
                     ?: oldTimes.indices.filter { old.getOrNull(it) != null }.minByOrNull { kotlin.math.abs(oldTimes[it] - times[i]) }?.let { old[it] }
             }
             frameTimes = times
             framesFor = key
+            framesUri = u
             invalidate()
         }
         val missing = (0 until n).filter { cache.get(frameKey(u, times[it], exact, w, h)) == null }

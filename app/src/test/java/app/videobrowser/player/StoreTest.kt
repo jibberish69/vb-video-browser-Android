@@ -237,6 +237,24 @@ class StoreTest {
         assertEquals("Moved", Store.edit(e.id)?.parts?.single()?.video?.folder)
     }
 
+    @Test fun anEditsFadesAreKept() {
+        val e = Edit(Store.newEditId(), "Fades", listOf(EditPart(ref, 0, 5_000), EditPart(ref, 6_000, 9_000)), fadeMs = 400)
+        val back = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), emptySet(), listOf(e))).single()
+        assertEquals(400L, back.fadeMs)
+        assertEquals("none unless set", 0L, Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), emptySet(), listOf(e.copy(fadeMs = 0)))).single().fadeMs)
+    }
+
+    @Test fun clipTagsAreKeptAndCounted() {
+        val c = Store.addClip(ref, 1_000, 3_000, 1, 0, null)
+        val d = Store.addClip(ref, 5_000, 8_000, 1, 0, null)
+        Store.updateClip(ref.key, c.copy(tags = listOf("goals", "funny")))
+        Store.updateClip(ref.key, d.copy(tags = listOf("goals")))
+        val back = Store.Codec.decode(Store.Codec.encode(Store.all().associateBy { it.ref.key }))[ref.key]!!
+        assertEquals(listOf("goals", "funny"), back.clips.single { it.id == c.id }.tags)
+        assertEquals(listOf("goals" to 2, "funny" to 1), Store.allTags())
+        assertTrue("a private video's tags stay with the private ones", Store.allTags(private = true).isEmpty())
+    }
+
     @Test fun aVideosLookAndSubtitlesAreKept() {
         val look = app.videobrowser.player.data.Look(shape = "4:3", turn = 90, mirror = true)
         Store.setLook(ref, look)

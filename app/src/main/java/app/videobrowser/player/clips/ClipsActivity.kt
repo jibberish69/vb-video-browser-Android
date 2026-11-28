@@ -35,6 +35,8 @@ import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.AspectFrame
 import app.videobrowser.player.ui.ThumbLoader
 import app.videobrowser.player.util.Format
+import app.videobrowser.player.ui.TagDialog
+import app.videobrowser.player.player.TagMath
 import app.videobrowser.player.ui.Rename
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
@@ -105,6 +107,15 @@ class ClipsActivity : AppCompatActivity() {
     private var all: List<ClipRef> = emptyList()
     private var shown: List<ClipRef> = emptyList()
     private var query = ""
+    /** 🏷 The tag shown (empty: all). */
+    private var tagFilter = ""
+    private lateinit var tagChips: ChipGroup
+    private lateinit var tagRow: View
+    /** Picked clips (long-press), as "videoKey|clipId", in the order picked. */
+    private val picked = LinkedHashSet<String>()
+    private lateinit var pickBar: LinearLayout
+    private lateinit var pickLabel: TextView
+    private fun keyOf(c: ClipRef) = "${c.video.key}|${c.clip.id}"
     private lateinit var title: TextView
     private lateinit var empty: TextView
     private lateinit var grid: RecyclerView
@@ -135,7 +146,7 @@ class ClipsActivity : AppCompatActivity() {
             addView(title, lp(0, WRAP, 1f))
         }
         val search = EditText(this).apply {
-            hint = "Search clips by name or video"
+            hint = "Search clips by name, video or #tag"
             setSingleLine()
             textSize = 15f
             setTextColor(color(R.color.text))
@@ -168,10 +179,10 @@ class ClipsActivity : AppCompatActivity() {
             setPadding(dp(10), dp(2), dp(10), dp(4))
             // (In a row that scrolls sideways, with the private button there may be more than fit.)
             addView(pill("▦ Clip wall", primary = true) {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = false).forWall())
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, wallQuery(), inOrder = false).forWall())
             }.named("clips:wall"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(pill("▶ Play these in order") {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query, inOrder = true).forWall())
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, wallQuery(), inOrder = true).forWall())
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
             addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
@@ -182,6 +193,28 @@ class ClipsActivity : AppCompatActivity() {
                 else app.videobrowser.player.ui.Unlock.open(this@ClipsActivity) { showPrivate(true) }
             }.named("clips:private")
             addView(privateToggle, lp(WRAP, WRAP))
+        }
+        tagChips = ChipGroup(this).apply {
+            isSingleSelection = true
+            isSingleLine = true
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        tagRow = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tagChips); visibility = View.GONE; named("clips:tagrow") }
+        // Picked clips (long-press): stars, tags, the Timeline or delete, all at once.
+        pickLabel = text("", 15f, R.color.text, bold = true)
+        pickBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(6), dp(6), dp(6))
+            setBackgroundColor(color(R.color.surface))
+            addView(pickLabel, lp(0, WRAP, 1f))
+            addView(barButton("★", "Stars for the picked clips") { starsForPicked() }.apply { setTextColor(color(R.color.gold)) }.named("clips:pickstars"))
+            addView(barButton("🏷", "Tags for the picked clips") { tagsForPicked() }.named("clips:picktags"))
+            addView(barButton("🧩", "Add the picked clips to a timeline") { timelineForPicked() }.named("clips:picktimeline"))
+            addView(barButton("🗑", "Delete the picked clips") { deletePicked() }.named("clips:pickdelete"))
+            addView(iconButton(R.drawable.ic_close, "Clear the selection") { picked.clear(); paintPicked() })
+            visibility = View.GONE
+            named("clips:pickbar")
         }
         empty = text("", 15f, R.color.muted).apply {
             gravity = Gravity.CENTER
@@ -204,8 +237,10 @@ class ClipsActivity : AppCompatActivity() {
             addView(top, lp(MATCH, WRAP))
             addView(search, lp(MATCH, WRAP).apply { setMargins(dp(10), dp(4), dp(10), dp(6)) })
             addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(stars) }, lp(MATCH, WRAP))
+            addView(tagRow, lp(MATCH, WRAP))
             addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(actions) }, lp(MATCH, WRAP))
             addView(body, lp(MATCH, 0, 1f))
+            addView(pickBar, lp(MATCH, WRAP))
             addView(app.videobrowser.player.ui.NavBar(this@ClipsActivity, app.videobrowser.player.ui.NavBar.Tab.CLIPS, private = isPrivate), lp(MATCH, WRAP))
         }
         setContentView(rootView)
@@ -272,12 +307,138 @@ class ClipsActivity : AppCompatActivity() {
         all = if (withPrivate && Privacy.unlocked) (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
             else Store.allClips(private = isPrivate)
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        shown = all.filter { c -> c.clip.rating >= Prefs.clipMinStars && words.all { it in c.video.name.lowercase() || it in c.clip.name.lowercase() } }
+        paintTags()
+        shown = all.filter { c ->
+            c.clip.rating >= Prefs.clipMinStars &&
+                (tagFilter.isEmpty() || tagFilter in c.clip.tags) &&
+                words.all { w -> (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w) }
+        }
+        // Picked clips that are gone (deleted, or a list that doesn't show them) aren't picked any more.
+        picked.retainAll(all.map { keyOf(it) }.toSet())
+        paintPicked()
         title.text = (if (isPrivate) "🔒 Private clips" else "✂ My clips") + " (${shown.size})"
         empty.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
         empty.text = if (all.isEmpty()) "No clips yet.\n\nIn the player, tap ✂, set A and B, then ★ Save clip." else "No clips match."
         adapter.notifyDataSetChanged()
     }
+
+    /* ---------- 🏷 tags and picked clips ---------- */
+
+    private fun knownTags(): List<String> =
+        (Store.allTags(private = isPrivate) + if (withPrivate && Privacy.unlocked) Store.allTags(private = true) else emptyList())
+            .map { it.first }.distinct()
+
+    /** The tag chips: All, then each tag (most used first); none when no clip has a tag. */
+    private fun paintTags() {
+        val tags = (Store.allTags(private = isPrivate) + if (withPrivate && Privacy.unlocked) Store.allTags(private = true) else emptyList())
+            .groupBy { it.first }.map { (t, l) -> t to l.sumOf { it.second } }.sortedByDescending { it.second }
+        if (tagFilter.isNotEmpty() && tags.none { it.first == tagFilter }) tagFilter = ""
+        tagRow.visibility = if (tags.isEmpty()) View.GONE else View.VISIBLE
+        tagChips.removeAllViews()
+        if (tags.isEmpty()) return
+        fun chip(label: String, value: String) = Chip(this).apply {
+            text = label
+            isCheckable = true
+            isChecked = tagFilter == value
+            setOnClickListener { tagFilter = if (tagFilter == value) "" else value; refresh() }
+            named("clips:tag:${value.ifEmpty { "all" }}")
+        }
+        tagChips.addView(chip("🏷 All tags", ""))
+        tags.forEach { (t, n) -> tagChips.addView(chip("#$t ($n)", t)) }
+    }
+
+    private fun togglePick(c: ClipRef) {
+        val k = keyOf(c)
+        if (!picked.remove(k)) picked += k
+        paintPicked()
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun pickedClips(): List<ClipRef> {
+        val byKey = all.associateBy { keyOf(it) }
+        return picked.mapNotNull { byKey[it] }
+    }
+
+    private fun paintPicked() {
+        val n = picked.size
+        pickBar.visibility = if (n > 0) View.VISIBLE else View.GONE
+        pickLabel.text = "$n picked"
+    }
+
+    private fun afterPick(message: String) {
+        picked.clear()
+        refresh()
+        adapter.notifyDataSetChanged()
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun starsForPicked() {
+        val cs = pickedClips()
+        if (cs.isEmpty()) return
+        val labels = arrayOf("No stars", "★", "★★", "★★★", "★★★★", "★★★★★")
+        AlertDialog.Builder(this)
+            .setTitle("Stars for ${cs.size} clips")
+            .setItems(labels) { _, n ->
+                cs.forEach { Store.updateClip(it.video.key, it.clip.copy(rating = n)) }
+                afterPick("${cs.size} clips: ${labels[n]}")
+            }
+            .show()
+    }
+
+    private fun tagsForPicked() {
+        val cs = pickedClips()
+        if (cs.isEmpty()) return
+        // Ticked: the tags all of them have. Unticking one takes it off all of them.
+        val common = cs.map { it.clip.tags.toSet() }.reduce { a, b -> a intersect b }
+        TagDialog.show(this, "🏷 Tags for ${cs.size} clips", knownTags(), common) { chosen ->
+            cs.forEach { Store.updateClip(it.video.key, it.clip.copy(tags = TagMath.apply(it.clip.tags, common, chosen))) }
+            afterPick("Tags saved on ${cs.size} clips")
+        }
+    }
+
+    /** 🧩 The picked clips at the end of a timeline (in the order picked), or a new one. */
+    private fun timelineForPicked() {
+        val cs = pickedClips()
+        if (cs.isEmpty()) return
+        val private = isPrivate || cs.any { Store.isPrivate(it.video.key) }
+        val timelines = Store.edits(private = private)
+        val labels = arrayOf("➕ New timeline") + timelines.map { "🧩 ${it.name}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Add ${cs.size} clips to")
+            .setItems(labels) { _, i ->
+                val parts = cs.map { EditPart(it.video, it.clip.start, maxOf(it.clip.end, it.clip.start + app.videobrowser.player.player.EditPlan.MIN_PART_MS), zoom = it.clip.zoom) }
+                val target = if (i == 0) {
+                    val names = (Store.edits(false) + Store.edits(true)).map { it.name }
+                    app.videobrowser.player.data.Edit(Store.newEditId(), app.videobrowser.player.player.TimelineMath.newName(names), emptyList())
+                } else timelines[i - 1]
+                var blocks = app.videobrowser.player.player.TimelineMath.blocks(target.parts)
+                parts.forEach { blocks = app.videobrowser.player.player.TimelineMath.add(blocks, it) }
+                val saved = Store.saveEdit(target.copy(parts = app.videobrowser.player.player.TimelineMath.parts(blocks)))
+                if (private) Prefs.privateTimelineEdit = saved.id else Prefs.timelineEdit = saved.id
+                afterPick("Added to “${saved.name}”")
+                startActivity(app.videobrowser.player.edits.TimelineActivity.intent(this, private, saved.id))
+            }
+            .show()
+    }
+
+    private fun deletePicked() {
+        val cs = pickedClips()
+        if (cs.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setMessage("Delete ${cs.size} clips? The videos stay.")
+            .setPositiveButton("Delete") { _, _ ->
+                cs.forEach { Store.deleteClip(it.video.key, it.clip.id) }
+                afterPick("Deleted ${cs.size} clips")
+            }
+            .setNegativeButton("Keep", null)
+            .show()
+    }
+
+    /** What the wall and ▶ in order play: the search, and the tag chosen. */
+    private fun wallQuery() = (query + if (tagFilter.isNotEmpty()) " #$tagFilter" else "").trim()
+
+    /** For tests: the clips showing. */
+    internal fun shownForTest() = shown
 
     private fun play(c: ClipRef, times: Int) = startActivity(PlayerActivity.clipIntent(this, c, times).privateFor(c))
 
@@ -289,6 +450,7 @@ class ClipsActivity : AppCompatActivity() {
             menu.add(0, 6, 3, "🔁 Loop all clips of this video")
             menu.add(0, 7, 3, "🎬 Add to an edit…")
             menu.add(0, 9, 0, "✏ Rename…")
+            menu.add(0, 10, 0, "🏷 Tags…")
             menu.add(0, 8, 4, "✏ Edit start and end times…")
             menu.add(0, 4, 4, "★ Stars…")
             menu.add(0, 5, 5, "🗑 Delete")
@@ -299,6 +461,10 @@ class ClipsActivity : AppCompatActivity() {
                     3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).putExtra(PlayerActivity.EXTRA_WHOLE, true).privateFor(c))
                     6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).privateFor(c))
                     7 -> addToEdit(c)
+                    10 -> TagDialog.show(this@ClipsActivity, "🏷 Tags for this clip", knownTags(), c.clip.tags.toSet()) { chosen ->
+                        Store.updateClip(c.video.key, c.clip.copy(tags = chosen.toList()))
+                        refresh()
+                    }
                     9 -> Rename.ask(this@ClipsActivity, "✏ Name this clip", c.clip.name, "${Format.precise(c.clip.start)}–${Format.precise(c.clip.end)}", allowEmpty = true) { name ->
                         Store.updateClip(c.video.key, c.clip.copy(name = name))
                         refresh()
@@ -367,6 +533,7 @@ class ClipsActivity : AppCompatActivity() {
             // ✏ A named clip shows its name, and which video it's from.
             h.tile.title.text = (if (!isPrivate && Store.isPrivate(c.video.key)) "🔒 " else "") + c.clip.name.ifBlank { c.video.name }
             h.tile.info.text = listOf(
+                c.clip.tags.joinToString(" ") { "#$it" },
                 if (c.clip.name.isNotBlank()) c.video.name else "",
                 "${Format.dur(c.clip.start)}–${Format.dur(c.clip.end)}",
                 String.format(java.util.Locale.US, "%.1f s", c.clip.length / 1000.0),
@@ -376,9 +543,15 @@ class ClipsActivity : AppCompatActivity() {
             h.tile.zoom.visibility = if (c.clip.zoom != null) View.VISIBLE else View.GONE
             c.clip.zoom?.let { h.tile.zoom.text = String.format(java.util.Locale.US, "🔍 %.1f×", it.s) }
             ThumbLoader.load(h.tile.image, c.video, c.clip.start)
-            h.tile.setOnClickListener { play(c, -1) }
-            h.tile.setOnLongClickListener { menuFor(c, h.tile); true }
+            // Long-press picks it (then a tap picks more); ⋯ has everything for this one clip.
+            val k = keyOf(c)
+            h.tile.check.visibility = if (k in picked) View.VISIBLE else View.GONE
+            h.tile.alpha = if (picked.isNotEmpty() && k !in picked) 0.75f else 1f
+            h.tile.setOnClickListener { if (picked.isNotEmpty()) togglePick(c) else play(c, -1) }
+            h.tile.setOnLongClickListener { togglePick(c); true }
             h.tile.more.setOnClickListener { menuFor(c, it) }
+            h.tile.more.named("clips:more$position")
+            h.tile.named("clips:tile$position")
         }
     }
 
@@ -387,6 +560,7 @@ class ClipsActivity : AppCompatActivity() {
     @SuppressLint("ViewConstructor")
     private class ClipTile(context: Context) : LinearLayout(context) {
         val image = ImageView(context)
+        val check: TextView
         val title: TextView
         val info: TextView
         val zoom: TextView
@@ -407,6 +581,12 @@ class ClipsActivity : AppCompatActivity() {
                 setPadding(dp(5), dp(1), dp(5), dp(1))
             }
             frame.addView(zoom, flp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
+            check = context.text("✓", 16f, R.color.text, bold = true).apply {
+                setBackgroundResource(R.drawable.badge_bg)
+                setPadding(dp(7), dp(1), dp(7), dp(1))
+                visibility = GONE
+            }
+            frame.addView(check, flp(WRAP, WRAP, Gravity.TOP or Gravity.END).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
             frame.addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_repeat)
                 setBackgroundResource(R.drawable.bubble_bg)

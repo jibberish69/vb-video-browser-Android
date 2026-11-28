@@ -71,19 +71,28 @@ object Frames {
      * held (hiding takes it too): if its video was hidden meanwhile, nothing shows up and
      * [BecamePrivate] is thrown.
      */
-    fun save(context: Context, b: Bitmap, fileName: String, staysPrivate: () -> Boolean = { false }): Uri {
+    fun save(context: Context, b: Bitmap, fileName: String, staysPrivate: () -> Boolean = { false }): Uri =
+        saveAs(context, fileName, "image/jpeg", staysPrivate) { out ->
+            if (!b.compress(Bitmap.CompressFormat.JPEG, 95, out)) throw java.io.IOException("couldn't make the picture")
+        }
+
+    /** 🖼 A picture already made (a GIF), copied into Pictures/VB Player the same way as [save]. */
+    fun saveFile(context: Context, f: File, fileName: String, mime: String, staysPrivate: () -> Boolean = { false }): Uri =
+        saveAs(context, fileName, mime, staysPrivate) { out -> f.inputStream().use { it.copyTo(out) } }
+
+    private fun saveAs(context: Context, fileName: String, mime: String, staysPrivate: () -> Boolean, write: (java.io.OutputStream) -> Unit): Uri {
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
                 put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + FOLDER)
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
                 ?: throw IllegalStateException("Android didn't make room for the picture")
             try {
-                resolver.openOutputStream(uri)?.use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                resolver.openOutputStream(uri)?.use { write(it) }
                     ?: throw IllegalStateException("Android didn't open the picture for writing")
                 // Still pending, so unseen: shown only if its video is still not private.
                 synchronized(app.videobrowser.player.data.Store) {
@@ -102,7 +111,7 @@ object Frames {
         val part = File.createTempFile(".vb-", ".part", dir)
         lateinit var f: File
         try {
-            part.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            part.outputStream().use { write(it) }
             synchronized(app.videobrowser.player.data.Store) {
                 if (staysPrivate()) throw BecamePrivate()
                 f = File(dir, app.videobrowser.player.player.ExportPlan.unique(fileName) { File(dir, it).exists() })
@@ -112,7 +121,12 @@ object Frames {
             part.delete()
             throw e
         }
-        MediaScannerConnection.scanFile(context, arrayOf(f.path), arrayOf("image/jpeg"), null)
+        MediaScannerConnection.scanFile(context, arrayOf(f.path), arrayOf(mime), null)
         return Uri.fromFile(f)
+    }
+
+    /** Takes a picture [save]d or [saveFile]d back out of the gallery. */
+    fun remove(context: Context, uri: Uri) {
+        runCatching { if (uri.scheme == "file") File(uri.path!!).delete() else context.contentResolver.delete(uri, null, null) }
     }
 }

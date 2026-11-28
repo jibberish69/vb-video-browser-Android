@@ -21,10 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🎬", "Find scenes: in the clip tools, VB Player finds where the picture changes, marks it on the strip and lists the scenes. Tap one for A–B, or save them all as clips."),
-        Line("🎯", "Precise scrubbing: a picture of the moment above your finger as you drag the seek bar; drag up off the bar to go slower. Paused, ◀| and |▶ step one frame."),
-        Line("🏠", "Your home screen starts with Continue watching, Recent clips, Timelines and Favorites."),
-        Line("⏱", "Lock timer: the private area can stay open for 1, 5 or 15 minutes after you leave VB Player (⚙ Settings → Private area). Screen off still locks it."),
+        Line("🏷", "Clip tags: tag clips (goals, funny…), tap a tag in the Clips tab to see only those, or search #goals. Long-press clips to pick several, then tag, star, add to a timeline or delete them all at once."),
+        Line("⬇", "Save options: choose the picture size (as filmed up to 4K, 1080p, 720p, 480p) and quality, see about how big the file will be, or save a short one as a GIF."),
+        Line("🧩", "Timeline: tap a clip to trim it right there, 🌗 fade through black between clips (in the saved video too), and a strip of the whole timeline to play from any part."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

@@ -110,7 +110,7 @@ object SceneFinder {
         val small = if (bmp.width == SceneMath.W && bmp.height == SceneMath.H) bmp else Bitmap.createScaledBitmap(bmp, SceneMath.W, SceneMath.H, true)
         val px = IntArray(SceneMath.W * SceneMath.H)
         small.getPixels(px, 0, SceneMath.W, 0, 0, SceneMath.W, SceneMath.H)
-        return SceneMath.luma(px)
+        return SceneMath.colours(px)
     }
 
     /** For tests: what's known goes. */

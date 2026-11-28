@@ -296,6 +296,14 @@ object Prefs {
         get() = sp.getLong("lockAfterMs", 0L)
         set(v) = sp.edit().putLong("lockAfterMs", v).apply()
 
+    /** ⬇ The picture size and quality last chosen for saving a video ([app.videobrowser.player.player.ExportPlan.Options]). */
+    var exportSize: Int
+        get() = sp.getInt("exportSize", 1080)
+        set(v) = sp.edit().putInt("exportSize", v).apply()
+    var exportQuality: Int
+        get() = sp.getInt("exportQuality", app.videobrowser.player.player.ExportPlan.STANDARD)
+        set(v) = sp.edit().putInt("exportQuality", v).apply()
+
     /** 🧩 The timeline last built (an edit's id), in the main library and in private mode. */
     var timelineEdit: String
         get() = sp.getString("timelineEdit", "") ?: ""

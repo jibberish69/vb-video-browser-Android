@@ -54,6 +54,8 @@ data class Clip(
     val created: Long = System.currentTimeMillis(),
     /** ✏ A name given to it (empty: it's shown by its times). */
     val name: String = "",
+    /** 🏷 Tags ("goals", "funny"): lower case, without the #. */
+    val tags: List<String> = emptyList(),
 ) {
     val length: Long get() = end - start
 }
@@ -87,6 +89,8 @@ data class Edit(
     val loop: Boolean = true,
     val created: Long = System.currentTimeMillis(),
     val updated: Long = created,
+    /** 🌗 How long each change from one part to the next fades through black (0: a straight cut). */
+    val fadeMs: Long = 0,
 )
 
 /** Everything remembered about one video. */

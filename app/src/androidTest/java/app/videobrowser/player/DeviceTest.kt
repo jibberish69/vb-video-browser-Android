@@ -464,6 +464,93 @@ class DeviceTest {
         }
     }
 
+    @Test fun anEditWithFadesGoesDarkBetweenItsPartsInTheSavedFile() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        val e = Edit(Store.newEditId(), "Fades", listOf(EditPart(red, 1_000, 4_000), EditPart(green, 1_000, 4_000)), fadeMs = 1_000)
+        val (out, r) = exportNow(e, ExportPlan.outputSize(320, 180))
+        log("faded export: ${r.durationMs} ms, ${r.width}x${r.height}")
+        val m = android.media.MediaMetadataRetriever()
+        try {
+            m.setDataSource(out.path)
+            fun level(ms: Long): Int {
+                val b = m.getFrameAtTime(ms * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!
+                val c = b.getPixel(b.width / 2, b.height / 2)
+                return maxOf(Color.red(c), Color.green(c), Color.blue(c))
+            }
+            val seen = listOf(1_500L, 2_900L, 3_100L, 4_500L).map { it to level(it) }
+            log("faded export brightness (ms to brightest channel): $seen")
+            val (mid1, end1, start2, mid2) = seen.map { it.second }
+            assertTrue("red bright in the middle of its part: $seen", mid1 > 200)
+            assertTrue("dark just before the change: $seen", end1 < mid1 / 2)
+            assertTrue("dark just after it: $seen", start2 < mid2 / 2)
+            assertTrue("green bright again: $seen", mid2 > 90)
+        } finally {
+            m.release()
+        }
+    }
+
+    @Test fun anEditIsSavedAsAGifThatPlaysItsParts() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        val e = Edit(Store.newEditId(), "Moment", listOf(EditPart(red, 1_000, 2_000), EditPart(green, 1_000, 2_000)))
+        val out = File(ctx.cacheDir, "test-export.gif").also { made += it }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val error = arrayOfNulls<String>(1)
+        val maker = main { app.videobrowser.player.edits.GifMaker(ctx) }
+        val size = ExportPlan.gifSize(320, 180, ExportPlan.STANDARD)
+        main {
+            maker.start(e, size, ExportPlan.STANDARD, out, object : app.videobrowser.player.edits.GifMaker.Listener {
+                override fun onDone() = done.countDown()
+                override fun onError(message: String) { error[0] = message; done.countDown() }
+            })
+        }
+        assertTrue("GIF made in time", done.await(120, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, error[0])
+        val bytes = out.readBytes()
+        log("gif: ${bytes.size} bytes, $size")
+        assertEquals("GIF89a", String(bytes, 0, 6, Charsets.US_ASCII))
+        @Suppress("DEPRECATION")
+        val movie = android.graphics.Movie.decodeByteArray(bytes, 0, bytes.size)!!
+        assertEquals("20 pictures, a tenth of a second each", 2_000, movie.duration())
+        assertEquals(size.first, movie.width())
+        assertEquals(size.second, movie.height())
+        @Suppress("DEPRECATION")
+        fun colourAt(ms: Int): Int {
+            val b = Bitmap.createBitmap(movie.width(), movie.height(), Bitmap.Config.ARGB_8888)
+            movie.setTime(ms)
+            movie.draw(android.graphics.Canvas(b), 0f, 0f)
+            return b.getPixel(b.width / 2, b.height / 2)
+        }
+        val seen = listOf(500, 1_500).map { hex(colourAt(it)) }
+        log("gif colours at 0.5 s and 1.5 s: $seen")
+        assertTrue("red first: $seen", near(colourAt(500), colors.getValue("red.mp4")))
+        assertTrue("then green: $seen", near(colourAt(1_500), colors.getValue("green.mp4")))
+    }
+
+    @Test fun anEditWithFadesDarkensThePictureAsItChangesPart() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Fades", listOf(EditPart(red, 0, 3_000), EditPart(green, 0, 3_000)), fadeMs = 1_000))
+        val a = player(PlayerActivity.editIntent(ctx, e.id))
+        val t = main { a.tiles.single() }
+        waitFor("edit playing") { t.player.isPlaying }
+        data class Snap(val part: Int, val pos: Long, val dark: Float)
+        val snaps = mutableListOf<Snap>()
+        val end = SystemClock.uptimeMillis() + 15_000
+        while (SystemClock.uptimeMillis() < end) {
+            val s = main { Snap(t.editIndex(), t.player.currentPosition, t.fadeForTest()) }
+            snaps += s
+            if (s.part == 1 && s.pos > 1_500) break
+            Thread.sleep(30)
+        }
+        val darkest = snaps.maxOf { it.dark }
+        log("playback fade: darkest $darkest, " + snaps.filter { it.dark > 0f }.joinToString(" ") { "${it.part}@${it.pos}:${"%.2f".format(it.dark)}" })
+        assertTrue("reached the second part", snaps.any { it.part == 1 })
+        assertTrue("darkens at the change: $darkest", darkest > 0.5f)
+        assertTrue("clear in the middle of a part", snaps.any { it.part == 0 && it.pos in 1_000..2_000 && it.dark == 0f })
+    }
+
     @Test fun savedEditsGoToMoviesAndPrivateOnesStayPrivate() {
         val red = video("red.mp4")
         val green = video("green.mp4")

@@ -129,6 +129,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
     /** ✏ A video was renamed: the tiles showing it carry its new name. */
     private fun renamed(old: VideoRef, now: VideoRef) {
         grid.order.forEach { it.renamed(old, now) }
+        // The clips still to come on the wall too, or later rounds would go back to the old name.
+        wall?.replace { c -> if (c.video.key == old.key || c.video.uri == old.uri) c.copy(video = now) else c }
     }
 
     internal fun onVideosDeleted(gone: List<VideoRef>) {
@@ -371,7 +373,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             val e = Store.edit(id) ?: return false
             // A private edit only plays from the private area.
             if (Store.isPrivateEdit(e) && !isPrivate) return false
-            addTile().openEdit(e)
+            addTile().openEdit(e, i.getLongExtra(EXTRA_EDIT_AT, 0L).coerceIn(0L, maxOf(0L, EditPlan.totalMs(e.parts) - 1)))
             paintAllSound()
             return true
         }
@@ -472,7 +474,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
             (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
             else Store.allClips(private = isPrivate)
         val clips = pool.filter { c ->
-            c.clip.rating >= minStars && words.all { it in c.video.name.lowercase() || it in c.clip.name.lowercase() }
+            c.clip.rating >= minStars && words.all { w ->
+                (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
+            }
         }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
         if (clips.isEmpty()) {
             Toast.makeText(this, "No clips to show yet. Save some with ✂ in the player.", Toast.LENGTH_LONG).show()
@@ -1607,6 +1611,7 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
         const val EXTRA_START_CLIP = "startClip"
         const val EXTRA_WHOLE = "whole"
         const val EXTRA_EDIT = "edit"
+        const val EXTRA_EDIT_AT = "editAt"
         const val EXTRA_PRACTICE = "practice"
 
         /** 👆 VB Player's own practice video, with the gesture practice over it. */
@@ -1632,8 +1637,9 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
                 }
 
         /** 🎬 Plays a saved edit. */
-        fun editIntent(context: Context, editId: String): Intent =
-            Intent(context, PlayerActivity::class.java).putExtra(EXTRA_EDIT, editId)
+        /** Plays an edit, from [atMs] into it. */
+        fun editIntent(context: Context, editId: String, atMs: Long = 0): Intent =
+            Intent(context, PlayerActivity::class.java).putExtra(EXTRA_EDIT, editId).apply { if (atMs > 0) putExtra(EXTRA_EDIT_AT, atMs) }
 
         /** One tile looping each video's clips (or the whole video, if it has none), one after another. */
         fun loopIntent(context: Context, refs: List<VideoRef>): Intent = intent(context, refs).putExtra(EXTRA_LOOP_CLIPS, true)

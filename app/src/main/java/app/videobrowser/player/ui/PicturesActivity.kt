@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -165,8 +166,18 @@ class PicturesActivity : AppCompatActivity() {
         big.setImageBitmap(null)
         val f = files[i]
         io.execute {
-            val b = runCatching { decode(f, resources.displayMetrics.widthPixels) }.getOrNull()
-            main.post { if (showing == i) big.setImageBitmap(b) }
+            // 🖼 A GIF moves (Android 9 and newer); a picture is read at the screen's size.
+            val moving = if (PrivatePictures.isGif(f) && Build.VERSION.SDK_INT >= 28) runCatching {
+                android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(f))
+            }.getOrNull() else null
+            val b = if (moving == null) runCatching { decode(f, resources.displayMetrics.widthPixels) }.getOrNull() else null
+            main.post {
+                if (showing != i) return@post
+                if (moving != null) {
+                    big.setImageDrawable(moving)
+                    if (Build.VERSION.SDK_INT >= 28) (moving as? android.graphics.drawable.AnimatedImageDrawable)?.start()
+                } else big.setImageBitmap(b)
+            }
         }
     }
 
@@ -232,7 +243,7 @@ class PicturesActivity : AppCompatActivity() {
             val f = files[position]
             h.image.tag = f.path
             h.image.setOnClickListener { show(position) }
-            h.image.contentDescription = "Picture ${position + 1}"
+            h.image.contentDescription = (if (PrivatePictures.isGif(f)) "GIF " else "Picture ") + (position + 1)
             val cached = thumbs.get(f.path)
             h.image.setImageBitmap(cached)
             if (cached == null) io.execute {

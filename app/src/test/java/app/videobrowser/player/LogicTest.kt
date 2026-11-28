@@ -633,6 +633,15 @@ class LogicTest {
         assertEquals(listOf("b1", "c1", "b2"), next.take(3))
     }
 
+    @Test fun theWallQueueTakesARenameInThisRoundAndLaterOnes() {
+        val q = app.videobrowser.player.player.WallQueue(listOf("a1", "b1", "a2", "b2"), { it.take(1) }, shuffle = false)
+        assertEquals("a1", q.next(emptySet()))
+        q.replace { if (it.startsWith("a")) "z" + it.drop(1) else it }
+        val next = (0 until 8).map { q.next(emptySet()) }
+        assertTrue("$next", next.none { it!!.startsWith("a") })
+        assertEquals(listOf("b1", "z2", "b2", "z1"), next.take(4))
+    }
+
     @Test fun aTimelineIsBlocksOfClipsEachPlayedSoManyTimes() {
         val tm = app.videobrowser.player.player.TimelineMath
         val v = VideoRef("content://media/external/video/media/1", "A.mp4", 100)
@@ -656,6 +665,121 @@ class LogicTest {
         assertEquals("Timeline 3", tm.newName(listOf("Timeline 1", "timeline 2", "Holiday")))
     }
 
+    @Test fun tagsAreTidiedMatchedAndChangedForSeveralClips() {
+        val tg = app.videobrowser.player.player.TagMath
+        assertEquals(listOf("goals", "funny", "best of"), tg.parse(" Goals, #FUNNY ,,best   of, goals"))
+        assertEquals("a long tag is cut short", 30, tg.parse("x".repeat(50)).single().length)
+        assertTrue(tg.matches(listOf("goals"), "goal"))
+        assertTrue(tg.matches(listOf("goals"), "#goals"))
+        assertTrue("#word: the whole tag only", !tg.matches(listOf("goals"), "#goal"))
+        // Common to all picked: {a}. Unticked: a goes; b (one clip's own) stays; c ticked: added.
+        assertEquals(listOf("b", "c"), tg.apply(listOf("a", "b"), setOf("a"), setOf("c")))
+        assertEquals(listOf("a", "b"), tg.apply(listOf("a", "b"), setOf("a"), setOf("a")))
+    }
+
+    @Test fun exportOptionsSetTheSizeTheQualityAndAboutHowBig() {
+        val o = ExportPlan.Options()
+        assertEquals(1920 to 1080, ExportPlan.outputSize(3840, 2160, o))
+        assertEquals(3840 to 2160, ExportPlan.outputSize(3840, 2160, o.copy(size = 0)))
+        assertEquals("never bigger than filmed", 1280 to 720, ExportPlan.outputSize(1280, 720, o.copy(size = 0)))
+        assertEquals(1280 to 720, ExportPlan.outputSize(1920, 1080, o.copy(size = 720)))
+        assertEquals("upright", 480 to 852, ExportPlan.outputSize(1080, 1920, o.copy(size = 480)))
+        // More bits for better quality: 1080p at 30 a second, 0.08 bits a pixel.
+        assertEquals(4_976_640, ExportPlan.videoBitrate(1920, 1080, ExportPlan.STANDARD))
+        assertTrue(ExportPlan.videoBitrate(1920, 1080, ExportPlan.HIGH) > ExportPlan.videoBitrate(1920, 1080, ExportPlan.STANDARD))
+        assertTrue(ExportPlan.videoBitrate(1920, 1080, ExportPlan.SMALL) < ExportPlan.videoBitrate(1920, 1080, ExportPlan.STANDARD))
+        assertEquals("a tiny picture still gets enough", 400_000, ExportPlan.videoBitrate(160, 90, ExportPlan.SMALL))
+        // A minute at 1080p: picture and sound.
+        assertEquals((4_976_640L + 128_000) * 60 / 8, ExportPlan.estimateBytes(60_000, 1920, 1080, o))
+        // 🖼 A GIF: small, about 10 pictures a second.
+        val g = o.copy(gif = true)
+        assertEquals(360 to 202, ExportPlan.outputSize(1920, 1080, g))
+        assertEquals(480 to 270, ExportPlan.gifSize(1920, 1080, ExportPlan.HIGH))
+        assertEquals("never bigger", 200 to 100, ExportPlan.gifSize(200, 100, ExportPlan.HIGH))
+        assertEquals(10, ExportPlan.gifDelayCs(ExportPlan.STANDARD))
+        assertEquals(50, ExportPlan.gifFrames(5_000, ExportPlan.STANDARD))
+        assertEquals(51, ExportPlan.gifFrames(5_001, ExportPlan.STANDARD))
+        assertEquals(50L * (360 * 202 / 2 + 800), ExportPlan.estimateBytes(5_000, 360, 202, g))
+    }
+
+    @Test fun fadesDarkenEachSideOfAChangeOfPart() {
+        // Three parts of 4 s, 1 s fades: half a second each side of each change.
+        assertEquals("the start isn't faded", 1f, EditPlan.fadeLevel(0, 3, 0, 4_000, 1_000))
+        assertEquals(1f, EditPlan.fadeLevel(0, 3, 2_000, 4_000, 1_000))
+        assertEquals(0.5f, EditPlan.fadeLevel(0, 3, 3_750, 4_000, 1_000), 0.01f)
+        assertEquals(0f, EditPlan.fadeLevel(1, 3, 0, 4_000, 1_000))
+        assertEquals(0.5f, EditPlan.fadeLevel(1, 3, 250, 4_000, 1_000), 0.01f)
+        assertEquals("nor the end", 1f, EditPlan.fadeLevel(2, 3, 3_999, 4_000, 1_000))
+        assertEquals("no fade", 1f, EditPlan.fadeLevel(1, 3, 0, 4_000, 0))
+        assertEquals("one part: nothing to fade between", 1f, EditPlan.fadeLevel(0, 1, 3_999, 4_000, 1_000))
+        // A short part: each fade takes at most half of it.
+        assertEquals(250f / 300f, EditPlan.fadeLevel(1, 3, 250, 600, 1_000), 0.01f)
+    }
+
+    @Test fun aTimelinesClipIsTrimmedInPlace() {
+        val tm = app.videobrowser.player.player.TimelineMath
+        val v = VideoRef("content://media/external/video/media/1", "A.mp4", durationMs = 60_000)
+        val a = EditPart(v, 10_000, 15_000)
+        val b = EditPart(v, 20_000, 22_000)
+        val bl = listOf(app.videobrowser.player.player.TimelineMath.Block(a, 2), app.videobrowser.player.player.TimelineMath.Block(b, 1))
+        assertEquals(listOf(11_000L to 14_000L to 2, 20_000L to 22_000L to 1), tm.trim(bl, 0, 11_000, 14_000).map { it.part.start to it.part.end to it.repeat })
+        assertEquals("at least a moment long", 21_000L + EditPlan.MIN_PART_MS, tm.trim(bl, 1, 21_000, 21_000)[1].part.end)
+        assertEquals("inside the video", 58_000L to 60_000L, tm.trim(bl, 1, 58_000, 70_000, 60_000)[1].part.let { it.start to it.end })
+        // Trimmed into the clip next to it: one block, its plays added up.
+        assertEquals(listOf(a to 3), tm.trim(bl, 1, 10_000, 15_000).map { it.part to it.repeat })
+    }
+
+    @Test fun gifsAreWrittenSoOtherReadersShowThemExactly() {
+        val w = 200; val h = 150
+        val rnd = Random(7)
+        val pictures = listOf(
+            IntArray(w * h) { 0xFFFF0000.toInt() },
+            IntArray(w * h) { i -> (0xFF shl 24) or ((i % w) shl 16) or ((i / w) shl 8) or 128 },
+            // Noise: every pixel a new string, so the code table fills up and starts again many times.
+            IntArray(w * h) { (0xFF shl 24) or rnd.nextInt(0x1000000) },
+        )
+        val out = java.io.ByteArrayOutputStream()
+        val gif = app.videobrowser.player.player.GifEncoder(out, w, h)
+        pictures.forEach { gif.add(it, 10) }
+        gif.finish()
+        val bytes = out.toByteArray()
+        assertEquals("GIF89a", String(bytes, 0, 6, Charsets.US_ASCII))
+        assertTrue("loops", String(bytes, Charsets.ISO_8859_1).contains("NETSCAPE2.0"))
+        // Java's own GIF reader (by name: the app is built against Android's classes, which lack it).
+        System.setProperty("java.awt.headless", "true")
+        val imageIO = Class.forName("javax.imageio.ImageIO")
+        val readerClass = Class.forName("javax.imageio.ImageReader")
+        val imageClass = Class.forName("java.awt.image.BufferedImage")
+        val reader = (imageIO.getMethod("getImageReadersByFormatName", String::class.java).invoke(null, "gif") as Iterator<*>).next()
+        val stream = imageIO.getMethod("createImageInputStream", Any::class.java).invoke(null, java.io.ByteArrayInputStream(bytes))
+        readerClass.getMethod("setInput", Any::class.java).invoke(reader, stream)
+        assertEquals(3, readerClass.getMethod("getNumImages", Boolean::class.javaPrimitiveType).invoke(reader, true))
+        val getRGB = imageClass.getMethod("getRGB", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        for ((n, px) in pictures.withIndex()) {
+            val img = readerClass.getMethod("read", Int::class.javaPrimitiveType).invoke(reader, n)
+            assertEquals(w, imageClass.getMethod("getWidth").invoke(img))
+            assertEquals(h, imageClass.getMethod("getHeight").invoke(img))
+            // Read back exactly as written: each pixel its colour from the picture's own table.
+            val (palette, index) = app.videobrowser.player.player.GifPalette.quantize(px)
+            val want = IntArray(w * h) { palette[index[it].toInt() and 0xFF] }
+            val got = IntArray(w * h) { (getRGB.invoke(img, it % w, it / w) as Int) and 0xFFFFFF }
+            org.junit.Assert.assertArrayEquals("picture $n", want, got)
+            assertTrue("picture $n: 256 colours at most", palette.size <= 256)
+        }
+        // And near the picture's own colours: red stays red; the smooth one within a few steps.
+        val (red, _) = app.videobrowser.player.player.GifPalette.quantize(pictures[0])
+        assertEquals(listOf(0xFF0000), red.toList())
+        val (pal, idx) = app.videobrowser.player.player.GifPalette.quantize(pictures[1])
+        val worst = pictures[1].indices.maxOf { i ->
+            val a = pictures[1][i]; val b = pal[idx[i].toInt() and 0xFF]
+            val dr = kotlin.math.abs((a shr 16 and 255) - (b shr 16 and 255))
+            val dg = kotlin.math.abs((a shr 8 and 255) - (b shr 8 and 255))
+            val db = kotlin.math.abs((a and 255) - (b and 255))
+            maxOf(dr, maxOf(dg, db))
+        }
+        assertTrue("worst off by $worst", worst <= 16)
+    }
+
     @Test fun scrubbingSlowsOffTheBarAndStepsAFrame() {
         val sm = app.videobrowser.player.player.ScrubMath
         assertEquals(1f, sm.fineness(10f))
@@ -677,7 +801,11 @@ class LogicTest {
         assertEquals(0.0, sm.difference(black, black), 1e-9)
         assertEquals(1.0, sm.difference(black, white), 1e-9)
         assertTrue(sm.difference(grey, IntArray(100) { 132 }) < 0.05)
-        assertEquals(76, sm.luma(intArrayOf(0xFFFF0000.toInt()))[0])
+        assertEquals(listOf(255, 0, 0, 0, 128, 0), sm.colours(intArrayOf(0xFFFF0000.toInt(), 0xFF008000.toInt())).toList())
+        // Red to green: as bright as each other, but a cut all the same.
+        val red = sm.colours(IntArray(100) { 0xFFFF0000.toInt() })
+        val green = sm.colours(IntArray(100) { 0xFF008000.toInt() })
+        assertTrue(sm.difference(red, green) > sm.FLOOR * 2)
         // Pictures every half second; small changes all along, big ones at 10 s and 20 s, and two close
         // together at 30 s (the bigger kept).
         val times = LongArray(80) { it * 500L }

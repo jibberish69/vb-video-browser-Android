@@ -22,7 +22,9 @@ import app.videobrowser.player.R
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.data.PrivatePictures
 import app.videobrowser.player.player.ExportPlan
+import app.videobrowser.player.player.Frames
 import app.videobrowser.player.player.LookMath
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.PrivateActivity
@@ -36,7 +38,7 @@ import java.io.File
 @OptIn(UnstableApi::class)
 class ExportService : Service() {
     private val main = Handler(Looper.getMainLooper())
-    private var exporter: Exporter? = null
+    private var exporter: Maker? = null
     private var wake: PowerManager.WakeLock? = null
     /** A job is being prepared, made or saved. */
     private var working = false
@@ -115,16 +117,26 @@ class ExportService : Service() {
             val filmed = Exporter.shownSize(app, first.uri).takeIf { it.first > 0 } ?: (first.width to first.height)
             // 🖼 As VB Player shows it (its shape forced, turned).
             val shown = LookMath.shownSize(filmed.first, filmed.second, Store.look(first.key))
-            val size = ExportPlan.outputSize(shown.first, shown.second)
+            val o = job.options
+            val size = ExportPlan.outputSize(shown.first, shown.second, o)
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile
                 val out = madeFile(job)
-                val ex = Exporter(app)
-                exporter = ex
-                ex.start(e, size, out, object : Exporter.Listener {
-                    override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
-                    override fun onError(message: String) = finish(job, null, message)
-                })
+                if (o.gif) {
+                    val g = GifMaker(app)
+                    exporter = g
+                    g.start(e, size, o.quality, out, object : GifMaker.Listener {
+                        override fun onDone() = saveGif(job, e.parts, out)
+                        override fun onError(message: String) = finish(job, null, message)
+                    })
+                } else {
+                    val ex = Exporter(app)
+                    exporter = ex
+                    ex.start(e, size, out, object : Exporter.Listener {
+                        override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+                        override fun onError(message: String) = finish(job, null, message)
+                    }, bitrate = ExportPlan.videoBitrate(size.first, size.second, o.quality))
+                }
                 main.removeCallbacks(tick)
                 main.post(tick)
             }
@@ -174,16 +186,52 @@ class ExportService : Service() {
         }.start()
     }
 
-    private fun finish(job: Exports.Job, video: VideoRef?, error: String?) {
+    /**
+     * 🖼 Puts a made GIF in its place: Pictures/VB Player, or (private) 📷 Pictures in the private
+     * area. Like a video, it never shows in the gallery once a video in it is hidden.
+     */
+    private fun saveGif(job: Exports.Job, parts: List<app.videobrowser.player.data.EditPart>, made: File) {
+        main.removeCallbacks(tick)
+        exporter = null
+        job.private = Exports.stillPrivate(job, parts)
+        val app = applicationContext
+        Thread {
+            val name = ExportPlan.fileName(job.name).removeSuffix(".mp4") + ".gif"
+            val saved: Result<Any> = runCatching {
+                if (job.private) PrivatePictures.keep(app, made, name)
+                else try {
+                    Frames.saveFile(app, made, name, "image/gif", staysPrivate = { Exports.stillPrivate(job, parts) })
+                } catch (_: Frames.BecamePrivate) {
+                    job.private = true
+                    PrivatePictures.keep(app, made, name)
+                }
+            }
+            made.delete()
+            main.post {
+                if (job.cancelled) {
+                    // Cancelled while it was being put in place: take it back out again.
+                    when (val v = saved.getOrNull()) {
+                        is android.net.Uri -> Thread { Frames.remove(app, v) }.start()
+                        is File -> v.delete()
+                    }
+                    return@post
+                }
+                saved.onSuccess { finish(job, null, null, gif = true) }
+                    .onFailure { finish(job, null, "the GIF couldn't be saved (${it.message ?: it.javaClass.simpleName})") }
+            }
+        }.start()
+    }
+
+    private fun finish(job: Exports.Job, video: VideoRef?, error: String?, gif: Boolean = false) {
         // Cancelled while it was being put in place: the cancel already moved on to the next one.
         if (job.cancelled) return
         main.removeCallbacks(tick)
         exporter = null
         working = false
         if (Exports.current === job) Exports.current = null
-        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error)
+        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif)
         Exports.changed()
-        post(NOTE_DONE, doneNote(job, video, error))
+        post(NOTE_DONE, doneNote(job, video, error, gif))
         startNext()
     }
 
@@ -278,12 +326,18 @@ class ExportService : Service() {
             .build()
     }
 
-    private fun doneNote(job: Exports.Job, video: VideoRef?, error: String?): Notification {
+    private fun doneNote(job: Exports.Job, video: VideoRef?, error: String?, gif: Boolean = false): Notification {
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_cut)
             .setAutoCancel(true)
             .setVisibility(if (job.private) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
         when {
+            gif && error == null && job.private -> b.setContentTitle("Private GIF saved")
+                .setContentText("It's in the private area, under 📷 Pictures")
+                .setContentIntent(pending(openList(true), 3))
+            gif && error == null -> b.setContentTitle("GIF saved: ${ExportPlan.fileName(job.name).removeSuffix(".mp4")}.gif")
+                .setContentText("In Pictures/${Frames.FOLDER}, where the gallery and other apps see it")
+                .setContentIntent(pending(JobsActivity.intent(this), 3))
             video == null -> b.setContentTitle(if (job.private) "A private video couldn't be saved" else "“${job.name}” couldn't be saved")
                 .setContentText(error ?: "Something went wrong")
                 .setStyle(NotificationCompat.BigTextStyle().bigText(error ?: "Something went wrong"))
@@ -309,6 +363,6 @@ class ExportService : Service() {
 
         /** Files edits are being made in (see [Exports.Job.madeName]), or were left in. */
         internal fun madeFiles(context: android.content.Context): List<File> =
-            context.cacheDir.listFiles { f -> f.name.startsWith("export-") && f.name.endsWith(".mp4") }?.toList().orEmpty()
+            context.cacheDir.listFiles { f -> f.name.startsWith("export-") && (f.name.endsWith(".mp4") || f.name.endsWith(".gif")) }?.toList().orEmpty()
     }
 }

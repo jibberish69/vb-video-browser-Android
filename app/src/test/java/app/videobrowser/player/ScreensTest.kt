@@ -32,6 +32,11 @@ import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
+import org.junit.Assert.assertNotEquals
+import app.videobrowser.player.edits.FadeSound
+import app.videobrowser.player.edits.FadeMatrix
+import app.videobrowser.player.player.GifEncoder
+import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.ui.PrivateActivity
@@ -913,7 +918,7 @@ class ScreensTest {
         val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
         idle()
         val grid = findView(clips.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
-        grid.getChildAt(0).performLongClick(); idle()
+        named(clips, "clips:more0")!!.performClick(); idle()
         val menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()
         shadowOf(menu).onMenuItemClickListener.onMenuItemClick(menu.menu.findItem(9)); idle()
         typeName("Best wave")
@@ -929,6 +934,88 @@ class ScreensTest {
         Store.updateClip(named.video.key, named.clip.copy(name = ""))
         assertEquals("${Format.precise(named.clip.start)}–${Format.precise(named.clip.end)}",
             Format.clipTitle(Store.clips(named.video.key).single { it.id == named.clip.id }))
+    }
+
+    @Test fun clipsCanBeTaggedFoundByTagAndChangedSeveralAtATime() {
+        grant()
+        seedHistory()
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        val grid = findView(clips.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        fun dialog() = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        fun save() { dialog().getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle(40) }
+        fun clipAt(i: Int) = clips.shownForTest()[i]
+        fun now(c: ClipRef) = Store.clips(c.video.key).single { it.id == c.clip.id }
+        // 🏷 One clip's tags, typed (a # and capitals are tidied away).
+        assertTrue("no tags yet: no tag row", named(clips, "clips:tagrow") == null)
+        val first = clipAt(0)
+        named(clips, "clips:more0")!!.performClick(); idle()
+        val menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()
+        shadowOf(menu).onMenuItemClickListener.onMenuItemClick(menu.menu.findItem(10)); idle()
+        (dialog().window!!.decorView.findNamed("tag:new") as android.widget.EditText).setText("Goals, #Funny")
+        save()
+        assertEquals(listOf("goals", "funny"), now(first).tags)
+        assertTrue(treeText(clips.window.decorView).contains("#goals #funny"))
+        // A chip for each tag shows only its clips; so does #tag in the search.
+        val all = grid.adapter!!.itemCount
+        named(clips, "clips:tag:goals")!!.performClick(); idle()
+        assertEquals(1, grid.adapter!!.itemCount)
+        shot(clips, "68-clip-tags")
+        named(clips, "clips:tag:all")!!.performClick(); idle()
+        assertEquals(all, grid.adapter!!.itemCount)
+        val search = findView(clips.window.decorView, android.widget.EditText::class.java)!!
+        search.setText("#funny"); idle()
+        assertEquals(1, grid.adapter!!.itemCount)
+        search.setText(""); idle()
+        assertEquals(all, grid.adapter!!.itemCount)
+        // A long press picks a clip, then taps pick more.
+        grid.getChildAt(0).performLongClick(); idle()
+        grid.getChildAt(1).performClick(); idle()
+        assertTrue(treeText(clips.window.decorView).contains("2 picked"))
+        assertEquals(View.VISIBLE, named(clips, "clips:pickbar")!!.visibility)
+        shot(clips, "69-clips-picked")
+        val second = clipAt(1)
+        // 🏷 for both: a tag ticked goes on both; the first keeps its own other tag.
+        named(clips, "clips:picktags")!!.performClick(); idle()
+        (dialog().window!!.decorView.findNamed("tag:goals") as android.widget.CheckBox).isChecked = true
+        save()
+        assertEquals(listOf("goals", "funny"), now(first).tags)
+        assertEquals(listOf("goals"), now(second).tags)
+        assertTrue("the pick bar goes once done", named(clips, "clips:pickbar") == null)
+        // ...and unticking a tag both have takes it off both.
+        grid.getChildAt(0).performLongClick(); idle()
+        grid.getChildAt(1).performClick(); idle()
+        named(clips, "clips:picktags")!!.performClick(); idle()
+        val box = dialog().window!!.decorView.findNamed("tag:goals") as android.widget.CheckBox
+        assertTrue("both have it, so it starts ticked", box.isChecked)
+        box.isChecked = false
+        save()
+        assertEquals(listOf("funny"), now(first).tags)
+        assertEquals(emptyList<String>(), now(second).tags)
+        // ★ for both.
+        grid.getChildAt(0).performLongClick(); idle()
+        grid.getChildAt(1).performClick(); idle()
+        named(clips, "clips:pickstars")!!.performClick(); idle()
+        dialog().listView.performItemClick(dialog().listView, 4, 4); idle()
+        assertEquals(4, now(first).rating)
+        assertEquals(4, now(second).rating)
+        // 🧩 Both, in the order picked, into a new timeline, which opens.
+        grid.getChildAt(1).performLongClick(); idle()
+        grid.getChildAt(0).performClick(); idle()
+        named(clips, "clips:picktimeline")!!.performClick(); idle()
+        dialog().listView.performItemClick(dialog().listView, 0, 0); idle()
+        val timeline = Store.edits().single()
+        assertEquals(listOf(second.video.key, first.video.key), timeline.parts.map { it.video.key })
+        assertEquals(listOf(second.clip.start, first.clip.start), timeline.parts.map { it.start })
+        assertEquals(TimelineActivity::class.java.name, shadowOf(clips).nextStartedActivity.component?.className)
+        // 🗑 Both.
+        grid.getChildAt(0).performLongClick(); idle()
+        grid.getChildAt(1).performClick(); idle()
+        named(clips, "clips:pickdelete")!!.performClick(); idle()
+        save()
+        assertEquals(all - 2, grid.adapter!!.itemCount)
+        assertTrue(Store.clips(first.video.key).none { it.id == first.clip.id })
+        assertTrue(Store.clips(second.video.key).none { it.id == second.clip.id })
     }
 
     @Test fun twoDifferentVideosWithTheSameNameAndSizeEachGetTheirOwnVaultCopy() {
@@ -1925,10 +2012,68 @@ class ScreensTest {
         assertEquals(1_000L, t.player.currentPosition)
     }
 
+    /** Everything an export dialog says (its own layout, not a plain message). */
+    private fun said(d: android.app.Dialog) = treeText(d.window!!.decorView)
+
     private fun askToExport(a: android.app.Activity, e: Edit) {
         val starter = a.javaClass.getDeclaredField("export").apply { isAccessible = true }.get(a) as app.videobrowser.player.edits.ExportStarter
         starter.ask(e)
         idle()
+    }
+
+    @Test fun savingAsksTheSizeAndQualityOrAGifAndSaysAboutHowBig() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val long = Store.saveEdit(Edit(Store.newEditId(), "Long one", listOf(EditPart(ref(0), 0, 60_000))))
+        val short = Store.saveEdit(Edit(Store.newEditId(), "Moment", listOf(EditPart(ref(0), 2_000, 6_000), EditPart(ref(2), 0, 3_000))))
+        val list = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app)))
+        idle(30)
+        askToExport(list, long)
+        var d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        fun chip(name: String) = d.window!!.decorView.findNamed(name) as com.google.android.material.chip.Chip
+        fun estimate() = (d.window!!.decorView.findNamed("export:estimate") as android.widget.TextView).text.toString()
+        assertTrue("1080p unless chosen otherwise", chip("export:size1080").isChecked)
+        assertTrue("standard quality", chip("export:q${ExportPlan.STANDARD}").isChecked)
+        assertTrue("a minute is too long for a GIF", !chip("export:gif").isEnabled)
+        assertTrue(said(d), said(d).contains("A GIF is for short moments"))
+        val before = estimate()
+        chip("export:size720").performClick(); idle()
+        chip("export:q${ExportPlan.HIGH}").performClick(); idle()
+        assertNotEquals(before, estimate())
+        assertTrue(estimate(), estimate().startsWith("About ") && estimate().contains("MB"))
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(ExportPlan.Options(720, ExportPlan.HIGH, false), Exports.job(long.id)!!.options)
+        assertEquals("remembered for next time", 720, Prefs.exportSize)
+        // A short one can be a GIF: no picture size to choose, and it goes in Pictures.
+        askToExport(list, short)
+        d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue("the size chosen last time", chip("export:size720").isChecked)
+        chip("export:gif").performClick(); idle()
+        assertTrue(said(d), said(d).contains("Pictures/VB Player") && said(d).contains("A GIF from its 2 parts"))
+        assertTrue(d.window!!.decorView.findNamed("export:size720") == null)
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val job = Exports.job(short.id)!!
+        assertTrue(job.options.gif)
+        assertTrue(job.madeName, job.madeName.endsWith(".gif"))
+        // ⬇ Jobs shows it as a GIF.
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        Exports.cancel(list, long.id); Exports.cancel(list, short.id)
+        Exports.last = Exports.Done(short.id, "Moment", false, null, null, gif = true)
+        Exports.changed(); idle()
+        assertTrue(treeText(jobs.window.decorView), treeText(jobs.window.decorView).contains("GIF saved in Pictures/VB Player"))
+    }
+
+    @Test fun aPrivateGifIsKeptWithThePrivatePictures() {
+        val made = java.io.File(app.cacheDir, "export-x-1.gif").apply {
+            val out = java.io.ByteArrayOutputStream()
+            GifEncoder(out, 4, 4).apply { add(IntArray(16) { 0xFF00FF00.toInt() }, 10); finish() }
+            writeBytes(out.toByteArray())
+        }
+        val kept = PrivatePictures.keep(app, made, "Secret.gif")
+        val again = PrivatePictures.keep(app, made, "Secret.gif")
+        assertEquals(setOf("Secret.gif", "Secret (2).gif"), PrivatePictures.list(app).map { it.name }.toSet())
+        assertTrue(kept.readBytes().contentEquals(made.readBytes()))
+        assertTrue(again.exists())
     }
 
     @Test fun savingAnEditAsAVideoFileStartsTheExport() {
@@ -1938,7 +2083,7 @@ class ScreensTest {
         idle(30)
         askToExport(list, e)
         val dialog = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        val says = (dialog.findViewById<android.widget.TextView>(android.R.id.message))!!.text.toString()
+        val says = said(dialog)
         assertTrue(says, says.contains("Movies/VB Player") && says.contains("its 2 parts"))
         shot(list, "32-save-as-video")
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
@@ -2262,7 +2407,7 @@ class ScreensTest {
         // ⋯ → ⬇ Save these clips as a video file.
         a.onMoreItem(t, 42, t); idle()
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        val says = d.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString()
+        val says = said(d)
         assertTrue(says, says.contains("its 2 parts") && says.contains("Beach Day 2026 (clips)"))
         assertEquals("nothing kept until Save", editsBefore, Store.edits(false).size)
         d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
@@ -2398,7 +2543,7 @@ class ScreensTest {
         // ⬇ Save as a video, right there.
         named(a, "edit:save")!!.performClick(); idle()
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        assertTrue(d.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString().contains("its part"))
+        assertTrue(said(d).contains("its part"))
         d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
         assertTrue(Exports.job(e.id) != null)
         Exports.cancel(app, e.id)
@@ -2411,7 +2556,7 @@ class ScreensTest {
         val a = player(0)
         a.saveClipAsVideo(v, Store.clips(v.key).single()); idle()
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        val says = d.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString()
+        val says = said(d)
         assertTrue(says, says.contains("its part") && says.contains("0:06"))
         a.finish()
     }
@@ -2602,7 +2747,7 @@ class ScreensTest {
         // ⬇ Save as a video: its own file.
         named(a, "edit:save")!!.performClick(); idle()
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        assertTrue(d.findViewById<android.widget.TextView>(android.R.id.message)!!.text.toString().contains("its 2 parts"))
+        assertTrue(said(d).contains("its 2 parts"))
         a.finish()
     }
 
@@ -2640,7 +2785,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Find scenes"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Clip tags"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
@@ -2722,7 +2867,7 @@ class ScreensTest {
         idle(30)
         askToExport(list, e)
         val dialog = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        val says = (dialog.findViewById<android.widget.TextView>(android.R.id.message))!!.text.toString()
+        val says = said(dialog)
         assertTrue(says, says.contains("stays private") && !says.contains("Movies/"))
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
         idle()
@@ -2969,6 +3114,52 @@ class ScreensTest {
         assertTrue(c0.id.isNotEmpty())
     }
 
+    @Test fun aTimelineFadesBetweenClipsShowsItsWholeStripAndTrimsAClipInPlace() {
+        grant()
+        val c0 = Store.addClip(ref(0), 10_000, 15_000, 1, 0, null)
+        val c1 = Store.addClip(ref(1), 20_000, 24_000, 1, 0, null)
+        val a = open(Robolectric.buildActivity(TimelineActivity::class.java, TimelineActivity.intent(app)))
+        idle(20)
+        a.add(ClipRef(ref(0), c0)); a.add(ClipRef(ref(1), c1)); a.add(ClipRef(ref(0), c0)); idle()
+        named(a, "timeline:more1")!!.performClick(); idle()
+        // The strip: a picture for each play, as wide as it plays.
+        val strip = named(a, "timeline:strip") as android.widget.LinearLayout
+        assertEquals(4, strip.childCount)
+        assertEquals(listOf(5_000f, 4_000f, 4_000f, 5_000f), (0 until 4).map { (strip.getChildAt(it).layoutParams as android.widget.LinearLayout.LayoutParams).weight })
+        // A tap plays from there.
+        strip.getChildAt(2).performClick(); idle()
+        val started = shadowOf(a).nextStartedActivity
+        assertEquals(a.editIdForTest(), started.getStringExtra(PlayerActivity.EXTRA_EDIT))
+        assertEquals(9_000L, started.getLongExtra(PlayerActivity.EXTRA_EDIT_AT, -1))
+        // 🌗 A quick fade between clips.
+        named(a, "timeline:fade")!!.performClick(); idle()
+        val f = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        f.listView.performItemClick(f.listView, 1, 1); idle()
+        assertEquals(400L, Store.edit(a.editIdForTest())!!.fadeMs)
+        assertTrue(treeText(a.window.decorView).contains("Fade: quick"))
+        // ✂ The second clip trimmed: both its plays, and (ticked) the saved clip too.
+        named(a, "timeline:trim1")!!.performClick(); idle()
+        val t = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val bar = t.window!!.decorView.findNamed("trim:bar") as TrimBar
+        assertEquals(20_000L to 24_000L, bar.a to bar.b)
+        shot(a, "72-timeline-trim")
+        bar.setMarks(21_000, 23_500, emptyList())
+        (t.window!!.decorView.findNamed("trim:clip") as android.widget.CheckBox).isChecked = true
+        t.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val e = Store.edit(a.editIdForTest())!!
+        assertEquals(listOf(10_000L to 15_000L, 21_000L to 23_500L, 21_000L to 23_500L, 10_000L to 15_000L), e.parts.map { it.start to it.end })
+        assertEquals("the saved clip too", 21_000L to 23_500L, Store.clips(ref(1).key).single { it.id == c1.id }.let { it.start to it.end })
+        assertEquals("the fade stays", 400L, e.fadeMs)
+        shot(a, "71-timeline-strip-fade")
+        // The video file fades too: picture and sound, into and out of each part.
+        val c = Exporter(app).composition(e, 1280 to 720)
+        val items = c.sequences[0].editedMediaItems
+        assertTrue(items.all { item -> item.effects.videoEffects.any { it is FadeMatrix } })
+        assertTrue(items.all { item -> item.effects.audioProcessors.any { it is FadeSound } })
+        val plain = Exporter(app).composition(e.copy(fadeMs = 0), 1280 to 720).sequences[0].editedMediaItems
+        assertTrue(plain.none { item -> item.effects.videoEffects.any { it is FadeMatrix } })
+    }
+
     @Test fun aTimelineReopensRightAfterItsEditWasRemovedTurnedPrivateOrTheScreenRecreated() {
         grant()
         Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
@@ -3200,6 +3391,58 @@ class ScreensTest {
         assertTrue("$picked", ref(0).key !in picked)
         assertTrue(wall.tiles.none { it.wallClip?.video?.key == ref(0).key })
         wall.finish()
+    }
+
+    @Test fun aVideoRenamedDuringTheClipWallKeepsItsNewNameInLaterRounds() {
+        for (i in 0 until 3) Store.addClip(ref(i), 1_000, 5_000, 1, 0, null)
+        val wall = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle(20)
+        val now = ref(1).copy(uri = "file:///data/moved/Party.mp4", name = "Party, renamed.mp4")
+        wall.javaClass.getDeclaredMethod("renamed", VideoRef::class.java, VideoRef::class.java).apply { isAccessible = true }.invoke(wall, ref(1), now)
+        idle()
+        // Round after round, the clips to come are of the video as it's called now.
+        val t = wall.tiles[0]
+        val picked = (0 until 30).mapNotNull { wall.nextClip(t)?.video }
+        assertTrue(picked.any { it.uri == now.uri })
+        assertTrue("$picked", picked.none { it.uri == ref(1).uri })
+        wall.finish()
+    }
+
+    @Test fun inAnEditPartPlayingFastAFrameStepIsOneFrameOfItsVideo() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Fast", listOf(EditPart(longRef("Match.mp4", 600_000), 0, 300_000, speed = 3f))))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.editIntent(app, e.id)))
+        idle()
+        val t = a.tiles[0]
+        t.player.playWhenReady = false
+        t.player.seekTo(0, 9_000); idle()
+        t.stepFrames(1); idle()
+        assertEquals("one frame of the video (30 a second), not three", 9_033.0, t.player.currentPosition.toDouble(), 3.0)
+        t.stepFrames(-1); idle()
+        assertEquals(9_000.0, t.player.currentPosition.toDouble(), 3.0)
+        a.finish()
+    }
+
+    @Test fun aStripShowsOnlyItsOwnVideosPicturesWhileItsOwnAreMade() {
+        val bar = TrimBar(app, object : TrimBar.Listener {
+            override fun onMark(which: Char, ms: Long, done: Boolean) = Unit
+            override fun onScrub(ms: Long, done: Boolean) = Unit
+        })
+        bar.setVideo("content://test/video/a", 60_000)
+        bar.measure(View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.AT_MOST))
+        bar.layout(0, 0, 1000, bar.measuredHeight)
+        val framesField = TrimBar::class.java.getDeclaredField("frames").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val frames = framesField.get(bar) as Array<android.graphics.Bitmap?>
+        assertTrue("slots for pictures", frames.isNotEmpty())
+        // As if the first video's pictures were made.
+        for (i in frames.indices) frames[i] = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+        assertEquals(frames.size, bar.framesReady())
+        // Another stretch of the same video: its nearest pictures stand in until the new ones come.
+        bar.zoomTo(10_000L..20_000L)
+        assertEquals(frames.size, bar.framesReady())
+        // Another video: none of the first one's pictures.
+        bar.setVideo("content://test/video/b", 60_000)
+        assertEquals(0, bar.framesReady())
     }
 
     @Test fun aFrameWhoseVideoWasHiddenMeanwhileNeverReachesTheGallery() {

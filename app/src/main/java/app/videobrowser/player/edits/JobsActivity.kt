@@ -123,7 +123,7 @@ class JobsActivity : AppCompatActivity() {
         if (now != null) {
             heading("SAVING NOW")
             list.addView(card().apply {
-                addView(text("⬇ " + shown(now.name, now.private), 16f, R.color.text, bold = true))
+                addView(text((if (now.options.gif) "🖼 " else "⬇ ") + shown(now.name, now.private), 16f, R.color.text, bold = true))
                 addView(ProgressBar(this@JobsActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
                     max = 100
                     isIndeterminate = now.progress < 0
@@ -162,6 +162,8 @@ class JobsActivity : AppCompatActivity() {
                     val (glyph, what) = when {
                         d.error == Exports.CANCELLED -> "⏹" to "Cancelled"
                         d.error != null -> "⚠" to "Didn't save: ${d.error}"
+                        d.gif && d.private -> "🖼" to "GIF saved privately, in 📷 Pictures"
+                        d.gif -> "🖼" to "GIF saved in Pictures/${app.videobrowser.player.player.Frames.FOLDER}"
                         d.private -> "✓" to "Saved privately, in 🔒 Private"
                         else -> "✓" to "Saved in Movies/${VideoFiles.FOLDER}"
                     }

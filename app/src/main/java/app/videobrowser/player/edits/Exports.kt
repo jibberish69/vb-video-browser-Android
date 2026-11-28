@@ -6,13 +6,14 @@ import androidx.core.content.ContextCompat
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.player.ExportPlan
 
 /**
  * ⬇ Edits being saved as video files: the one being made, the ones waiting, and how the last one
  * went. The work itself runs in [ExportService]. Use from the main thread.
  */
 object Exports {
-    class Job(val editId: String, val name: String, private: Boolean) {
+    class Job(val editId: String, val name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options()) {
         /** Saved privately. Once private, it stays so (see [stillPrivate]). */
         var private = private
             internal set
@@ -27,14 +28,17 @@ object Exports {
          * The file it is made in, its own: a cancelled attempt still being put in place cleans up
          * after itself later, and must never delete a newer attempt's file for the same edit.
          */
-        internal val madeName = "export-$editId-${++attempts}.mp4"
+        internal val madeName = "export-$editId-${++attempts}." + if (options.gif) "gif" else "mp4"
     }
 
     /** Export attempts so far (each [Job] is made in a file of its own). */
     private var attempts = 0
 
-    /** A finished export: the new video, or why there isn't one ([CANCELLED] if it was stopped). */
-    data class Done(val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?, val at: Long = System.currentTimeMillis())
+    /**
+     * A finished export: the new video, or why there isn't one ([CANCELLED] if it was stopped).
+     * [gif]: a 🖼 GIF, saved in Pictures/VB Player (or, private, in 📷 Pictures), with no video.
+     */
+    data class Done(val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?, val at: Long = System.currentTimeMillis(), val gif: Boolean = false)
 
     const val CANCELLED = "cancelled"
 
@@ -103,10 +107,10 @@ object Exports {
     fun stillPrivate(job: Job, parts: List<app.videobrowser.player.data.EditPart>): Boolean =
         job.private || parts.any { Store.isPrivate(it.video.key) }
 
-    /** Saves [e] as a video file, after any already waiting, in the background with a notification. */
-    fun start(context: Context, e: Edit) {
+    /** Saves [e] as a video file (or a GIF), after any already waiting, in the background with a notification. */
+    fun start(context: Context, e: Edit, options: ExportPlan.Options = ExportPlan.Options()) {
         if (job(e.id) != null) return
-        waiting.addLast(Job(e.id, e.name, Store.isPrivateEdit(e)))
+        waiting.addLast(Job(e.id, e.name, Store.isPrivateEdit(e), options))
         changed()
         ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
     }

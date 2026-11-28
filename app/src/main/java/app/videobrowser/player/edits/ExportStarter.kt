@@ -8,10 +8,26 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import app.videobrowser.player.R
 import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.player.EditPlan
+import app.videobrowser.player.player.ExportPlan
+import app.videobrowser.player.player.Frames
+import app.videobrowser.player.player.LookMath
 import app.videobrowser.player.util.Format
+import app.videobrowser.player.util.MATCH
+import app.videobrowser.player.util.WRAP
+import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.named
+import app.videobrowser.player.util.text
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
 
 /**
  * ⬇ Save as a video file: says what will happen, asks Android for what it needs (storage on
@@ -20,18 +36,30 @@ import app.videobrowser.player.util.Format
  */
 class ExportStarter(private val activity: AppCompatActivity, private val beforeSystemPrompt: () -> Unit = {}) {
     private var pending: Edit? = null
+    private var pendingOptions = ExportPlan.Options()
 
     init {
         // Android can recreate the screen while its permission prompt is up (turning the phone, say):
-        // the edit waiting for the answer is kept with the screen's state.
+        // the edit waiting for the answer, and how it's to be saved, are kept with the screen's state.
         activity.savedStateRegistry.registerSavedStateProvider(STATE_KEY) {
-            android.os.Bundle().apply { pending?.let { putString("edit", it.id) } }
+            android.os.Bundle().apply {
+                pending?.let {
+                    putString("edit", it.id)
+                    putInt("size", pendingOptions.size)
+                    putInt("quality", pendingOptions.quality)
+                    putBoolean("gif", pendingOptions.gif)
+                }
+            }
         }
     }
 
     /** The edit waiting for a permission answer, also after the screen was recreated. */
     private fun waiting(): Edit? = pending ?: runCatching {
-        activity.savedStateRegistry.consumeRestoredStateForKey(STATE_KEY)?.getString("edit")?.let { Store.edit(it) }
+        activity.savedStateRegistry.consumeRestoredStateForKey(STATE_KEY)?.let { b ->
+            b.getString("edit")?.let { Store.edit(it) }?.also {
+                pendingOptions = ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.STANDARD), b.getBoolean("gif"))
+            }
+        }
     }.getOrNull()?.also { pending = it }
 
     private val askStorage = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -45,29 +73,84 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         waiting()?.let { go(it) }
     }
 
-    /** [unsaved]: made just for this (clips saved as a video); kept in 🎬 Edits only once Save is pressed. */
-    fun ask(e: Edit, unsaved: Boolean = false) {
+    /**
+     * Asks how to save it (a video at a size and quality, or a 🖼 GIF of a short one), with about
+     * how big the file will be. [unsaved]: made just for this (clips saved as a video); kept in
+     * 🎬 Edits only once Save is pressed.
+     */
+    fun ask(e: Edit, unsaved: Boolean = false): AlertDialog {
         val private = Store.isPrivateEdit(e)
-        val parts = if (e.parts.size == 1) "its part" else "its ${e.parts.size} parts"
-        val where = if (private) {
-            "It stays private: kept inside VB Player and shown only in the private area (uninstalling VB Player deletes it; ↗ Share or save there copies it elsewhere)."
-        } else {
-            "It's saved in Movies/${VideoFiles.FOLDER} on the phone, where the library, the gallery and apps like Google Drive see it."
+        val total = EditPlan.totalMs(e.parts)
+        val canGif = total <= ExportPlan.MAX_GIF_MS
+        var o = ExportPlan.Options(Prefs.exportSize.takeIf { s -> ExportPlan.sizes.any { it.first == s } } ?: 1080,
+            Prefs.exportQuality.coerceIn(ExportPlan.SMALL, ExportPlan.HIGH))
+        val c = activity
+        val first = e.parts.first().video
+        val shown = LookMath.shownSize(first.width, first.height, Store.look(first.key))
+        val estimate = c.text("", 14f, R.color.text, bold = true).named("export:estimate")
+        val about = c.text("", 13f, R.color.muted)
+        val sizeLabel = c.text("Picture size", 13f, R.color.muted, bold = true)
+        val sizeRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        val qualityRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        val kindRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        fun paint() {
+            sizeLabel.visibility = if (o.gif) View.GONE else View.VISIBLE
+            sizeRow.visibility = if (o.gif) View.GONE else View.VISIBLE
+            val (w, h) = ExportPlan.outputSize(shown.first, shown.second, o)
+            val bytes = ExportPlan.estimateBytes(total, w, h, o)
+            estimate.text = "About ${Format.size(bytes)} · $w×$h · ${Format.dur(total)}"
+            val where = when {
+                o.gif && private -> "It stays private: kept in the private area's 📷 Pictures."
+                o.gif -> "It's saved in Pictures/${Frames.FOLDER}, where the gallery and apps like WhatsApp see it."
+                private -> "It stays private: kept inside VB Player and shown only in the private area (uninstalling VB Player deletes it; ↗ Share or save there copies it elsewhere)."
+                else -> "It's saved in Movies/${VideoFiles.FOLDER} on the phone, where the library, the gallery and apps like Google Drive see it."
+            }
+            val parts = if (e.parts.size == 1) "its part" else "its ${e.parts.size} parts"
+            val what = if (o.gif) "A GIF from $parts: a silent picture that loops (${ExportPlan.gifFrames(total, o.quality)} pictures). "
+            else "A new MP4 video from $parts, with its sound. "
+            about.text = what + where + (if (unsaved) " It's also kept in 🎬 Edits as “${e.name}”, to play or change." else "") +
+                (if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this is ${Format.dur(total)}." else "") +
+                "\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; ⬇ Jobs and a notification show how it's going."
         }
-        AlertDialog.Builder(activity)
-            .setTitle("⬇ Save “${e.name}” as a video file?")
-            .setMessage(
-                "VB Player makes a new MP4 video from $parts, ${Format.dur(EditPlan.totalMs(e.parts))} long, up to 1080p. " +
-                    "$where" + (if (unsaved) " It's also kept in 🎬 Edits as “${e.name}”, to play or change." else "") +
-                    "\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; a notification shows how it's going.",
-            )
-            .setPositiveButton("Save") { _, _ -> askStorage(if (unsaved) Store.saveEdit(e) else e, private) }
+        fun chip(row: ChipGroup, label: String, name: String, on: Boolean, enabled: Boolean = true, pick: () -> Unit) =
+            row.addView(Chip(c).apply {
+                text = label
+                isCheckable = true
+                isChecked = on
+                isEnabled = enabled
+                named(name)
+                setOnClickListener { pick(); paint() }
+            })
+        chip(kindRow, "🎞 Video (MP4)", "export:video", true) { o = o.copy(gif = false) }
+        chip(kindRow, "🖼 GIF", "export:gif", false, enabled = canGif) { o = o.copy(gif = true) }
+        ExportPlan.sizes.forEach { (s, label) -> chip(sizeRow, label, "export:size$s", s == o.size) { o = o.copy(size = s) } }
+        ExportPlan.qualities.forEach { (q, label) -> chip(qualityRow, label, "export:q$q", q == o.quality) { o = o.copy(quality = q) } }
+        paint()
+        val body = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(c.dp(22), c.dp(6), c.dp(22), 0)
+            addView(kindRow, lp(MATCH, WRAP))
+            addView(sizeLabel, lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
+            addView(sizeRow, lp(MATCH, WRAP))
+            addView(c.text("Quality", 13f, R.color.muted, bold = true), lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
+            addView(qualityRow, lp(MATCH, WRAP))
+            addView(estimate, lp(MATCH, WRAP).apply { topMargin = c.dp(10) })
+            addView(about, lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
+        }
+        return AlertDialog.Builder(activity)
+            .setTitle("⬇ Save “${e.name}”")
+            .setView(ScrollView(c).apply { addView(body) })
+            .setPositiveButton("Save") { _, _ ->
+                if (!o.gif) { Prefs.exportSize = o.size; Prefs.exportQuality = o.quality }
+                askStorage(if (unsaved) Store.saveEdit(e) else e, private, o)
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun askStorage(e: Edit, private: Boolean) {
+    private fun askStorage(e: Edit, private: Boolean, options: ExportPlan.Options) {
         pending = e
+        pendingOptions = options
         val needsStorage = !private && Build.VERSION.SDK_INT <= 28 &&
             ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         if (needsStorage) {
@@ -96,8 +179,9 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         pending = null
         // The saved edit as it is now (the screen may have shown an older copy).
         val now = Store.edit(e.id) ?: e
-        Exports.start(activity, now)
-        Toast.makeText(activity, "Saving “${now.name}” as a video. ⬇ Jobs (and the notification) shows how it's going, with Cancel.", Toast.LENGTH_LONG).show()
+        val o = pendingOptions
+        Exports.start(activity, now, o)
+        Toast.makeText(activity, "Saving “${now.name}” as a ${if (o.gif) "GIF" else "video"}. ⬇ Jobs (and the notification) shows how it's going, with Cancel.", Toast.LENGTH_LONG).show()
     }
 
     private companion object {

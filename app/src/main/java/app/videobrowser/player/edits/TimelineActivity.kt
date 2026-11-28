@@ -51,9 +51,11 @@ import app.videobrowser.player.util.text
 
 /**
  * 🧩 Timeline: build a sequence from the saved clips. Tap clips below to add them; above, drag ≡ to
- * put them in any order, − / + for how many times each plays in a row, ✕ to take one out. ▶ plays
- * it, ⬇ saves it as a video file. Each timeline is kept as an edit (it shows in Edits too), saved
- * as it's built. In private mode, it's built from the private area's clips and stays private.
+ * put them in any order, − / + for how many times each plays in a row, ✕ to take one out, and tap
+ * one to ✂ trim it there. The strip at the top is the whole timeline (tap it to play from there);
+ * 🌗 fades through black between clips. ▶ plays it, ⬇ saves it as a video file or a GIF. Each
+ * timeline is kept as an edit (it shows in Edits too), saved as it's built. In private mode, it's
+ * built from the private area's clips and stays private.
  */
 class TimelineActivity : AppCompatActivity() {
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
@@ -64,6 +66,7 @@ class TimelineActivity : AppCompatActivity() {
     private var editId = ""
     private var name = ""
     private var loop = true
+    private var fadeMs = 0L
     private var blocks: List<Block> = emptyList()
     private var query = ""
     private var inventory: List<ClipRef> = emptyList()
@@ -72,6 +75,8 @@ class TimelineActivity : AppCompatActivity() {
     private lateinit var summary: TextView
     private lateinit var empty: TextView
     private lateinit var loopButton: TextView
+    private lateinit var fadeButton: TextView
+    private lateinit var strip: LinearLayout
     private lateinit var list: RecyclerView
     private lateinit var shelf: RecyclerView
     private val blockAdapter = BlockAdapter()
@@ -103,16 +108,24 @@ class TimelineActivity : AppCompatActivity() {
         }
         summary = text("", 13f, R.color.muted).apply { named("timeline:summary") }
         loopButton = pill("🔁 Loop") { toggleLoop() }.named("timeline:loop")
+        fadeButton = pill("🌗 Fade") { chooseFade() }.apply { contentDescription = "Fade between clips" }.named("timeline:fade")
+        // 🧩 The whole timeline at a glance: each play of a clip as wide as it is long.
+        strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(12), dp(2), dp(12), dp(4))
+            named("timeline:strip")
+        }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
             setPadding(dp(14), 0, dp(10), dp(4))
+            addView(fadeButton, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(loopButton, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(pill("▶ Play", primary = true) { play() }.named("timeline:play"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(pill("⬇ Save") { saveAsVideo() }.apply { contentDescription = "Save the timeline as a video file" }.named("timeline:save"))
         }
         empty = text(
-            "Tap clips below to add them here.\nDrag ≡ to change the order, − / + to play one more times in a row.",
+            "Tap clips below to add them here.\nDrag ≡ to change the order, − / + to play one more times in a row, tap one to ✂ trim it.",
             14f, R.color.muted,
         ).apply { gravity = Gravity.CENTER; setPadding(dp(20), dp(24), dp(20), dp(24)) }
         list = RecyclerView(this).apply {
@@ -178,6 +191,7 @@ class TimelineActivity : AppCompatActivity() {
             setBackgroundColor(color(R.color.bg))
             addView(top, lp(MATCH, WRAP))
             addView(summary.apply { setPadding(dp(16), 0, dp(16), dp(2)) }, lp(MATCH, WRAP))
+            addView(strip, lp(MATCH, dp(40)))
             addView(actions, lp(MATCH, WRAP))
             addView(listBox, lp(MATCH, 0, 1.1f))
             addView(shelfHead, lp(MATCH, WRAP))
@@ -237,6 +251,7 @@ class TimelineActivity : AppCompatActivity() {
         editId = e.id
         name = e.name
         loop = e.loop
+        fadeMs = e.fadeMs
         blocks = TimelineMath.blocks(e.parts)
         remembered = e.id
         paint()
@@ -246,6 +261,7 @@ class TimelineActivity : AppCompatActivity() {
         editId = Store.newEditId()
         name = TimelineMath.newName(Store.edits(private = false).map { it.name } + Store.edits(private = true).map { it.name })
         loop = true
+        fadeMs = 0
         blocks = emptyList()
         remembered = editId
         paint()
@@ -255,7 +271,7 @@ class TimelineActivity : AppCompatActivity() {
     private fun changed() {
         blocks = TimelineMath.tidy(blocks)
         val now = Store.edit(editId)
-        val e = (now ?: Edit(editId, name, emptyList())).copy(name = name, parts = TimelineMath.parts(blocks), loop = loop)
+        val e = (now ?: Edit(editId, name, emptyList())).copy(name = name, parts = TimelineMath.parts(blocks), loop = loop, fadeMs = fadeMs)
         Store.saveEdit(e)
         paint()
     }
@@ -266,8 +282,114 @@ class TimelineActivity : AppCompatActivity() {
         summary.text = if (blocks.isEmpty()) "Nothing in it yet"
         else "${blocks.size} clip${if (blocks.size == 1) "" else "s"} · $plays play${if (plays == 1) "" else "s"} · ${Format.dur(TimelineMath.length(blocks))}"
         loopButton.text = if (loop) "🔁 Loop: on" else "🔁 Loop: off"
+        fadeButton.text = when {
+            fadeMs <= 0 -> "🌗 Fade: off"
+            fadeMs < 700 -> "🌗 Fade: quick"
+            else -> "🌗 Fade: gentle"
+        }
         empty.visibility = if (blocks.isEmpty()) View.VISIBLE else View.GONE
         blockAdapter.notifyDataSetChanged()
+        paintStrip()
+    }
+
+    /** 🧩 The strip: a picture for each play of each clip, as wide as it plays; a tap plays from there. */
+    private fun paintStrip() {
+        strip.removeAllViews()
+        val parts = TimelineMath.parts(blocks)
+        strip.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
+        if (parts.isEmpty()) return
+        // A very long timeline: its plays shown a few at a time (each still where it plays).
+        val every = (parts.size + MAX_STRIP - 1) / MAX_STRIP
+        var at = 0L
+        parts.forEachIndexed { i, p ->
+            val len = EditPlan.playMs(p)
+            val start = at
+            at += len
+            if (i % every != 0) return@forEachIndexed
+            val shownLen = parts.subList(i, minOf(parts.size, i + every)).sumOf { EditPlan.playMs(it) }
+            strip.addView(ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(color(R.color.surface2))
+                contentDescription = "Play the timeline from ${Format.dur(start)}"
+                setOnClickListener { play(start) }
+                named("timeline:strip$i")
+                ThumbLoader.load(this, p.video, p.start)
+            }, lp(0, MATCH, shownLen.coerceAtLeast(1).toFloat()).apply { marginEnd = if (fadeMs > 0) dp(3) else dp(1) })
+        }
+    }
+
+    /** 🌗 None, quick or gentle fades between clips (also in the saved video or GIF). */
+    private fun chooseFade() {
+        val labels = EditPlan.fades.map { it.second }.toTypedArray()
+        val now = EditPlan.fades.indexOfFirst { it.first == fadeMs }.coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("🌗 Between clips")
+            .setSingleChoiceItems(labels, now) { d, i ->
+                setFade(EditPlan.fades[i].first)
+                d.dismiss()
+            }
+            .show()
+    }
+
+    internal fun setFade(ms: Long) { fadeMs = ms.coerceIn(0, EditPlan.MAX_FADE_MS); if (blocks.isNotEmpty()) changed() else paint() }
+
+    /**
+     * ✂ Trims a clip here, on a strip of its pictures: drag A and B. It changes every play of it in
+     * this timeline; ticked, the saved clip too.
+     */
+    private fun trim(i: Int) {
+        val b = blocks.getOrNull(i) ?: return
+        val p = b.part
+        val clip = Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end }
+        val whole = maxOf(p.video.durationMs, p.end)
+        val label = text("", 14f, R.color.text, bold = true).apply { named("trim:times") }
+        fun paintLabel(a: Long, z: Long) {
+            label.text = "${Format.precise(a)}–${Format.precise(z)} · " + String.format(java.util.Locale.US, "%.1f s", (z - a) / 1000.0)
+        }
+        lateinit var bar: app.videobrowser.player.clips.TrimBar
+        bar = app.videobrowser.player.clips.TrimBar(this, object : app.videobrowser.player.clips.TrimBar.Listener {
+            override fun onMark(which: Char, ms: Long, done: Boolean) = paintLabel(bar.a, bar.b)
+            override fun onScrub(ms: Long, done: Boolean) = Unit
+        }, stripDp = 56).apply { named("trim:bar") }
+        bar.setVideo(p.video.uri, whole)
+        val pad = maxOf((p.end - p.start) / 2, 2_000L)
+        bar.zoomTo((p.start - pad).coerceAtLeast(0)..(p.end + pad).coerceAtMost(whole))
+        bar.setMarks(p.start, p.end, emptyList())
+        paintLabel(p.start, p.end)
+        val alsoClip = android.widget.CheckBox(this).apply {
+            text = "Change the saved clip too"
+            setTextColor(color(R.color.text))
+            named("trim:clip")
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), 0)
+            addView(label, lp(MATCH, WRAP))
+            addView(bar, lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            addView(text(
+                (if (b.repeat > 1) "Every one of its ${b.repeat} plays here changes. " else "") + "Drag A and B; the pictures are the video's around the clip.",
+                12f, R.color.muted,
+            ), lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            if (clip != null) addView(alsoClip, lp(MATCH, WRAP))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("✂ Trim this clip")
+            .setView(body)
+            .setPositiveButton("Keep") { _, _ -> trimTo(i, bar.a, bar.b, alsoClip.isChecked && clip != null) }
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener { bar.release() }
+            .show()
+    }
+
+    /** ✂ Block [i] now [a]–[z] (and, [clipToo], the saved clip it was). */
+    internal fun trimTo(i: Int, a: Long, z: Long, clipToo: Boolean = false) {
+        val p = blocks.getOrNull(i)?.part ?: return
+        val clip = if (clipToo) Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end } else null
+        blocks = TimelineMath.trim(blocks, i, a, z, p.video.durationMs)
+        val now = blocks.getOrNull(i)?.part
+        if (clip != null && now != null) Store.updateClip(p.video.key, clip.copy(start = now.start, end = now.end))
+        changed()
+        paintShelf()
     }
 
     private fun paintShelf() {
@@ -307,9 +429,9 @@ class TimelineActivity : AppCompatActivity() {
 
     private fun toggleLoop() { loop = !loop; if (blocks.isNotEmpty()) changed() else paint() }
 
-    private fun play() {
+    private fun play(atMs: Long = 0) {
         if (blocks.isEmpty()) { Toast.makeText(this, "Add some clips first", Toast.LENGTH_SHORT).show(); return }
-        startActivity(PlayerActivity.editIntent(this, editId).apply { if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) })
+        startActivity(PlayerActivity.editIntent(this, editId, atMs).apply { if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) })
     }
 
     private fun saveAsVideo() {
@@ -364,6 +486,7 @@ class TimelineActivity : AppCompatActivity() {
         val more: TextView = view.findViewWithTag("more")
         val handle: TextView = view.findViewWithTag("handle")
         val drop: View = view.findViewWithTag("drop")
+        val middle: View = view.findViewWithTag("middle")
     }
 
     private inner class BlockAdapter : RecyclerView.Adapter<BlockHolder>() {
@@ -395,6 +518,11 @@ class TimelineActivity : AppCompatActivity() {
                 }, lp(c.dp(80), c.dp(45)).apply { marginEnd = c.dp(8) })
                 addView(LinearLayout(c).apply {
                     orientation = LinearLayout.VERTICAL
+                    tag = "middle"
+                    val tv = android.util.TypedValue()
+                    c.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+                    setBackgroundResource(tv.resourceId)
+                    contentDescription = "Trim this clip"
                     addView(c.text("", 14f, R.color.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; tag = "label" })
                     addView(c.text("", 12f, R.color.muted).apply { maxLines = 1; tag = "info" })
                 }, lp(0, WRAP, 1f))
@@ -408,6 +536,8 @@ class TimelineActivity : AppCompatActivity() {
             h.less.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> if (blocks[i].repeat > 1) setRepeat(i, blocks[i].repeat - 1) } }
             h.more.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> setRepeat(i, blocks[i].repeat + 1) } }
             h.drop.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> removeAt(i) } }
+            h.middle.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> trim(i) } }
+            h.image.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> trim(i) } }
             return h
         }
 
@@ -416,7 +546,7 @@ class TimelineActivity : AppCompatActivity() {
             val p = b.part
             val clip = Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end }
             h.label.text = "${i + 1}. " + (clip?.name?.takeIf { it.isNotBlank() } ?: p.video.name.substringBeforeLast('.'))
-            h.info.text = "${Format.dur(p.start)}–${Format.dur(p.end)} · " + String.format(java.util.Locale.US, "%.0f s", p.length / 1000.0) +
+            h.info.text = "✂ ${Format.dur(p.start)}–${Format.dur(p.end)} · " + String.format(java.util.Locale.US, "%.1f s", p.length / 1000.0) +
                 (if (clip?.name?.isNotBlank() == true) " · ${p.video.name}" else "")
             h.times.text = "×${b.repeat}"
             h.less.alpha = if (b.repeat > 1) 1f else 0.35f
@@ -424,6 +554,7 @@ class TimelineActivity : AppCompatActivity() {
             h.more.named("timeline:more$i")
             h.less.named("timeline:less$i")
             h.drop.named("timeline:drop$i")
+            h.middle.named("timeline:trim$i")
             ThumbLoader.load(h.image, p.video, p.start)
         }
     }
@@ -475,6 +606,8 @@ class TimelineActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_EDIT = "timelineEdit"
+        /** At most this many pictures in the strip. */
+        private const val MAX_STRIP = 60
 
         fun intent(context: Context, private: Boolean = false, editId: String? = null): Intent =
             Intent(context, TimelineActivity::class.java).apply {

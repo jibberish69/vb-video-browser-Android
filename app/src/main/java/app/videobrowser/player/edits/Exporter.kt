@@ -9,10 +9,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Crop
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.RgbMatrix
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
@@ -37,8 +41,14 @@ import java.io.File
  * as H.264 video and AAC sound in an MP4 (the kind every phone, TV and Google Drive plays).
  * Use from the main thread: Transformer reports there.
  */
+/** Something making a file in the background: how far it has got (0–100, or −1), and a way to stop it. */
+interface Maker {
+    fun progress(): Int
+    fun cancel()
+}
+
 @OptIn(UnstableApi::class)
-class Exporter(private val context: Context) {
+class Exporter(private val context: Context) : Maker {
     interface Listener {
         fun onDone(result: ExportResult)
         fun onError(message: String)
@@ -47,11 +57,21 @@ class Exporter(private val context: Context) {
     private var transformer: Transformer? = null
     private val holder = ProgressHolder()
 
-    /** Starts making [out] from [e], at [size] (from [ExportPlan.outputSize]). */
-    fun start(e: Edit, size: Pair<Int, Int>, out: File, listener: Listener) {
+    /**
+     * Starts making [out] from [e], at [size] (from [ExportPlan.outputSize]); [bitrate]: bits a
+     * second of picture asked of the encoder ([ExportPlan.videoBitrate]), 0 for its own choice.
+     */
+    fun start(e: Edit, size: Pair<Int, Int>, out: File, listener: Listener, bitrate: Int = 0) {
         out.parentFile?.mkdirs()
         out.delete()
         val t = Transformer.Builder(context)
+            .apply {
+                if (bitrate > 0) setEncoderFactory(
+                    DefaultEncoderFactory.Builder(context)
+                        .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+                        .build(),
+                )
+            }
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
@@ -72,18 +92,18 @@ class Exporter(private val context: Context) {
     }
 
     /** How far it has got, 0–100, or −1 while that isn't known. */
-    fun progress(): Int {
+    override fun progress(): Int {
         val t = transformer ?: return -1
         return if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) holder.progress else -1
     }
 
-    fun cancel() {
+    override fun cancel() {
         transformer?.cancel()
         transformer = null
     }
 
     internal fun composition(e: Edit, size: Pair<Int, Int>): Composition {
-        val items = e.parts.map { item(it, size) }
+        val items = e.parts.mapIndexed { i, p -> item(p, size, i, e.parts.size, e.fadeMs) }
         // Picture and sound, said up front (Media3 1.9): parts without sound get silence, so the
         // file has sound all the way through.
         val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
@@ -95,7 +115,7 @@ class Exporter(private val context: Context) {
             .build()
     }
 
-    private fun item(p: EditPart, size: Pair<Int, Int>): EditedMediaItem {
+    private fun item(p: EditPart, size: Pair<Int, Int>, index: Int = 0, count: Int = 1, fadeMs: Long = 0): EditedMediaItem {
         val media = MediaItem.Builder()
             .setUri(Uri.parse(p.video.uri))
             .setClippingConfiguration(
@@ -128,6 +148,12 @@ class Exporter(private val context: Context) {
         }
         // Every part the same size: fitted in, with black bars if its shape differs from the first.
         video += Presentation.createForWidthAndHeight(size.first, size.second, Presentation.LAYOUT_SCALE_TO_FIT)
+        // 🌗 Fades through black (and quiet) into and out of the parts next to it.
+        if (fadeMs > 0 && count > 1) {
+            val len = EditPlan.playMs(p)
+            video += FadeMatrix(index, count, len, fadeMs)
+            audio += FadeSound(index, count, len, fadeMs)
+        }
         return EditedMediaItem.Builder(media).setEffects(Effects(audio, video)).build()
     }
 
@@ -162,4 +188,51 @@ class Exporter(private val context: Context) {
             }
         }
     }
+}
+
+/**
+ * 🌗 A part's picture fading to black at its ends ([EditPlan.fadeLevel]). Its time is counted from
+ * its own first picture, whatever offset Media3 gives the part's pictures in the whole file.
+ */
+@OptIn(UnstableApi::class)
+internal class FadeMatrix(private val index: Int, private val count: Int, private val lengthMs: Long, private val fadeMs: Long) : RgbMatrix {
+    private var firstUs = Long.MIN_VALUE
+
+    override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+        if (firstUs == Long.MIN_VALUE) firstUs = presentationTimeUs
+        val l = EditPlan.fadeLevel(index, count, (presentationTimeUs - firstUs) / 1000, lengthMs, fadeMs)
+        return floatArrayOf(l, 0f, 0f, 0f, 0f, l, 0f, 0f, 0f, 0f, l, 0f, 0f, 0f, 0f, 1f)
+    }
+}
+
+/** 🌗 A part's sound fading out and in with its picture ([FadeMatrix]): 16-bit sound, counted in samples. */
+@OptIn(UnstableApi::class)
+internal class FadeSound(private val index: Int, private val count: Int, private val lengthMs: Long, private val fadeMs: Long) : BaseAudioProcessor() {
+    private var frames = 0L
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: java.nio.ByteBuffer) {
+        val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+        val rate = inputAudioFormat.sampleRate.coerceAtLeast(1)
+        val out = replaceOutputBuffer(inputBuffer.remaining())
+        while (inputBuffer.remaining() >= 2 * channels) {
+            val g = EditPlan.fadeLevel(index, count, frames * 1000 / rate, lengthMs, fadeMs)
+            for (c in 0 until channels) {
+                val v = inputBuffer.getShort()
+                out.putShort(if (g >= 1f) v else (v * g).toInt().toShort())
+            }
+            frames++
+        }
+        // A piece of a sample left over (never, for whole frames) goes through as it is.
+        while (inputBuffer.hasRemaining()) out.put(inputBuffer.get())
+        out.flip()
+    }
+
+    override fun onFlush() { frames = 0 }
+
+    override fun onReset() { frames = 0 }
 }

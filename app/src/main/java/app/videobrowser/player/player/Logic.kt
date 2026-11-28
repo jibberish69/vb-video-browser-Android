@@ -307,6 +307,12 @@ class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private v
         i = i.coerceIn(0, list.size)
     }
 
+    /** ✏ A video renamed while the wall plays: its clips, in this round and every later one, as [change] makes them. */
+    fun replace(change: (T) -> T) {
+        all = all.map(change)
+        for (k in list.indices) list[k] = change(list[k])
+    }
+
     /** The first clips for [n] tiles, from different videos where possible. */
     fun firstPicks(n: Int): List<T> {
         val out = ArrayList<T>()
@@ -392,6 +398,24 @@ object EditPlan {
 
     /** How long the whole edit plays. */
     fun totalMs(parts: List<EditPart>): Long = parts.sumOf { playMs(it) }
+
+    /** 🌗 Fades to choose from between parts: none, quick, gentle. */
+    val fades = listOf(0L to "No fade (a straight cut)", 400L to "Quick fade", 1_000L to "Gentle fade")
+    const val MAX_FADE_MS = 2_000L
+
+    /**
+     * 🌗 How bright (and loud) part [i] of [count] is at [atMs] into it ([lengthMs] long, as it
+     * plays), 0–1, with [fadeMs] fades between parts: half of each fade at the end of the part
+     * before, half at the start of the next; never at the very start or end. A short part's fades
+     * take at most half of it each.
+     */
+    fun fadeLevel(i: Int, count: Int, atMs: Long, lengthMs: Long, fadeMs: Long): Float {
+        if (fadeMs <= 0 || count < 2 || lengthMs <= 0) return 1f
+        val half = minOf(fadeMs / 2, lengthMs / 2).coerceAtLeast(1)
+        val inLevel = if (i > 0) atMs.toFloat() / half else 1f
+        val outLevel = if (i < count - 1) (lengthMs - atMs).toFloat() / half else 1f
+        return minOf(inLevel, outLevel).coerceIn(0f, 1f)
+    }
 
     /** When part [i] starts, in the edit's time. */
     fun startOf(parts: List<EditPart>, i: Int): Long = parts.take(i.coerceAtLeast(0)).sumOf { playMs(it) }
@@ -557,6 +581,60 @@ object ExportPlan {
         val base = clean.take(100).ifBlank { "Edit" }
         return "$base.mp4"
     }
+
+    /**
+     * ⬇ How to save: the picture's size ([size]: the lines of the shorter side, 0 for as filmed, up
+     * to 4K), how good it looks against how big the file is ([quality]), or a GIF (a short, silent,
+     * looping picture).
+     */
+    data class Options(val size: Int = 1080, val quality: Int = STANDARD, val gif: Boolean = false)
+
+    const val SMALL = 0
+    const val STANDARD = 1
+    const val HIGH = 2
+    val sizes = listOf(0 to "As filmed", 1080 to "1080p", 720 to "720p", 480 to "480p")
+    val qualities = listOf(HIGH to "High", STANDARD to "Standard", SMALL to "Smaller file")
+
+    /** A GIF is for short moments: at most this long. */
+    const val MAX_GIF_MS = 15_000L
+    const val AUDIO_BITRATE = 128_000
+
+    /** The box the picture is fitted in (the longer side, the shorter side) for [size]. */
+    fun limits(size: Int): Pair<Int, Int> = when (size) {
+        0 -> 3840 to 2160
+        720 -> 1280 to 720
+        480 -> 854 to 480
+        else -> 1920 to 1080
+    }
+
+    /** The file's picture size for these options, from the first part's [w]×[h] as shown. */
+    fun outputSize(w: Int, h: Int, o: Options): Pair<Int, Int> =
+        if (o.gif) gifSize(w, h, o.quality) else limits(o.size).let { (l, s) -> outputSize(w, h, l, s) }
+
+    /** Bits a second of picture for [w]×[h] at [quality] (as if 30 frames a second). */
+    fun videoBitrate(w: Int, h: Int, quality: Int): Int {
+        val perPixel = when (quality) { HIGH -> 0.15; SMALL -> 0.04; else -> 0.08 }
+        return (w.toDouble() * h * 30 * perPixel).roundToInt().coerceIn(400_000, 60_000_000)
+    }
+
+    /** A GIF's size: its longer side 480, 360 or 240 (never bigger than the video). */
+    fun gifSize(w: Int, h: Int, quality: Int): Pair<Int, Int> {
+        val long = when (quality) { HIGH -> 480; SMALL -> 240; else -> 360 }
+        return outputSize(w, h, long, long)
+    }
+
+    /** Hundredths of a second each GIF picture shows: about 14, 10 or 8 a second. */
+    fun gifDelayCs(quality: Int): Int = when (quality) { HIGH -> 7; SMALL -> 12; else -> 10 }
+
+    fun gifFrames(totalMs: Long, quality: Int): Int {
+        val step = gifDelayCs(quality) * 10L
+        return ((totalMs + step - 1) / step).toInt().coerceAtLeast(1)
+    }
+
+    /** About how big the file will be, in bytes. */
+    fun estimateBytes(totalMs: Long, w: Int, h: Int, o: Options): Long =
+        if (o.gif) gifFrames(totalMs, o.quality).toLong() * (w.toLong() * h / 2 + 800)
+        else (videoBitrate(w, h, o.quality).toLong() + AUDIO_BITRATE) * totalMs / 8000
 
     /** [fileName], or "name (2).mp4", "name (3).mp4"… when [taken]. */
     fun unique(fileName: String, taken: (String) -> Boolean): String {
@@ -873,6 +951,18 @@ object TimelineMath {
 
     fun remove(blocks: List<Block>, i: Int): List<Block> = if (i !in blocks.indices) blocks else tidy(blocks.filterIndexed { k, _ -> k != i })
 
+    /**
+     * ✂ Block [i]'s clip made to run from [start] to [end] of its video (every play of it), at
+     * least [EditPlan.MIN_PART_MS] long and inside the video ([durationMs], if known).
+     */
+    fun trim(blocks: List<Block>, i: Int, start: Long, end: Long, durationMs: Long = 0): List<Block> {
+        if (i !in blocks.indices) return blocks
+        var s = minOf(start, end).coerceAtLeast(0)
+        var e = maxOf(start, end, s + EditPlan.MIN_PART_MS)
+        if (durationMs > 0 && e > durationMs) { e = durationMs; s = s.coerceAtMost((e - EditPlan.MIN_PART_MS).coerceAtLeast(0)) }
+        return tidy(blocks.toMutableList().also { it[i] = it[i].copy(part = it[i].part.copy(start = s, end = e)) })
+    }
+
     /** Moves a block (while dragging, without joining neighbours: [tidy] once it's let go). */
     fun move(blocks: List<Block>, from: Int, to: Int): List<Block> {
         if (from !in blocks.indices || to !in blocks.indices || from == to) return blocks
@@ -930,15 +1020,19 @@ object SceneMath {
     /** Time between pictures looked at: half a second, or (long videos) so that about 1200 are. */
     fun step(durationMs: Long): Long = maxOf(500L, durationMs / 1200)
 
-    /** Brightness of each pixel (0–255) of an ARGB picture. */
-    fun luma(argb: IntArray): IntArray = IntArray(argb.size) { i ->
-        val c = argb[i]
-        ((c shr 16 and 0xFF) * 299 + (c shr 8 and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+    /**
+     * The red, green and blue of each pixel (0–255) of an ARGB picture, one after another. Colour,
+     * not only brightness: a cut between two equally bright pictures (red to green) still shows.
+     */
+    fun colours(argb: IntArray): IntArray = IntArray(argb.size * 3) { i ->
+        val c = argb[i / 3]
+        when (i % 3) { 0 -> c shr 16 and 0xFF; 1 -> c shr 8 and 0xFF; else -> c and 0xFF }
     }
 
     /**
-     * How different two pictures' brightness is, 0 (the same) to 1: the average difference pixel by
-     * pixel, and how different their spread of brightness is (a cut changes both; a pan, mostly the first).
+     * How different two pictures are, 0 (the same) to 1, from their [colours]: the average difference
+     * value by value, and how different their spread of values is (a cut changes both; a pan, mostly
+     * the first).
      */
     fun difference(a: IntArray, b: IntArray): Double {
         val n = minOf(a.size, b.size)
@@ -996,4 +1090,26 @@ object SceneMath {
         }
         return out
     }
+}
+
+
+/** 🏷 Clip tags as typed and as searched. */
+object TagMath {
+    /** "Goals, #funny  best-of" → goals, funny, best-of: lower case, no #, no repeats, each at most 30 letters. */
+    fun parse(typed: String): List<String> =
+        typed.split(',', '#', '\n').map { it.trim().lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), " ").take(30) }
+            .filter { it.isNotEmpty() }.distinct()
+
+    /** A search word matches a clip's tag: "#goals" only the tag; "goals" the tag too. */
+    fun matches(tags: List<String>, word: String): Boolean {
+        val w = word.lowercase(java.util.Locale.ROOT)
+        return if (w.startsWith("#")) tags.any { it == w.drop(1) } else tags.any { w in it }
+    }
+
+    /**
+     * Tags chosen for several clips at once: what was [common] to all of them and is now unticked
+     * goes from each; what's [chosen] is added to each; their other tags stay.
+     */
+    fun apply(tags: List<String>, common: Set<String>, chosen: Set<String>): List<String> =
+        (tags.filter { it !in common || it in chosen } + chosen).distinct()
 }

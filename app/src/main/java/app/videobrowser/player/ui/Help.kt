@@ -90,7 +90,9 @@ object Help {
 • <b>✏ Type the times</b>: tap the A or B time in the clip tools to type both (like 2:48.8). For a saved clip, ⋯ → ✏ Edit start and end times (also in the Clips tab).<br>
 • <b>✏ Name a clip</b>: its ⋯ → ✏ Rename (in the clip tools' Saved clips, or the Clips tab). The name shows instead of its times, and the Clips tab's search finds it.<br>
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
-• The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.
+• The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.<br>
+• <b>🏷 Tags</b>: a clip's ⋯ → 🏷 Tags… ticks tags or types new ones (with commas between). The tags show as chips over the Clips tab: tap one to see only its clips. Search finds <b>#goals</b> too, and so does the clip wall.<br>
+• <b>Several at once</b>: long-press a clip in the Clips tab to pick it, then tap more. The bar at the bottom gives them all ★ stars, 🏷 tags, 🧩 a place at the end of a timeline (in the order picked), or 🗑 deletes them.
 • The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own pictures; drag its A or B to fine-tune it (the video above shows the exact frame, and the timeline follows the clip), ▶ plays it, ⋯ has more.<br>
 • A video with clips shows <b>✂ N</b> on its picture in the library: tap it to pick one of its clips to play (the clips playlist goes on from there), all of them, or the whole video. In the player: ⋯ → <b>▤ Pick a clip to play</b>.<br>
 • A saved clip's ⋯ → <b>🎬 Edit this clip</b> opens just that clip in the edit tools: trim it, <b>✂ Cut A–B</b> out of it, <b>▣ Keep A–B</b> only, or <b>★ As a clip</b> to split a smaller clip off it; <b>⬇ Save as a video</b> makes it a file of its own.<br>
@@ -104,7 +106,10 @@ object Help {
         Topic("timeline", "🧩", "Timeline: your clips in any order", """
 • The <b>🧩 Timeline</b> tab builds a sequence from your saved clips. Tap a clip below to add it at the end (hold it to add it 2, 3, 5 or 10 times).<br>
 • Above, each clip in the timeline: drag <b>≡</b> to move it, <b>−</b> / <b>+</b> for how many times it plays in a row, <b>✕</b> to take it out. The same clip twice in a row becomes one, played twice.<br>
-• <b>▶ Play</b> plays it (🔁 Loop on: round and round); <b>⬇ Save</b> makes it a video file (follow it in ⬇ Jobs).<br>
+• <b>✂ Trim</b>: tap a clip in the timeline to drag its A and B on a strip of its pictures. Every play of it in this timeline changes; tick <b>Change the saved clip too</b> to change the clip itself.<br>
+• <b>🌗 Fade</b>: none, quick or gentle fades through black (and quiet) between clips, when it plays and in the saved video or GIF.<br>
+• The strip at the top is the whole timeline, each play as wide as it lasts: tap a part to play from there.<br>
+• <b>▶ Play</b> plays it (🔁 Loop on: round and round); <b>⬇ Save</b> makes it a video file or a GIF (follow it in ⬇ Jobs).<br>
 • It's saved as you build it, as an edit (so it's in the Edits tab too, and an edit's ⋯ → 🧩 Change it in the Timeline opens it here). Tap its name for another timeline, a new one, or to delete it.<br>
 • In private mode it's built from the private area's clips, and stays private.
 """),
@@ -117,7 +122,8 @@ object Help {
 """),
         Topic("export", "⬇", "Save an edit as a video file", """
 • ⋯ on an edit in the Edits tab, or ⋯ → Clips and edits in the player: <b>⬇ Save the edit as a video file</b>.<br>
-• It makes a real MP4 of the edit, up to 1080p, in Movies/VB Player, to share, put on Google Drive or play on a TV.<br>
+• It makes a real MP4 of the edit in Movies/VB Player, to share, put on Google Drive or play on a TV. Choose its <b>picture size</b> (as filmed, up to 4K; 1080p; 720p; 480p) and <b>quality</b> (High, Standard, Smaller file): the dialog says about how big the file will be. Your choice is kept for next time.<br>
+• <b>🖼 GIF</b>: a clip or edit up to 15 seconds can be saved as a GIF instead: a small, silent picture that loops, which any app shows. It goes in Pictures/VB Player (private ones in the private area's 📷 Pictures).<br>
 • It runs in the background with a notification (Cancel is there) and takes a few minutes.<br>
 • The <b>⬇ Jobs</b> tab shows the one being made (how far, about how long left), the ones waiting, and how recent ones went: <b>⏹ Cancel</b> any of them, or ▶ Play a finished one. Private ones show there without their names; 🔒 Private → ⋮ → ⬇ Private jobs shows them in full.<br>
 • Edits with private videos are saved privately, inside VB Player.

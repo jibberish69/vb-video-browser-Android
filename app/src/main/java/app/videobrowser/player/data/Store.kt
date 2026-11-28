@@ -3,6 +3,7 @@ package app.videobrowser.player.data
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import app.videobrowser.player.player.EditPlan
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -297,6 +298,13 @@ object Store {
             .flatMap { r -> r.clips.filter { it.on }.map { ClipRef(r.ref, it) } }
             .sortedByDescending { it.clip.created }
 
+    /** 🏷 Every tag on these clips (normal ones, or private ones), with how many clips have it, most used first. */
+    @Synchronized
+    fun allTags(private: Boolean = false): List<Pair<String, Int>> =
+        records.values.filter { (it.ref.key in privateKeys) == private }
+            .flatMap { r -> r.clips.flatMap { it.tags } }
+            .groupingBy { it }.eachCount().toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+
     /** Records of normal videos, or (private = true) only of private ones. */
     @Synchronized
     fun all(private: Boolean = false): List<VideoRecord> = records.values.filter { (it.ref.key in privateKeys) == private }
@@ -422,6 +430,7 @@ object Store {
                     co.put("on", c.on)
                     co.put("created", c.created)
                     if (c.name.isNotEmpty()) co.put("name", c.name)
+                    if (c.tags.isNotEmpty()) co.put("tags", JSONArray(c.tags))
                     c.zoom?.let { z -> co.put("zoom", zoomJson(z)) }
                     clips.put(co)
                 }
@@ -439,7 +448,8 @@ object Store {
                 }
                 ed.put(
                     JSONObject().put("id", e.id).put("name", e.name).put("loop", e.loop)
-                        .put("created", e.created).put("updated", e.updated).put("parts", parts),
+                        .put("created", e.created).put("updated", e.updated).put("parts", parts)
+                        .apply { if (e.fadeMs > 0) put("fade", e.fadeMs) },
                 )
             }
             return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
@@ -471,6 +481,7 @@ object Store {
                     loop = o.optBoolean("loop", true),
                     created = o.optLong("created"),
                     updated = o.optLong("updated"),
+                    fadeMs = o.optLong("fade").coerceIn(0, EditPlan.MAX_FADE_MS),
                 )
             }
             return out
@@ -502,6 +513,7 @@ object Store {
                         on = c.optBoolean("on", true),
                         created = c.optLong("created"),
                         name = c.optString("name"),
+                        tags = c.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
                     )
                 }
                 out[key] = VideoRecord(
