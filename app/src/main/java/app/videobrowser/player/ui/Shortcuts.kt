@@ -26,6 +26,13 @@ object Shortcuts {
     /** ▶ Continue: the video's key (a shortcut carries plain values only; the library finds the video). */
     const val EXTRA_CONTINUE = "continueKey"
 
+    /** ▶ Continue with no video named: what a pinned copy shows once there's nothing to carry on with. */
+    private fun neutral(app: Context) = ShortcutInfoCompat.Builder(app, CONTINUE)
+        .setShortLabel("Continue").setLongLabel("▶ Continue watching")
+        .setIcon(IconCompat.createWithResource(app, R.drawable.ic_shortcut_play))
+        .setIntent(Intent(app, MainActivity::class.java).setAction(ACTION))
+        .setRank(0).build()
+
     fun update(context: Context) {
         val app = context.applicationContext
         runCatching {
@@ -44,6 +51,9 @@ object Shortcuts {
             )
             val pick = ContinueWidget.picks().firstOrNull()
             if (pick == null) {
+                // A copy pinned to the home screen stays there greyed out, so first its name goes:
+                // a video hidden since must not be left showing on the home screen.
+                ShortcutManagerCompat.updateShortcuts(app, listOf(neutral(app)))
                 ShortcutManagerCompat.setDynamicShortcuts(app, fixed)
                 ShortcutManagerCompat.disableShortcuts(app, listOf(CONTINUE), "Nothing to carry on with")
                 return

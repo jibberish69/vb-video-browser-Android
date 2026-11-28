@@ -1297,6 +1297,18 @@ class ScreensTest {
         Store.setPrivate(listOf(ref(0)), true); idle()
         assertTrue(!shown().contains(ref(0).name.substringBeforeLast('.')))
         assertTrue(shown().contains(ref(1).name.substringBeforeLast('.')))
+        // 🖼 A row taken over by another video: the picture before goes at once, so none is left
+        // showing while the new one loads (or if it can't be had).
+        val pic = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+        val row = listOf(Store.get(ref(1).key)!!)
+        val v = ContinueWidget.views(app, row, listOf(pic)).apply(app, android.widget.FrameLayout(app))
+        val thumb = v.findViewById<android.widget.ImageView>(R.id.widget_thumb1)
+        assertTrue(thumb.drawable is android.graphics.drawable.BitmapDrawable)
+        ContinueWidget.views(app, row, null).reapply(app, v)
+        assertTrue("cleared", thumb.drawable !is android.graphics.drawable.BitmapDrawable)
+        ContinueWidget.views(app, row, listOf(pic)).reapply(app, v)
+        ContinueWidget.views(app, row, listOf(null)).reapply(app, v)
+        assertTrue("none to be had: cleared too", thumb.drawable !is android.graphics.drawable.BitmapDrawable)
     }
 
     @Test fun theAppIconsShortcutsCarryOnAndNeverShowAPrivateVideo() {
@@ -1317,6 +1329,23 @@ class ScreensTest {
         assertEquals(listOf("wall", "clips"), dynamic().sortedBy { it.rank }.map { it.id })
         // One pinned before: tapped now, it doesn't play the private video.
         assertEquals(null, Shortcuts.continueFrom(cont.intent))
+    }
+
+    @Test fun aContinueShortcutPinnedToTheHomeScreenLosesThePrivateVideosName() {
+        Store.addView(ref(0)); Store.savePosition(ref(0), 70_000, ref(0).durationMs)
+        Shortcuts.update(app)
+        val sm = app.getSystemService(android.content.pm.ShortcutManager::class.java)
+        shadowOf(sm).setIsRequestPinShortcutSupported(true)
+        assertTrue(sm.requestPinShortcut(sm.dynamicShortcuts.single { it.id == Shortcuts.CONTINUE }, null))
+        val name = ref(0).name.substringBeforeLast('.')
+        assertTrue(sm.pinnedShortcuts.single().longLabel.toString().contains(name))
+        // Hidden, with nothing else to carry on with: the pinned copy stays, greyed out and nameless.
+        Store.setPrivate(listOf(ref(0)), true); idle()
+        val pinned = sm.pinnedShortcuts.single { it.id == Shortcuts.CONTINUE }
+        // (Greyed out too, by disableShortcuts; Robolectric doesn't mark that on the shortcut itself.)
+        assertTrue(pinned.shortLabel.toString(), !pinned.shortLabel.toString().contains(name))
+        assertTrue(pinned.longLabel.toString(), !pinned.longLabel.toString().contains(name))
+        assertTrue("it no longer leads to the video", pinned.intent?.getStringExtra(Shortcuts.EXTRA_CONTINUE) == null)
     }
 
     @Test fun theWallpapersColoursAreAnAccentOnAndroid12AndAVibrationCanBeTurnedOff() {
@@ -1525,6 +1554,14 @@ class ScreensTest {
         assertEquals(copies.single { it.from == a.uri }.file, Vault.copyOf(app, a)!!.file)
         FakeMedia.dataOf[a.mediaId] = ByteArray(40_000) { 9 }
         assertTrue("changed since: not the same video", Vault.copyOf(app, a) == null)
+        // Edited in place since in the middle only (same size, same first and last megabyte):
+        // still not the same video, so a move copies it afresh instead of removing the edit.
+        val big = ByteArray(3 shl 20) { (it % 251).toByte() }
+        FakeMedia.dataOf[a.mediaId] = big
+        val fresh = Vault.copyIn(app, a)
+        assertEquals(fresh.uri, Vault.copyOf(app, a)!!.ref.uri)
+        FakeMedia.dataOf[a.mediaId] = big.copyOf().also { it[(3 shl 20) / 2] = 77 }
+        assertTrue("one byte changed in the middle", Vault.copyOf(app, a) == null)
     }
 
     @Test fun aVaultVideoKeepsItsNewNameWhenItGoesBack() {
@@ -3761,6 +3798,22 @@ class ScreensTest {
         val t = treeText(jobs.window.decorView)
         assertTrue(t, t.contains("🔒 A private video") && !t.contains("Beach clips"))
         assertTrue(Exports.current!!.private)
+    }
+
+    @Test fun watchStatsAndTheDuplicateFinderFollowBlockScreenshotsEverywhere() {
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        Prefs.secureEverywhere = true
+        for (c in listOf(Robolectric.buildActivity(StatsActivity::class.java), Robolectric.buildActivity(DuplicatesActivity::class.java))) {
+            val a = open(c)
+            idle()
+            assertTrue(a.javaClass.simpleName, a.window.attributes.flags and secure != 0)
+            // Turned off meanwhile: allowed again on return.
+            c.pause(); Prefs.secureEverywhere = false; c.resume(); idle()
+            assertTrue(a.javaClass.simpleName, a.window.attributes.flags and secure == 0)
+            Prefs.secureEverywhere = true
+            a.finish()
+        }
+        Prefs.secureEverywhere = false
     }
 
     @Test fun aPlayerComingBackFollowsTheScreenshotSettingAsItIsNow() {

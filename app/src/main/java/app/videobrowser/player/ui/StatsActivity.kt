@@ -34,6 +34,7 @@ class StatsActivity : VBActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
+        Secure.apply(this) // ⚙ Block screenshots everywhere
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -139,6 +140,7 @@ class StatsActivity : VBActivity() {
     // 👣 A step-by-step guide showing goes on here.
     override fun onResume() {
         super.onResume()
+        Secure.apply(this) // the setting may have changed meanwhile
         Walkthroughs.attach(this)
     }
 

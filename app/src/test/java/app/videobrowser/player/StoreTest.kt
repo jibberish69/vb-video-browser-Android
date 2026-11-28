@@ -142,6 +142,30 @@ class StoreTest {
         assertEquals(to.key, Store.edit(e.id)!!.parts.single().video.key)
     }
 
+    @Test fun aCopyDeletedOntoTheOneKeptBringsItsMarksFavoriteAndHistory() {
+        // Two copies of one video under different names: each has its own saved record.
+        val kept = VideoRef("content://media/external/video/media/20", "Holiday.mp4", 5000, durationMs = 600_000)
+        val extra = VideoRef("content://media/external/video/media/21", "Holiday (1).mp4", 5000, durationMs = 600_000)
+        Store.addView(kept); Store.savePosition(kept, 30_000, 600_000); Store.addPlayTime(kept, 60_000)
+        Store.addMark(kept, 10_000)
+        Thread.sleep(5)
+        Store.addView(extra); Store.savePosition(extra, 90_000, 600_000); Store.addPlayTime(extra, 40_000)
+        Store.addMark(extra, 10_300) // the same moment as one already there
+        Store.addMark(extra, 50_000)
+        Store.setFavorite(extra, true)
+        val clip = Store.addClip(extra, 1_000, 2_000, 1, 3, null)
+        Store.relocate(extra, kept, private = false)
+        assertNull(Store.get(extra.key))
+        val r = Store.get(kept.key)!!
+        assertEquals("marks of both, the same moment once", listOf(10_000L, 50_000L), r.marks)
+        assertTrue("a favorite stays one", r.fav)
+        assertEquals(2, r.views)
+        assertEquals(100_000L, r.playMs)
+        assertEquals("carries on from the copy watched last", 90_000L, r.pos)
+        assertEquals(listOf(clip.id), r.clips.map { it.id })
+        assertEquals("the kept copy's own address", kept.uri, r.ref.uri)
+    }
+
     @Test fun keyFollowsNameAndSize() {
         assertEquals("beach day.mp4|123456", ref.key)
         assertEquals(ref.key, ref.copy(uri = "content://other/9").key)

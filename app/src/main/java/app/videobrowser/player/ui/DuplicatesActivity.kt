@@ -46,6 +46,7 @@ class DuplicatesActivity : VBActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
+        Secure.apply(this) // ⚙ Block screenshots everywhere
         actions // made now: it registers for Android's answers
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -135,6 +136,7 @@ class DuplicatesActivity : VBActivity() {
     // 👣 A step-by-step guide showing goes on here.
     override fun onResume() {
         super.onResume()
+        Secure.apply(this) // the setting may have changed meanwhile
         Walkthroughs.attach(this)
     }
 

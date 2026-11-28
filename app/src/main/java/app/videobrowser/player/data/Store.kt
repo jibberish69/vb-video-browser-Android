@@ -502,7 +502,7 @@ object Store {
             val old = records[to.key]
             when {
                 r != null && old == null -> records[to.key] = r.also { it.ref = to }
-                old != null -> { old.ref = to; r?.let { k -> old.clips.addAll(k.clips.filter { c -> old.clips.none { it.id == c.id } }) } }
+                old != null -> { old.ref = to; r?.let { absorb(old, it) } }
                 else -> records[to.key] = VideoRecord(to)
             }
             privateKeys.remove(from.key)
@@ -519,6 +519,25 @@ object Store {
         }
         changed()
         privacyChanged()
+    }
+
+    /**
+     * Two records for one video (a copy deleted onto the one kept): [from]'s saved data joins
+     * [into]'s, so nothing of either is lost. Clips and marks are added (a mark at the same moment
+     * once), views and play time add up, a favorite stays one, the place to carry on from is the
+     * one watched last, and a choice [into] never made (subtitles, sound track, picture) comes from [from].
+     */
+    internal fun absorb(into: VideoRecord, from: VideoRecord) {
+        into.clips.addAll(from.clips.filter { c -> into.clips.none { it.id == c.id } })
+        for (m in from.marks) MarkMath.add(into.marks, m)?.let { into.marks.clear(); into.marks.addAll(it) }
+        into.fav = into.fav || from.fav
+        into.views += from.views
+        into.playMs += from.playMs
+        if (from.last > into.last) { into.pos = from.pos; into.last = from.last }
+        into.loopClips = into.loopClips || from.loopClips
+        if (into.subs.isEmpty() && from.subs.isNotEmpty()) { into.subs = from.subs; into.subsShiftMs = from.subsShiftMs }
+        if (into.look.isPlain) into.look = from.look
+        if (into.sound == 0) into.sound = from.sound
     }
 
     /** Forgets resume points, views and play time; keeps favorites and clips. */

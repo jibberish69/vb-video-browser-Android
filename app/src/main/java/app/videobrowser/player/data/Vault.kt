@@ -61,35 +61,47 @@ object Vault {
 
     /**
      * The vault's copy of the gallery video [ref], if it has one: copied from that very gallery
-     * entry, and still the same bytes (checked at both ends and in size). Two different videos can
-     * share a name and size, so those alone never decide it.
+     * entry, and still the same bytes, every one of them. Two different videos can share a name and
+     * size, and an original edited in place since can keep its size and both ends, so nothing less
+     * decides it: reusing an out-of-date copy would remove the edited original's footage.
      */
     fun copyOf(context: Context, ref: VideoRef): Entry? {
-        val e = entries(context).firstOrNull { it.from == ref.uri } ?: return null
-        return if (sameBytes(context, Uri.parse(ref.uri), e.file)) e else null
+        // (An older copy of it from before an edit can be there too: any one that matches will do.)
+        return entries(context).filter { it.from == ref.uri }.firstOrNull { sameBytes(context, Uri.parse(ref.uri), it.file) }
     }
 
     private fun sameBytes(context: Context, src: Uri, f: File): Boolean = runCatching {
         val pfd = context.contentResolver.openFileDescriptor(src, "r") ?: return false
         ParcelFileDescriptor.AutoCloseInputStream(pfd).use { a ->
             java.io.FileInputStream(f).use { b ->
-                val size = f.length()
-                if (pfd.statSize >= 0 && pfd.statSize != size) return false
-                val span = minOf(size, CHECK_BYTES.toLong()).toInt()
-                fun read(ch: java.nio.channels.FileChannel, at: Long): ByteArray {
-                    val buf = java.nio.ByteBuffer.allocate(span)
-                    ch.position(at)
-                    while (buf.hasRemaining() && ch.read(buf) > 0) Unit
-                    return buf.array().copyOf(buf.position())
-                }
-                val ends = listOf(0L, maxOf(0L, size - span)).distinct()
-                ends.all { at -> read(a.channel, at).contentEquals(read(b.channel, at)) }
+                if (pfd.statSize >= 0 && pfd.statSize != f.length()) return false
+                sameStreams(a, b)
             }
         }
     }.getOrDefault(false)
 
-    /** How much of each end of a video [copyOf] compares. */
-    private const val CHECK_BYTES = 1 shl 20
+    /** Whether [a] and [b] give the same bytes to the end; stops at the first difference. */
+    internal fun sameStreams(a: java.io.InputStream, b: java.io.InputStream): Boolean {
+        val x = ByteArray(1 shl 16)
+        val y = ByteArray(1 shl 16)
+        while (true) {
+            val n = fill(a, x)
+            if (n != fill(b, y)) return false
+            if (n == 0) return true
+            if (java.nio.ByteBuffer.wrap(x, 0, n) != java.nio.ByteBuffer.wrap(y, 0, n)) return false // (Arrays.equals with ranges needs Android 13)
+        }
+    }
+
+    /** Reads until [buf] is full or the stream ends; how many bytes it holds. */
+    private fun fill(input: java.io.InputStream, buf: ByteArray): Int {
+        var n = 0
+        while (n < buf.size) {
+            val r = input.read(buf, n, buf.size - n)
+            if (r < 0) break
+            n += r
+        }
+        return n
+    }
 
     fun entryAt(context: Context, uri: String): Entry? = entries(context).firstOrNull { it.ref.uri == uri }
 

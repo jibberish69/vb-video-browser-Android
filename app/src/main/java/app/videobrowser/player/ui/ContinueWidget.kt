@@ -76,12 +76,15 @@ class ContinueWidget : AppWidgetProvider() {
                 for (i in 0 until MAX) {
                     val r = picks.getOrNull(i)
                     setViewVisibility(rows[i], if (r != null) View.VISIBLE else View.GONE)
-                    if (r == null) continue
+                    if (r == null) { setImageViewResource(thumbs[i], android.R.color.transparent); continue }
                     val d = r.ref.durationMs
                     setTextViewText(names[i], r.ref.name.substringBeforeLast('.'))
                     setTextViewText(lefts[i], ShelfMath.left(r.pos, d))
                     setProgressBar(bars[i], 1000, ShelfMath.share(r.pos, d), false)
-                    pictures?.getOrNull(i)?.let { setImageViewBitmap(thumbs[i], it) }
+                    // Android keeps the views a widget showed before: with no picture for this row yet
+                    // (or none to be had), the last one is cleared, so a video hidden since can't linger.
+                    val picture = pictures?.getOrNull(i)
+                    if (picture != null) setImageViewBitmap(thumbs[i], picture) else setImageViewResource(thumbs[i], android.R.color.transparent)
                     val play = PlayerActivity.intent(app, listOf(r.ref)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     setOnClickPendingIntent(rows[i], PendingIntent.getActivity(app, i + 1, play, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 }
