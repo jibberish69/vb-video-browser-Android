@@ -38,6 +38,12 @@ object MediaRepo {
         if (Build.VERSION.SDK_INT >= 29) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
 
+    /** How each video is turned to be shown (0, 90, 180 or 270), by address, as of the last [load] (Android 10+ says). */
+    private val rotations = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** 🔎 How far [uri] is turned to be shown: an upright phone video is usually stored wide, turned 90°. */
+    fun rotation(uri: String): Int = rotations[uri] ?: 0
+
     /** Every video the phone knows about. Slow on big libraries: call off the main thread. */
     fun load(context: Context): List<VideoRef> {
         val out = ArrayList<VideoRef>()
@@ -50,7 +56,7 @@ object MediaRepo {
             MediaStore.Video.Media.DATE_MODIFIED,
             MediaStore.Video.Media.WIDTH,
             MediaStore.Video.Media.HEIGHT,
-        )
+        ) + if (android.os.Build.VERSION.SDK_INT >= 29) arrayOf(MediaStore.MediaColumns.ORIENTATION) else emptyArray()
         val base = collection()
         runCatching {
             context.contentResolver.query(base, cols, null, null, null)?.use { c ->
@@ -62,10 +68,13 @@ object MediaRepo {
                 val iMod = c.getColumnIndexOrThrow(cols[5])
                 val iW = c.getColumnIndexOrThrow(cols[6])
                 val iH = c.getColumnIndexOrThrow(cols[7])
+                val iTurn = cols.getOrNull(8)?.let { c.getColumnIndex(it) } ?: -1
                 while (c.moveToNext()) {
                     val id = c.getLong(iId)
+                    val uri = ContentUris.withAppendedId(base, id).toString()
+                    if (iTurn >= 0 && !c.isNull(iTurn)) rotations[uri] = ((c.getInt(iTurn) % 360) + 360) % 360 else rotations.remove(uri)
                     out += VideoRef(
-                        uri = ContentUris.withAppendedId(base, id).toString(),
+                        uri = uri,
                         name = c.getString(iName) ?: "video $id",
                         size = c.getLong(iSize),
                         durationMs = c.getLong(iDur),

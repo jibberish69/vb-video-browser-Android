@@ -82,6 +82,13 @@ object Prefs {
         get() = sp.getBoolean("libraryList", false)
         set(v) = sp.edit().putBoolean("libraryList", v).apply()
 
+    /** 🔎 The library's filters: length|shape|quality|watched, each empty for any. */
+    var libraryFilters: app.videobrowser.player.ui.LibraryMath.Filters
+        get() = (sp.getString("libraryFilters", "") ?: "").split('|').let { p ->
+            app.videobrowser.player.ui.LibraryMath.Filters(p.getOrElse(0) { "" }, p.getOrElse(1) { "" }, p.getOrElse(2) { "" }, p.getOrElse(3) { "" })
+        }
+        set(v) = sp.edit().putString("libraryFilters", listOf(v.length, v.shape, v.quality, v.watched).joinToString("|")).apply()
+
     var clipMinStars: Int
         get() = sp.getInt("clipMinStars", 0)
         set(v) = sp.edit().putInt("clipMinStars", v).apply()

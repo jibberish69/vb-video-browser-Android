@@ -203,6 +203,7 @@ class LibraryPanel(
         }
         top.addView(search, lp(0, WRAP, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
         top.addView(context.iconButton(R.drawable.ic_sort, "Sort") { showSort(it) })
+        top.addView(context.iconButton(R.drawable.ic_filter, "Filter: length, shape, quality, watched") { showFilters() }.named("lib:filter"))
         top.addView(context.iconButton(R.drawable.ic_grid, "Tile size") { cycleColumns() })
         if (!pickMode) top.addView(context.iconButton(R.drawable.ic_help, "What the buttons do") { listener.onHelp() }.named("lib:help"))
         if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, if (privateMode) "More: find hidden videos, add a folder, PIN, lock" else "More: open a file or link, settings, help") { listener.onMenu(it) }.named("lib:menu"))
@@ -504,7 +505,8 @@ class LibraryPanel(
     private fun buildChips() {
         val folders = visible().groupingBy { it.folder }.eachCount().filterKeys { it.isNotBlank() }
             .toList().sortedBy { it.first.lowercase() }
-        val wanted = listOf(
+        val f = Prefs.libraryFilters
+        val wanted = (if (f.any) listOf("filters" to "🔎 ${LibraryMath.summary(f)}   ✕") else emptyList()) + listOf(
             "all" to (if (privateMode) "All private (${visible().size})" else "All videos (${visible().size})"),
             "fav" to "♥ Favorites",
         ) + (if (!pickMode && !privateMode && Prefs.showPrivateButton) listOf("private" to "🔒 Private") else emptyList()) + listOf(
@@ -526,11 +528,12 @@ class LibraryPanel(
                 text = label
                 tag = id
                 named("chip:$id")
-                isCheckable = id != "clips" && id != "private"
+                isCheckable = id != "clips" && id != "private" && id != "filters"
                 isChecked = id == filter
                 setOnClickListener {
                     if (id == "clips") { listener.onClips(); return@setOnClickListener }
                     if (id == "private") { listener.onPrivateButton(); return@setOnClickListener }
+                    if (id == "filters") { Prefs.libraryFilters = LibraryMath.Filters(); refresh(); return@setOnClickListener }
                     filter = id
                     refresh()
                 }
@@ -565,6 +568,11 @@ class LibraryPanel(
             filter.startsWith("list:") -> currentList()?.videos?.mapNotNull { v -> byKey[v.key] ?: v.takeIf { it.isRemote || it.uri in readable } }.orEmpty()
             else -> all
         }
+        val filters = Prefs.libraryFilters
+        if (filters.any) list = list.filter { v ->
+            val r = Store.get(v.key)
+            LibraryMath.keep(v, filters, MediaRepo.rotation(v.uri), r?.pos ?: 0, r?.views ?: 0)
+        }
         if (query.isNotEmpty()) {
             val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
             list = list.filter { v -> val n = v.name.lowercase(); words.all { it in n } }
@@ -596,6 +604,38 @@ class LibraryPanel(
     }
 
     /** Sort, 🗂 sections and ☰ list or ▦ pictures, in one menu. */
+    /** 🔎 Length, shape, quality and how far watched: one choice each, remembered. */
+    fun showFilters(): androidx.appcompat.app.AlertDialog {
+        var f = Prefs.libraryFilters
+        val box = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(18), dp(6), dp(18), 0)
+        }
+        fun row(title: String, key: String, options: List<Pair<String, String>>, now: String, set: (String) -> Unit) {
+            box.addView(context.text(title, 13f, R.color.muted, bold = true).apply { setPadding(0, dp(10), 0, dp(2)) })
+            val group = ChipGroup(context).apply { isSingleSelection = true; isSelectionRequired = true }
+            for ((id, label) in options) group.addView(Chip(context).apply {
+                text = label
+                isCheckable = true
+                isChecked = id == now
+                named("filter:$key:${id.ifEmpty { "any" }}")
+                setOnClickListener { set(id) }
+            })
+            box.addView(group)
+        }
+        row("LENGTH", "length", LibraryMath.LENGTHS, f.length) { f = f.copy(length = it) }
+        row("SHAPE", "shape", LibraryMath.SHAPES, f.shape) { f = f.copy(shape = it) }
+        row("QUALITY", "quality", LibraryMath.QUALITIES, f.quality) { f = f.copy(quality = it) }
+        row("WATCHED", "watched", LibraryMath.WATCHED, f.watched) { f = f.copy(watched = it) }
+        return androidx.appcompat.app.AlertDialog.Builder(context)
+            .setTitle("🔎 Show only")
+            .setView(android.widget.ScrollView(context).apply { addView(box) })
+            .setPositiveButton("Show") { _, _ -> Prefs.libraryFilters = f; refresh() }
+            .setNeutralButton("Clear") { _, _ -> Prefs.libraryFilters = LibraryMath.Filters(); refresh() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun showSort(anchor: View) {
         val opts = listOf(
             "newest" to "Newest first", "oldest" to "Oldest first", "name" to "Name", "largest" to "Largest", "smallest" to "Smallest",
@@ -639,6 +679,7 @@ class LibraryPanel(
         if (privateMode) {
             if (shown.isEmpty() && loaded) {
                 message.text = when {
+                    Prefs.libraryFilters.any -> NO_MATCH
                     query.isNotEmpty() -> "No private videos match “$query”."
                     filter == "fav" -> "No private favorites yet."
                     filter == "recent" || filter == "most" -> "Nothing watched here yet."
@@ -662,6 +703,7 @@ class LibraryPanel(
             }
             shown.isEmpty() && loaded -> {
                 message.text = when {
+                    Prefs.libraryFilters.any -> NO_MATCH
                     query.isNotEmpty() -> "No videos match “$query”."
                     filter == "fav" -> "No favorites yet. Long-press a tile and tap ♡ in the bar below, or tap ♡ in the player."
                     filter == "recent" || filter == "most" -> "Nothing watched yet."
@@ -1164,6 +1206,7 @@ class LibraryPanel(
         const val MENU_LIST_REMOVE = 11
         const val MENU_LIST_RENAME = 12
         const val MENU_LIST_DELETE = 13
+        private const val NO_MATCH = "No videos match the 🔎 filters.\n\nTap ✕ on the 🔎 chip above to show them all."
         private const val EMPTY_LIST = "Nothing in this playlist yet.\n\nLong-press videos, then ⋯ → 📃 Add to a playlist."
         private const val PAYLOAD_SELECTION = "sel"
         private const val TYPE_TILE = 0
@@ -1187,6 +1230,58 @@ class AspectFrame(context: Context, private val ratio: Float) : FrameLayout(cont
 object LibraryMath {
     /** A section's heading, over [count] videos. */
     data class Header(val title: String, val count: Int)
+
+    /** 🔎 What the library shows: by length, shape, quality and how far watched (each "" for any). */
+    data class Filters(val length: String = "", val shape: String = "", val quality: String = "", val watched: String = "") {
+        val any: Boolean get() = length.isNotEmpty() || shape.isNotEmpty() || quality.isNotEmpty() || watched.isNotEmpty()
+    }
+
+    val LENGTHS = listOf("" to "Any length", "short" to "Under 1 min", "medium" to "1–10 min", "long" to "10–30 min", "film" to "Over 30 min")
+    val SHAPES = listOf("" to "Any shape", "wide" to "▭ Wide", "tall" to "▯ Upright", "square" to "◻ Square")
+    val QUALITIES = listOf("" to "Any quality", "hd" to "HD 720p+", "fhd" to "Full HD 1080p+", "4k" to "4K")
+    val WATCHED = listOf("" to "Watched or not", "new" to "Not started", "started" to "Started", "seen" to "Seen")
+
+    /**
+     * Does [v] pass [f]? [rotation]: how far it's turned to be shown (an upright phone video is
+     * stored wide, turned 90°). [pos] and [views]: where it was left and how often it was opened.
+     * One that doesn't say its length or size passes only when that filter is off.
+     */
+    fun keep(v: VideoRef, f: Filters, rotation: Int = 0, pos: Long = 0, views: Int = 0): Boolean {
+        val d = v.durationMs
+        when (f.length) {
+            "short" -> if (d <= 0 || d >= 60_000) return false
+            "medium" -> if (d < 60_000 || d >= 600_000) return false
+            "long" -> if (d < 600_000 || d >= 1_800_000) return false
+            "film" -> if (d < 1_800_000) return false
+        }
+        val turned = rotation == 90 || rotation == 270
+        val w = if (turned) v.height else v.width
+        val h = if (turned) v.width else v.height
+        if (f.shape.isNotEmpty() || f.quality.isNotEmpty()) if (w <= 0 || h <= 0) return false
+        when (f.shape) {
+            "wide" -> if (w <= h * 1.1f) return false
+            "tall" -> if (h <= w * 1.1f) return false
+            "square" -> if (w > h * 1.1f || h > w * 1.1f) return false
+        }
+        val short = minOf(w, h)
+        when (f.quality) {
+            "hd" -> if (short < 720) return false
+            "fhd" -> if (short < 1080) return false
+            "4k" -> if (short < 2160) return false
+        }
+        when (f.watched) {
+            "new" -> if (views > 0 || pos > 0) return false
+            "started" -> if (pos <= 0) return false
+            "seen" -> if (views <= 0 || pos > 0) return false
+        }
+        return true
+    }
+
+    /** The filters on, in a few words ("Over 30 min · 4K"), or "" for none. */
+    fun summary(f: Filters): String = listOf(f.length to LENGTHS, f.shape to SHAPES, f.quality to QUALITIES, f.watched to WATCHED)
+        .filter { it.first.isNotEmpty() }
+        .mapNotNull { (id, all) -> all.firstOrNull { it.first == id }?.second }
+        .joinToString(" · ")
 
     /** The section a video made at [modifiedMs] goes in, seen at [now]. */
     fun dateSection(modifiedMs: Long, now: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String {

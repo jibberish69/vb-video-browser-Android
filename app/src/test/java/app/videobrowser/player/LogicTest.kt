@@ -594,6 +594,34 @@ class LogicTest {
         assertEquals(2, dm.TRIES)
     }
 
+    @Test fun libraryFiltersGoByLengthShapeAsShownQualityAndHowFarWatched() {
+        val lm = app.videobrowser.player.ui.LibraryMath
+        val f = app.videobrowser.player.ui.LibraryMath.Filters()
+        fun v(min: Double, w: Int, h: Int) = VideoRef("content://v", "v.mp4", 1, durationMs = (min * 60_000).toLong(), width = w, height = h)
+        val clip = v(0.5, 1280, 720); val talk = v(5.0, 1920, 1080); val show = v(20.0, 3840, 2160); val film = v(95.0, 1920, 800)
+        assertTrue("none: everything", lm.keep(clip, f) && !f.any)
+        assertEquals(listOf(true, false, false, false), listOf(clip, talk, show, film).map { lm.keep(it, f.copy(length = "short")) })
+        assertEquals(listOf(false, true, false, false), listOf(clip, talk, show, film).map { lm.keep(it, f.copy(length = "medium")) })
+        assertEquals(listOf(false, false, true, false), listOf(clip, talk, show, film).map { lm.keep(it, f.copy(length = "long")) })
+        assertEquals(listOf(false, false, false, true), listOf(clip, talk, show, film).map { lm.keep(it, f.copy(length = "film")) })
+        assertTrue("length not known: only with no length filter", !lm.keep(v(0.0, 1920, 1080), f.copy(length = "short")))
+        // Upright phone video: stored 1920×1080, turned 90°.
+        val upright = v(1.0, 1920, 1080)
+        assertTrue(lm.keep(upright, f.copy(shape = "wide")) && !lm.keep(upright, f.copy(shape = "tall")))
+        assertTrue(lm.keep(upright, f.copy(shape = "tall"), rotation = 90) && !lm.keep(upright, f.copy(shape = "wide"), rotation = 270))
+        assertTrue(lm.keep(v(1.0, 1080, 1080), f.copy(shape = "square")) && !lm.keep(upright, f.copy(shape = "square")))
+        // Quality by the short side, however it's turned.
+        assertTrue(lm.keep(upright, f.copy(quality = "fhd"), rotation = 90) && !lm.keep(upright, f.copy(quality = "4k")))
+        assertTrue(lm.keep(show, f.copy(quality = "4k")) && !lm.keep(clip, f.copy(quality = "fhd")) && lm.keep(clip, f.copy(quality = "hd")))
+        assertTrue("size not known", !lm.keep(v(1.0, 0, 0), f.copy(quality = "hd")))
+        // Watched: never opened; left part way; opened and finished (back at the start).
+        assertTrue(lm.keep(talk, f.copy(watched = "new")) && !lm.keep(talk, f.copy(watched = "new"), pos = 0, views = 1))
+        assertTrue(lm.keep(talk, f.copy(watched = "started"), pos = 30_000, views = 1) && !lm.keep(talk, f.copy(watched = "started")))
+        assertTrue(lm.keep(talk, f.copy(watched = "seen"), views = 2) && !lm.keep(talk, f.copy(watched = "seen"), pos = 5_000, views = 2))
+        assertEquals("Over 30 min · 4K", lm.summary(app.videobrowser.player.ui.LibraryMath.Filters(length = "film", quality = "4k")))
+        assertEquals("", lm.summary(f))
+    }
+
     @Test fun videosShareOneReadAheadBudget() {
         val bm = app.videobrowser.player.player.BufferMath
         val heap = 512L * 1024 * 1024

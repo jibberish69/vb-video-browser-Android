@@ -1040,6 +1040,39 @@ class ScreensTest {
         assertTrue("back to all the videos", named(home, "lib:listbar") == null)
     }
 
+    @Test fun theLibraryFiltersByLengthShapeQualityAndWatchedAndOneTapClearsThem() {
+        grant()
+        // ref(1) was filmed upright: stored wide, turned 90° to be shown.
+        FakeMedia.rotations[ref(1).mediaId] = 90
+        Store.savePosition(ref(2), 30_000, ref(2).durationMs)
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        fun shownNames() = panel.rowsForTest().filterIsInstance<VideoRef>().map { it.name }.toSet()
+        val all = shownNames()
+        // 🔎 → 4K → Show: only the 4K one.
+        named(home, "lib:filter")!!.performClick(); idle()
+        var d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        shot(d.window!!.decorView, "91-library-filters")
+        d.window!!.decorView.findNamed("filter:quality:4k")!!.performClick()
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(setOf(ref(7).name), shownNames())
+        assertTrue("the chip says so", treeText(home.window.decorView).contains("🔎 4K"))
+        // Remembered, and changed: upright only (by how it's shown, not how it's stored), and started.
+        named(home, "lib:filter")!!.performClick(); idle()
+        d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        d.window!!.decorView.findNamed("filter:quality:any")!!.performClick()
+        d.window!!.decorView.findNamed("filter:shape:tall")!!.performClick()
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(setOf(ref(1).name), shownNames())
+        Prefs.libraryFilters = LibraryMath.Filters(watched = "started"); panel.refresh(); idle()
+        assertEquals(setOf(ref(2).name), shownNames())
+        // ✕ on the 🔎 chip: all of them again.
+        named(home, "chip:filters")!!.performClick(); idle()
+        assertEquals(all, shownNames())
+        assertTrue(!Prefs.libraryFilters.any && named(home, "chip:filters") == null)
+    }
+
     @Test fun aPlaylistWithAHiddenVideoIsOnlyInThePrivateArea() {
         grant()
         val trip = Store.newPlaylist("Secret trip", listOf(ref(0), ref(1)), private = false)
@@ -4863,13 +4896,15 @@ class ScreensTest {
             /** What a video's file holds, when read (made up); [dataOf] for one video in particular. */
             var data: ByteArray = ByteArray(0)
             val dataOf = HashMap<Long, ByteArray>()
+            /** How far each video is turned to be shown (Android 10+), by id. */
+            val rotations = HashMap<Long, Int>()
             /** Off: Android doesn't let VB Player remove videos other apps made (it has to ask). */
             var deleteAllowed = true
             val deleted = mutableListOf<Uri>()
             /** Videos put in: what was asked for, and the file written. */
             class Put(val values: ContentValues, val file: File)
             val inserted = mutableListOf<Put>()
-            fun reset() { data = ByteArray(0); dataOf.clear(); deleteAllowed = true; deleted.clear(); inserted.clear() }
+            fun reset() { data = ByteArray(0); dataOf.clear(); rotations.clear(); deleteAllowed = true; deleted.clear(); inserted.clear() }
         }
 
         override fun onCreate() = true
@@ -4892,6 +4927,7 @@ class ScreensTest {
                         "date_modified" -> r.modified / 1000
                         "width" -> r.width
                         "height" -> r.height
+                        "orientation" -> rotations[r.mediaId] ?: 0
                         "mime_type" -> "video/mp4"
                         "datetaken" -> r.modified
                         "relative_path" -> if (r.folder == "Camera") "DCIM/Camera/" else "${r.folder}/"
