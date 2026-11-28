@@ -190,7 +190,8 @@ class TimelineActivity : AppCompatActivity() {
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        open(intent.getStringExtra(EXTRA_EDIT) ?: savedInstanceState?.getString(EXTRA_EDIT) ?: remembered)
+        // Recreated (turned): the timeline it was showing, not the one it was first opened with.
+        open(savedInstanceState?.getString(EXTRA_EDIT) ?: intent.getStringExtra(EXTRA_EDIT) ?: remembered)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -201,8 +202,15 @@ class TimelineActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         if (isPrivate && !guard.start()) return
-        // Changed elsewhere meanwhile (the edit tools, the Edits tab): show it as it is now.
-        Store.edit(editId)?.let { load(it) } ?: paint()
+        // Changed elsewhere meanwhile (the edit tools, the Edits tab): show it as it is now. One that has
+        // become private (or no longer is) belongs to the other mode; one deleted meanwhile (its video
+        // deleted) isn't kept or saved back: either way another timeline opens.
+        val e = Store.edit(editId)
+        when {
+            e != null && Store.isPrivateEdit(e) == isPrivate -> load(e)
+            e != null || blocks.isNotEmpty() -> open("")
+            else -> paint()
+        }
         paintShelf()
     }
 

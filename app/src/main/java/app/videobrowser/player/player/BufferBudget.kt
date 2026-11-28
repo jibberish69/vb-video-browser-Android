@@ -14,12 +14,23 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 🧠 Read-ahead for every video on screen comes out of one budget ([BufferMath]): with one video it
- * may read far ahead; with twelve, each a twelfth. Without it, each video could keep up to about
- * 140 MB (a PC link) in VB Player's memory, and a few big videos together could run it out.
+ * may read far ahead; with twelve, each a twelfth; and all of them together never more than half of
+ * VB Player's memory. Without it, each video could keep up to about 140 MB (a PC link), and a few
+ * big videos together (more than the phone can decode at once) ran it out.
  */
 @OptIn(UnstableApi::class)
 object BufferBudget {
     private val live = AtomicInteger(0)
+    /**
+     * Every open player's read-ahead memory, until it's released (Media3 can't say what a released
+     * player holds: asking throws).
+     */
+    private val allocators = java.util.concurrent.ConcurrentHashMap<PlayerId, Allocator>()
+
+    /** What all the videos hold now. */
+    fun totalAllocated(): Long = allocators.values.sumOf { a -> runCatching { a.totalBytesAllocated.toLong() }.getOrDefault(0L) }
+
+    fun ceiling(): Long = BufferMath.ceiling(Runtime.getRuntime().maxMemory())
 
     /** A video player starts ([leave] when it's released). */
     fun join() { live.incrementAndGet() }
@@ -37,7 +48,10 @@ object BufferBudget {
         override fun onTracksSelected(parameters: LoadControl.Parameters, trackGroups: TrackGroupArray, trackSelections: Array<out ExoTrackSelection?>) =
             d.onTracksSelected(parameters, trackGroups, trackSelections)
         override fun onStopped(playerId: PlayerId) = d.onStopped(playerId)
-        override fun onReleased(playerId: PlayerId) = d.onReleased(playerId)
+        override fun onReleased(playerId: PlayerId) {
+            allocators.remove(playerId)
+            d.onReleased(playerId)
+        }
         override fun getAllocator(playerId: PlayerId): Allocator = d.getAllocator(playerId)
         override fun getBackBufferDurationUs(playerId: PlayerId) = d.getBackBufferDurationUs(playerId)
         override fun retainBackBufferFromKeyframe(playerId: PlayerId) = d.retainBackBufferFromKeyframe(playerId)
@@ -47,9 +61,13 @@ object BufferBudget {
 
         override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
             if (!d.shouldContinueLoading(parameters)) return false
-            val allocated = d.getAllocator(parameters.playerId).totalBytesAllocated.toLong()
+            val a = d.getAllocator(parameters.playerId)
+            allocators[parameters.playerId] = a
             // In playing time: at 2× or 4×, Media3 waits for 2 s of playing time after a pause to load.
-            return BufferMath.mayLoad(allocated, BufferMath.playoutUs(parameters.bufferedDurationUs, parameters.playbackSpeed), share())
+            return BufferMath.mayLoad(
+                a.totalBytesAllocated.toLong(), BufferMath.playoutUs(parameters.bufferedDurationUs, parameters.playbackSpeed),
+                share(), totalAllocated(), ceiling(),
+            )
         }
     }
 }

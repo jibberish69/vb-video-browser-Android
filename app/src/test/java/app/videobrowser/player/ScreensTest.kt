@@ -2966,6 +2966,66 @@ class ScreensTest {
         assertTrue(c0.id.isNotEmpty())
     }
 
+    @Test fun aTimelineReopensRightAfterItsEditWasRemovedTurnedPrivateOrTheScreenRecreated() {
+        grant()
+        Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
+        Store.addClip(ref(1), 2_000, 6_000, 1, 0, null)
+        val e1 = Store.saveEdit(Edit(Store.newEditId(), "First", listOf(EditPart(ref(0), 1_000, 5_000))))
+        val e2 = Store.saveEdit(Edit(Store.newEditId(), "Second", listOf(EditPart(ref(1), 2_000, 6_000))))
+        // Opened from the Edits tab with the first, then switched to the second: turned, it stays on the second.
+        val c = Robolectric.buildActivity(TimelineActivity::class.java, TimelineActivity.intent(app, editId = e1.id))
+        val a = open(c)
+        idle(20)
+        assertEquals(e1.id, a.editIdForTest())
+        named(a, "timeline:menu")!!.performClick(); idle()
+        val menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()
+        val item = (0 until menu.menu.size()).map { menu.menu.getItem(it) }.first { it.title.toString().contains("Second") }
+        shadowOf(menu).onMenuItemClickListener.onMenuItemClick(item); idle()
+        assertEquals(e2.id, a.editIdForTest())
+        val saved = Bundle()
+        c.saveInstanceState(saved).pause().stop().destroy()
+        val again = Robolectric.buildActivity(TimelineActivity::class.java, TimelineActivity.intent(app, editId = e1.id))
+        controllers += again
+        again.setup(saved); idle(20)
+        assertEquals("the one it was showing", e2.id, again.get().editIdForTest())
+        // Its edit removed meanwhile (its video deleted): back here, its clips aren't kept or saved back.
+        again.pause().stop()
+        Store.deleteEdit(e2.id)
+        again.restart().start().resume(); idle(20)
+        assertTrue(again.get().editIdForTest() != e2.id)
+        assertTrue(Store.edit(e2.id) == null)
+        // Its video hidden meanwhile: the main Timeline doesn't show it any more.
+        val shown = again.get().editIdForTest()
+        again.pause().stop()
+        Store.setPrivate(listOf(Store.edit(shown)!!.parts.first().video), true)
+        again.restart().start().resume(); idle(20)
+        assertTrue(again.get().editIdForTest() != shown)
+        assertTrue(again.get().blocksForTest().none { Store.isPrivate(it.part.video.key) })
+    }
+
+    @Test fun aJobWhoseVideoIsHiddenStopsShowingItsName() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
+        Exports.start(app, e)
+        Store.setPrivate(listOf(ref(0)), true)
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        val t = treeText(jobs.window.decorView)
+        assertTrue(t, t.contains("🔒 A private video") && !t.contains("Beach clips"))
+        assertTrue(Exports.job(e.id)!!.private)
+    }
+
+    @Test fun aPlayerComingBackFollowsTheScreenshotSettingAsItIsNow() {
+        Prefs.secureEverywhere = false
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))))
+        val a = open(c)
+        idle()
+        assertTrue(a.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
+        c.pause(); Prefs.secureEverywhere = true; c.resume(); idle()
+        assertTrue("blocked now", a.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+        Prefs.secureEverywhere = false
+        a.finish()
+    }
+
     @Test fun privateModeHasEveryTabForThePrivateAreaAndLocksFromTheBar() {
         grant()
         Privacy.setPin("2468")

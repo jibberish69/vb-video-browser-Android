@@ -41,6 +41,8 @@ class JobsActivity : AppCompatActivity() {
     private lateinit var list: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private val changed = { paint() }
+    // A video hidden while this shows: its jobs stop showing their names.
+    private val storeChanged = { if (Exports.refreshPrivacy()) paint() }
     // The time left changes even between progress steps.
     private val tick = object : Runnable {
         override fun run() { if (Exports.current != null) paint(); main.postDelayed(this, 2000) }
@@ -81,6 +83,7 @@ class JobsActivity : AppCompatActivity() {
         super.onStart()
         if (isPrivate && !guard.start()) return
         Exports.addListener(changed)
+        Store.addListener(storeChanged)
         main.post(tick)
         paint()
     }
@@ -88,6 +91,7 @@ class JobsActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         Exports.removeListener(changed)
+        Store.removeListener(storeChanged)
         main.removeCallbacks(tick)
         if (isPrivate) guard.stop()
     }
@@ -104,6 +108,7 @@ class JobsActivity : AppCompatActivity() {
     }
 
     private fun paint() {
+        Exports.refreshPrivacy()
         list.removeAllViews()
         val now = Exports.current
         val waiting = Exports.waitingJobs()

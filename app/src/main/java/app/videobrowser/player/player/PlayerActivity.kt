@@ -149,6 +149,8 @@ class PlayerActivity : AppCompatActivity(), VideoTile.Host {
 
     override fun onResume() {
         super.onResume()
+        // ⚙ Screenshots allowed or blocked may have changed while this player was away (Settings).
+        if (isPrivate) guard.create() else app.videobrowser.player.ui.Secure.apply(this)
         if (!isPrivate) app.videobrowser.player.ui.Walkthroughs.attach(this)
     }
 

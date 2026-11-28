@@ -806,17 +806,31 @@ object BufferMath {
     const val SHARE = 0.4
     /** At least this much each, whatever the number. */
     const val MIN_BYTES = 6L * 1024 * 1024
-    /** Kept read ahead even past the share, so it plays on smoothly. */
+    /** Kept read ahead even past the share (up to twice it), so it plays on smoothly. */
     const val KEEP_US = 3_000_000L
+    /** All the videos' read-ahead together never passes this part of the app's memory, whatever else. */
+    const val CEILING = 0.5
 
     fun perPlayer(maxMemory: Long, players: Int): Long =
         maxOf(MIN_BYTES, (maxMemory * SHARE).toLong() / players.coerceAtLeast(1))
 
+    fun ceiling(maxMemory: Long): Long = (maxMemory * CEILING).toLong()
+
     /** [bufferedUs] of video read ahead, in playing time at [speed] (2× plays it in half the time). */
     fun playoutUs(bufferedUs: Long, speed: Float): Long = if (speed > 0f) (bufferedUs / speed).toLong() else bufferedUs
 
-    /** May a video with [allocated] bytes and [bufferedUs] (playing time) read ahead load more? */
-    fun mayLoad(allocated: Long, bufferedUs: Long, share: Long): Boolean = bufferedUs < KEEP_US || allocated < share
+    /**
+     * May a video with [allocated] bytes and [bufferedUs] (playing time) read ahead load more, with
+     * [total] held by all the videos together? Within its [share], yes. Past it, only to keep a few
+     * seconds ready, and never past twice its share. And never once all of them hold the [ceiling]:
+     * a video whose decoder can't keep up (big files, several at once) piles up what it has read
+     * while the sound plays on, so "a few seconds ahead" alone would let it read until memory ran out.
+     */
+    fun mayLoad(allocated: Long, bufferedUs: Long, share: Long, total: Long, ceiling: Long): Boolean = when {
+        total >= ceiling -> false
+        allocated < share -> true
+        else -> bufferedUs < KEEP_US && allocated < 2 * share
+    }
 }
 
 

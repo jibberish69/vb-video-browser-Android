@@ -59,6 +59,19 @@ object Exports {
     /** ⬇ Jobs: the ones waiting their turn, in order. */
     fun waitingJobs(): List<Job> = waiting.toList()
 
+    /**
+     * A video in a job's edit hidden since it was queued: the job is private from then on (it never
+     * becomes public again). True if any changed.
+     */
+    fun refreshPrivacy(): Boolean {
+        var any = false
+        for (j in waiting + listOfNotNull(current)) {
+            if (j.private) continue
+            if (Store.edit(j.editId)?.let { Store.isPrivateEdit(it) } == true) { j.private = true; any = true }
+        }
+        return any
+    }
+
     /** How many are being made or waiting. */
     fun active(): Int = waiting.size + (if (current != null) 1 else 0)
 

@@ -932,8 +932,8 @@ class DeviceTest {
 
     @Test fun aSecondBigVideoAddedToOnePlayingDoesNotRunOutOfMemory() {
         // As reported: one video playing, then a second added. With a phone camera's big files (made by
-        // ci/device-tests.sh: 1080p at 60 Mbit/s), each player once kept up to about 140 MB read ahead
-        // in VB Player's memory, so two could run it out (here Android gives it 192 MB or so).
+        // ci/device-tests.sh: 1080p at 60 Mbit/s), more than the decoder keeps up with: what's read piles up
+        // while the sound plays on. Before the ceiling this ran VB Player out of memory (CI run 62).
         val big = listOf(1, 2).map { File("/sdcard/Movies/vbtest-big-$it.mp4") }
         assertTrue("the big test videos are there: ${big.map { it.length() }}", big.all { it.canRead() && it.length() > 50_000_000 })
         val refs = big.map { VideoRef(Uri.fromFile(it).toString(), it.name, it.length(), durationMs = 20_000) }
@@ -946,16 +946,28 @@ class DeviceTest {
         waitFor("both playing", 60_000) { a.tiles.size == 2 && a.tiles.all { playing(it) } }
         // Two more (the same files again): four big videos reading ahead together.
         for (r in refs) { main { a.onAdd(a.tiles[0]) }; Thread.sleep(500); main { pick.invoke(a, r) } }
-        waitFor("four playing", 60_000) { a.tiles.size == 4 && a.tiles.all { it.player.isPlaying } }
-        // Long enough for each to read as far ahead as it may.
-        Thread.sleep(15_000)
+        val seen = HashSet<Int>()
+        waitFor("each of the four playing", 60_000) {
+            a.tiles.forEachIndexed { i, t -> if (t.player.isPlaying) seen += i }
+            a.tiles.size == 4 && seen.size == 4
+        }
+        // Twenty seconds of it: the videos' read-ahead together never passes the ceiling (a chunk of
+        // slack each: a load step runs on a little past its last check).
+        val ceiling = app.videobrowser.player.player.BufferBudget.ceiling()
+        val slack = 4L * 2 * 1024 * 1024
+        var most = 0L
+        repeat(20) {
+            Thread.sleep(1_000)
+            most = maxOf(most, main { app.videobrowser.player.player.BufferBudget.totalAllocated() })
+        }
         val rt = Runtime.getRuntime()
         val used = main { System.gc(); rt.totalMemory() - rt.freeMemory() }
-        log("big videos: 4 playing; memory used ${used / 1024 / 1024} MB of ${rt.maxMemory() / 1024 / 1024} MB; " +
-            "read-ahead share ${app.videobrowser.player.player.BufferBudget.share() / 1024 / 1024} MB each; " +
-            "errors ${main { a.tiles.mapNotNull { it.messageText() } }}; decoders ${main { a.tiles.map { it.decoderUsed() } }}")
-        assertTrue("still running, all playing", main { a.tiles.size == 4 && a.tiles.count { it.player.isPlaying } == 4 })
-        assertTrue("well inside the memory Android gives VB Player: ${used / 1024 / 1024} MB", used < rt.maxMemory() * 0.75)
+        val mb = 1024 * 1024
+        log("big videos: 4 tiles; read-ahead at most ${most / mb} MB (ceiling ${ceiling / mb} MB, share ${app.videobrowser.player.player.BufferBudget.share() / mb} MB each); " +
+            "memory used ${used / mb} MB of ${rt.maxMemory() / mb} MB; errors ${main { a.tiles.mapNotNull { it.messageText() } }}; decoders ${main { a.tiles.map { it.decoderUsed() } }}")
+        assertTrue("read-ahead ${most / mb} MB stays under the ceiling ${ceiling / mb} MB", most <= ceiling + slack)
+        assertTrue("still running, four videos, no errors", main { a.tiles.size == 4 && a.tiles.all { it.messageText() == null } })
+        assertTrue("well inside the memory Android gives VB Player: ${used / mb} MB", used < rt.maxMemory() * 0.75)
     }
 
     @Test fun withBackgroundSoundLeavingKeepsTheSoundPlaying() {

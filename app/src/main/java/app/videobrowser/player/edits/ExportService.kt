@@ -45,6 +45,8 @@ class ExportService : Service() {
         override fun run() {
             val job = Exports.current ?: return
             val p = exporter?.progress() ?: -1
+            // A video in it hidden meanwhile: the notification stops naming it at once.
+            if (Exports.refreshPrivacy()) post(NOTE_PROGRESS, progressNote(job))
             if (p != job.progress) {
                 job.progress = p
                 Exports.changed()

@@ -590,14 +590,21 @@ class LogicTest {
         assertEquals((heap * 0.4).toLong(), bm.perPlayer(heap, 1))
         assertEquals((heap * 0.4).toLong() / 12, bm.perPlayer(heap, 12))
         assertEquals("never less than this", bm.MIN_BYTES, bm.perPlayer(64L * 1024 * 1024, 12))
-        // Past its share it stops reading ahead, but always keeps a few seconds.
-        assertTrue(!bm.mayLoad(20_000_000, 10_000_000, 15_000_000))
-        assertTrue(bm.mayLoad(20_000_000, 1_000_000, 15_000_000))
-        assertTrue(bm.mayLoad(10_000_000, 10_000_000, 15_000_000))
-        // At 4×, 8 s read ahead plays in 2 s: below the 3 s it always keeps, so it loads on.
+        val ceil = bm.ceiling(heap)
+        assertEquals(heap / 2, ceil)
+        // Past its share it stops reading ahead, but keeps a few seconds (up to twice its share).
+        assertTrue(!bm.mayLoad(20_000_000, 10_000_000, 15_000_000, 60_000_000, ceil))
+        assertTrue(bm.mayLoad(20_000_000, 1_000_000, 15_000_000, 60_000_000, ceil))
+        assertTrue(bm.mayLoad(10_000_000, 10_000_000, 15_000_000, 60_000_000, ceil))
+        // A decoder that can't keep up: the sound plays on, so it's always under 3 s ahead, while what
+        // it read piles up. It stops at twice its share…
+        assertTrue(!bm.mayLoad(30_000_000, 500_000, 15_000_000, 60_000_000, ceil))
+        // …and nothing loads once all of them together hold the ceiling, not even within a share.
+        assertTrue(!bm.mayLoad(1_000_000, 0, 15_000_000, ceil, ceil))
+        // At 4×, 8 s read ahead plays in 2 s: below the 3 s it keeps, so it loads on.
         assertEquals(2_000_000L, bm.playoutUs(8_000_000, 4f))
-        assertTrue(bm.mayLoad(20_000_000, bm.playoutUs(8_000_000, 4f), 15_000_000))
-        assertTrue(!bm.mayLoad(20_000_000, bm.playoutUs(8_000_000, 1f), 15_000_000))
+        assertTrue(bm.mayLoad(20_000_000, bm.playoutUs(8_000_000, 4f), 15_000_000, 60_000_000, ceil))
+        assertTrue(!bm.mayLoad(20_000_000, bm.playoutUs(8_000_000, 1f), 15_000_000, 60_000_000, ceil))
     }
 
     @Test fun clipsSavedAsAVideoAreEachClipOnceWithItsZoom() {
