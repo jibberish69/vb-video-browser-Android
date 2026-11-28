@@ -654,9 +654,9 @@ class LogicTest {
         val big = v("big", 900, 5); val big2 = v("big2", 900, 6); val lone = v("lone", 50, 1)
         val link = VideoRef("http://pc/x", "x", 100)
         val prints = mapOf(a to "p", a2 to "p", b to "q", big to "r", big2 to "r", lone to "s", link to "p")
-        val g = app.videobrowser.player.data.Duplicates.find(listOf(a, a2, b, big, big2, lone, link)) { prints[it] }
+        val g = app.videobrowser.player.data.Duplicates.find(listOf(a, a2, b, big, big2, lone, link), fingerprint = { prints[it] })
         assertEquals("the biggest saving first; the oldest of each first", listOf(listOf("big", "big2"), listOf("a2", "a")), g.map { it.map { v -> v.name } })
-        assertTrue("unreadable: left out", app.videobrowser.player.data.Duplicates.find(listOf(a, a2)) { null }.isEmpty())
+        assertTrue("unreadable: left out", app.videobrowser.player.data.Duplicates.find(listOf(a, a2), fingerprint = { null }).isEmpty())
     }
 
     @Test fun watchStatsSayTimeByDayAndInWords() {
@@ -674,6 +674,27 @@ class LogicTest {
         assertEquals("45 min", sm.said(45 * 60_000L))
         assertEquals("2 h", sm.said(120 * 60_000L))
         assertEquals("2 h 5 min", sm.said(125 * 60_000L))
+    }
+
+    @Test fun videosAlikeAtBothEndsButNotInTheMiddleAreNotCopies() {
+        // 3 MB each: the same first and last megabyte, different footage between.
+        val dir = java.nio.file.Files.createTempDirectory("vb-dupes").toFile()
+        fun file(name: String, middle: Byte) = java.io.File(dir, name).apply {
+            val b = ByteArray(3 shl 20) { (it % 251).toByte() }
+            for (i in (1 shl 20) until (2 shl 20)) b[i] = middle
+            writeBytes(b)
+        }
+        val a = file("a.mp4", 1); val b = file("b.mp4", 2); val c = file("c.mp4", 1)
+        val vs = app.videobrowser.player.data.VaultStorage
+        assertEquals("the ends alone would call all three the same", vs.fingerprint(a), vs.fingerprint(b))
+        fun item(f: java.io.File) = app.videobrowser.player.data.VaultStorage.Item(f, f.length(), app.videobrowser.player.data.VaultStorage.Kind.MADE, VideoRef("file://" + f.path, f.name, f.length()))
+        assertEquals("only the truly same: a and c", listOf(setOf("a.mp4", "c.mp4")), vs.duplicates(listOf(item(a), item(b), item(c))).map { g -> g.map { it.file.name }.toSet() })
+        // The library's finder the same way.
+        val refs = listOf(a, b, c).map { VideoRef("file://" + it.path, it.name, it.length()) }
+        val byName = listOf(a, b, c).associateBy { it.name }
+        val d = app.videobrowser.player.data.Duplicates.find(refs, { vs.fingerprint(byName.getValue(it.name)) }, { vs.wholeHash(byName.getValue(it.name)) })
+        assertEquals(listOf(setOf("a.mp4", "c.mp4")), d.map { g -> g.map { it.name }.toSet() })
+        dir.deleteRecursively()
     }
 
     @Test fun videosShareOneReadAheadBudget() {

@@ -87,7 +87,7 @@ class DuplicatesActivity : VBActivity() {
         io.execute {
             // The library's videos (never the private area's).
             val refs = MediaRepo.load(app).filterNot { Store.isPrivate(it.key) }
-            val found = Duplicates.find(refs) { Duplicates.fingerprint(app, it) }
+            val found = Duplicates.find(refs, { Duplicates.fingerprint(app, it) }, { Duplicates.wholeHash(app, it) })
             main.post { if (!isDestroyed) { groups = found; paint() } }
         }
     }

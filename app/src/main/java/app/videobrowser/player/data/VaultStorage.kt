@@ -49,13 +49,15 @@ object VaultStorage {
     }
 
     /**
-     * Videos kept more than once: the same length, and the same bytes at each end ([fingerprint]).
-     * Each group oldest first (the one to keep).
+     * Videos kept more than once: the same length and the same bytes at each end ([fingerprint])
+     * find the ones that may be, and all their bytes ([whole]) say they are, so a different video
+     * that starts and ends alike is never offered for deleting. Each group oldest first (the one to keep).
      */
-    fun duplicates(items: List<Item>, fingerprint: (File) -> String? = ::fingerprint): List<List<Item>> =
+    fun duplicates(items: List<Item>, fingerprint: (File) -> String? = ::fingerprint, whole: (File) -> String? = ::wholeHash): List<List<Item>> =
         items.filter { it.ref != null && it.bytes > 0 }
             .groupBy { it.bytes }.values.filter { it.size > 1 }
             .flatMap { same -> same.groupBy { fingerprint(it.file) }.filterKeys { it != null }.values.filter { it.size > 1 } }
+            .flatMap { maybe -> maybe.groupBy { whole(it.file) }.filterKeys { it != null }.values.filter { it.size > 1 } }
             .map { g -> g.sortedBy { it.file.lastModified() } }
 
     /** The first and last megabyte of [f], and its length, as one digest (null if it can't be read). */
@@ -74,6 +76,9 @@ object VaultStorage {
             md.digest().joinToString("") { "%02x".format(it) }
         }
     }.getOrNull()
+
+    /** All of [f], as one digest (null if it can't be read). */
+    fun wholeHash(f: File): String? = runCatching { f.inputStream().use { Duplicates.digest(it) } }.getOrNull()
 
     private const val CHECK_BYTES = 1 shl 20
 }

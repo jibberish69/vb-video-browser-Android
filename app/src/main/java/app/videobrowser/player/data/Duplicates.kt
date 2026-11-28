@@ -13,12 +13,15 @@ import java.security.MessageDigest
 object Duplicates {
     /**
      * Groups of the same video, each oldest first (the one kept unless another is chosen), the
-     * group freeing the most room first. Links from the PC are left out.
+     * group freeing the most room first. Links from the PC are left out. The size and [fingerprint]
+     * (its ends) only find the ones that may be the same; [whole] (all of it) says they are, so a
+     * different video that happens to start and end alike is never offered for deleting.
      */
-    fun find(refs: List<VideoRef>, fingerprint: (VideoRef) -> String?): List<List<VideoRef>> =
+    fun find(refs: List<VideoRef>, fingerprint: (VideoRef) -> String?, whole: (VideoRef) -> String? = fingerprint): List<List<VideoRef>> =
         refs.filter { !it.isRemote && it.size > 0 }
             .groupBy { it.size }.values.filter { it.size > 1 }
             .flatMap { same -> same.groupBy { fingerprint(it) }.filterKeys { it != null }.values.filter { it.size > 1 } }
+            .flatMap { maybe -> maybe.groupBy { whole(it) }.filterKeys { it != null }.values.filter { it.size > 1 } }
             .map { g -> g.sortedWith(compareBy({ it.modified }, { it.uri })) }
             .sortedByDescending { g -> g.first().size * (g.size - 1) }
 
@@ -45,6 +48,23 @@ object Duplicates {
             }
         }
     }.getOrNull()
+
+    /** All of the video at [ref], as one digest (null if it can't be read): read only for ones that may be copies. */
+    fun wholeHash(context: Context, ref: VideoRef): String? = runCatching {
+        context.contentResolver.openInputStream(Uri.parse(ref.uri))?.use { digest(it) }
+    }.getOrNull()
+
+    /** A digest of everything [input] gives. */
+    fun digest(input: java.io.InputStream): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(1 shl 16)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            md.update(buf, 0, n)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
 
     private const val CHECK_BYTES = 1 shl 20
 }

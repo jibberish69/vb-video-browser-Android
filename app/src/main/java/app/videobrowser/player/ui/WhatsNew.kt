@@ -24,6 +24,11 @@ object WhatsNew {
         Line("📃", "Playlists: long-press videos, then ⋯ → Add to a playlist. Each has a chip above your videos; ▶ plays them whole, one after another, or 🔀 shuffled."),
         Line("🔎", "Filters next to sort: only short or long videos, wide or upright ones, HD or 4K, or the ones you haven't started. ✕ on the 🔎 chip shows them all."),
         Line("🤏", "Pinch the videos with two fingers for bigger or smaller tiles."),
+        Line("📍", "Marks: ⋯ → Mark this moment. They show as ticks on the bar; ⋯ → Marks jumps to one."),
+        Line("🙈", "Hold a folder's chip (WhatsApp, Downloads…) to leave it out of the library. ⚙ Settings → Library brings it back."),
+        Line("🧹", "⋮ → Find videos kept twice: the same video saved more than once, to delete the extra copies."),
+        Line("📊", "⋮ → Watch stats: today, this week, in all, and what you watch most."),
+        Line("🧩", "A Continue watching widget for the home screen (hold the home screen → Widgets → VB Player)."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

@@ -51,9 +51,12 @@ object Store {
         }
     }
 
-    /** Told when a video moves into or out of the private area (or is deleted): the 🧩 widget redraws then. */
-    val privacyHooks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
-    private fun privacyChanged() = main.post { privacyHooks.forEach { runCatching { it() } } }
+    /**
+     * Told when a video moves into or out of the private area (or is deleted): the 🧩 widget redraws
+     * then. One, set by the app as it starts (set again, not added to, so nothing old is kept).
+     */
+    @Volatile var privacyHook: (() -> Unit)? = null
+    private fun privacyChanged() = main.post { privacyHook?.let { runCatching { it() } } }
 
     fun addListener(l: () -> Unit) { listeners += l }
     fun removeListener(l: () -> Unit) { listeners -= l }
