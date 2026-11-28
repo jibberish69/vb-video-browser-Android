@@ -46,6 +46,9 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
     var playhead = 0L
         set(v) { if (field != v) { field = v; invalidate() } }
     private var clips: List<Pair<Long, Long>> = emptyList()
+    /** 🎬 Where the scenes change (ticks on the strip). */
+    private var scenes: List<Long> = emptyList()
+    private val sceneTick = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6FFFFFF.toInt(); strokeWidth = dp(2).toFloat() }
     private var windowStart = 0L
     private var windowEnd = 0L
     var zoomed = false
@@ -105,6 +108,9 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
         this.a = a; this.b = b; clips = saved
         invalidate()
     }
+
+    /** 🎬 The scene changes found, shown as ticks across the top of the strip. */
+    fun setScenes(cuts: List<Long>) { scenes = cuts; invalidate() }
 
     /** 🔍 Close up on [range] (or, with null, the whole video again). */
     fun zoomTo(range: LongRange?) {
@@ -249,6 +255,12 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
             if (l > strip.left) c.drawRect(strip.left, strip.top, l, strip.bottom, dim)
             if (rr < strip.right) c.drawRect(rr, strip.top, strip.right, strip.bottom, dim)
             if (xa != null && xb != null && rr > l) c.drawRect(l, strip.top + 1, rr, strip.bottom - 1, border)
+        }
+        // 🎬 Scene changes: a tick down from the top of the strip.
+        for (t in scenes) {
+            val xs = x(t)
+            if (xs < strip.left || xs > strip.right) continue
+            c.drawLine(xs, strip.top - dp(3), xs, strip.top + strip.height() * 0.4f, sceneTick)
         }
         // Saved clips, under the strip.
         val y = strip.bottom + dp(4)

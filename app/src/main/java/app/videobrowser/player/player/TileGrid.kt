@@ -15,6 +15,12 @@ import app.videobrowser.player.util.dp
  */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
 class TileGrid(context: Context, private val onActivity: () -> Unit) : ViewGroup(context) {
+    /**
+     * It doesn't scroll: a touch on a tile's seek bar (and buttons) takes at once, instead of
+     * waiting to see whether the finger moves (Android's default for a layout that might scroll).
+     */
+    override fun shouldDelayChildPressedState() = false
+
     /** Tiles in screen order (first = top / left). */
     val order = ArrayList<VideoTile>()
     var gap = dp(4)

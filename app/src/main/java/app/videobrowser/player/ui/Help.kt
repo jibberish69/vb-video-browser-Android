@@ -34,7 +34,8 @@ object Help {
     val topics = listOf(
         Topic("start", "🎞", "Getting started", """
 • Tap a video to play it. It picks up where you left off.<br>
-• The tabs at the bottom: <b>Videos</b>, <b>Clips</b> (the parts you saved, and the clip wall) and <b>Edits</b> (videos with the boring parts cut out).<br>
+• The tabs at the bottom: <b>Videos</b>, <b>Clips</b> (the parts you saved, and the clip wall), <b>Timeline</b>, <b>Edits</b> (videos with the boring parts cut out) and <b>Jobs</b>.<br>
+• Above your videos: <b>▶ Continue watching</b> (from where you left off), <b>✂ Recent clips</b>, <b>🧩 Timelines and edits</b> (hold one to change it in the Timeline) and <b>♥ Favorites</b>. They scroll away with the videos.<br>
 • Above the videos: search, sort, the size of the tiles, and <b>All videos</b>, <b>Favorites</b>, <b>Private</b>, <b>Recent</b> and your folders.<br>
 • <b>Long-press</b> a video to pick it, tap more to pick several, then <b>🔒 Hide</b>, <b>▦ Play</b> (together), or ⋯ for favorites, info and deleting.<br>
 • ⋮ has Open a file, Open a link, ⚙ Settings and this help.<br>
@@ -47,6 +48,7 @@ object Help {
 • <b>Swipe up or down on the right</b> for volume, <b>on the left</b> for brightness.<br>
 • <b>Touch and hold</b> to play fast until you let go.<br>
 • <b>Pinch</b> to zoom in, <b>drag</b> to move around, <b>double-tap the middle</b> to zoom in or back out.<br>
+• <b>🎯 The seek bar</b>: drag it and a picture of that moment shows above your finger. Drag up off the bar to move slower (half, a quarter, a tenth as fast) for the exact moment. Paused, <b>◀|</b> and <b>|▶</b> step one frame back or ahead (hold: a second); the time shows to the hundredth.<br>
 • ⚙ Settings → Gestures sets every amount, and turns any of them off.<br>
 • <b>Practice the gestures</b> (below, under Tutorials) lets you try each one on a practice video.
 """),
@@ -84,6 +86,7 @@ object Help {
 • In the player tap <b>✂</b>. Set <b>A</b> where the clip starts and <b>B</b> where it ends (or ⚡ Quick: A now, B a few seconds later). Nudge them with −1 s, −0.1 s, +0.1 s, +1 s.<br>
 • <b>🔁 Loop A–B</b> repeats that part until you tap ✕. <b>★ Save clip</b> keeps it, with your zoom and stars.<br>
 • Save as many parts of a video as you like: A–B, C–D, and so on.<br>
+• <b>🎬 Find scenes</b> (under the strip): VB Player looks through the video for where the picture changes, marks each change on the strip, and lists the scenes. Tap a scene to set A and B around it, or <b>★ All as clips</b> to save every scene as a clip.<br>
 • <b>✏ Type the times</b>: tap the A or B time in the clip tools to type both (like 2:48.8). For a saved clip, ⋯ → ✏ Edit start and end times (also in the Clips tab).<br>
 • <b>✏ Name a clip</b>: its ⋯ → ✏ Rename (in the clip tools' Saved clips, or the Clips tab). The name shows instead of its times, and the Clips tab's search finds it.<br>
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
@@ -121,6 +124,7 @@ object Help {
 """),
         Topic("private", "🔒", "Private area", """
 • Tap <b>🔒 Private</b> next to Favorites and give your PIN (or fingerprint or face). The first time, you choose a PIN.<br>
+• <b>⏱ Lock timer</b> (⚙ Settings → Private area): stay open for 1, 5 or 15 minutes after leaving VB Player, instead of locking at once. Turning the screen off still locks it at once.<br>
 • <b>Private mode</b>: once it's open, the tabs at the bottom (Videos, Clips, Timeline, Edits, Jobs) are the private area's own, so you can go between them without unlocking again. <b>Lock</b> on the bar closes it and goes back to the main library; leaving VB Player locks it too. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
 • To hide videos, long-press them in the library, then <b>🔒 Hide</b> → <b>Move into the vault</b>. Videos from the phone's gallery move into VB Player's own storage, so WhatsApp, Photos, the Files app and other apps can't see them (Android may ask you to allow removing them from the gallery). They leave the library, Recent, Favorites and Clips, and only show here, with their clips and history. <b>🔓 Unhide</b> here puts a video back in the gallery.<br>
 • In the vault, videos live only in VB Player: uninstalling VB Player or clearing its storage deletes them. Unhide the ones you want to keep first.<br>

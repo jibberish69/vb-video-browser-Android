@@ -291,6 +291,11 @@ object Prefs {
         set(v) = sp.edit().putStringSet("trustedKeys", HashSet(v)).apply()
 
     /** The version whose ✨ What's new was shown (0: none yet). */
+    /** 🔒 How long the private area stays open after leaving VB Player: 0 (at once), or milliseconds. */
+    var lockAfterMs: Long
+        get() = sp.getLong("lockAfterMs", 0L)
+        set(v) = sp.edit().putLong("lockAfterMs", v).apply()
+
     /** 🧩 The timeline last built (an edit's id), in the main library and in private mode. */
     var timelineEdit: String
         get() = sp.getString("timelineEdit", "") ?: ""

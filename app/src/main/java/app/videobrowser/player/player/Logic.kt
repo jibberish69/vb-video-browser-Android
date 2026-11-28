@@ -892,3 +892,108 @@ object TimelineMath {
         return "Timeline $n"
     }
 }
+
+
+/** 🎯 Precise scrubbing: slower dragging off the seek bar, and stepping a frame at a time. */
+object ScrubMath {
+    /** How much a drag moves the time with the finger [aboveDp] above the seek bar: all of it on the bar, less higher up. */
+    fun fineness(aboveDp: Float): Float = when {
+        aboveDp < 40f -> 1f
+        aboveDp < 100f -> 0.5f
+        aboveDp < 160f -> 0.25f
+        else -> 0.1f
+    }
+
+    /** What the preview says at that fineness. */
+    fun label(fineness: Float): String = when {
+        fineness >= 1f -> ""
+        fineness >= 0.5f -> "Half-speed scrubbing"
+        fineness >= 0.25f -> "Quarter-speed scrubbing"
+        else -> "Fine scrubbing"
+    }
+
+    /** One frame at [fps] (30 when the video doesn't say). */
+    fun frameMs(fps: Float): Long = if (fps > 1f) kotlin.math.max(1L, (1000f / fps).roundToLong()) else 33L
+}
+
+
+/** 🎬 The scene finder's arithmetic: how different two pictures are, and where the scenes change. */
+object SceneMath {
+    /** Small pictures compared: this wide and high. */
+    const val W = 48
+    const val H = 27
+    /** Never a cut below this difference (0–1), however calm the rest of the video. */
+    const val FLOOR = 0.15
+    /** Scenes shorter than this join the one before. */
+    const val MIN_SCENE_MS = 1_000L
+
+    /** Time between pictures looked at: half a second, or (long videos) so that about 1200 are. */
+    fun step(durationMs: Long): Long = maxOf(500L, durationMs / 1200)
+
+    /** Brightness of each pixel (0–255) of an ARGB picture. */
+    fun luma(argb: IntArray): IntArray = IntArray(argb.size) { i ->
+        val c = argb[i]
+        ((c shr 16 and 0xFF) * 299 + (c shr 8 and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+    }
+
+    /**
+     * How different two pictures' brightness is, 0 (the same) to 1: the average difference pixel by
+     * pixel, and how different their spread of brightness is (a cut changes both; a pan, mostly the first).
+     */
+    fun difference(a: IntArray, b: IntArray): Double {
+        val n = minOf(a.size, b.size)
+        if (n == 0) return 0.0
+        var sum = 0L
+        val ha = IntArray(16); val hb = IntArray(16)
+        for (i in 0 until n) {
+            sum += kotlin.math.abs(a[i] - b[i])
+            ha[(a[i] shr 4).coerceIn(0, 15)]++
+            hb[(b[i] shr 4).coerceIn(0, 15)]++
+        }
+        var hist = 0L
+        for (k in 0 until 16) hist += kotlin.math.abs(ha[k] - hb[k])
+        val mad = sum.toDouble() / n / 255.0
+        val spread = hist.toDouble() / (2.0 * n)
+        return 0.5 * mad + 0.5 * spread
+    }
+
+    /** How big a difference stands out in this video: well above its usual (median + 6 × spread), and at least [FLOOR]. */
+    fun threshold(diffs: DoubleArray): Double {
+        if (diffs.isEmpty()) return FLOOR
+        val sorted = diffs.sorted()
+        val med = sorted[sorted.size / 2]
+        val dev = diffs.map { kotlin.math.abs(it - med) }.sorted()[diffs.size / 2]
+        return maxOf(FLOOR, med + 6 * dev)
+    }
+
+    /**
+     * Where the scenes change: the pictures at [times] whose difference from the one before ([diffs])
+     * stands out, at least [minGapMs] apart (of two close together, the bigger change).
+     */
+    fun cuts(times: LongArray, diffs: DoubleArray, minGapMs: Long = MIN_SCENE_MS): List<Long> {
+        val thr = threshold(diffs)
+        val picked = ArrayList<Int>()
+        for (i in diffs.indices) {
+            if (diffs[i] < thr) continue
+            val last = picked.lastOrNull()
+            if (last != null && times[i] - times[last] < minGapMs) {
+                if (diffs[i] > diffs[last]) picked[picked.size - 1] = i
+            } else picked += i
+        }
+        return picked.map { times[it] }
+    }
+
+    /** The scenes between [cuts] over the whole video; one shorter than [minLenMs] joins the one before. */
+    fun scenes(cuts: List<Long>, durationMs: Long, minLenMs: Long = MIN_SCENE_MS): List<LongRange> {
+        val bounds = (listOf(0L) + cuts.filter { it in 1 until durationMs }.sorted() + durationMs).distinct()
+        val out = ArrayList<LongRange>()
+        for (k in 0 until bounds.size - 1) {
+            val r = bounds[k]..bounds[k + 1]
+            val prev = out.lastOrNull()
+            if (prev != null && (r.last - r.first < minLenMs)) out[out.size - 1] = prev.first..r.last
+            else if (prev != null && prev.last - prev.first < minLenMs) out[out.size - 1] = prev.first..r.last
+            else out += r
+        }
+        return out
+    }
+}

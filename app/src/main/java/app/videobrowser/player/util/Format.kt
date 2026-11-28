@@ -37,6 +37,9 @@ object Format {
     }
 
     /** 1:05.3, for clip marks where tenths matter. */
+    /** To the hundredth: "1:23.45" (stepping frame by frame). */
+    fun hundredths(ms: Long): String = dur(ms) + "." + String.format(java.util.Locale.US, "%02d", (maxOf(ms, 0L) % 1000) / 10)
+
     fun precise(ms: Long): String {
         val tenths = (maxOf(ms, 0L) % 1000) / 100
         return dur(ms) + "." + tenths

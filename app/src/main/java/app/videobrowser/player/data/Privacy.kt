@@ -10,7 +10,8 @@ import javax.crypto.spec.PBEKeySpec
 
 /**
  * The private area's lock: a PIN (kept only as a salted hash) and an "unlocked" session that
- * ends as soon as no private screen is showing (leaving the app, or the screen turning off).
+ * ends as soon as no private screen is showing (leaving the app, or the screen turning off), or,
+ * with ⚙ Lock timer, that long after (coming back sooner, it's still open).
  */
 object Privacy {
     private const val ITERATIONS = 20_000
@@ -40,15 +41,26 @@ object Privacy {
 
     /* ---------- the unlocked session ---------- */
 
+    /** Open now (the lock timer, if it ran out while away, locks it first). */
     var unlocked = false
         private set
+        get() {
+            if (field && showing == 0 && leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt >= Prefs.lockAfterMs) lock()
+            return field
+        }
     private var showing = 0
+    /** When the last private screen went away (the lock timer counts from there); 0 while one shows. */
+    private var leftAt = 0L
 
-    fun unlock() { unlocked = true }
+    fun unlock() { unlocked = true; leftAt = 0L }
 
     fun lock() {
         unlocked = false
+        leftAt = 0L
     }
+
+    /** The choices for ⚙ Lock timer, in milliseconds (0: at once). */
+    val lockTimes = listOf(0L, 60_000L, 5 * 60_000L, 15 * 60_000L)
 
     /**
      * For each private screen. [start] returns false (and closes the screen) when the area is
@@ -74,15 +86,19 @@ object Privacy {
                 return false
             }
             if (!counted) { counted = true; showing++ }
+            leftAt = 0L
             return true
         }
 
         fun stop() {
             if (counted) { counted = false; showing = maxOf(0, showing - 1) }
-            if (showing == 0 && !activity.isChangingConfigurations && !expectReturn) lock()
+            if (showing == 0 && !activity.isChangingConfigurations && !expectReturn) {
+                // ⚙ Lock timer: still open for a while (the screen turning off locks it anyway, see VBApp).
+                if (Prefs.lockAfterMs > 0 && unlocked) leftAt = android.os.SystemClock.elapsedRealtime() else lock()
+            }
         }
     }
 
     /** For tests. */
-    fun resetForTest() { unlocked = false; showing = 0 }
+    fun resetForTest() { unlocked = false; showing = 0; leftAt = 0L }
 }

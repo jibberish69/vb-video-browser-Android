@@ -220,6 +220,10 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
             add(pill("Change the PIN") { PinDialogs.changePin(this) { build() } }, "change the pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            val times = app.videobrowser.player.data.Privacy.lockTimes
+            choice("⏱ Lock after leaving VB Player", listOf("At once", "1 min", "5 min", "15 min"),
+                times.indexOf(Prefs.lockAfterMs).coerceAtLeast(0)) { Prefs.lockAfterMs = times[it] }
+            add(text("Coming back to VB Player sooner, the private area is still open. Turning the screen off locks it at once, and so does 🔒 Lock.", 13f, R.color.muted), "lock timer after leaving private area minutes")
             toggle("📷 Allow screenshots in the private area",
                 "On: screenshots and screen recording work there too, and its screens show in the recent-apps view. Screenshots go to the phone's gallery, where other apps can see them.",
                 Prefs.privateScreenshots) { Prefs.privateScreenshots = it }

@@ -656,6 +656,54 @@ class LogicTest {
         assertEquals("Timeline 3", tm.newName(listOf("Timeline 1", "timeline 2", "Holiday")))
     }
 
+    @Test fun scrubbingSlowsOffTheBarAndStepsAFrame() {
+        val sm = app.videobrowser.player.player.ScrubMath
+        assertEquals(1f, sm.fineness(10f))
+        assertEquals(0.5f, sm.fineness(60f))
+        assertEquals(0.25f, sm.fineness(120f))
+        assertEquals(0.1f, sm.fineness(400f))
+        assertEquals("", sm.label(1f))
+        assertEquals(33L, sm.frameMs(30f))
+        assertEquals(17L, sm.frameMs(60f))
+        assertEquals(42L, sm.frameMs(23.976f))
+        assertEquals("unknown: 30 a second", 33L, sm.frameMs(-1f))
+    }
+
+    @Test fun scenesChangeWhereThePictureStandsOut() {
+        val sm = app.videobrowser.player.player.SceneMath
+        val black = IntArray(100) { 0 }
+        val white = IntArray(100) { 255 }
+        val grey = IntArray(100) { 128 }
+        assertEquals(0.0, sm.difference(black, black), 1e-9)
+        assertEquals(1.0, sm.difference(black, white), 1e-9)
+        assertTrue(sm.difference(grey, IntArray(100) { 132 }) < 0.05)
+        assertEquals(76, sm.luma(intArrayOf(0xFFFF0000.toInt()))[0])
+        // Pictures every half second; small changes all along, big ones at 10 s and 20 s, and two close
+        // together at 30 s (the bigger kept).
+        val times = LongArray(80) { it * 500L }
+        val diffs = DoubleArray(80) { 0.02 + (it % 3) * 0.005 }
+        diffs[20] = 0.6; diffs[40] = 0.5; diffs[60] = 0.4; diffs[61] = 0.7
+        assertEquals(listOf(10_000L, 20_000L, 30_500L), sm.cuts(times, diffs))
+        // A calm video's wobble never counts.
+        assertTrue(sm.cuts(times, DoubleArray(80) { 0.02 + (it % 7) * 0.01 }).isEmpty())
+        assertEquals(sm.FLOOR, sm.threshold(DoubleArray(10) { 0.01 }), 1e-9)
+        // Scenes: between the cuts; a short one joins the one before.
+        assertEquals(listOf(0L..10_000L, 10_000L..20_000L, 20_000L..40_000L), sm.scenes(listOf(10_000L, 20_000L), 40_000L))
+        assertEquals(listOf(0L..10_500L, 10_500L..40_000L), sm.scenes(listOf(10_000L, 10_500L), 40_000L))
+        assertEquals(500L, sm.step(60_000L))
+        assertEquals(1_500L, sm.step(1_800_000L))
+    }
+
+    @Test fun shelvesShowWhatsStartedAndNotFinished() {
+        val sh = app.videobrowser.player.ui.ShelfMath
+        assertTrue(sh.unfinished(70_000, 180_000))
+        assertTrue("the last few seconds: finished", !sh.unfinished(175_000, 180_000))
+        assertTrue("3 % of a long one left: finished", !sh.unfinished(3_500_000, 3_600_000))
+        assertEquals(388, sh.share(70_000, 180_000))
+        assertEquals("2 min left", sh.left(70_000, 180_000))
+        assertEquals("a minute left", sh.left(150_000, 180_000))
+    }
+
     @Test fun keepOnlyLeavesWhatIsBetweenAAndB() {
         val ep = app.videobrowser.player.player.EditPlan
         val v = app.videobrowser.player.data.VideoRef("content://media/1", "Match.mp4", 100, durationMs = 1_200_000)

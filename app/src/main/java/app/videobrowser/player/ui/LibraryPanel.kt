@@ -118,6 +118,9 @@ class LibraryPanel(
     private val spinner: ProgressBar
     private val selectBar: LinearLayout
     private val selectHint: TextView
+    /** 🏠 Continue watching, recent clips, timelines, favorites: above the videos, scrolling away with them. */
+    private val shelves: Shelves? = if (pickMode) null else Shelves(context, privateMode) { listener.onPlay(it) }
+    private var shelfBar: com.google.android.material.appbar.AppBarLayout? = null
     /** 🔒 Private area: hidden videos still in the phone's gallery, where other apps see them. */
     private val galleryNote: LinearLayout
     private val galleryNoteText: TextView
@@ -245,7 +248,25 @@ class LibraryPanel(
             setHasFixedSize(true)
         }
         val body = FrameLayout(context)
-        body.addView(grid, flp(MATCH, MATCH))
+        if (shelves != null) {
+            // The shelves scroll away as the videos scroll up, and come back at the top.
+            val bar = com.google.android.material.appbar.AppBarLayout(context).apply {
+                setBackgroundColor(context.color(R.color.bg))
+                elevation = 0f
+                stateListAnimator = null
+                addView(shelves, com.google.android.material.appbar.AppBarLayout.LayoutParams(MATCH, WRAP).apply {
+                    scrollFlags = com.google.android.material.appbar.AppBarLayout.LayoutParams.SCROLL_FLAG_SCROLL
+                })
+            }
+            shelfBar = bar
+            val coordinator = androidx.coordinatorlayout.widget.CoordinatorLayout(context).apply {
+                addView(bar, androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(MATCH, WRAP))
+                addView(grid, androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams(MATCH, MATCH).apply {
+                    behavior = com.google.android.material.appbar.AppBarLayout.ScrollingViewBehavior()
+                })
+            }
+            body.addView(coordinator, flp(MATCH, MATCH))
+        } else body.addView(grid, flp(MATCH, MATCH))
         body.addView(messageBox, flp(MATCH, WRAP))
         body.addView(spinner, flp(WRAP, WRAP, Gravity.CENTER))
         addView(body, lp(MATCH, 0, 1f))
@@ -389,6 +410,25 @@ class LibraryPanel(
             "Move ${if (n == 1) "it" else "them"} into VB Player's vault to take ${if (n == 1) "it" else "them"} out of the gallery."
     }
 
+    /** 🏠 The shelves show over all the videos only (not a list, a folder, a search or while picking). */
+    private fun paintShelves(byKey: Map<String, VideoRef>, readable: Set<String>) {
+        val s = shelves ?: return
+        val bar = shelfBar ?: return
+        if (filter != "all" || query.isNotEmpty() || selected.isNotEmpty()) {
+            bar.visibility = GONE
+            return
+        }
+        if (byKey.size != shelvesFor) { shelvesFor = byKey.size; s.forget() }
+        s.refresh { r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote || it.uri in readable } }
+        bar.visibility = if (s.rows > 0) VISIBLE else GONE
+    }
+
+    /** How many videos the shelves were last filled from (a change refills them). */
+    private var shelvesFor = -1
+
+    /** For tests: how many shelf rows show. */
+    internal fun shelfRows(): Int = if (shelfBar?.visibility == VISIBLE) shelves?.rows ?: 0 else 0
+
     /** ✏ A video was renamed: it shows under its new name (and address), still picked if it was. */
     fun renamed(old: VideoRef, now: VideoRef) {
         all = all.map { if (it.uri == old.uri) now else it }
@@ -476,6 +516,7 @@ class LibraryPanel(
         }
         if (filter != "recent" && filter != "most") list = sorted(list)
         shown = list
+        paintShelves(byKey, readable)
         adapter.notifyDataSetChanged()
         if (!keepScroll) grid.scrollToPosition(0)
         paintMessage()

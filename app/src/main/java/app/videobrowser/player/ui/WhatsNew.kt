@@ -21,16 +21,10 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🔒", "Hiding now takes a video out of the phone's gallery into VB Player's vault, so WhatsApp, Photos and the Files app can't see it. Its clips and history come along. 🔓 Unhide puts it back."),
-        Line("⚠", "Videos you hid before are still in the gallery: open 🔒 Private and tap Move into the vault. Android asks once to allow removing them from the gallery."),
-        Line("🗑", "In the vault, videos live only in VB Player: uninstalling it or clearing its storage deletes them."),
-        Line("🛠", "Fixed: adding a second big video (or more) could close VB Player when the phone couldn't decode them all at once. Read-ahead now has a firm limit."),
-        Line("🧩", "A 🧩 Timeline tab: tap your saved clips to line them up, drag to put them in any order, − / + for how many times each plays. Play it, or save it as a video."),
-        Line("🔒", "Private mode: once the private area is open, every tab (Videos, Clips, Timeline, Edits, Jobs) works on it, without unlocking again. Lock is on the bar. Face unlock opens it without a Confirm tap."),
-        Line("⬇", "A ⬇ Jobs tab: clips and edits being saved as video files, how far along, the ones waiting, and recent results. ⏹ Cancel any of them."),
-        Line("🎞", "Each saved clip's timeline shows that clip's own frames, loads the ones on screen first, and follows the clip as you drag A or B."),
-        Line("📷", "📷 Save this frame works in private videos: the picture stays private (🔒 Private → ⋮ → 📷 Pictures)."),
-        Line("✏", "Rename videos (long-press → ⋯ → Rename, ✏ Rename in Info, or ⋯ in the player) and name clips (a clip's ⋯ → Rename). Clips and history stay with a renamed video."),
+        Line("🎬", "Find scenes: in the clip tools, VB Player finds where the picture changes, marks it on the strip and lists the scenes. Tap one for A–B, or save them all as clips."),
+        Line("🎯", "Precise scrubbing: a picture of the moment above your finger as you drag the seek bar; drag up off the bar to go slower. Paused, ◀| and |▶ step one frame."),
+        Line("🏠", "Your home screen starts with Continue watching, Recent clips, Timelines and Favorites."),
+        Line("⏱", "Lock timer: the private area can stay open for 1, 5 or 15 minutes after you leave VB Player (⚙ Settings → Private area). Screen off still locks it."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

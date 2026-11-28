@@ -1,12 +1,25 @@
 package app.videobrowser.player
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.util.CrashLog
 
-/** Starts before any screen: keeps a report if VB Player stops with an error. */
+/**
+ * Starts before any screen: keeps a report if VB Player stops with an error, and locks the private
+ * area as soon as the phone's screen turns off (whatever ⚙ Lock timer says).
+ */
 class VBApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+    }
+
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { Privacy.lock() }
     }
 }

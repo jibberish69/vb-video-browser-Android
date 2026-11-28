@@ -930,6 +930,20 @@ class DeviceTest {
         assertEquals(12, main { tiles.count { it.player.isPlaying } })
     }
 
+    @Test fun theSceneFinderFindsWhereThePictureChanges() {
+        // Made by ci/device-tests.sh: red, green, blue, 3 s each.
+        val f = File("/sdcard/Movies/vbtest-scenes.mp4")
+        assertTrue("the scenes test video is there", f.canRead() && f.length() > 0)
+        app.videobrowser.player.clips.SceneFinder.resetForTest()
+        val scan = main { app.videobrowser.player.clips.SceneFinder.find(ctx, Uri.fromFile(f).toString(), 9_000) {} }
+        waitFor("scenes found", 60_000) { scan.done }
+        val cuts = scan.cuts!!
+        log("scenes: $cuts")
+        assertEquals("two changes: $cuts", 2, cuts.size)
+        assertEquals(3_000.0, cuts[0].toDouble(), 150.0)
+        assertEquals(6_000.0, cuts[1].toDouble(), 150.0)
+    }
+
     @Test fun aSecondBigVideoAddedToOnePlayingDoesNotRunOutOfMemory() {
         // As reported: one video playing, then a second added. With a phone camera's big files (made by
         // ci/device-tests.sh: 1080p at 60 Mbit/s), more than the decoder keeps up with: what's read piles up

@@ -41,6 +41,9 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Vault
+import app.videobrowser.player.clips.SceneFinder
+import app.videobrowser.player.player.ScrubPreview
+import app.videobrowser.player.player.FineSeekBar
 import app.videobrowser.player.player.Frames
 import app.videobrowser.player.ui.PicturesActivity
 import app.videobrowser.player.data.PrivatePictures
@@ -2637,7 +2640,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Move into the vault"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Find scenes"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
@@ -3023,6 +3026,118 @@ class ScreensTest {
         c.pause(); Prefs.secureEverywhere = true; c.resume(); idle()
         assertTrue("blocked now", a.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
         Prefs.secureEverywhere = false
+        a.finish()
+    }
+
+    @Test fun theLockTimerKeepsThePrivateAreaOpenForAWhileAfterLeaving() {
+        Privacy.setPin("2468")
+        // At once (as before): leaving locks it.
+        Privacy.unlock()
+        val c1 = Robolectric.buildActivity(PrivateActivity::class.java)
+        open(c1); idle(20)
+        c1.pause().stop(); idle()
+        assertTrue(!Privacy.unlocked)
+        // Five minutes: still open after leaving, until the five minutes are up.
+        Prefs.lockAfterMs = 5 * 60_000L
+        Privacy.unlock()
+        val c2 = Robolectric.buildActivity(PrivateActivity::class.java)
+        open(c2); idle(20)
+        c2.pause().stop(); idle()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(4))
+        assertTrue("4 minutes later: still open", Privacy.unlocked)
+        c2.restart().start().resume(); idle()
+        assertTrue("back in it: still open, and the timer starts again", Privacy.unlocked && !c2.get().isFinishing)
+        c2.pause().stop(); idle()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(6))
+        assertTrue("6 minutes away: locked", !Privacy.unlocked)
+        // The screen turning off locks it at once, whatever the timer.
+        Privacy.unlock()
+        app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF)); idle()
+        assertTrue(!Privacy.unlocked)
+        Prefs.lockAfterMs = 0
+    }
+
+    @Test fun pausedTheTimeStepsAFrameAndDraggingUpOffTheBarScrubsFinely() {
+        val v = longRef("Match.mp4", 600_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        t.player.playWhenReady = false; idle()
+        val ahead = named(a, "tile:frameahead")!!
+        assertEquals("frame steps show while paused", View.VISIBLE, ahead.visibility)
+        t.player.seekTo(10_000); idle()
+        ahead.performClick(); idle()
+        assertEquals(10_033L, t.position())
+        named(a, "tile:frameback")!!.performClick(); named(a, "tile:frameback")!!.performClick(); idle()
+        assertEquals(9_967L, t.position())
+        assertTrue(treeText(t), treeText(t).contains("0:09.96"))
+        // Playing: no frame steps.
+        t.player.playWhenReady = true; idle()
+        assertEquals(View.GONE, ahead.visibility)
+        t.player.playWhenReady = false; idle()
+        // Dragging the bar, then up off it: a quarter as fast, with the picture's time over the thumb.
+        val bar = findAll(t).filterIsInstance<FineSeekBar>().single()
+        val preview = findAll(t).filterIsInstance<ScrubPreview>().single()
+        val y0 = bar.height / 2f
+        val x0 = bar.width / 2f
+        val dpx = app.resources.displayMetrics.density
+        fun send(act: Int, x: Float, y: Float) { val e = MotionEvent.obtain(0, 0, act, x, y, 0); bar.dispatchTouchEvent(e); e.recycle() }
+        send(MotionEvent.ACTION_DOWN, x0, y0)
+        assertEquals(View.VISIBLE, preview.visibility)
+        val start = bar.progress
+        send(MotionEvent.ACTION_MOVE, x0, -120 * dpx)
+        assertEquals(0.25f, bar.fineness)
+        assertTrue(treeText(preview), treeText(preview).contains("Quarter-speed"))
+        send(MotionEvent.ACTION_MOVE, x0 + 100 * dpx, -120 * dpx)
+        val track = bar.width - bar.paddingLeft - bar.paddingRight
+        val want = start + (100 * dpx / track * bar.max * 0.25f)
+        assertEquals(want.toDouble(), bar.progress.toDouble(), bar.max * 0.01)
+        shot(a, "72-fine-scrub")
+        send(MotionEvent.ACTION_UP, x0 + 100 * dpx, -120 * dpx)
+        assertEquals(View.GONE, preview.visibility)
+        a.finish()
+    }
+
+    @Test fun theHomeScreenHasShelvesForWhatYouUseMost() {
+        grant()
+        seedHistory() // ref(0) watched to 1:10 of 3:00, ref(1) favorite, clips on several
+        Store.saveEdit(Edit(Store.newEditId(), "Best bits", listOf(EditPart(ref(0), 12_000, 17_500), EditPart(ref(1), 5_000, 9_000))))
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val lib = findView(home.window.decorView, LibraryPanel::class.java)!!
+        assertEquals(4, lib.shelfRows())
+        val t = treeText(home.window.decorView)
+        assertTrue(t, t.contains("Continue watching") && t.contains("Recent clips") && t.contains("Timelines and edits") && t.contains("Best bits") && t.contains("Favorites"))
+        assertTrue(t, t.contains("2 min left"))
+        shot(home, "73-home-shelves")
+        // A card plays it (from where it was left).
+        val row = named(home, "shelf:continue") as android.widget.HorizontalScrollView
+        ((row.getChildAt(0) as android.view.ViewGroup).getChildAt(0)).performClick(); idle()
+        assertEquals(PlayerActivity::class.java.name, shadowOf(home).nextStartedActivity.component?.className)
+        // Not over a search or another list.
+        named(home, "chip:fav")?.performClick(); idle()
+        if (named(home, "chip:fav") != null) assertEquals(0, lib.shelfRows())
+    }
+
+    @Test fun foundScenesShowAsTicksAndScenesToTapOrSaveAsClips() {
+        val v = longRef("Match.mp4", 60_000)
+        SceneFinder.knowForTest(v.uri, 60_000, listOf(20_000, 45_000))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles[0]
+        a.onClips(t); idle()
+        val panel = findView(a.window.decorView, ClipPanel::class.java)!!
+        assertEquals(listOf(0L..20_000L, 20_000L..45_000L, 45_000L..60_000L), panel.scenesForTest())
+        assertTrue(treeText(panel), treeText(panel).contains("3 scenes"))
+        named(a, "clip:scene1")!!.performClick(); idle()
+        assertEquals(20_000L to 45_000L, panel.marks())
+        shot(a, "74-scenes")
+        named(a, "clip:savescenes")!!.performClick(); idle()
+        assertEquals(listOf(0L, 20_000L, 45_000L), Store.clips(v.key).map { it.start }.sorted())
+        // Again: none saved twice.
+        named(a, "clip:savescenes")!!.performClick(); idle()
+        assertEquals(3, Store.clips(v.key).size)
+        SceneFinder.resetForTest()
         a.finish()
     }
 

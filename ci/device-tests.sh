@@ -30,6 +30,15 @@ for n in 1 2; do
   fi
 done
 
+# 🎬 For the scene finder: red, green and blue, 3 s each (the scenes change at 3 s and 6 s).
+if command -v ffmpeg >/dev/null; then
+  ffmpeg -loglevel error -y -f lavfi -i "color=c=red:s=320x240:d=3:r=30" -f lavfi -i "color=c=green:s=320x240:d=3:r=30" \
+    -f lavfi -i "color=c=blue:s=320x240:d=3:r=30" -filter_complex "[0][1][2]concat=n=3:v=1:a=0" \
+    -c:v libx264 -g 30 -pix_fmt yuv420p out/vbtest-scenes.mp4 \
+    && adb push out/vbtest-scenes.mp4 /sdcard/Movies/vbtest-scenes.mp4 >/dev/null
+  rm -f out/vbtest-scenes.mp4
+fi
+
 adb logcat -c
 adb logcat -v time > out/logcat.txt 2>&1 &
 LOGCAT_PID=$!

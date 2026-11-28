@@ -221,7 +221,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val jumpBack: ImageView
     private val jumpAhead: ImageView
     private val time: TextView
-    private val seek = SeekBar(context)
+    private val seek = FineSeekBar(context)
+    /** 🎯 A picture of where the seek bar is dragged, with the time. */
+    private val scrubPreview = ScrubPreview(context)
+    /** 🎯 One frame back / ahead (while paused; holding: a second). */
+    private lateinit var frameBack: TextView
+    private lateinit var frameAhead: TextView
     private val buttonsRow = LinearLayout(context)
     private val compactSlot = LinearLayout(context)
     private val bubble: TextView
@@ -396,6 +401,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         seek.progressTintList = ColorStateList.valueOf(context.color(R.color.accent))
         seek.thumbTintList = ColorStateList.valueOf(context.color(R.color.accent))
         seek.setOnSeekBarChangeListener(SeekEvents())
+        seek.onFineness = { scrubPreview.fineness(it) }
+        frameBack = context.barButton("◀|", "Back one frame (hold: back a second)") { stepFrames(-1) }.apply {
+            setOnLongClickListener { stepFrames(-framesPerSecond()); true }
+            named("tile:frameback")
+        }
+        frameAhead = context.barButton("|▶", "Ahead one frame (hold: ahead a second)") { stepFrames(1) }.apply {
+            setOnLongClickListener { stepFrames(framesPerSecond()); true }
+            named("tile:frameahead")
+        }
         compactSlot.orientation = LinearLayout.HORIZONTAL
 
         val row1 = LinearLayout(context).apply {
@@ -405,6 +419,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             addView(playButton)
             addView(jumpAhead)
             addView(nextButton)
+            addView(frameBack)
+            addView(frameAhead)
             addView(seek, lp(0, WRAP, 1f))
             addView(time)
             addView(compactSlot)
@@ -422,6 +438,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             addView(buttonsRow, lp(MATCH, WRAP))
         }
         addView(bottomBar, flp(MATCH, WRAP, Gravity.BOTTOM))
+        addView(scrubPreview, flp(WRAP, WRAP, Gravity.BOTTOM or Gravity.START))
         buildButtons()
     }
 
@@ -1550,6 +1567,60 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun setPlayIcon(playing: Boolean) {
         playButton.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
         playButton.contentDescription = if (playing) "Pause" else "Play"
+        paintFrameSteps(playing)
+    }
+
+    /** 🎯 The frame steps show while paused, on a tile big enough (not the clip wall). */
+    private fun paintFrameSteps(playing: Boolean = player.playWhenReady) {
+        if (!::frameBack.isInitialized) return
+        val v = if (!playing && !compact && mode != Mode.WALL) VISIBLE else GONE
+        frameBack.visibility = v
+        frameAhead.visibility = v
+    }
+
+    private fun framesPerSecond(): Int = (1000 / ScrubMath.frameMs(player.videoFormat?.frameRate ?: -1f)).toInt().coerceAtLeast(1)
+
+    /**
+     * 🎯 [n] frames ahead (or back): paused, to the exact frame, the time shown to the hundredth.
+     * Across an edit's parts too.
+     */
+    fun stepFrames(n: Int) {
+        host.onUserActivity()
+        if (player.playWhenReady) player.playWhenReady = false
+        val frame = ScrubMath.frameMs(player.videoFormat?.frameRate ?: -1f)
+        val d = barDuration()
+        val t = (barPosition() + n * frame).coerceIn(0L, if (d > 0) d else Long.MAX_VALUE)
+        player.setSeekParameters(SeekParameters.EXACT)
+        seekOnBar(t)
+        if (d > 0) seek.progress = ((t * SEEK_MAX) / d).toInt()
+        time.text = Format.hundredths(t)
+        lastStepAt = SystemClock.elapsedRealtime()
+    }
+
+    /** When a frame step last set the time (the ticking leaves it be for a moment); none yet: long ago. */
+    private var lastStepAt = Long.MIN_VALUE / 2
+
+    /** Where in which file the seek bar's time [t] is (an edit's part, or a clip's place in its video). */
+    private fun frameSource(t: Long): Pair<String, Long>? {
+        if (mode == Mode.EDIT) {
+            val (i, o) = EditPlan.locate(editParts, t)
+            val p = editParts.getOrNull(i) ?: return null
+            return p.video.uri to (p.start + o)
+        }
+        val item = player.currentMediaItem ?: return null
+        val uri = item.localConfiguration?.uri?.toString() ?: return null
+        return uri to (item.clippingConfiguration.startPositionMs + t)
+    }
+
+    /** Puts the preview over the seek bar's thumb at [progress], above the bottom bar. */
+    private fun placePreview(progress: Int) {
+        var x = seek.left.toFloat()
+        var v = seek.parent as? View
+        while (v != null && v !== this) { x += v.left; v = v.parent as? View }
+        val track = seek.width - seek.paddingLeft - seek.paddingRight
+        val cx = x + seek.paddingLeft + track.toFloat() * progress / SEEK_MAX
+        val w = scrubPreview.width.takeIf { it > 0 } ?: dp(168)
+        scrubPreview.translationX = (cx - w / 2f).coerceIn(0f, (width - w).toFloat().coerceAtLeast(0f))
     }
 
     /** Playing or about to (not paused, finished or failed). */
@@ -1647,6 +1718,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun buildButtons() {
         val many = host.tileCount() > 1
         compact = many && (width in 1 until dp(380) || height in 1 until dp(230))
+        paintFrameSteps()
         backButton.visibility = if (host.isFirst(this)) VISIBLE else GONE
         helpButton.visibility = if (host.isFirst(this) && !compact) VISIBLE else GONE
         nextButton.visibility = if (mode != Mode.NORMAL) VISIBLE else GONE
@@ -2193,6 +2265,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             if (d <= 0) return
             val target = d * progress / SEEK_MAX
             time.text = Format.dur(target)
+            // 🎯 The picture there, over the thumb; finer scrubbing shows the time to the hundredth.
+            val src = frameSource(target)
+            scrubPreview.at(src?.first, src?.second ?: 0, if (seek.fineness < 1f) Format.hundredths(target) else Format.dur(target))
+            placePreview(progress)
             val now = SystemClock.uptimeMillis()
             if (now - lastSeekAt > 120) {
                 lastSeekAt = now
@@ -2201,10 +2277,16 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             }
         }
 
-        override fun onStartTrackingTouch(sb: SeekBar) { seeking = true }
+        override fun onStartTrackingTouch(sb: SeekBar) {
+            seeking = true
+            (scrubPreview.layoutParams as LayoutParams).bottomMargin = bottomBar.height + dp(4)
+            scrubPreview.begin(width)
+            placePreview(sb.progress)
+        }
 
         override fun onStopTrackingTouch(sb: SeekBar) {
             seeking = false
+            scrubPreview.end()
             val d = barDuration()
             if (d > 0) {
                 player.setSeekParameters(SeekParameters.EXACT)
@@ -2242,7 +2324,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         val l = loop
         if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) loopAround(l)
-        if (!seeking && controlsShown && mode == Mode.EDIT) {
+        if (!seeking && controlsShown && mode == Mode.EDIT && SystemClock.elapsedRealtime() - lastStepAt > 1500) {
             // An edit: the whole edit's time (its parts at their speeds), the bar spanning all of it.
             val t = editPosition()
             val d = barDuration()
@@ -2253,7 +2335,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 left -> "${Format.dur(t)} / −${Format.dur((d - t).coerceAtLeast(0))}"
                 else -> "${Format.dur(t)} / ${Format.dur(d)}"
             }
-        } else if (!seeking && controlsShown) {
+        } else if (!seeking && controlsShown && SystemClock.elapsedRealtime() - lastStepAt > 1500) {
             val d = duration()
             if (d > 0) seek.progress = ((pos * SEEK_MAX) / d).toInt()
             // A clip in a clips loop: the time in the video, and where the clip ends (the bar spans the clip).

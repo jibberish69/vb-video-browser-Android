@@ -70,6 +70,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val saveAll: TextView
     /** 🎞 The strip of pictures with A and B to drag. */
     private val trim = TrimBar(context, this).apply { named("clip:trim") }
+    private val sceneButton: TextView
+    private val sceneLabel: TextView
+    private val saveScenes: TextView
+    private val sceneChips = LinearLayout(context)
+    private val sceneStrip: android.widget.HorizontalScrollView
+    /** 🎬 The scenes found in this video (empty: not looked, or none). */
+    private var scenes: List<LongRange> = emptyList()
+    private var sceneScan: SceneFinder.Scan? = null
     private val zoomButton: TextView
     private var lastSeekAt = 0L
     private val tick = object : Runnable {
@@ -123,6 +131,26 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         markBox.addView(marks, lp(MATCH, WRAP))
         markBox.addView(trim, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+
+        // 🎬 Scene finder: where the picture changes, as ticks on the strip and as scenes to tap.
+        sceneButton = context.pill("🎬 Find scenes") { findScenes() }.named("clip:scenes")
+        sceneLabel = context.text("", 13f, R.color.muted)
+        saveScenes = context.pill("★ All as clips") { saveAllScenes() }.named("clip:savescenes").apply { visibility = GONE }
+        markBox.addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(sceneButton, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            addView(sceneLabel, lp(0, WRAP, 1f))
+            addView(saveScenes, lp(WRAP, WRAP))
+        }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        sceneChips.orientation = HORIZONTAL
+        sceneStrip = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(sceneChips)
+            visibility = GONE
+            named("clip:scenelist")
+        }
+        markBox.addView(sceneStrip, lp(MATCH, WRAP).apply { topMargin = dp(2) })
 
         targetLabel = context.text("", 13f, R.color.muted)
         val nudges = LinearLayout(context).apply {
@@ -210,6 +238,12 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         if (tile !== t || videoKey != t.ref?.key) {
             a = -1; b = -1; target = 'A'
             trim.zoomTo(null)
+        }
+        // 🎬 Another video: its scenes if they're known, else none yet.
+        if (tile !== t || videoKey != t.ref?.key) {
+            scenes = emptyList(); sceneChips.removeAllViews(); sceneStrip.visibility = GONE; saveScenes.visibility = GONE
+            sceneLabel.text = ""; sceneButton.text = "🎬 Find scenes"; trim.setScenes(emptyList())
+            t.ref?.let { r -> SceneFinder.known(r.uri, t.duration())?.let { showScenes(it, t.duration()) } }
         }
         tile = t
         videoKey = t.ref?.key
@@ -353,6 +387,74 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         a = -1; b = -1; target = 'A'
         paint()
     }
+
+    /* ---------- 🎬 scenes ---------- */
+
+    private fun findScenes() {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        val d = t.duration()
+        val scan = sceneScan
+        if (scan != null && !scan.done && !scan.cancelled) { SceneFinder.cancel(); sceneLabel.text = "Stopped"; sceneButton.text = "🎬 Find scenes"; return }
+        if (ref.isRemote) { Toast.makeText(context, "Scenes are found in videos on the phone", Toast.LENGTH_SHORT).show(); return }
+        if (d <= 0) return
+        sceneScan = SceneFinder.find(context, ref.uri, d) { paintScenes(it) }
+    }
+
+    private fun paintScenes(scan: SceneFinder.Scan) {
+        val t = tile ?: return
+        if (t.ref?.uri != scan.uri) return
+        if (!scan.done) {
+            if (scan.cancelled) return
+            sceneButton.text = "⏹ Stop"
+            sceneLabel.text = "Finding scenes… ${(scan.progress * 100).toInt()} %"
+            return
+        }
+        sceneButton.text = "🎬 Find scenes"
+        val cuts = scan.cuts
+        if (cuts == null) { sceneLabel.text = "Couldn't look through this video"; return }
+        showScenes(cuts, scan.durationMs)
+    }
+
+    private fun showScenes(cuts: List<Long>, durationMs: Long) {
+        scenes = app.videobrowser.player.player.SceneMath.scenes(cuts, durationMs)
+        trim.setScenes(cuts)
+        sceneLabel.text = if (scenes.size <= 1) "One scene: no clear changes" else "${scenes.size} scenes · tap one for A–B"
+        sceneChips.removeAllViews()
+        if (scenes.size > 1) scenes.forEachIndexed { i, r ->
+            sceneChips.addView(context.pill("${i + 1} · ${Format.dur(r.first)}–${Format.dur(r.last)}") { pickScene(r) }.named("clip:scene$i"),
+                lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+        }
+        sceneStrip.visibility = if (scenes.size > 1) VISIBLE else GONE
+        saveScenes.visibility = sceneStrip.visibility
+    }
+
+    /** 🎬 A scene tapped: A and B around it, the picture at its start, the strip close up on it. */
+    internal fun pickScene(r: LongRange) {
+        a = r.first; b = r.last; target = 'A'
+        tile?.player?.seekTo(r.first)
+        val whole = maxOf(tile?.duration() ?: 0, r.last)
+        val pad = maxOf((r.last - r.first) / 10, 500L)
+        trim.zoomTo((r.first - pad).coerceAtLeast(0)..(r.last + pad).coerceAtMost(whole))
+        paint()
+    }
+
+    /** ★ Every scene saved as a clip (one already saved with the same times isn't saved twice). */
+    private fun saveAllScenes() {
+        val ref = tile?.ref ?: return
+        val have = Store.clips(ref.key).map { it.start to it.end }.toSet()
+        var n = 0
+        for (r in scenes) {
+            if (r.last - r.first < app.videobrowser.player.player.ClipPlan.MIN_CLIP_MS || (r.first to r.last) in have) continue
+            Store.addClip(ref, r.first, r.last, repeat, rating, null)
+            n++
+        }
+        Toast.makeText(context, if (n == 0) "They're all saved already" else "Saved $n clip${if (n == 1) "" else "s"}: ▤ Saved clips", Toast.LENGTH_SHORT).show()
+        paintList()
+    }
+
+    /** For tests: the scenes showing. */
+    internal fun scenesForTest() = scenes
 
     private fun cycleRepeat() {
         val opts = intArrayOf(1, 2, 3, 5, 10)
