@@ -18,6 +18,7 @@ import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
+import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
@@ -321,6 +322,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun setMark(which: Char) {
         val t = tile ?: return
+        buzz()
         val p = t.position()
         if (which == 'A') {
             a = p

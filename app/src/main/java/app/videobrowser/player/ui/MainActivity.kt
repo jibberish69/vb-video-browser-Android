@@ -78,6 +78,8 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
         } else {
             library.reload()
         }
+        // 🏠 ▶ Continue on the app's icon.
+        if (savedInstanceState == null) fromShortcut(intent)
         // VB Player stopped last time: offer the report first (the rest waits for another day).
         if (app.videobrowser.player.util.CrashLog.pending(this) != null && savedInstanceState == null) {
             library.post { if (!isFinishing) app.videobrowser.player.util.CrashLog.offer(this) }
@@ -138,6 +140,20 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
             }
             .setNegativeButton("Not now", null)
             .show()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        fromShortcut(intent)
+    }
+
+    /** 🏠 ▶ Continue: plays the video it names, or says why not. */
+    private fun fromShortcut(i: Intent?) {
+        if (i?.action != Shortcuts.ACTION || !i.hasExtra(Shortcuts.EXTRA_CONTINUE)) return
+        val r = Shortcuts.continueFrom(i)
+        i.removeExtra(Shortcuts.EXTRA_CONTINUE)
+        androidx.core.content.pm.ShortcutManagerCompat.reportShortcutUsed(this, Shortcuts.CONTINUE)
+        if (r != null) play(listOf(r)) else android.widget.Toast.makeText(this, "That video isn't in the library any more", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     override fun onPlay(refs: List<VideoRef>) = play(refs)
@@ -251,6 +267,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
         super.onStop()
         Store.flush()
         ContinueWidget.update(this)
+        Shortcuts.update(this)
     }
 
     companion object {

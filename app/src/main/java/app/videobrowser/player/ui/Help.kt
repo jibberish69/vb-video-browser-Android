@@ -46,6 +46,7 @@ object Help {
 • ⋮ → <b>🧹 Find videos kept twice</b> finds the same video saved more than once (the same size and the same bytes). Each keeps its oldest copy (tap another to keep that one); 🗑 deletes the others, and their clips, marks and history move to the copy kept.<br>
 • ⋮ → <b>📊 Watch stats</b>: time watched today, each of the last seven days and in all, the videos and folders you watch most, and what you've saved. The private area's videos are never counted there.<br>
 • <b>🧩 On the home screen</b>: hold an empty spot → Widgets → VB Player → <b>Continue watching</b>. It shows the last three videos you stopped part way, with the time left; tap one to carry on. Private videos never show there.<br>
+• <b>🏠 Hold VB Player's icon</b> on the home screen: ▶ Continue (the last video you stopped part way, never a private one), ▦ Clip wall and ✂ Clips. Drag one out to keep it on the home screen.<br>
 • ⋮ has Open a file, Open a link, ⚙ Settings and this help.<br>
 • When a video ends it plays again. ⚙ Settings → Playback can make it stop instead.
 """),

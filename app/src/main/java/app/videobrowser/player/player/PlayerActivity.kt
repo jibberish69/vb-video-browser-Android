@@ -39,6 +39,7 @@ import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.ui.Help
 import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.R
+import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
@@ -1033,7 +1034,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             45 -> if (sync != null) stopSync() else startSync(fromStart = false)
             46 -> startSync(fromStart = true)
             44 -> pickClip(tile)
-            47 -> Toast.makeText(this, tile.markHere()?.let { "📍 Marked ${app.videobrowser.player.util.Format.dur(it)}" } ?: "There's a mark there already", Toast.LENGTH_SHORT).show()
+            47 -> Toast.makeText(this, tile.markHere()?.let { tile.buzz(); "📍 Marked ${app.videobrowser.player.util.Format.dur(it)}" } ?: "There's a mark there already", Toast.LENGTH_SHORT).show()
             48 -> showMarks(tile)
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
@@ -1824,7 +1825,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         super.onStop()
         app.videobrowser.player.util.CrashLog.note("player: stop, ${grid.order.size} showing")
         // 🧩 Where the videos were left: the home-screen widget carries on from there.
-        if (!isPrivate) app.videobrowser.player.ui.ContinueWidget.update(this)
+        if (!isPrivate) { app.videobrowser.player.ui.ContinueWidget.update(this); app.videobrowser.player.ui.Shortcuts.update(this) }
         if (isPrivate) guard.stop()
         if (::root.isInitialized) { root.removeCallbacks(syncTick); root.removeCallbacks(watchDecoders) }
         // 🎧 ⚙ Keep playing the sound: the video with sound plays on (sound only); the others pause.

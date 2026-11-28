@@ -60,5 +60,7 @@
     <style name="Accent.Green" parent=""><item name="colorPrimary">#FF22A06B</item><item name="colorSecondary">#FF22A06B</item><item name="colorSecondaryContainer">#5522A06B</item><item name="colorPrimaryContainer">#5522A06B</item></style>
     <style name="Accent.Purple" parent=""><item name="colorPrimary">#FF8B5CF6</item><item name="colorSecondary">#FF8B5CF6</item><item name="colorSecondaryContainer">#558B5CF6</item><item name="colorPrimaryContainer">#558B5CF6</item></style>
     <style name="Accent.Orange" parent=""><item name="colorPrimary">#FFF97316</item><item name="colorSecondary">#FFF97316</item><item name="colorSecondaryContainer">#55F97316</item><item name="colorPrimaryContainer">#55F97316</item></style>
+    <!-- 🎨 From your wallpaper: Android's own colours on 12 and newer (values-v31); red before. -->
+    <style name="Accent.Wallpaper" parent="Accent.Red" />
     <style name="Accent.Pink" parent=""><item name="colorPrimary">#FFEC4899</item><item name="colorSecondary">#FFEC4899</item><item name="colorSecondaryContainer">#55EC4899</item><item name="colorPrimaryContainer">#55EC4899</item></style>
 </resources>

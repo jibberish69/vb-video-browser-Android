@@ -122,6 +122,7 @@ class SettingsActivity : VBActivity() {
         fun speeds(a: FloatArray) = a.map { if (it == 0f) "Off" else app.videobrowser.player.util.Format.speed(it) }
 
         section("👆 Gestures")
+        toggle("Vibrate on taps", "A light buzz for double-tap jumps, A and B, marks, picking videos and pinching the library.", Prefs.haptics) { Prefs.haptics = it }
         choice("Double-tap the left side: jump back", Prefs.jumpChoices.map(::secs), Prefs.jumpChoices.indexOf(Prefs.skipBackSecs).coerceAtLeast(0)) {
             Prefs.skipBackSecs = Prefs.jumpChoices[it]
         }

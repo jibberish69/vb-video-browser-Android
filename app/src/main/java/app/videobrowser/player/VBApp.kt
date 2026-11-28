@@ -18,7 +18,10 @@ class VBApp : Application() {
         CrashLog.install(this)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         // 🧩 A video hidden or deleted: the home-screen widget never goes on showing it.
-        app.videobrowser.player.data.Store.privacyHook = { app.videobrowser.player.ui.ContinueWidget.update(this) }
+        app.videobrowser.player.data.Store.privacyHook = {
+            app.videobrowser.player.ui.ContinueWidget.update(this)
+            app.videobrowser.player.ui.Shortcuts.update(this)
+        }
     }
 
     private val screenOff = object : BroadcastReceiver() {

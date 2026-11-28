@@ -52,6 +52,7 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
@@ -2237,6 +2238,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     private fun doSkip(side: Int, secs: Int, t: Long) {
         val total = skipRun.add(side, secs, t)
+        buzz()
         seekBy(side * secs * 1000L)
         showBubble(Format.jump(total), Gravity.CENTER_VERTICAL or (if (side < 0) Gravity.START else Gravity.END))
         onGesture?.invoke(if (side < 0) Gesture.SKIP_BACK else Gesture.SKIP_AHEAD)

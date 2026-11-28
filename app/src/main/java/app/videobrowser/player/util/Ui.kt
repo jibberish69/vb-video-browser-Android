@@ -117,3 +117,12 @@ fun View.findNamed(name: String): View? {
     if (this is ViewGroup) for (i in 0 until childCount) getChildAt(i).findNamed(name)?.let { return it }
     return null
 }
+
+/**
+ * 📳 A light buzz for a touch that did something: a jump, A or B, a mark, picking a video, a pinch
+ * step (⚙ Settings → Gestures → Vibrate on taps). [strong]: a long press's firmer one.
+ */
+fun View.buzz(strong: Boolean = false) {
+    if (!app.videobrowser.player.data.Prefs.ready || !app.videobrowser.player.data.Prefs.haptics) return
+    performHapticFeedback(if (strong) android.view.HapticFeedbackConstants.LONG_PRESS else android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+}

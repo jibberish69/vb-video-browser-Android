@@ -32,6 +32,7 @@ import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.TrustedApps
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
@@ -391,6 +392,7 @@ class LibraryPanel(
         val next = LibraryMath.nextColumns(now, step)
         if (next == now) return
         Prefs.columns = next
+        buzz()
         (grid.layoutManager as GridLayoutManager).spanCount = columns()
         adapter.notifyDataSetChanged()
     }
@@ -1036,6 +1038,7 @@ class LibraryPanel(
     /** Long-press picks videos to play together (up to twelve); tapping then adds more. */
     @Suppress("UNUSED_PARAMETER")
     private fun onTileLongPress(ref: VideoRef, anchor: View) {
+        anchor.buzz(strong = true)
         toggleSelect(ref)
     }
 

@@ -131,6 +131,11 @@ object Prefs {
         set(v) = sp.edit().putBoolean("privateScanAll", v).apply()
 
     /** Private area: folders picked by the user (document-tree addresses). */
+    /** 📳 A light buzz for jumps, A and B, marks, picking videos. */
+    var haptics: Boolean
+        get() = sp.getBoolean("haptics", true)
+        set(v) = sp.edit().putBoolean("haptics", v).apply()
+
     /** 🙈 Folders left out of the library (their names, as the phone gives them). The videos stay on the phone. */
     var hiddenFolders: Set<String>
         get() = sp.getStringSet("hiddenFolders", emptySet())?.toSet() ?: emptySet()

@@ -37,6 +37,8 @@ import app.videobrowser.player.data.QuickLock
 import app.videobrowser.player.data.VaultStorage
 import app.videobrowser.player.util.color
 import app.videobrowser.player.util.Looks
+import app.videobrowser.player.util.buzz
+import app.videobrowser.player.ui.Shortcuts
 import org.junit.Assert.assertNotEquals
 import app.videobrowser.player.edits.FadeSound
 import app.videobrowser.player.edits.FadeMatrix
@@ -1246,6 +1248,51 @@ class ScreensTest {
         Store.setPrivate(listOf(ref(0)), true); idle()
         assertTrue(!shown().contains(ref(0).name.substringBeforeLast('.')))
         assertTrue(shown().contains(ref(1).name.substringBeforeLast('.')))
+    }
+
+    @Test fun theAppIconsShortcutsCarryOnAndNeverShowAPrivateVideo() {
+        Store.addView(ref(0)); Store.savePosition(ref(0), 70_000, ref(0).durationMs)
+        Shortcuts.update(app)
+        fun dynamic() = androidx.core.content.pm.ShortcutManagerCompat.getDynamicShortcuts(app)
+        assertEquals(listOf(Shortcuts.CONTINUE, "wall", "clips"), dynamic().sortedBy { it.rank }.map { it.id })
+        val cont = dynamic().first { it.id == Shortcuts.CONTINUE }
+        assertTrue(cont.longLabel.toString(), cont.longLabel.toString().contains(ref(0).name.substringBeforeLast('.')))
+        assertEquals("never taken for an open with", Shortcuts.ACTION, cont.intent.action)
+        // Tapped: the library plays it.
+        val home = open(Robolectric.buildActivity(MainActivity::class.java, cont.intent))
+        idle(20)
+        val started = shadowOf(home).nextStartedActivity
+        assertEquals(ref(0).uri, androidx.core.content.IntentCompat.getParcelableArrayListExtra(started, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!.single().uri)
+        // Hidden: Continue goes at once (the wall and clips stay).
+        Store.setPrivate(listOf(ref(0)), true); idle()
+        assertEquals(listOf("wall", "clips"), dynamic().sortedBy { it.rank }.map { it.id })
+        // One pinned before: tapped now, it doesn't play the private video.
+        assertEquals(null, Shortcuts.continueFrom(cont.intent))
+    }
+
+    @Test fun theWallpapersColoursAreAnAccentOnAndroid12AndAVibrationCanBeTurnedOff() {
+        assertTrue(Looks.accents.any { it.first == Looks.WALLPAPER })
+        Looks.set(app, accent = Looks.WALLPAPER)
+        assertEquals(R.style.Accent_Wallpaper, Looks.accentStyle(app))
+        assertEquals(app.getColor(android.R.color.system_accent1_300), Looks.accentColor(app))
+        Looks.set(app, accent = "red")
+        // 📳 On by default; off in ⚙ Settings, nothing buzzes.
+        val v = View(app)
+        v.buzz()
+        assertEquals(android.view.HapticFeedbackConstants.KEYBOARD_TAP, shadowOf(v).lastHapticFeedbackPerformed())
+        val settings = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        assertTrue(treeText(settings.window.decorView).contains("Vibrate on taps"))
+        Prefs.haptics = false
+        val w = View(app)
+        w.buzz()
+        assertEquals(-1, shadowOf(w).lastHapticFeedbackPerformed())
+        Prefs.haptics = true
+    }
+
+    @Test @Config(sdk = [30])
+    fun beforeAndroid12ThereIsNoWallpaperAccent() {
+        assertTrue(Looks.accents.none { it.first == Looks.WALLPAPER })
     }
 
     @Test fun aPlaylistWithAHiddenVideoIsOnlyInThePrivateArea() {

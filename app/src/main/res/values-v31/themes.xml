@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 🎨 From your wallpaper: the phone's own colours (Android 12 and newer). -->
+    <style name="Accent.Wallpaper" parent="">
+        <item name="colorPrimary">@android:color/system_accent1_300</item>
+        <item name="colorSecondary">@android:color/system_accent1_300</item>
+        <item name="colorSecondaryContainer">@android:color/system_accent1_700</item>
+        <item name="colorPrimaryContainer">@android:color/system_accent1_700</item>
+    </style>
+</resources>

@@ -2,6 +2,7 @@ package app.videobrowser.player.util
 
 import android.app.Activity
 import android.content.Context
+import android.os.Build
 import android.content.ContextWrapper
 import android.content.res.Configuration
 import androidx.core.content.ContextCompat
@@ -20,7 +21,11 @@ object Looks {
     val themes = listOf(DARK to "Dark", LIGHT to "Light", BLACK to "True black (OLED)")
 
     /** Accent colours: name, label, colour. */
-    val accents = listOf(
+    /** The accent colours (🎨 From your wallpaper on Android 12 and newer: Android's own colours for the phone). */
+    val accents: List<Triple<String, String, Int>> get() = fixedAccents + if (Build.VERSION.SDK_INT >= 31) listOf(Triple(WALLPAPER, "🎨 From your wallpaper", 0)) else emptyList()
+    const val WALLPAPER = "wallpaper"
+
+    private val fixedAccents = listOf(
         Triple("red", "Red", 0xFFE5383B.toInt()),
         Triple("blue", "Blue", 0xFF3B82F6.toInt()),
         Triple("green", "Green", 0xFF22A06B.toInt()),
@@ -71,7 +76,11 @@ object Looks {
         version++
     }
 
-    fun accentColor(context: Context): Int = accents.first { it.first == accent(context) }.third
+    fun accentColor(context: Context): Int {
+        val a = accent(context)
+        if (a == WALLPAPER && Build.VERSION.SDK_INT >= 31) return context.getColor(if (isLight(context)) android.R.color.system_accent1_600 else android.R.color.system_accent1_300)
+        return accents.first { it.first == a }.third
+    }
 
     /** The screen a context belongs to (views and dialogs are made with it, or a wrapper around it). */
     private fun activityOf(context: Context): Activity? {
@@ -116,6 +125,7 @@ object Looks {
         "purple" -> R.style.Accent_Purple
         "orange" -> R.style.Accent_Orange
         "pink" -> R.style.Accent_Pink
+        WALLPAPER -> R.style.Accent_Wallpaper
         else -> R.style.Accent_Red
     }
 
