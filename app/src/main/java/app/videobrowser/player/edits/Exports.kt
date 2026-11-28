@@ -102,10 +102,11 @@ object Exports {
 
     /**
      * Whether a job's video must be saved privately: if it was when asked for, or if any video in
-     * the [parts] it is made from has been hidden since (it never becomes public on its own).
+     * the [parts] it is made from has been hidden since, even one renamed or moved meanwhile (it
+     * never becomes public on its own).
      */
     fun stillPrivate(job: Job, parts: List<app.videobrowser.player.data.EditPart>): Boolean =
-        job.private || parts.any { Store.isPrivate(it.video.key) }
+        job.private || parts.any { Store.isPrivateNow(it.video) }
 
     /** Saves [e] as a video file (or a GIF), after any already waiting, in the background with a notification. */
     fun start(context: Context, e: Edit, options: ExportPlan.Options = ExportPlan.Options()) {

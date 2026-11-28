@@ -312,6 +312,29 @@ object Store {
     @Synchronized
     fun isPrivate(key: String) = key in privateKeys
 
+    /** ✏ Renamed or moved videos, since VB Player started: old key to new key, old address to new address. */
+    private val movedKeys = HashMap<String, String>()
+    private val movedUris = HashMap<String, String>()
+
+    /**
+     * Is [v] private now, even if it has been renamed or moved since it was taken (a save under way
+     * holds the video as it was when the save began)? By its key or its address, following where it went.
+     */
+    @Synchronized
+    fun isPrivateNow(v: VideoRef): Boolean {
+        var key = v.key
+        var uri = v.uri
+        repeat(16) {
+            if (key in privateKeys || records.values.any { it.ref.uri == uri && it.ref.key in privateKeys }) return true
+            val nk = movedKeys[key]
+            val nu = movedUris[uri]
+            if (nk == null && nu == null) return false
+            key = nk ?: key
+            uri = nu ?: uri
+        }
+        return false
+    }
+
     /** Is the video at this address one that's private (whatever name or size it's given)? */
     @Synchronized
     fun isPrivateUri(uri: String): Boolean = records.values.any { it.ref.uri == uri && it.ref.key in privateKeys }
@@ -334,6 +357,9 @@ object Store {
      */
     fun relocate(from: VideoRef, to: VideoRef, private: Boolean) {
         synchronized(this) {
+            // ✏ Remembered, so a check made with the video as it was (a save under way) finds it as it is.
+            if (from.key != to.key) movedKeys[from.key] = to.key
+            if (from.uri != to.uri) movedUris[from.uri] = to.uri
             val r = records.remove(from.key)
             val old = records[to.key]
             when {
@@ -370,6 +396,8 @@ object Store {
         records.clear()
         privateKeys.clear()
         edits.clear()
+        movedKeys.clear()
+        movedUris.clear()
         file = null
     }
 

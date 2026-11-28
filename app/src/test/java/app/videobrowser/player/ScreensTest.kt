@@ -3350,6 +3350,38 @@ class ScreensTest {
         Prefs.lockAfterMs = 0
     }
 
+    @Test fun leftForASystemScreenThePrivateAreaStaysOpenOnlyAWhile() {
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val c = Robolectric.buildActivity(PrivateActivity::class.java)
+        open(c); idle(20)
+        // Off to the folder picker (or Android's settings): not locked on the way out…
+        val guard = PrivateActivity::class.java.getDeclaredField("guard").apply { isAccessible = true }.get(c.get()) as Privacy.Guard
+        guard.expectReturn()
+        c.pause().stop(); idle()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(1))
+        assertTrue("a minute in the picker: still open", Privacy.unlocked)
+        // …but Home from there and away for longer: locked, though the lock timer is "at once".
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(3))
+        assertTrue("away past the grace: locked", !Privacy.unlocked)
+        c.restart().start(); idle()
+        assertTrue("coming back closes it (the PIN again)", c.get().isFinishing)
+    }
+
+    @Test fun aSaveUnderWayStaysPrivateWhenItsVideoIsRenamedThenHidden() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Trip", listOf(EditPart(ref(0), 0, 5_000))))
+        val job = Exports.Job(e.id, e.name, false)
+        val parts = e.parts // as the save took them, before the rename
+        // Renamed in the middle of the save (a new name: a new key), then hidden.
+        val renamed = ref(0).copy(name = "Trip, renamed.mp4", uri = "file:///data/moved/Trip.mp4")
+        Store.relocate(ref(0), renamed, private = false)
+        assertTrue("not private yet", !Exports.stillPrivate(job, parts))
+        Store.setPrivate(listOf(renamed), true)
+        assertTrue("found through where it went", Exports.stillPrivate(job, parts))
+        assertTrue(Store.isPrivateNow(ref(0)))
+        assertTrue(!Store.isPrivateNow(ref(1)))
+    }
+
     @Test fun videosPlayInSyncFollowingTheOneLastTouched() {
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Left.mp4", 600_000), longRef("Right.mp4", 600_000)))))
         idle()

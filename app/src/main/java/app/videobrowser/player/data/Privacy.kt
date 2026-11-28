@@ -45,12 +45,17 @@ object Privacy {
     var unlocked = false
         private set
         get() {
-            if (field && showing == 0 && leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt >= Prefs.lockAfterMs) lock()
+            if (field && showing == 0 && leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt >= allowMs) lock()
             return field
         }
     private var showing = 0
     /** When the last private screen went away (the lock timer counts from there); 0 while one shows. */
     private var leftAt = 0L
+    /** How long after [leftAt] it stays open: the lock timer, or a system screen's short grace. */
+    private var allowMs = 0L
+
+    /** Left for a system screen (the folder picker, Android's settings): open this long at most, if the lock timer is shorter. */
+    const val SYSTEM_SCREEN_MS = 3 * 60_000L
 
     fun unlock() { unlocked = true; leftAt = 0L }
 
@@ -92,13 +97,19 @@ object Privacy {
 
         fun stop() {
             if (counted) { counted = false; showing = maxOf(0, showing - 1) }
-            if (showing == 0 && !activity.isChangingConfigurations && !expectReturn) {
-                // ⚙ Lock timer: still open for a while (the screen turning off locks it anyway, see VBApp).
-                if (Prefs.lockAfterMs > 0 && unlocked) leftAt = android.os.SystemClock.elapsedRealtime() else lock()
+            if (showing == 0 && !activity.isChangingConfigurations) {
+                when {
+                    // Off to a system screen on purpose: open while it's used, but only for a while (left
+                    // from there for Home, it locks like any other leaving once that's up).
+                    expectReturn -> if (unlocked) { leftAt = android.os.SystemClock.elapsedRealtime(); allowMs = maxOf(Prefs.lockAfterMs, SYSTEM_SCREEN_MS) }
+                    // ⚙ Lock timer: still open for a while (the screen turning off locks it anyway, see VBApp).
+                    Prefs.lockAfterMs > 0 && unlocked -> { leftAt = android.os.SystemClock.elapsedRealtime(); allowMs = Prefs.lockAfterMs }
+                    else -> lock()
+                }
             }
         }
     }
 
     /** For tests. */
-    fun resetForTest() { unlocked = false; showing = 0; leftAt = 0L }
+    fun resetForTest() { unlocked = false; showing = 0; leftAt = 0L; allowMs = 0L }
 }

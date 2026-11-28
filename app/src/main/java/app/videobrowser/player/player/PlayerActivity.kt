@@ -1392,7 +1392,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                     if (keepPrivate) Uri.fromFile(PrivatePictures.save(app, pic, name)) to true
                     else try {
                         // Hidden while its frame was being read: it stays private after all.
-                        Frames.save(app, pic, name, staysPrivate = { Store.isPrivate(r.key) || Store.isPrivateUri(r.uri) }) to false
+                        Frames.save(app, pic, name, staysPrivate = { Store.isPrivateNow(r) }) to false
                     } catch (_: Frames.BecamePrivate) {
                         Uri.fromFile(PrivatePictures.save(app, pic, name)) to true
                     }
