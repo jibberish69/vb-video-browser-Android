@@ -3313,6 +3313,22 @@ class ScreensTest {
         assertTrue(Exports.job(e.id)!!.private)
     }
 
+    @Test fun aRunningJobWhoseEditWasDeletedStillHidesItsNameOnceItsVideoIsHidden() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
+        Exports.start(app, e)
+        // Being made, as the export service starts it: what it's made from stays with it.
+        Exports.current = Exports.next()!!.also { it.parts = e.parts }
+        // Its edit deleted: the export goes on.
+        Store.deleteEdit(e.id)
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        assertTrue(treeText(jobs.window.decorView).contains("Beach clips"))
+        Store.setPrivate(listOf(ref(0)), true); idle()
+        val t = treeText(jobs.window.decorView)
+        assertTrue(t, t.contains("🔒 A private video") && !t.contains("Beach clips"))
+        assertTrue(Exports.current!!.private)
+    }
+
     @Test fun aPlayerComingBackFollowsTheScreenshotSettingAsItIsNow() {
         Prefs.secureEverywhere = false
         val c = Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0))))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.ExportPlan
@@ -24,6 +25,8 @@ object Exports {
             internal set
         /** Set on the main thread, read by the thread putting the file in place. */
         @Volatile internal var cancelled = false
+        /** What it is made from, once it has started (its edit may be changed or deleted meanwhile). */
+        @Volatile internal var parts: List<EditPart> = emptyList()
         /**
          * The file it is made in, its own: a cancelled attempt still being put in place cleans up
          * after itself later, and must never delete a newer attempt's file for the same edit.
@@ -65,13 +68,16 @@ object Exports {
 
     /**
      * A video in a job's edit hidden since it was queued: the job is private from then on (it never
-     * becomes public again). True if any changed.
+     * becomes public again). True if any changed. Checked in the edit as saved (a waiting job reads
+     * it when it starts) and, once it has started, in the [Job.parts] it is made from, which go on
+     * being made even if the edit is deleted.
      */
     fun refreshPrivacy(): Boolean {
         var any = false
         for (j in waiting + listOfNotNull(current)) {
             if (j.private) continue
-            if (Store.edit(j.editId)?.let { Store.isPrivateEdit(it) } == true) { j.private = true; any = true }
+            val e = Store.edit(j.editId)
+            if ((e != null && Store.isPrivateEdit(e)) || stillPrivate(j, j.parts)) { j.private = true; any = true }
         }
         return any
     }
@@ -105,7 +111,7 @@ object Exports {
      * the [parts] it is made from has been hidden since, even one renamed or moved meanwhile (it
      * never becomes public on its own).
      */
-    fun stillPrivate(job: Job, parts: List<app.videobrowser.player.data.EditPart>): Boolean =
+    fun stillPrivate(job: Job, parts: List<EditPart>): Boolean =
         job.private || parts.any { Store.isPrivateNow(it.video) }
 
     /** Saves [e] as a video file (or a GIF), after any already waiting, in the background with a notification. */

@@ -103,7 +103,9 @@ class ExportService : Service() {
             finish(job, null, "the edit was deleted")
             return
         }
-        // A video in it may have been hidden while it waited: then it's saved privately.
+        // A video in it may have been hidden while it waited: then it's saved privately. What it's
+        // made from stays with it, for that check while it's made (the edit may be deleted meanwhile).
+        job.parts = e.parts
         job.private = Exports.stillPrivate(job, e.parts)
         working = true
         Exports.current = job
