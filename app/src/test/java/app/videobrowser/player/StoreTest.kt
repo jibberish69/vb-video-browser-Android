@@ -28,6 +28,44 @@ class StoreTest {
 
     @After fun tearDown() = Store.resetForTest()
 
+    @Test fun playlistsKeepTheirOrderAreSavedAndStayPrivateOnceTheyAre() {
+        val a = VideoRef("content://a", "A.mp4", 1)
+        val b = VideoRef("content://b", "B.mp4", 2)
+        val c = VideoRef("content://c", "C.mp4", 3)
+        val trip = Store.newPlaylist("  Road trip ", listOf(a, b, a), private = false)
+        assertEquals("named, trimmed, each video once", "Road trip", trip.name)
+        assertEquals(listOf(a, b), trip.videos)
+        assertEquals("added at the end, those already in stay", 1, Store.addToPlaylist(trip.id, listOf(b, c)))
+        assertEquals(listOf("A.mp4", "B.mp4", "C.mp4"), Store.playlist(trip.id)!!.videos.map { it.name })
+        Store.movePlaylistVideos(trip.id, setOf(c.key), toTop = true)
+        assertEquals(listOf("C.mp4", "A.mp4", "B.mp4"), Store.playlist(trip.id)!!.videos.map { it.name })
+        Store.movePlaylistVideos(trip.id, setOf(c.key), toTop = false)
+        Store.removeFromPlaylist(trip.id, setOf(a.key))
+        assertEquals(listOf("B.mp4", "C.mp4"), Store.playlist(trip.id)!!.videos.map { it.name })
+        Store.renamePlaylist(trip.id, "Summer")
+        // Kept in the saved file.
+        val back = Store.Codec.decodePlaylists(Store.Codec.encode(emptyMap(), playlists = listOf(Store.playlist(trip.id)!!)))
+        assertEquals(listOf("Summer"), back.map { it.name })
+        assertEquals(listOf("B.mp4", "C.mp4"), back.single().videos.map { it.name })
+        // 🔒 A video in it hidden: it's private (shown only there), and stays so once its private video is gone.
+        assertEquals(listOf(trip.id), Store.playlists(private = false).map { it.id })
+        Store.setPrivate(listOf(b), true)
+        assertTrue(Store.playlists(private = false).isEmpty())
+        assertEquals(listOf(trip.id), Store.playlists(private = true).map { it.id })
+        Store.forget(listOf(b))
+        assertEquals("the playlist stays, without the deleted video", listOf("C.mp4"), Store.playlist(trip.id)!!.videos.map { it.name })
+        assertTrue("still private: its name isn't shown outside", Store.playlists(private = false).isEmpty())
+        // Made in the private area: private, even with nothing private in it.
+        val mine = Store.newPlaylist("Mine", listOf(c), private = true)
+        assertTrue(Store.isPrivatePlaylist(mine))
+        // A video renamed or moved: the playlist follows it.
+        val c2 = c.copy(uri = "content://c2", name = "C2.mp4")
+        Store.relocate(c, c2, private = false)
+        assertEquals(listOf("C2.mp4"), Store.playlist(mine.id)!!.videos.map { it.name })
+        Store.deletePlaylist(mine.id)
+        assertNull(Store.playlist(mine.id))
+    }
+
     @Test fun noWatchHistoryWhileIncognito() {
         app.videobrowser.player.data.Prefs.init(ApplicationProvider.getApplicationContext())
         app.videobrowser.player.data.Prefs.incognito = true

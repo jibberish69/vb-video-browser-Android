@@ -389,6 +389,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (asked.isEmpty()) return false
         val refs = asked.filter { allowed(it) }
         if (refs.isEmpty()) { refusePrivate(); return true }
+        // 📃 A playlist: one tile, each video whole, one after another, round and round.
+        i.getStringExtra(EXTRA_LIST)?.let { name ->
+            addTile().openClips(refs, list = name)
+            paintAllSound()
+            return true
+        }
         if (i.getBooleanExtra(EXTRA_LOOP_CLIPS, false)) {
             // One tile: each video's clips (or the whole video), one after another, round and round.
             val t = addTile()
@@ -1827,6 +1833,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         const val EXTRA_ZOOM_X = "zoomX"
         const val EXTRA_ZOOM_Y = "zoomY"
         const val EXTRA_LOOP_CLIPS = "loopClips"
+        /** 📃 The videos are a playlist, by this name: played whole, one after another, in one tile. */
+        const val EXTRA_LIST = "list"
         /** ▤ The saved clip (its id) a clips loop starts at. */
         const val EXTRA_START_CLIP = "startClip"
         const val EXTRA_WHOLE = "whole"
@@ -1863,6 +1871,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
         /** One tile looping each video's clips (or the whole video, if it has none), one after another. */
         fun loopIntent(context: Context, refs: List<VideoRef>): Intent = intent(context, refs).putExtra(EXTRA_LOOP_CLIPS, true)
+        /** 📃 Plays [refs] whole, one after another in one tile, as the playlist [name]. */
+        fun listIntent(context: Context, refs: List<VideoRef>, name: String): Intent = intent(context, refs).putExtra(EXTRA_LIST, name)
 
         fun wallIntent(context: Context, minStars: Int, query: String, inOrder: Boolean, tag: String = ""): Intent =
             Intent(context, PlayerActivity::class.java)

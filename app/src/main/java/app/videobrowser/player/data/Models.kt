@@ -122,3 +122,16 @@ class VideoRecord(
         const val SUBS_TRACK = "track:"
     }
 }
+
+/**
+ * 📃 A playlist: videos to play one after another, whole, in this order. It is private when it
+ * was made in the private area or when any of its videos is (then it shows only there).
+ */
+data class Playlist(
+    val id: String,
+    val name: String,
+    val videos: List<VideoRef>,
+    val private: Boolean = false,
+    val created: Long = System.currentTimeMillis(),
+    val updated: Long = created,
+)

@@ -98,13 +98,15 @@ class LibraryPanel(
         fun onMoveIntoVault(refs: List<VideoRef>) {}
         /** ✏ Selection ⋯ → Rename (one video). */
         fun onRename(ref: VideoRef) {}
+        /** 📃 A playlist's ▶ Play or 🔀 Shuffle: its videos, whole, one after another in one tile. */
+        fun onPlayList(refs: List<VideoRef>, name: String) {}
     }
 
     private var all: List<VideoRef> = emptyList()
     private var shown: List<VideoRef> = emptyList()
     /** What the grid shows: the videos, with 🗂 section headers ([LibraryMath.Header]) between them if grouped. */
     private var rows: List<Any> = emptyList()
-    private var filter = "all" // all | fav | recent | most | folder:<name>
+    private var filter = "all" // all | fav | recent | most | folder:<name> | list:<playlist id>
     private var query = ""
     private val selected = LinkedHashSet<String>() // uris, in the order picked
     /** The picked videos themselves: a PC link picked in Favorites isn't in the phone list after switching lists. */
@@ -113,6 +115,11 @@ class LibraryPanel(
 
     private val search: EditText
     private val chips: ChipGroup
+    /** 📃 Over a playlist's videos: its name, ▶ Play, 🔀 Shuffle and ⋯ (rename, delete). */
+    private val listBar: LinearLayout
+    private val listLabel: TextView
+    /** The chips last built (id and label), so they're only built again when they change. */
+    private var chipsBuilt: List<Pair<String, String>> = emptyList()
     private val grid: RecyclerView
     private val message: TextView
     private val messageButton: TextView
@@ -213,6 +220,21 @@ class LibraryPanel(
             addView(chips)
         }
         addView(scroller, lp(MATCH, WRAP))
+
+        // 📃 A playlist chosen: what to do with it.
+        listLabel = context.text("", 14f, R.color.text, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        listBar = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(2), dp(6), dp(4))
+            addView(listLabel, lp(0, WRAP, 1f))
+            addView(context.pill("▶ Play", primary = true) { playList(shuffle = false) }.named("lib:listplay"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(context.pill("🔀 Shuffle") { playList(shuffle = true) }.named("lib:listshuffle"), lp(WRAP, WRAP).apply { marginEnd = dp(2) })
+            addView(context.iconButton(R.drawable.ic_more, "More for this playlist: rename, delete") { listMenu(it) }.named("lib:listmore"))
+            visibility = GONE
+            named("lib:listbar")
+        }
+        if (!pickMode) addView(listBar, lp(MATCH, WRAP))
 
         // 🔒 Hidden videos still in the gallery (hidden before the vault moved them, or Android wasn't allowed to remove them).
         galleryNoteText = context.text("", 14f, R.color.text)
@@ -488,8 +510,16 @@ class LibraryPanel(
         ) + (if (!pickMode && !privateMode && Prefs.showPrivateButton) listOf("private" to "🔒 Private") else emptyList()) + listOf(
             "recent" to "🕘 Recently watched",
             "most" to "🔥 Most viewed",
-        ) + (if (privateMode) listOf("clips" to "✂ Private clips") else emptyList()) +
+        ) + Store.playlists(privateMode).map { "list:${it.id}" to "📃 ${it.name} (${it.videos.size})" } +
+            (if (privateMode) listOf("clips" to "✂ Private clips") else emptyList()) +
             folders.map { (f, n) -> "folder:$f" to "📁 $f ($n)" }
+        if (wanted == chipsBuilt && chips.childCount == wanted.size) {
+            // The same chips: only which one is on can have changed.
+            if (chips.findViewWithTag<View>(filter) == null) filter = "all"
+            chips.findViewWithTag<Chip>(filter)?.isChecked = true
+            return
+        }
+        chipsBuilt = wanted
         chips.removeAllViews()
         for ((id, label) in wanted) {
             val chip = Chip(context).apply {
@@ -513,6 +543,8 @@ class LibraryPanel(
     /** Applies the list, search and sort. */
     fun refresh(keepScroll: Boolean = false) {
         dropMisplacedPicks()
+        // 📃 Playlists made, renamed, emptied or moved meanwhile: their chips follow.
+        if (loaded) buildChips()
         val records = Store.all(private = privateMode)
         val all = visible()
         val byKey = all.associateBy { it.key }
@@ -529,18 +561,22 @@ class LibraryPanel(
             filter == "most" -> records.filter { it.views > 0 }.sortedByDescending { it.views }
                 .mapNotNull { saved(it) }
             filter.startsWith("folder:") -> all.filter { it.folder == filter.removePrefix("folder:") }
+            // 📃 In the playlist's own order, as long as it's still this area's (one moved to the private area isn't).
+            filter.startsWith("list:") -> currentList()?.videos?.mapNotNull { v -> byKey[v.key] ?: v.takeIf { it.isRemote || it.uri in readable } }.orEmpty()
             else -> all
         }
         if (query.isNotEmpty()) {
             val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
             list = list.filter { v -> val n = v.name.lowercase(); words.all { it in n } }
         }
-        if (filter != "recent" && filter != "most") list = sorted(list)
+        val ownOrder = filter == "recent" || filter == "most" || filter.startsWith("list:")
+        if (!ownOrder) list = sorted(list)
         shown = list
-        // 🗂 In sections (not the watch lists, which are in the order watched).
-        val group = if (filter == "recent" || filter == "most") "none" else Prefs.libraryGroup
+        // 🗂 In sections (not the watch lists, which are in the order watched, nor playlists, in theirs).
+        val group = if (ownOrder) "none" else Prefs.libraryGroup
         rows = LibraryMath.rows(list, group, System.currentTimeMillis(), oldestFirst = Prefs.sort == "oldest")
         paintShelves(byKey, readable)
+        paintListBar()
         adapter.notifyDataSetChanged()
         if (!keepScroll) grid.scrollToPosition(0)
         paintMessage()
@@ -606,6 +642,7 @@ class LibraryPanel(
                     query.isNotEmpty() -> "No private videos match “$query”."
                     filter == "fav" -> "No private favorites yet."
                     filter == "recent" || filter == "most" -> "Nothing watched here yet."
+                    filter.startsWith("list:") -> EMPTY_LIST
                     else -> "No private videos yet.\n\nFind the videos other apps have hidden on this phone, or add a folder with ⋮. " +
                         "You can also hide videos from the main library: long-press them there and tap the lock."
                 }
@@ -628,6 +665,7 @@ class LibraryPanel(
                     query.isNotEmpty() -> "No videos match “$query”."
                     filter == "fav" -> "No favorites yet. Long-press a tile and tap ♡ in the bar below, or tap ♡ in the player."
                     filter == "recent" || filter == "most" -> "Nothing watched yet."
+                    filter.startsWith("list:") -> EMPTY_LIST
                     else -> "No videos found on this phone."
                 }
                 messageButton.visibility = if (access == MediaRepo.Access.SOME) VISIBLE else GONE
@@ -674,6 +712,12 @@ class LibraryPanel(
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
             if (refs.size == 1 && !refs[0].isRemote) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
+            if (!pickMode) menu.add(0, MENU_ADD_LIST, 1, "📃 Add to a playlist…")
+            if (!pickMode && currentList() != null) {
+                menu.add(0, MENU_LIST_TOP, 1, "⬆ Move to the top of the playlist")
+                menu.add(0, MENU_LIST_BOTTOM, 1, "⬇ Move to the bottom")
+                menu.add(0, MENU_LIST_REMOVE, 1, "➖ Take out of this playlist")
+            }
             if (!pickMode && refs.size == 1 && Store.loopableClips(refs[0].key).isNotEmpty()) menu.add(0, MENU_PICK_CLIP, 0, "▤ Play one of its clips…")
             menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
             // 🔐 One private video at a time, in an app VB Player trusts.
@@ -709,8 +753,99 @@ class LibraryPanel(
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 listener.onLoopClips(refs)
             }
+            MENU_ADD_LIST -> if (refs.isNotEmpty()) addToList(refs)
+            MENU_LIST_TOP, MENU_LIST_BOTTOM, MENU_LIST_REMOVE -> currentList()?.let { p ->
+                val keys = refs.mapTo(HashSet()) { it.key }
+                selected.clear(); selectedRefs.clear()
+                if (id == MENU_LIST_REMOVE) Store.removeFromPlaylist(p.id, keys) else Store.movePlaylistVideos(p.id, keys, toTop = id == MENU_LIST_TOP)
+                refresh(keepScroll = true)
+            }
         }
     }
+
+    /* ---------- 📃 playlists ---------- */
+
+    /** The playlist chosen in the chips, if it's still this area's. */
+    private fun currentList(): app.videobrowser.player.data.Playlist? =
+        filter.takeIf { it.startsWith("list:") }?.let { Store.playlist(it.removePrefix("list:")) }?.takeIf { Store.isPrivatePlaylist(it) == privateMode }
+
+    private fun paintListBar() {
+        val p = if (pickMode) null else currentList()
+        listBar.visibility = if (p != null) VISIBLE else GONE
+        if (p != null) listLabel.text = "📃 ${p.name} · ${if (shown.size == 1) "1 video" else "${shown.size} videos"}"
+    }
+
+    /** ▶ or 🔀 on the playlist bar: what it shows (those VB Player can play), in its order or shuffled. */
+    private fun playList(shuffle: Boolean) {
+        val p = currentList() ?: return
+        if (shown.isEmpty()) {
+            android.widget.Toast.makeText(context, "Nothing in this playlist yet", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        listener.onPlayList(if (shuffle) shown.shuffled() else shown, p.name)
+    }
+
+    /** ⋯ on the playlist bar. Ids are public so tests can press them. */
+    fun listMenu(anchor: View) {
+        PopupMenu(context, anchor).apply {
+            menu.add(0, MENU_LIST_RENAME, 0, "✏ Rename the playlist…")
+            menu.add(0, MENU_LIST_DELETE, 1, "🗑 Delete the playlist…")
+            setOnMenuItemClickListener { onListAction(it.itemId); true }
+            show()
+        }
+    }
+
+    fun onListAction(id: Int) {
+        val p = currentList() ?: return
+        when (id) {
+            MENU_LIST_RENAME -> Rename.ask(context, "✏ Rename the playlist", p.name, "Playlist name") { name ->
+                Store.renamePlaylist(p.id, name)
+                refresh(keepScroll = true)
+            }
+            MENU_LIST_DELETE -> androidx.appcompat.app.AlertDialog.Builder(context)
+                .setMessage("Delete the playlist “${p.name}”? Its videos stay.")
+                .setPositiveButton("Delete") { _, _ ->
+                    Store.deletePlaylist(p.id)
+                    filter = "all"
+                    refresh()
+                }
+                .setNegativeButton("Keep", null)
+                .show()
+        }
+    }
+
+    /** Selection ⋯ → 📃 Add to a playlist: one of this area's, or a new one. */
+    private fun addToList(refs: List<VideoRef>) {
+        val lists = Store.playlists(privateMode)
+        val names = lists.map { "📃 ${it.name} (${it.videos.size})" } + "＋ New playlist…"
+        fun done(text: String) {
+            selected.clear(); selectedRefs.clear()
+            refresh(keepScroll = true)
+            android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        androidx.appcompat.app.AlertDialog.Builder(context)
+            .setTitle("📃 Add to a playlist")
+            .setItems(names.toTypedArray()) { _, which ->
+                val p = lists.getOrNull(which)
+                if (p == null) {
+                    Rename.ask(context, "📃 New playlist", "", "Playlist name") { name ->
+                        val made = Store.newPlaylist(name, refs, private = privateMode)
+                        done("Made “${made.name}” with ${count(refs.size)}")
+                    }
+                } else {
+                    val n = Store.addToPlaylist(p.id, refs)
+                    done(if (n == 0) "Already in “${p.name}”" else "Added ${count(n)} to “${p.name}”")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun count(n: Int) = if (n == 1) "1 video" else "$n videos"
+
+    /** For tests: the playlist chosen. */
+    internal fun listForTest() = currentList()
+    internal fun chooseForTest(id: String) { filter = id; buildChips(); refresh() }
 
     /** After videos were deleted: take them off the screen. */
     fun removeDeleted(refs: List<VideoRef>) {
@@ -1023,6 +1158,13 @@ class LibraryPanel(
         const val MENU_OPEN_IN = 20
         const val MENU_PICK_CLIP = 6
         const val MENU_RENAME = 7
+        const val MENU_ADD_LIST = 8
+        const val MENU_LIST_TOP = 9
+        const val MENU_LIST_BOTTOM = 10
+        const val MENU_LIST_REMOVE = 11
+        const val MENU_LIST_RENAME = 12
+        const val MENU_LIST_DELETE = 13
+        private const val EMPTY_LIST = "Nothing in this playlist yet.\n\nLong-press videos, then ⋯ → 📃 Add to a playlist."
         private const val PAYLOAD_SELECTION = "sel"
         private const val TYPE_TILE = 0
         private const val TYPE_HEADER = 1

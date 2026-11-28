@@ -976,6 +976,82 @@ class ScreensTest {
         idle(40)
     }
 
+    @Test fun videosPickedInTheLibraryGoInAPlaylistThatPlaysThemInOrderInOneTile() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        // Two picked (in the grid's order), then ⋯ → 📃 Add to a playlist → ＋ New.
+        grid.getChildAt(1).performLongClick(); idle()
+        grid.getChildAt(0).performClick(); idle()
+        panel.onSelectionAction(LibraryPanel.MENU_ADD_LIST); idle()
+        val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue("only ＋ New so far", ask.listView.adapter.count == 1)
+        ask.listView.performItemClick(null, 0, 0); idle()
+        typeName("Road trip")
+        val made = Store.playlists().single()
+        assertEquals("Road trip", made.name)
+        assertEquals("in the order picked", listOf(ref(1).name, ref(0).name), made.videos.map { it.name })
+        // Its chip shows its videos, in its order, with ▶ and 🔀 over them.
+        named(home, "chip:list:${made.id}")!!.performClick(); idle()
+        assertEquals(listOf(ref(1).name, ref(0).name), panel.rowsForTest().filterIsInstance<VideoRef>().map { it.name })
+        assertTrue(treeText(home.window.decorView).contains("📃 Road trip · 2 videos"))
+        shot(home, "90-playlist")
+        // A third added from the library: at the end; ⬆ moves it to the top.
+        named(home, "chip:all")!!.performClick(); idle()
+        grid.getChildAt(2).performLongClick(); idle()
+        panel.onSelectionAction(LibraryPanel.MENU_ADD_LIST); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).listView.performItemClick(null, 0, 0); idle()
+        assertEquals(listOf(ref(1).name, ref(0).name, ref(2).name), Store.playlist(made.id)!!.videos.map { it.name })
+        panel.chooseForTest("list:${made.id}")
+        val g2 = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        g2.measure(0, 0); g2.layout(0, 0, 1000, 3000); idle()
+        g2.getChildAt(2).performLongClick(); idle()
+        panel.onSelectionAction(LibraryPanel.MENU_LIST_TOP); idle()
+        assertEquals(listOf(ref(2).name, ref(1).name, ref(0).name), Store.playlist(made.id)!!.videos.map { it.name })
+        // ▶ Play: the player, given them as the playlist.
+        named(home, "lib:listplay")!!.performClick(); idle()
+        val started = shadowOf(home).nextStartedActivity
+        assertEquals("Road trip", started.getStringExtra(PlayerActivity.EXTRA_LIST))
+        // One tile, each video whole, one after another; it comes back as it was when Android makes the screen again.
+        val c = Robolectric.buildActivity(PlayerActivity::class.java, started)
+        controllers += c
+        c.setup(); idle()
+        val a = c.get()
+        assertEquals(1, a.tiles.size)
+        val t = a.tiles[0]
+        assertEquals(VideoTile.Mode.CLIPS, t.mode)
+        assertEquals("Road trip", t.listName)
+        assertEquals(listOf(ref(2).name, ref(1).name, ref(0).name), t.playlist.map { it.name })
+        assertEquals("whole videos, not their clips", 3, t.player.mediaItemCount)
+        assertTrue(treeText(a.window.decorView).contains("📃 Road trip · 1/3"))
+        c.recreate(); idle()
+        val b = c.get().tiles.single()
+        assertEquals("Road trip", b.listName)
+        assertEquals(3, b.player.mediaItemCount)
+        // ✏ and 🗑 from the bar's ⋯; the videos stay.
+        panel.onListAction(LibraryPanel.MENU_LIST_RENAME); idle()
+        typeName("Summer")
+        assertEquals("Summer", Store.playlist(made.id)!!.name)
+        panel.onListAction(LibraryPanel.MENU_LIST_DELETE); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertTrue(Store.playlists().isEmpty())
+        assertTrue("back to all the videos", named(home, "lib:listbar") == null)
+    }
+
+    @Test fun aPlaylistWithAHiddenVideoIsOnlyInThePrivateArea() {
+        grant()
+        val trip = Store.newPlaylist("Secret trip", listOf(ref(0), ref(1)), private = false)
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        assertTrue(named(home, "chip:list:${trip.id}") != null)
+        Store.setPrivate(listOf(ref(1)), true); idle()
+        assertTrue("its chip goes", named(home, "chip:list:${trip.id}") == null)
+        assertTrue(!treeText(home.window.decorView).contains("Secret trip"))
+        assertEquals(listOf(trip.id), Store.playlists(private = true).map { it.id })
+    }
+
     @Test fun aGalleryVideoCanBeRenamedAndKeepsItsClipsAndPlace() {
         grant()
         seedHistory() // ref(0): two clips, watched to 1:10

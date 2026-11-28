@@ -22,6 +22,8 @@ object Store {
     private val privateKeys = LinkedHashSet<String>()
     /** 🎬 Edits, by id. */
     private val edits = LinkedHashMap<String, Edit>()
+    /** 📃 Playlists, by id. */
+    private val playlists = LinkedHashMap<String, Playlist>()
     /** The last time stamp given to a saved edit (each save gets a later one, even within a millisecond). */
     private var lastEditStamp = 0L
     private var file: File? = null
@@ -40,6 +42,7 @@ object Store {
             runCatching { Codec.decode(text) }.getOrNull()?.let { records.putAll(it) }
             runCatching { Codec.decodePrivate(text) }.getOrNull()?.let { privateKeys.addAll(it) }
             runCatching { Codec.decodeEdits(text) }.getOrNull()?.forEach { edits[it.id] = it }
+            runCatching { Codec.decodePlaylists(text) }.getOrNull()?.forEach { playlists[it.id] = it }
         }
     }
 
@@ -60,7 +63,7 @@ object Store {
 
     private fun writeNow() {
         val target = file ?: return
-        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList()) }
+        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList()) }
         writer.execute {
             runCatching {
                 val tmp = File(target.parentFile, "$FILE.tmp")
@@ -117,6 +120,16 @@ object Store {
                     else { moved = true; p.copy(video = p.video.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified)) }
                 }
                 if (moved) { edits[id] = e.copy(parts = parts); any = true }
+            }
+            // 📃 So do playlists.
+            for ((id, p) in playlists.entries.toList()) {
+                var moved = false
+                val vids = p.videos.map { v ->
+                    val now = byKey[v.key]
+                    if (now == null || v.isRemote || now.uri == v.uri) v
+                    else { moved = true; v.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified) }
+                }
+                if (moved) { playlists[id] = p.copy(videos = vids); any = true }
             }
         }
         if (any) changed()
@@ -237,6 +250,8 @@ object Store {
     fun forget(refs: Collection<VideoRef>) {
         synchronized(this) {
             val gone = refs.mapTo(HashSet()) { it.key }
+            // 📃 Playlists private now stay so once their private videos are gone (their names stay hidden).
+            val privateLists = playlists.values.filter { isPrivatePlaylist(it) }.mapTo(HashSet()) { it.id }
             for (k in gone) {
                 records.remove(k)
                 privateKeys.remove(k)
@@ -247,12 +262,87 @@ object Store {
                 // An edit with nothing left goes too.
                 if (left.isEmpty()) edits.remove(id) else edits[id] = e.copy(parts = left)
             }
+            // 📃 A playlist keeps its name (and stays where it was) with nothing left in it.
+            for ((id, p) in playlists.entries.toList()) {
+                if (p.videos.none { it.key in gone }) continue
+                playlists[id] = p.copy(videos = p.videos.filter { it.key !in gone }, private = p.private || id in privateLists)
+            }
         }
         changed()
     }
 
     fun deleteClip(key: String, id: String) {
         synchronized(this) { records[key]?.clips?.removeAll { it.id == id } }
+        changed()
+    }
+
+    /* ---------- 📃 playlists ---------- */
+
+    /** Private when made in the private area, or when any of its videos is: it then shows only there. */
+    @Synchronized
+    fun isPrivatePlaylist(p: Playlist): Boolean = p.private || p.videos.any { it.key in privateKeys }
+
+    /** Playlists of ordinary videos, or (private = true) the private ones; last changed first. */
+    @Synchronized
+    fun playlists(private: Boolean = false): List<Playlist> = if (private && Privacy.decoy) emptyList() else
+        playlists.values.filter { isPrivatePlaylist(it) == private }.sortedWith(compareByDescending<Playlist> { it.updated }.thenByDescending { it.created })
+
+    @Synchronized
+    fun playlist(id: String): Playlist? = playlists[id]
+
+    fun newPlaylistId(): String = UUID.randomUUID().toString().substring(0, 8)
+
+    /** A new playlist named [name] (made in the private area if [private]), with [videos] in it. */
+    fun newPlaylist(name: String, videos: List<VideoRef>, private: Boolean): Playlist =
+        savePlaylist(Playlist(newPlaylistId(), name.trim().ifEmpty { "Playlist" }, videos.distinctBy { it.key }, private = private))
+
+    /** Saves a new or changed playlist (each video once), and returns it as saved. */
+    fun savePlaylist(p: Playlist): Playlist {
+        val saved: Playlist
+        synchronized(this) {
+            val stamp = maxOf(System.currentTimeMillis(), lastEditStamp + 1, (playlists.values.maxOfOrNull { it.updated } ?: 0) + 1)
+            lastEditStamp = stamp
+            // Once private, it stays so (its name isn't shown outside the private area).
+            val was = playlists[p.id]
+            saved = p.copy(videos = p.videos.distinctBy { it.key }, updated = stamp, private = p.private || (was != null && isPrivatePlaylist(was)))
+            playlists[p.id] = saved
+        }
+        changed()
+        return saved
+    }
+
+    /** Adds [videos] at the end of the playlist (those already in it stay where they are). How many were added. */
+    fun addToPlaylist(id: String, videos: List<VideoRef>): Int {
+        val p = playlist(id) ?: return 0
+        val have = p.videos.mapTo(HashSet()) { it.key }
+        val added = videos.distinctBy { it.key }.filter { it.key !in have }
+        if (added.isNotEmpty()) savePlaylist(p.copy(videos = p.videos + added))
+        return added.size
+    }
+
+    fun removeFromPlaylist(id: String, keys: Set<String>) {
+        val p = playlist(id) ?: return
+        if (p.videos.none { it.key in keys }) return
+        savePlaylist(p.copy(videos = p.videos.filter { it.key !in keys }))
+    }
+
+    /** Moves these videos to the top of the playlist (in the order they're in), or to the bottom. */
+    fun movePlaylistVideos(id: String, keys: Set<String>, toTop: Boolean) {
+        val p = playlist(id) ?: return
+        val (moved, rest) = p.videos.partition { it.key in keys }
+        if (moved.isEmpty()) return
+        savePlaylist(p.copy(videos = if (toTop) moved + rest else rest + moved))
+    }
+
+    fun renamePlaylist(id: String, name: String) {
+        val p = playlist(id) ?: return
+        val n = name.trim()
+        if (n.isEmpty() || n == p.name) return
+        savePlaylist(p.copy(name = n))
+    }
+
+    fun deletePlaylist(id: String) {
+        synchronized(this) { playlists.remove(id) }
         changed()
     }
 
@@ -374,6 +464,11 @@ object Store {
                 if (e.parts.none { it.video.key == from.key }) continue
                 edits[id] = e.copy(parts = e.parts.map { p -> if (p.video.key == from.key) p.copy(video = to) else p })
             }
+            for ((id, p) in playlists.entries.toList()) {
+                if (p.videos.none { it.key == from.key }) continue
+                // Moved into the private area with one of its videos: it stays there.
+                playlists[id] = p.copy(videos = p.videos.map { v -> if (v.key == from.key) to else v }.distinctBy { it.key }, private = p.private || private)
+            }
         }
         changed()
     }
@@ -397,6 +492,7 @@ object Store {
         records.clear()
         privateKeys.clear()
         edits.clear()
+        playlists.clear()
         movedKeys.clear()
         movedUris.clear()
         file = null
@@ -435,7 +531,7 @@ object Store {
             Zoom(it.optDouble("s", 1.0).toFloat(), it.optDouble("x", 0.5).toFloat(), it.optDouble("y", 0.5).toFloat())
         }
 
-        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList()): String {
+        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(), playlists: List<Playlist> = emptyList()): String {
             val vids = JSONObject()
             for ((key, r) in records) {
                 val o = putRef(JSONObject(), r.ref)
@@ -481,8 +577,34 @@ object Store {
                         .apply { if (e.fadeMs > 0) put("fade", e.fadeMs) },
                 )
             }
+            val pl = JSONArray()
+            for (p in playlists) {
+                val vs = JSONArray()
+                for (v in p.videos) vs.put(putRef(JSONObject(), v))
+                pl.put(
+                    JSONObject().put("id", p.id).put("name", p.name).put("created", p.created).put("updated", p.updated).put("videos", vs)
+                        .apply { if (p.private) put("private", true) },
+                )
+            }
             return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
-                .put("edits", ed).toString()
+                .put("edits", ed).put("playlists", pl).toString()
+        }
+
+        fun decodePlaylists(text: String): List<Playlist> {
+            val arr = JSONObject(text).optJSONArray("playlists") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val vs = o.optJSONArray("videos") ?: JSONArray()
+                Playlist(
+                    id = id,
+                    name = o.optString("name").ifEmpty { "Playlist" },
+                    videos = (0 until vs.length()).mapNotNull { j -> vs.optJSONObject(j)?.let { refOf(it) } },
+                    private = o.optBoolean("private", false),
+                    created = o.optLong("created"),
+                    updated = o.optLong("updated"),
+                )
+            }
         }
 
         fun decodeEdits(text: String): List<Edit> {

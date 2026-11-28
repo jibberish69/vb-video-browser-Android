@@ -107,6 +107,13 @@ object Help {
 • In the library, long-press videos, then ⋯ → <b>🔁 Loop their clips</b> to play them like that one after another.<br>
 • <b>▦ Clip wall</b> (Clips tab) fills four tiles with your clips (⚙ Settings → Clips: from 1 to 12; ＋ adds more). Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
 """),
+        Topic("playlists", "📃", "Playlists", """
+• Long-press videos in the library, then ⋯ → <b>📃 Add to a playlist…</b>: pick one, or <b>＋ New playlist</b> and give it a name.<br>
+• Each playlist has its own chip above your videos, next to Favorites. It shows its videos in its own order.<br>
+• <b>▶ Play</b> plays them whole, one after another, in one tile, then starts again. <b>🔀 Shuffle</b> plays them in a random order. The chip on the video shows which one is playing; ✕ leaves the playlist and plays that video normally.<br>
+• In a playlist, long-press videos, then ⋯ to <b>⬆ move them to the top</b>, <b>⬇ to the bottom</b> or <b>➖ take them out</b>. The ⋯ next to ▶ renames or deletes the playlist (its videos stay).<br>
+• A playlist made in the private area, or with a private video in it, shows only there.
+"""),
         Topic("timeline", "🧩", "Timeline: your clips in any order", """
 • The <b>🧩 Timeline</b> tab builds a sequence from your saved clips. Tap a clip below to add it at the end (hold it to add it 2, 3, 5 or 10 times).<br>
 • Above, each clip in the timeline: drag <b>≡</b> to move it, <b>−</b> / <b>+</b> for how many times it plays in a row, <b>✕</b> to take it out. The same clip twice in a row becomes one, played twice.<br>

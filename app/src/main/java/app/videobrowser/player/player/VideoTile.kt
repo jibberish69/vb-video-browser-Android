@@ -158,6 +158,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val viewedEntries = HashSet<Int>()
     /** Clips loop: the videos this tile plays one after another, each as its clips (or whole). */
     val playlist: List<VideoRef> get() = entries.map { it.video }
+    /** 📃 Playing a playlist (its name): the same loop, each video whole. Null for a clips loop. */
+    var listName: String? = null
+        private set
     /** Clips loop: the part playing now. */
     var segment: Segment? = null
         private set
@@ -693,12 +696,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
      * starts again at the first after the last, until stopped. [fromMs] carries on from that
      * point of the first video (the clip playing there, or the next one).
      */
-    fun openClips(videos: List<VideoRef>, fromMs: Long = -1) {
+    fun openClips(videos: List<VideoRef>, fromMs: Long = -1, list: String? = null) {
         if (videos.isEmpty()) return
         opens++
         saveProgress()
         addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.CLIPS
+        listName = list
         cancelDecoderRetry(); freshDecoder()
         removeCallbacks(recoverClips)
         clipFailures = 0
@@ -743,7 +747,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (mode != Mode.CLIPS) return
         val r = ref ?: return
         val at = (segment?.clip?.start ?: 0L) + player.currentPosition
-        Store.setLoopClips(r, false)
+        // Leaving a playlist says nothing about how this video likes to play.
+        if (listName == null) Store.setLoopClips(r, false)
         open(r, startMs = at)
     }
 
@@ -1364,7 +1369,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     private fun partsOf(e: Entry): List<Part> =
-        ClipPlan.segments(listOf(e.video)) { Store.clips(it.key) }.map { Part(it, e.id) }.also { parts += it }
+        ClipPlan.segments(listOf(e.video)) { if (listName != null) emptyList() else Store.clips(it.key) }.map { Part(it, e.id) }.also { parts += it }
 
     /** Deleted videos leave the clips loop; false when nothing is left to play. */
     fun dropFromPlaylist(keys: Set<String>): Boolean {
@@ -1439,6 +1444,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         Mode.CLIPS -> android.os.Bundle().apply {
             putString("mode", "clips")
+            listName?.let { putString("list", it) }
             putParcelableArrayList("videos", ArrayList(playlist))
             putInt("index", player.currentMediaItemIndex)
             putLong("pos", player.currentPosition)
@@ -1481,7 +1487,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             return
         }
         if (b.getString("mode") == "clips") {
-            openClips(videos)
+            openClips(videos, list = b.getString("list"))
             val i = b.getInt("index").coerceIn(0, player.mediaItemCount - 1)
             player.seekTo(i, pos)
             partItems[player.getMediaItemAt(i).mediaId]?.let { showPart(it) }
@@ -1535,6 +1541,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** "Clip 2/3 · video 1/2" */
     private fun clipsLabel(): String {
+        listName?.let { name ->
+            val n = entries.indexOfFirst { it.id == entry } + 1
+            return "📃 $name" + if (entries.size > 1) " · ${n.coerceAtLeast(1)}/${entries.size}" else ""
+        }
         val s = segment ?: return "Clips"
         val c = s.clip
         val what = if (c == null) "Whole video" else {
@@ -1583,8 +1593,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         if (mode == Mode.CLIPS) {
             loopChip.visibility = VISIBLE
-            loopChip.text = "🔁 ${clipsLabel()}   ✕"
-            loopChip.contentDescription = "Stop the clips loop and play this video normally"
+            loopChip.text = (if (listName != null) clipsLabel() else "🔁 ${clipsLabel()}") + "   ✕"
+            loopChip.contentDescription = if (listName != null) "Leave the playlist and play this video normally" else "Stop the clips loop and play this video normally"
             return
         }
         val l = loop

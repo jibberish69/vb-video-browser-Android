@@ -142,6 +142,10 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onPlay(refs: List<VideoRef>) = play(refs)
 
+    override fun onPlayList(refs: List<VideoRef>, name: String) {
+        startActivity(PlayerActivity.listIntent(this, refs, name))
+    }
+
     private fun play(refs: List<VideoRef>) {
         startActivity(PlayerActivity.intent(this, refs))
     }
