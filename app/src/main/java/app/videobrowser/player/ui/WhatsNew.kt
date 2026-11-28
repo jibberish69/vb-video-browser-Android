@@ -21,10 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("📴", "Quick lock: turn the phone face down while the private area shows and it locks and goes to the home screen (or shake it: ⚙ Settings → Private area)."),
-        Line("🎭", "Decoy PIN: a second PIN that opens the private area looking empty, for when someone makes you open it (⚙ Settings → Private area)."),
-        Line("💾", "Private storage (🔒 Private → ⋮): how much room it takes, the biggest videos, and the same video kept twice, to delete the extra copies."),
-        Line("🧱", "2.9.1: on the clip wall, deleting the only video its clips come from now closes its tiles, instead of leaving them on the deleted video."),
+        Line("📃", "Playlists: long-press videos, then ⋯ → Add to a playlist. Each has a chip above your videos; ▶ plays them whole, one after another, or 🔀 shuffled."),
+        Line("🔎", "Filters next to sort: only short or long videos, wide or upright ones, HD or 4K, or the ones you haven't started. ✕ on the 🔎 chip shows them all."),
+        Line("🤏", "Pinch the videos with two fingers for bigger or smaller tiles."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {
