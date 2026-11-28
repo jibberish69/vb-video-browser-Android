@@ -51,6 +51,10 @@ object Store {
         }
     }
 
+    /** Told when a video moves into or out of the private area (or is deleted): the 🧩 widget redraws then. */
+    val privacyHooks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private fun privacyChanged() = main.post { privacyHooks.forEach { runCatching { it() } } }
+
     fun addListener(l: () -> Unit) { listeners += l }
     fun removeListener(l: () -> Unit) { listeners -= l }
 
@@ -308,6 +312,7 @@ object Store {
             }
         }
         changed()
+        privacyChanged()
     }
 
     fun deleteClip(key: String, id: String) {
@@ -478,7 +483,7 @@ object Store {
                 if (private) touch(r)
             }
         }
-        if (any) changed()
+        if (any) { changed(); privacyChanged() }
     }
 
     /**
@@ -510,6 +515,7 @@ object Store {
             }
         }
         changed()
+        privacyChanged()
     }
 
     /** Forgets resume points, views and play time; keeps favorites and clips. */

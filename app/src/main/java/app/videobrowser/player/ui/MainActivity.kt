@@ -250,6 +250,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     override fun onStop() {
         super.onStop()
         Store.flush()
+        ContinueWidget.update(this)
     }
 
     companion object {

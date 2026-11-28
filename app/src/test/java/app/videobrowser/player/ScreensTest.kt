@@ -27,6 +27,7 @@ import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.clips.TrimBar
 import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.R
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Look
@@ -73,6 +74,7 @@ import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.ui.VaultStorageActivity
+import app.videobrowser.player.ui.ContinueWidget
 import app.videobrowser.player.ui.LibraryMath
 import app.videobrowser.player.ui.StatsActivity
 import app.videobrowser.player.ui.DuplicatesActivity
@@ -1220,6 +1222,30 @@ class ScreensTest {
         // Tap one: it plays.
         named(a, "stats:top0")!!.performClick()
         assertEquals(PlayerActivity::class.java.name, shadowOf(a).nextStartedActivity.component?.className)
+    }
+
+    @Test fun theHomeScreenWidgetShowsWhatWasLeftPartWayAndNeverAPrivateVideo() {
+        val awm = android.appwidget.AppWidgetManager.getInstance(app)
+        val id = shadowOf(awm).createWidget(ContinueWidget::class.java, R.layout.widget_continue)
+        // What shows: the text of the views not hidden (rows not in use are hidden, not taken out).
+        fun visibleText(v: View): String = when {
+            v.visibility != View.VISIBLE -> ""
+            v is android.view.ViewGroup -> (0 until v.childCount).joinToString(" ") { visibleText(v.getChildAt(it)) }
+            v is android.widget.TextView -> v.text.toString()
+            else -> ""
+        }
+        fun shown() = visibleText(shadowOf(awm).getViewFor(id))
+        assertTrue("nothing yet", shown().contains("Videos you stop part way show here"))
+        for (i in listOf(0, 1, 2)) { Store.addView(ref(i)); Store.savePosition(ref(i), 70_000L + i, ref(i).durationMs); Thread.sleep(2) }
+        Store.setPrivate(listOf(ref(2)), true); idle()
+        ContinueWidget.update(app); idle()
+        val t = shown()
+        assertTrue(t, t.contains(ref(0).name.substringBeforeLast('.')) && t.contains(ref(1).name.substringBeforeLast('.')))
+        assertTrue("never private", !t.contains(ref(2).name.substringBeforeLast('.')))
+        // Hidden meanwhile: gone from the widget at once.
+        Store.setPrivate(listOf(ref(0)), true); idle()
+        assertTrue(!shown().contains(ref(0).name.substringBeforeLast('.')))
+        assertTrue(shown().contains(ref(1).name.substringBeforeLast('.')))
     }
 
     @Test fun aPlaylistWithAHiddenVideoIsOnlyInThePrivateArea() {

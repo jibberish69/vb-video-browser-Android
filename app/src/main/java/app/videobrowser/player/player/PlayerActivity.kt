@@ -1823,6 +1823,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     override fun onStop() {
         super.onStop()
         app.videobrowser.player.util.CrashLog.note("player: stop, ${grid.order.size} showing")
+        // 🧩 Where the videos were left: the home-screen widget carries on from there.
+        if (!isPrivate) app.videobrowser.player.ui.ContinueWidget.update(this)
         if (isPrivate) guard.stop()
         if (::root.isInitialized) { root.removeCallbacks(syncTick); root.removeCallbacks(watchDecoders) }
         // 🎧 ⚙ Keep playing the sound: the video with sound plays on (sound only); the others pause.

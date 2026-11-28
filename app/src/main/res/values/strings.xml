@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">VB Player</string>
+    <string name="widget_title">▶ Continue watching</string>
+    <string name="widget_empty">Videos you stop part way show here.</string>
+    <string name="widget_description">The videos you were watching, to carry on with a tap. Private videos never show.</string>
+    <string name="widget_label">VB Player: continue watching</string>
 </resources>

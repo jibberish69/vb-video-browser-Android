@@ -40,6 +40,11 @@ object ThumbLoader {
         }
     }
 
+    /** 🧩 A small picture of [ref] (for the home-screen widget), read now: call off the main thread. */
+    fun small(ctx: Context, ref: VideoRef): Bitmap? = thumb(ctx, ref)?.let { b ->
+        if (b.width <= 192) b else Bitmap.createScaledBitmap(b, 192, maxOf(1, b.height * 192 / b.width), true)
+    }
+
     private fun thumb(ctx: Context, ref: VideoRef): Bitmap? {
         val uri = Uri.parse(ref.uri)
         if (Build.VERSION.SDK_INT >= 29) {

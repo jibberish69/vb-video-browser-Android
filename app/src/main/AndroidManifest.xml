@@ -111,6 +111,18 @@
         <activity
             android:name=".ui.StatsActivity"
             android:exported="false" />
+        <!-- 🧩 The Continue watching widget for the home screen. -->
+        <receiver
+            android:name=".ui.ContinueWidget"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_continue" />
+        </receiver>
 
         <!-- 🎧 Lets the sound play on with the player in the background, and media controls (the
              notification, lock screen, headphones, Bluetooth) reach it. -->
