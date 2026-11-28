@@ -350,6 +350,51 @@ class LibraryPanel(
         return (Prefs.columns + if (wide) 1 else 0).coerceIn(1, 5)
     }
 
+    /* ---------- 🤏 pinch: bigger or smaller tiles ---------- */
+
+    /** Two fingers are on the videos: what they do is a pinch, not a tap, a scroll or a scrub. */
+    private var pinching = false
+    private var pinchScale = 1f
+    private val pinch = android.view.ScaleGestureDetector(context, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(d: android.view.ScaleGestureDetector): Boolean { pinchScale = 1f; return true }
+        override fun onScale(d: android.view.ScaleGestureDetector): Boolean {
+            pinchScale *= d.scaleFactor
+            val step = LibraryMath.pinchStep(pinchScale)
+            if (step != 0) { pinchColumns(step); pinchScale = 1f }
+            return true
+        }
+    })
+
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+        pinch.onTouchEvent(e)
+        if (!pinching && e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN) {
+            pinching = true
+            // What one finger had started (a scroll, a press, a scrub across a picture) stops.
+            val cancel = android.view.MotionEvent.obtain(e).apply { action = android.view.MotionEvent.ACTION_CANCEL }
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+        }
+        if (pinching) {
+            if (e.actionMasked == android.view.MotionEvent.ACTION_UP || e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) pinching = false
+            return true
+        }
+        return super.dispatchTouchEvent(e)
+    }
+
+    /** One step of a pinch: [step] −1 is bigger tiles (fewer across), +1 smaller. The list goes back to pictures. */
+    internal fun pinchColumns(step: Int) {
+        if (Prefs.libraryList) {
+            if (step < 0) setListView(false)
+            return
+        }
+        val now = Prefs.columns
+        val next = LibraryMath.nextColumns(now, step)
+        if (next == now) return
+        Prefs.columns = next
+        (grid.layoutManager as GridLayoutManager).spanCount = columns()
+        adapter.notifyDataSetChanged()
+    }
+
     /** ▦ Bigger or smaller pictures (the list goes back to pictures). */
     private fun cycleColumns() {
         if (Prefs.libraryList) Prefs.libraryList = false
@@ -1276,6 +1321,16 @@ object LibraryMath {
         }
         return true
     }
+
+    /** 🤏 How far a pinch has to spread (or close) to change the tiles by one step: −1 bigger, +1 smaller, 0 not yet. */
+    fun pinchStep(scale: Float): Int = when {
+        scale >= 1.3f -> -1
+        scale <= 0.77f -> 1
+        else -> 0
+    }
+
+    /** 🤏 Tiles across after one step (1 to 4; the setting's own button goes 1 to 3). */
+    fun nextColumns(columns: Int, step: Int): Int = (columns + step).coerceIn(1, 4)
 
     /** The filters on, in a few words ("Over 30 min · 4K"), or "" for none. */
     fun summary(f: Filters): String = listOf(f.length to LENGTHS, f.shape to SHAPES, f.quality to QUALITIES, f.watched to WATCHED)

@@ -622,6 +622,16 @@ class LogicTest {
         assertEquals("", lm.summary(f))
     }
 
+    @Test fun aPinchChangesTheLibraryTilesOneStepAtATime() {
+        val lm = app.videobrowser.player.ui.LibraryMath
+        assertEquals(0, lm.pinchStep(1.1f))
+        assertEquals("spread: bigger", -1, lm.pinchStep(1.4f))
+        assertEquals("closed: smaller", 1, lm.pinchStep(0.7f))
+        assertEquals(1, lm.nextColumns(2, -1))
+        assertEquals("not below one", 1, lm.nextColumns(1, -1))
+        assertEquals("up to four", 4, lm.nextColumns(4, 1))
+    }
+
     @Test fun videosShareOneReadAheadBudget() {
         val bm = app.videobrowser.player.player.BufferMath
         val heap = 512L * 1024 * 1024

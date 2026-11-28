@@ -1073,6 +1073,46 @@ class ScreensTest {
         assertTrue(!Prefs.libraryFilters.any && named(home, "chip:filters") == null)
     }
 
+    /** Two fingers on [v], from [from] px apart to [to] px apart, around its middle, in [steps] moves. */
+    private fun pinch(v: View, from: Float, to: Float, steps: Int = 8) {
+        val cx = v.width / 2f; val cy = v.height / 2f
+        val t0 = android.os.SystemClock.uptimeMillis()
+        fun props() = Array(2) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+        fun coords(gap: Float) = arrayOf(
+            MotionEvent.PointerCoords().apply { x = cx - gap / 2; y = cy; pressure = 1f; size = 1f },
+            MotionEvent.PointerCoords().apply { x = cx + gap / 2; y = cy; pressure = 1f; size = 1f },
+        )
+        fun ev(action: Int, n: Int, gap: Float, dt: Long) =
+            MotionEvent.obtain(t0, t0 + dt, action, n, props().copyOf(n).requireNoNulls(), coords(gap).copyOf(n).requireNoNulls(), 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+        v.dispatchTouchEvent(ev(MotionEvent.ACTION_DOWN, 1, from, 0))
+        v.dispatchTouchEvent(ev(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, from, 10))
+        for (i in 1..steps) v.dispatchTouchEvent(ev(MotionEvent.ACTION_MOVE, 2, from + (to - from) * i / steps, 10L + i * 16))
+        v.dispatchTouchEvent(ev(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, to, 20L + steps * 16))
+        v.dispatchTouchEvent(ev(MotionEvent.ACTION_UP, 1, to, 30L + steps * 16))
+        idle()
+    }
+
+    @Test fun pinchingTheLibraryMakesTheTilesBiggerOrSmaller() {
+        grant()
+        Prefs.columns = 2
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+        fun across() = (grid.layoutManager as androidx.recyclerview.widget.GridLayoutManager).spanCount
+        val start = across()
+        // Fingers spread: bigger tiles, fewer across; together: smaller, more across.
+        pinch(panel, 200f, 520f)
+        assertEquals(1, Prefs.columns)
+        assertEquals(start - 1, across())
+        pinch(panel, 600f, 150f)
+        assertTrue("smaller again: ${Prefs.columns}", Prefs.columns >= 2)
+        assertTrue(across() > start - 1)
+        // No video opened, and nothing picked, by the fingers.
+        assertEquals(null, shadowOf(home).nextStartedActivity)
+        assertTrue(!panel.picking())
+    }
+
     @Test fun aPlaylistWithAHiddenVideoIsOnlyInThePrivateArea() {
         grant()
         val trip = Store.newPlaylist("Secret trip", listOf(ref(0), ref(1)), private = false)

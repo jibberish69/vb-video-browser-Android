@@ -39,6 +39,7 @@ object Help {
 • Above the videos: search, sort, the size of the tiles, and <b>All videos</b>, <b>Favorites</b>, <b>Private</b>, <b>Recent</b> and your folders.<br>
 • The sort button also has <b>🗂 Sections</b> (by date: Today, Yesterday, This week, then by month; or by folder) and <b>☰ List</b>, a compact list with a small picture and the details beside it. Sort by name, date, size (largest or smallest) or length (longest or shortest).<br>
 • <b>🔎</b> next to sort shows only some videos: by length (under 1 min to over 30 min), shape (wide, upright, square), quality (HD, Full HD, 4K) or how far watched (not started, started, seen). It's remembered; ✕ on the 🔎 chip shows them all again.<br>
+• <b>🤏 Pinch the videos</b> with two fingers: spread them for bigger tiles, bring them together for smaller ones (1 to 4 across).<br>
 • <b>👆 Drag a finger sideways across a video's picture</b> to flip through it without opening it: the time shows at the top; let go and the picture comes back.<br>
 • <b>Long-press</b> a video to pick it, tap more to pick several, then <b>🔒 Hide</b>, <b>▦ Play</b> (together), or ⋯ for favorites, info and deleting.<br>
 • ⋮ has Open a file, Open a link, ⚙ Settings and this help.<br>
