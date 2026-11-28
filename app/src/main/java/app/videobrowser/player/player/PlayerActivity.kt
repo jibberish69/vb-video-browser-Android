@@ -144,7 +144,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             when (t.mode) {
                 VideoTile.Mode.CLIPS, VideoTile.Mode.EDIT -> if (!t.dropFromPlaylist(keys)) onClose(t)
                 VideoTile.Mode.NORMAL -> if (t.ref?.key in keys) onClose(t)
-                VideoTile.Mode.WALL -> t.dropWallVideos(keys)
+                VideoTile.Mode.WALL -> if (!t.dropWallVideos(keys)) onClose(t)
             }
         }
     }

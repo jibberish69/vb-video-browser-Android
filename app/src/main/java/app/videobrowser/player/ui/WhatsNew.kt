@@ -24,6 +24,7 @@ object WhatsNew {
         Line("📴", "Quick lock: turn the phone face down while the private area shows and it locks and goes to the home screen (or shake it: ⚙ Settings → Private area)."),
         Line("🎭", "Decoy PIN: a second PIN that opens the private area looking empty, for when someone makes you open it (⚙ Settings → Private area)."),
         Line("💾", "Private storage (🔒 Private → ⋮): how much room it takes, the biggest videos, and the same video kept twice, to delete the extra copies."),
+        Line("🧱", "2.9.1: on the clip wall, deleting the only video its clips come from now closes its tiles, instead of leaving them on the deleted video."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

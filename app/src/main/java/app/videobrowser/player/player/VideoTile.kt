@@ -649,16 +649,21 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /**
      * 🗑 Clip wall: videos deleted while it plays. Their queued clips go, and a tile showing one
-     * moves on to its next clip.
+     * moves on to its next clip. False if it has none to move on to (the deleted video's were the
+     * only clips left for it): it must close rather than go on showing the deleted file.
      */
-    fun dropWallVideos(keys: Set<String>) {
-        if (mode != Mode.WALL) return
+    fun dropWallVideos(keys: Set<String>): Boolean {
+        if (mode != Mode.WALL) return true
         for (i in player.mediaItemCount - 1 downTo 0) {
             if (i == player.currentMediaItemIndex) continue
             val id = player.getMediaItemAt(i).mediaId
             if (wallItems[id]?.video?.key in keys) { player.removeMediaItem(i); wallItems.remove(id) }
         }
-        if (wallClip?.video?.key in keys) wallNext()
+        if (wallClip?.video?.key !in keys) return true
+        if (!player.hasNextMediaItem()) host.nextClip(this)?.let { player.addMediaItem(wallItem(it)) }
+        if (!player.hasNextMediaItem()) return false
+        player.seekToNextMediaItem()
+        return true
     }
 
     private fun showWallClip(c: ClipRef) {

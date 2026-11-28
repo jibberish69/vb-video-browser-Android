@@ -1670,6 +1670,18 @@ class ScreensTest {
         assertTrue(a.isFinishing)
     }
 
+    @Test fun aWallTileWhoseVideoIsDeletedClosesWhenNoOtherClipIsLeft() {
+        // The wall's only clips are of one video: deleting it leaves nothing for its tiles to show.
+        Store.addClip(ref(0), 12_000, 17_500, 1, 0, null)
+        Store.addClip(ref(0), 40_000, 44_000, 1, 0, null)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = true)))
+        idle()
+        assertTrue(a.tiles.isNotEmpty() && a.tiles.all { it.mode == VideoTile.Mode.WALL && it.wallClip?.video?.key == ref(0).key })
+        a.onVideosDeleted(listOf(ref(0))); idle()
+        assertTrue("no tile goes on showing the deleted video", a.tiles.none { it.wallClip?.video?.key == ref(0).key })
+        assertTrue("with nothing left to play, the player closes", a.isFinishing)
+    }
+
     @Test fun playTheWholeVideoOverridesItsRememberedLoop() {
         seedHistory()
         Store.setLoopClips(ref(0), true)
