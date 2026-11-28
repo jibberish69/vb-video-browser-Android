@@ -131,6 +131,11 @@ object Prefs {
         set(v) = sp.edit().putBoolean("privateScanAll", v).apply()
 
     /** Private area: folders picked by the user (document-tree addresses). */
+    /** 🙈 Folders left out of the library (their names, as the phone gives them). The videos stay on the phone. */
+    var hiddenFolders: Set<String>
+        get() = sp.getStringSet("hiddenFolders", emptySet())?.toSet() ?: emptySet()
+        set(v) = sp.edit().putStringSet("hiddenFolders", v).apply()
+
     var privateFolders: Set<String>
         get() = sp.getStringSet("privateFolders", emptySet())?.toSet() ?: emptySet()
         set(v) = sp.edit().putStringSet("privateFolders", v).apply()

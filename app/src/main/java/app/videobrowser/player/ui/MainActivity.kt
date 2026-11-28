@@ -191,6 +191,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 2, 2, "📂 Open a file…")
             menu.add(0, 3, 3, "🔗 Open a link…")
             menu.add(0, 4, 4, "🖥 Video Browser on your PC")
+            menu.add(0, 8, 4, "🧹 Find videos kept twice")
             menu.add(0, 5, 5, "⚙ Settings")
             menu.add(0, 6, 6, "❓ Help and tutorials")
             setOnMenuItemClickListener {
@@ -201,6 +202,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
                     3 -> askLink()
                     4 -> openVideoBrowser()
                     5 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                    8 -> startActivity(DuplicatesActivity.intent(this@MainActivity))
                     6 -> Help.show(this@MainActivity)
                 }
                 true

@@ -74,6 +74,7 @@ import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.ui.VaultStorageActivity
 import app.videobrowser.player.ui.LibraryMath
+import app.videobrowser.player.ui.DuplicatesActivity
 import app.videobrowser.player.player.Gesture
 import app.videobrowser.player.player.PracticePlan
 import app.videobrowser.player.ui.Walkthroughs
@@ -1146,6 +1147,57 @@ class ScreensTest {
         tick(300); idle()
         assertEquals(listOf(0.75f), bar.marks.toList())
         a.finish()
+    }
+
+    @Test fun aFolderLeftOutOfTheLibraryComesBackFromSettings() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        fun shownFolders() = panel.rowsForTest().filterIsInstance<VideoRef>().map { it.folder }.toSet()
+        assertTrue("Downloads" in shownFolders())
+        // Hold its chip: 🙈 Leave out.
+        named(home, "chip:folder:Downloads")!!.performLongClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertTrue("its videos", "Downloads" !in shownFolders())
+        assertTrue("and its chip", named(home, "chip:folder:Downloads") == null)
+        assertEquals(setOf("Downloads"), Prefs.hiddenFolders)
+        // ⚙ Settings → Library → Show again.
+        val settings = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        shot(settings, "93-hidden-folders")
+        named(settings, "settings:unhide:Downloads")!!.performClick(); idle()
+        assertTrue(Prefs.hiddenFolders.isEmpty())
+        panel.refresh(); idle()
+        assertTrue("Downloads" in shownFolders())
+    }
+
+    /** On Android 9, so VB Player may delete the gallery's copy itself (11+ asks Android first, as other tests cover). */
+    @Test @Config(sdk = [28])
+    fun theSameVideoKeptTwiceInTheLibraryIsFoundAndTheExtraCopyDeleted() {
+        grant()
+        val same = ByteArray(300_000) { (it % 199).toByte() }
+        val other = ByteArray(300_000) { (it % 197).toByte() }
+        val a = ref(0).copy(size = 300_000, folder = "Camera", modified = 1_000_000)
+        val b = ref(3).copy(size = 300_000, folder = "WhatsApp Video", modified = 2_000_000)
+        val c = ref(4).copy(size = 300_000, folder = "Movies")
+        FakeMedia.refs = listOf(a, b, c, ref(5))
+        FakeMedia.dataOf[a.mediaId] = same; FakeMedia.dataOf[b.mediaId] = same; FakeMedia.dataOf[c.mediaId] = other
+        FakeMedia.dataOf[ref(5).mediaId] = same
+        Store.addMark(b, 20_000)
+        val d = open(Robolectric.buildActivity(DuplicatesActivity::class.java))
+        val end = System.currentTimeMillis() + 5_000
+        while (d.groupsForTest() == null && System.currentTimeMillis() < end) { Thread.sleep(20); idle() }
+        assertEquals("same size and bytes: one group, oldest first", listOf(listOf(a.uri, b.uri)), d.groupsForTest()!!.map { g -> g.map { it.uri } })
+        shot(d, "94-duplicates")
+        // Keep the WhatsApp copy instead, then delete the other.
+        named(d, "dupes:copy0.1")!!.performClick(); idle()
+        named(d, "dupes:delete0")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        val end2 = System.currentTimeMillis() + 5_000
+        while (FakeMedia.deleted.isEmpty() && System.currentTimeMillis() < end2) { Thread.sleep(20); idle() }
+        assertEquals(listOf(android.net.Uri.parse(a.uri)), FakeMedia.deleted)
+        assertEquals("the kept copy's mark stays", listOf(20_000L), Store.marks(b.key))
     }
 
     @Test fun aPlaylistWithAHiddenVideoIsOnlyInThePrivateArea() {

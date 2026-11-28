@@ -648,6 +648,17 @@ class LogicTest {
         assertEquals(0, mm.shares(marks, 0).size)
     }
 
+    @Test fun duplicatesAreTheSameSizeAndBytesOldestFirstMostRoomFirst() {
+        fun v(n: String, size: Long, mod: Long, uri: String = "content://$n") = VideoRef(uri, n, size, modified = mod)
+        val a = v("a", 100, 2); val a2 = v("a2", 100, 1); val b = v("b", 100, 3)
+        val big = v("big", 900, 5); val big2 = v("big2", 900, 6); val lone = v("lone", 50, 1)
+        val link = VideoRef("http://pc/x", "x", 100)
+        val prints = mapOf(a to "p", a2 to "p", b to "q", big to "r", big2 to "r", lone to "s", link to "p")
+        val g = app.videobrowser.player.data.Duplicates.find(listOf(a, a2, b, big, big2, lone, link)) { prints[it] }
+        assertEquals("the biggest saving first; the oldest of each first", listOf(listOf("big", "big2"), listOf("a2", "a")), g.map { it.map { v -> v.name } })
+        assertTrue("unreadable: left out", app.videobrowser.player.data.Duplicates.find(listOf(a, a2)) { null }.isEmpty())
+    }
+
     @Test fun videosShareOneReadAheadBudget() {
         val bm = app.videobrowser.player.player.BufferMath
         val heap = 512L * 1024 * 1024

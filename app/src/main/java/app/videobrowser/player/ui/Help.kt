@@ -42,6 +42,8 @@ object Help {
 • <b>🤏 Pinch the videos</b> with two fingers: spread them for bigger tiles, bring them together for smaller ones (1 to 4 across).<br>
 • <b>👆 Drag a finger sideways across a video's picture</b> to flip through it without opening it: the time shows at the top; let go and the picture comes back.<br>
 • <b>Long-press</b> a video to pick it, tap more to pick several, then <b>🔒 Hide</b>, <b>▦ Play</b> (together), or ⋯ for favorites, info and deleting.<br>
+• <b>🙈 Hold a folder's chip</b> (WhatsApp, Downloads…) to leave it out of the library. Its videos stay on the phone; ⚙ Settings → Library shows it again.<br>
+• ⋮ → <b>🧹 Find videos kept twice</b> finds the same video saved more than once (the same size and the same bytes). Each keeps its oldest copy (tap another to keep that one); 🗑 deletes the others, and their clips, marks and history move to the copy kept.<br>
 • ⋮ has Open a file, Open a link, ⚙ Settings and this help.<br>
 • When a video ends it plays again. ⚙ Settings → Playback can make it stop instead.
 """),

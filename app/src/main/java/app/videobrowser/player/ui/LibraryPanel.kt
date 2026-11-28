@@ -545,7 +545,11 @@ class LibraryPanel(
      * without searching the phone again.
      */
     private fun visible(): List<VideoRef> =
-        if (privateMode) all.filter { Store.isPrivate(it.key) } else all.filterNot { Store.isPrivate(it.key) }
+        if (privateMode) all.filter { Store.isPrivate(it.key) } else {
+            // 🙈 Folders left out (⚙ Settings → Library shows them again).
+            val hidden = Prefs.hiddenFolders
+            all.filterNot { Store.isPrivate(it.key) || (it.folder.isNotEmpty() && it.folder in hidden) }
+        }
 
     private fun buildChips() {
         val folders = visible().groupingBy { it.folder }.eachCount().filterKeys { it.isNotBlank() }
@@ -575,6 +579,8 @@ class LibraryPanel(
                 named("chip:$id")
                 isCheckable = id != "clips" && id != "private" && id != "filters"
                 isChecked = id == filter
+                // 🙈 Hold a folder's chip to leave it out of the library.
+                if (id.startsWith("folder:") && !privateMode) setOnLongClickListener { askHideFolder(id.removePrefix("folder:")); true }
                 setOnClickListener {
                     if (id == "clips") { listener.onClips(); return@setOnClickListener }
                     if (id == "private") { listener.onPrivateButton(); return@setOnClickListener }
@@ -849,6 +855,19 @@ class LibraryPanel(
             }
         }
     }
+
+    /** 🙈 Leave folder [f] out of the library (its videos stay on the phone). Public so tests can call it. */
+    fun askHideFolder(f: String): androidx.appcompat.app.AlertDialog = androidx.appcompat.app.AlertDialog.Builder(context)
+        .setTitle("🙈 Leave “$f” out?")
+        .setMessage("Its videos stay on the phone and in other apps, but VB Player's library won't show them. ⚙ Settings → Library shows them again.")
+        .setPositiveButton("Leave out") { _, _ ->
+            Prefs.hiddenFolders = Prefs.hiddenFolders + f
+            if (filter == "folder:$f") filter = "all"
+            selectedRefs.filterValues { it.folder == f }.keys.toList().forEach { selected.remove(it); selectedRefs.remove(it) }
+            refresh()
+        }
+        .setNegativeButton("Cancel", null)
+        .show()
 
     /* ---------- 📃 playlists ---------- */
 

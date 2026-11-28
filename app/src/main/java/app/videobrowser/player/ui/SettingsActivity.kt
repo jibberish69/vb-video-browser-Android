@@ -18,6 +18,7 @@ import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
+import app.videobrowser.player.util.named
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.text
 import com.google.android.material.chip.Chip
@@ -192,6 +193,17 @@ class SettingsActivity : VBActivity() {
             lk.set(this, textScale = lk.textScales[it].first); recreate()
         }
         note("The player stays dark whatever the theme, so its controls show over the video. Text size adds to the phone's own.")
+
+        section("📚 Library")
+        val hidden = Prefs.hiddenFolders.sortedBy { it.lowercase() }
+        add(text("🙈 Folders left out of the library", 15f, R.color.text), "hidden folders hide leave out library whatsapp downloads")
+        if (hidden.isEmpty()) note("None. To leave one out (WhatsApp, screen recordings…), hold its chip above your videos.")
+        for (f in hidden) add(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(text("📁 $f", 14f, R.color.text), lp(0, WRAP, 1f))
+            addView(pill("Show again") { Prefs.hiddenFolders = Prefs.hiddenFolders - f; build() }.named("settings:unhide:$f"))
+        }, "hidden folders show again $f".lowercase(), lp(MATCH, WRAP).apply { topMargin = dp(4) })
 
         section("📱 Screen")
         choice("Hide the controls after", Prefs.hideChoices.map { "${it / 1000} s" }, Prefs.hideChoices.indexOf(Prefs.hideMs).coerceAtLeast(0)) {
