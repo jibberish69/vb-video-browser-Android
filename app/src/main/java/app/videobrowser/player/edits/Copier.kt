@@ -33,8 +33,11 @@ import java.io.File
  */
 @OptIn(UnstableApi::class)
 class Copier(private val context: Context) : Maker {
-    /** A part to copy, in microseconds of its video: [startUs] is on a keyframe when there are several. */
-    class Piece(val uri: String, val startUs: Long, val endUs: Long)
+    /**
+     * A part to copy, in microseconds of its video. [atKeyframe]: [startUs] was moved to a keyframe
+     * (several parts), so Media3 copies it from there instead of making it anew.
+     */
+    class Piece(val uri: String, val startUs: Long, val endUs: Long, val atKeyframe: Boolean = false)
 
     /**
      * What a copy is made of, worked out from the files ([plan]): the pieces, whether they have sound,
@@ -85,7 +88,9 @@ class Copier(private val context: Context) : Maker {
             val media = MediaItem.Builder()
                 .setUri(Uri.parse(p.uri))
                 .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder().setStartPositionUs(p.startUs).setEndPositionUs(p.endUs).build(),
+                    // Media3 makes anew any part that starts after 0 unless told it starts on a keyframe.
+                    MediaItem.ClippingConfiguration.Builder().setStartPositionUs(p.startUs).setEndPositionUs(p.endUs)
+                        .setStartsAtKeyFrame(p.atKeyframe).build(),
                 )
                 .build()
             // No effects at all: anything to redraw would mean making the picture anew.
@@ -126,7 +131,7 @@ class Copier(private val context: Context) : Maker {
                 val endUs = maxOf(p.end, p.start + EditPlan.MIN_PART_MS) * 1000
                 val from = if (single) startUs else keyframes[p.video.uri to startUs] ?: startUs
                 shiftUs = maxOf(shiftUs, startUs - from)
-                Piece(p.video.uri, from, endUs)
+                Piece(p.video.uri, from, endUs, atKeyframe = !single)
             }
             return Plan(pieces, sound, shiftUs / 1000)
         }

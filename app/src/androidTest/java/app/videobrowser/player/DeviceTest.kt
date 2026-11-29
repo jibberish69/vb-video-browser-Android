@@ -497,6 +497,9 @@ class DeviceTest {
         return out to got[0]!!
     }
 
+    /** FFmpeg's "green" (#008000), as ci/device-tests.sh makes the scenes video: not Android's #00FF00. */
+    private val FFMPEG_GREEN = Color.rgb(0, 128, 0)
+
     /** The colour in the middle of [file]'s picture at [ms]. */
     private fun colourIn(file: File, ms: Long): Int {
         val m = android.media.MediaMetadataRetriever()
@@ -527,7 +530,7 @@ class DeviceTest {
         assertEquals("3 to 5.5 s, then 6 to 8 s", 4_500.0, r.durationMs.toDouble(), 200.0)
         val seen = listOf(200L, 2_300L, 2_800L, 4_300L).map { hex(colourIn(out, it)) }
         log("copy colours at 0.2, 2.3, 2.8, 4.3 s: $seen")
-        assertTrue("green from its keyframe: $seen", near(colourIn(out, 200), Color.GREEN) && near(colourIn(out, 2_300), Color.GREEN))
+        assertTrue("green from its keyframe: $seen", near(colourIn(out, 200), FFMPEG_GREEN) && near(colourIn(out, 2_300), FFMPEG_GREEN))
         assertTrue("then blue: $seen", near(colourIn(out, 2_800), Color.BLUE) && near(colourIn(out, 4_300), Color.BLUE))
     }
 
@@ -546,7 +549,7 @@ class DeviceTest {
         val seen = listOf(150L, 1_000L).map { hex(colourIn(out, it)) }
         log("one clip colours at 0.15 and 1 s: $seen")
         assertTrue("red at its start (2.65 s of the video): $seen", near(colourIn(out, 150), Color.RED))
-        assertTrue("green after 3 s of the video: $seen", near(colourIn(out, 1_000), Color.GREEN))
+        assertTrue("green after 3 s of the video: $seen", near(colourIn(out, 1_000), FFMPEG_GREEN))
     }
 
     @Test fun anEditIsSavedAsAVideoFile() {
