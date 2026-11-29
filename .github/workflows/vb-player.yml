@@ -43,7 +43,8 @@ jobs:
             **/gradle-wrapper.properties
 
       - name: Unit and screen tests, lint, build
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
+        # Google's mirror of Maven Central first: see ci/maven-mirror.gradle.
+        run: ./gradlew -I ci/maven-mirror.gradle testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
 
       - name: Enable KVM for the emulator
         run: |

@@ -1,0 +1,16 @@
+// CI only: Google's mirror of Maven Central, tried before Maven Central itself. A runner starting
+// with no Gradle cache downloads every library at once, and Maven Central turns shared GitHub
+// runners away with 429 Too Many Requests (this repository's first run failed on
+// jsr305-3.0.2.pom). Robolectric's large Android jars, fetched while the tests run, come from it
+// too. Maven Central and Google's own repository stay in the list after it.
+// Used by .github/workflows/vb-player.yml: ./gradlew -I ci/maven-mirror.gradle ...
+def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2'
+beforeSettings { settings ->
+    settings.pluginManagement.repositories { maven { url MIRROR } }
+    settings.dependencyResolutionManagement.repositories { maven { url MIRROR } }
+}
+allprojects {
+    tasks.withType(Test).configureEach {
+        systemProperty 'robolectric.dependency.repo.url', MIRROR
+    }
+}
