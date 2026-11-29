@@ -1203,6 +1203,61 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun aHighlightReelIsMadeFromAVideosMarks() {
+        val v = longRef("Match.mp4", 600_000)
+        Store.addMark(v, 60_000); Store.addMark(v, 62_000); Store.addMark(v, 300_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val t = a.tiles.single()
+        // 📍 Marks → ✨ Highlight reel: how long each moment, then it's in 🧩 Timeline.
+        val d = a.showMarks(t); idle()
+        d.window!!.decorView.findNamed("marks:reel")!!.performClick(); idle()
+        val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val first = ask.listView.adapter.getItem(0).toString()
+        assertTrue(first, first.startsWith("5 s around each mark: 2 moments"))
+        shadowOf(ask.listView).performItemClick(0); idle()
+        val reel = Store.edits().single { it.name == "✨ Match highlights" }
+        assertEquals("the two close marks joined", listOf(58_000L to 65_000L, 298_000L to 303_000L), reel.parts.map { it.start to it.end })
+        assertTrue(reel.parts.all { it.video.key == v.key })
+        val next = shadowOf(a).nextStartedActivity
+        assertEquals(TimelineActivity::class.java.name, next.component?.className)
+        assertEquals(reel.id, next.getStringExtra(TimelineActivity.EXTRA_EDIT))
+        a.finish()
+        // No marks: nothing to make.
+        val plain = longRef("Plain.mp4", 60_000)
+        val b = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(plain))))
+        idle()
+        val d2 = b.showMarks(b.tiles.single()); idle()
+        assertTrue("no reel without marks", d2.window!!.decorView.findNamed("marks:reel") == null)
+        b.finish()
+    }
+
+    @Test fun theGridIsSavedAsOneVideoWithTheSoundChosen() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Left.mp4", 120_000), longRef("Right.mp4", 90_000)))))
+        idle()
+        val (left, right) = a.tiles
+        left.player.seekTo(20_000); right.player.seekTo(5_000); idle()
+        // ⋯ offers it with two videos or more.
+        assertTrue(a.moreMenu(left).find(50) != null)
+        val d = a.showSaveGrid()!!; idle()
+        assertTrue(said(d), said(d).contains("side by side (in a row)"))
+        d.window!!.decorView.findNamed("grid:len10000")!!.performClick()
+        d.window!!.decorView.findNamed("grid:sound1")!!.performClick()
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val job = (Exports.waitingJobs() + listOfNotNull(Exports.current)).single { it.grid != null }
+        assertEquals("from where each was, 10 s", listOf(20_000L to 30_000L, 5_000L to 15_000L), job.grid!!.map { it.start to it.end })
+        assertEquals("the second one's sound", 1, job.sound)
+        assertTrue(job.name, job.name.startsWith("🧩 Left + Right"))
+        Exports.cancel(a, job.editId)
+        a.finish()
+        // One video: not offered.
+        val one = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Solo.mp4", 60_000)))))
+        idle()
+        assertTrue(one.moreMenu(one.tiles.single()).find(50) == null)
+        one.finish()
+    }
+
     @Test fun aFolderLeftOutOfTheLibraryComesBackFromSettings() {
         grant()
         val home = open(Robolectric.buildActivity(MainActivity::class.java))

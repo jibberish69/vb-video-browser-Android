@@ -99,7 +99,8 @@ class ExportService : Service() {
             stopAll()
             return
         }
-        val e = Store.edit(job.editId)
+        // 🧩 A grid isn't an edit: what it's made of came with it.
+        val e = job.grid?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: Store.edit(job.editId)
         if (e == null) {
             finish(job, null, "the edit was deleted")
             return
@@ -123,11 +124,19 @@ class ExportService : Service() {
             val o = job.options
             val size = ExportPlan.outputSize(shown.first, shown.second, o)
             // ⬇ Same as source: copied as it is if it can be (the files are read for that here, off the main thread).
-            val copy = if (!o.gif && o.quality == ExportPlan.SOURCE) Copier.plan(app, e.parts, e.fadeMs) else null
+            val copy = if (job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE) Copier.plan(app, e.parts, e.fadeMs) else null
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile
                 val out = madeFile(job)
                 when {
+                    job.grid != null -> {
+                        val g = GridMaker(app)
+                        exporter = g
+                        g.start(e.parts, job.sound, out, object : Exporter.Listener {
+                            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+                            override fun onError(message: String) = finish(job, null, message)
+                        })
+                    }
                     o.gif -> {
                         val g = GifMaker(app)
                         exporter = g

@@ -131,6 +131,8 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - **📴 Quick lock** (⚙ Settings → Private area: face down, shake, either, or off; face down by default): while a private screen shows, the accelerometer is read. Face down (z below −8 m/s², level within 3) for half a second, or three jolts over 2.5 g (at least 0.12 s apart) within 1.5 s, and it locks, closes every private screen and goes to the phone's home screen.
 - **🎭 Decoy PIN** (⚙ Settings → Private area, after the real PIN): a second PIN, never the real one, kept as a salted hash like it. Typed in search or the PIN box, it opens the private area as a decoy session: its videos, clips, edits, timelines, pictures and jobs read as empty everywhere, and the phone isn't searched for hidden files. Nothing private is changed; the real PIN or a fingerprint opens it as it is.
 - **💾 Private storage** (🔒 Private → ⋮): space used by kind (moved out of the gallery, made in VB Player, saved from other apps, pictures) against free space; the videos biggest first, each with 🗑; and the same video kept more than once (the same length, and the same first and last megabyte), with "Delete the extra copies" keeping the first saved.
+- **✨ Highlight reel from marks** (the player's 📍 Marks, or a video's ⋯ in the library): a few seconds around each mark (5, 10 or 20 s), overlapping moments joined, one after another as a timeline in 🧩 Timeline, to play, change or save (copied quickly with ⚡ Same as source).
+- **🧩 Save the grid as one video** (⋯ with 2–4 videos on screen): from where each video is now, for 10 s, 30 s, 1 or 5 minutes or to the shortest one's end, side by side (two in a row, three or four two by two, 960×540 each, or 540×960 when all are upright), each fitted in its place, with the sound of the one chosen. Made anew as an H.264 MP4 (Media3's video compositor); it goes in ⬇ Jobs like any save.
 - **🖼 Save as a GIF** (the same dialog, for clips and edits up to 15 s): a looping, silent GIF any app shows, 480, 360 or 240 pixels on its longer side (High, Standard, Smaller file) at about 14, 10 or 8 pictures a second. Each picture is taken from the video as VB Player shows it (zoom, shape, turn, mirror, speed, fades) and gets its own 256 colours. It goes in Pictures/VB Player; a private one stays in the private area's 📷 Pictures, where it moves. Follows in ⬇ Jobs like a video.
 - **🔗 Play in sync** (player ⋯ → Playback, two to twelve whole videos): the tile last touched leads; every 0.2 s the others take its play or pause, its speed and its place, each kept as far apart as it was when sync began (**from the start**: all at 0). A drift up to 0.35 s is taken up by playing up to 8 % faster or slower; more, or any while paused, by jumping to the exact frame. It ends when it's turned off or fewer than two of its videos are left.
 - **📉 Smart multi-video**: every 2 s the player adds up the pictures the videos' decoders dropped. Two looks in a row at 8 or more a second, with two or more videos playing, and it asks to ⏸ pause the ones not being watched (the one with sound, or the one touched last); ⚙ Settings → Playback → "When the phone can't keep up" can make it pause them by itself, or do nothing. Adding more videos than the phone's H.264 decoders take at once says so, once.
@@ -160,6 +162,14 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - It does **not** convert formats for playing. Whatever the phone's own decoders can't play (often WMV, some AVI) shows a clear message; use Video Browser, which converts on the PC. (Saving an edit as a video file needs the phone to decode its videos too.)
 - Clips, favorites and history are kept **on the phone** in VB Player's own storage. They are not synced with Video Browser's clips on the PC. Uninstalling VB Player deletes them.
 - Phones have a limited number of hardware video decoders. Twelve videos (or a few 4K ones) at once may be more than a phone can decode; VB Player tries software decoders next, and a tile that still can't start says so; close one or pick smaller files.
+
+## Features to consider later
+
+Planned, in this order: 🗑 Recently deleted (a 30-day bin with Restore), 🗜 Shrink big videos, 🔄 Turn a video for good (without loss), ✂ Trim the original (without loss); then 🌙 Night sound, ⏭ Play next queue, 🔀 Crossfades between parts, 📱 a tablet and landscape layout.
+
+**Maybe later**
+- 🔤 Titles and captions drawn into a saved video (a title card at the start, a caption on any part).
+- 🎵 Music for an edit: a song from the phone under a saved edit, replacing or mixed with its sound.
 
 ## Build
 

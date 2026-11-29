@@ -63,14 +63,39 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     }.getOrNull()?.also { pending = it }
 
     private val askStorage = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        val e = waiting() ?: return@registerForActivityResult
-        if (ok) askNotifications(e)
-        else Toast.makeText(activity, "VB Player needs the storage permission to save videos in Movies", Toast.LENGTH_LONG).show()
+        val grid = pendingGrid
+        val e = if (grid == null) waiting() ?: return@registerForActivityResult else null
+        if (!ok) {
+            pendingGrid = null
+            Toast.makeText(activity, "VB Player needs the storage permission to save videos in Movies", Toast.LENGTH_LONG).show()
+        } else if (grid != null) askNotifications(grid) else askNotifications { go(e!!) }
     }
 
     private val askNotify = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Either way: without notifications it still runs, and 🎬 My edits shows how it's going.
+        pendingGrid?.let { it(); return@registerForActivityResult }
         waiting()?.let { go(it) }
+    }
+
+    /** 🧩 A grid waiting for a permission answer (asked again if the screen is recreated meanwhile). */
+    private var pendingGrid: (() -> Unit)? = null
+
+    /** 🧩 Saves [parts] side by side as one video, with [sound]'s sound, after any permission it needs. */
+    fun saveGrid(name: String, parts: List<app.videobrowser.player.data.EditPart>, sound: Int, private: Boolean) {
+        val start = {
+            pendingGrid = null
+            Exports.startGrid(activity, name, parts, sound, private)
+            Toast.makeText(activity, "Saving “$name”: ${parts.size} videos side by side. ⬇ Jobs (and the notification) shows how it's going.", Toast.LENGTH_LONG).show()
+        }
+        pendingGrid = start
+        val needsStorage = !private && Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        if (needsStorage) {
+            beforeSystemPrompt()
+            askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            askNotifications(start)
+        }
     }
 
     /**
@@ -189,11 +214,11 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             beforeSystemPrompt()
             askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            askNotifications(e)
+            askNotifications { go(e) }
         }
     }
 
-    private fun askNotifications(e: Edit) {
+    private fun askNotifications(then: () -> Unit) {
         val prefs = activity.getSharedPreferences("prefs", 0)
         val needs = Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
@@ -203,7 +228,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             beforeSystemPrompt()
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            go(e)
+            then()
         }
     }
 

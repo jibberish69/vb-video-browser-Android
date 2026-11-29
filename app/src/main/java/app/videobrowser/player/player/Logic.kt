@@ -385,6 +385,23 @@ object ClipPlan {
  * part is in the video's own time from the part's start.
  */
 object EditPlan {
+    /**
+     * ✨ A highlight reel's parts: from [before] ms before each of [marks] to [after] ms after it,
+     * within the video ([durationMs], 0 if not known), in time order; moments that overlap or touch
+     * are joined into one part.
+     */
+    fun highlights(marks: List<Long>, durationMs: Long, before: Long, after: Long): List<Pair<Long, Long>> {
+        val out = ArrayList<LongArray>()
+        for (m in marks.sorted()) {
+            val s = maxOf(0L, m - before)
+            val e = (m + after).let { if (durationMs > 0) minOf(it, durationMs) else it }
+            if (e - s < MIN_PART_MS) continue
+            val last = out.lastOrNull()
+            if (last != null && s <= last[1]) last[1] = maxOf(last[1], e) else out += longArrayOf(s, e)
+        }
+        return out.map { it[0] to it[1] }
+    }
+
     /** Shortest part worth keeping (as for clips). */
     const val MIN_PART_MS = ClipPlan.MIN_CLIP_MS
 
@@ -624,6 +641,30 @@ object ExportPlan {
             .maxOfOrNull { it.size * 8_000.0 / it.durationMs - AUDIO_BITRATE } ?: 0.0
         return maxOf(theirs.roundToInt(), videoBitrate(w, h, HIGH)).coerceIn(400_000, 80_000_000)
     }
+
+    /** 🧩 A grid of [n] videos (2–4) saved as one: columns and rows (2 side by side, 3 or 4 in two rows). */
+    fun gridLayout(n: Int): Pair<Int, Int> = when {
+        n <= 1 -> 1 to 1
+        n == 2 -> 2 to 1
+        else -> 2 to 2
+    }
+
+    /** Each video's place in a grid: 960×540, or 540×960 when every one is upright, so the whole is 1080p or smaller. */
+    fun gridCell(allUpright: Boolean): Pair<Int, Int> = if (allUpright) 540 to 960 else 960 to 540
+
+    /**
+     * Where video [i] goes: the background point (−1..1 across, 1..−1 down, as Media3 measures)
+     * its top left corner is put on, filling the grid row by row.
+     */
+    fun gridAnchor(i: Int, cols: Int, rows: Int): Pair<Float, Float> {
+        val col = i % cols
+        val row = i / cols
+        return (-1f + 2f * col / cols) to (1f - 2f * row / rows)
+    }
+
+    /** How long a grid can be: from where each video is now ([starts]) to its end, the shortest of them, at most [wanted]. */
+    fun gridLength(starts: List<Long>, durations: List<Long>, wanted: Long): Long =
+        starts.indices.minOfOrNull { i -> (durations[i] - starts[i]).coerceAtLeast(0) }?.let { minOf(it, wanted) } ?: 0L
 
     /** How far a copy's parts start before the starts chosen, said (blank when it's under a frame or two). */
     fun shiftSaid(ms: Long): String = if (ms < 50) "" else String.format(java.util.Locale.US, "%.1f s", ms / 1000.0)

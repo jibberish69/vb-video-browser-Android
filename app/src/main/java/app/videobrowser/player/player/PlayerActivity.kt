@@ -914,6 +914,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 m.add(8, "", "Only this video", icon = R.drawable.ic_solo)
                 m.add(11, "✕", "Close this video")
             }
+            if (gridTiles().size in 2..4) m.add(50, "🧩", "Save the grid as one video…")
         }
         val videosFirst = many || wall != null
         if (videosFirst) videosOnScreen()
@@ -1046,6 +1047,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             44 -> pickClip(tile)
             47 -> Toast.makeText(this, tile.markHere()?.let { tile.buzz(); "📍 Marked ${app.videobrowser.player.util.Format.dur(it)}" } ?: "There's a mark there already", Toast.LENGTH_SHORT).show()
             48 -> showMarks(tile)
+            50 -> showSaveGrid()
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
@@ -1493,6 +1495,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                     lp(WRAP, WRAP).apply { marginEnd = dp(6) })
                 addView(pill("＋ Here", primary = true) { tile.markHere(); paint() }.named("marks:add"))
             }, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            // ✨ A few seconds around each mark, one after another, as a timeline.
+            val ref = tile.ref
+            if (ref != null && tile.marks().isNotEmpty()) list.addView(pill("✨ Highlight reel from the marks") {
+                dialog.dismiss()
+                tile.pause()
+                app.videobrowser.player.edits.Highlights.ask(this, ref, isPrivate)
+            }.named("marks:reel"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
             tile.marks().forEachIndexed { i, ms ->
                 list.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -1513,6 +1522,66 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             .setNegativeButton("Close", null)
             .show()
         return dialog
+    }
+
+    /** 🧩 The tiles a grid can be saved from: whole videos (not clips, edits or a wall), in their places. */
+    private fun gridTiles(): List<VideoTile> =
+        if (wall != null) emptyList() else grid.order.filter { it.mode == VideoTile.Mode.NORMAL && it.ref != null }
+
+    /**
+     * 🧩 Save the grid as one video: from where each video is now, for as long as chosen (never past
+     * the shortest one's end), side by side, with one of their sounds.
+     */
+    internal fun showSaveGrid(): androidx.appcompat.app.AlertDialog? {
+        val tiles = gridTiles().take(4)
+        if (tiles.size < 2) return null
+        tiles.forEach { it.pause() }
+        val starts = tiles.map { it.player.currentPosition.coerceAtLeast(0) }
+        val durations = tiles.map { t -> t.player.duration.takeIf { it > 0 } ?: t.ref!!.durationMs }
+        val most = app.videobrowser.player.player.ExportPlan.gridLength(starts, durations, Long.MAX_VALUE)
+        if (most < app.videobrowser.player.player.EditPlan.MIN_PART_MS) {
+            Toast.makeText(this, "A video here is at its end: move them back a little first", Toast.LENGTH_LONG).show()
+            return null
+        }
+        val lengths = listOf(10_000L, 30_000L, 60_000L, 300_000L).filter { it < most } + most
+        var length = lengths.first { it >= minOf(30_000L, most) }
+        var sound = tiles.indexOfFirst { isAudible(it) }.coerceAtLeast(0)
+        val c = this
+        val body = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(6), dp(22), 0) }
+        val lengthRow = com.google.android.material.chip.ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        val soundRow = com.google.android.material.chip.ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        lengths.forEach { ms ->
+            lengthRow.addView(com.google.android.material.chip.Chip(c).apply {
+                text = if (ms == most) "To the shortest's end (${app.videobrowser.player.util.Format.dur(ms)})" else app.videobrowser.player.util.Format.dur(ms)
+                isCheckable = true; isChecked = ms == length; named("grid:len$ms")
+                setOnClickListener { length = ms }
+            })
+        }
+        tiles.forEachIndexed { i, t ->
+            soundRow.addView(com.google.android.material.chip.Chip(c).apply {
+                text = "🔈 ${i + 1}. ${t.ref!!.name.substringBeforeLast('.').take(24)}"
+                isCheckable = true; isChecked = i == sound; named("grid:sound$i")
+                setOnClickListener { sound = i }
+            })
+        }
+        body.addView(text("How long, from where each video is now", 13f, R.color.muted, bold = true))
+        body.addView(lengthRow, lp(MATCH, WRAP))
+        body.addView(text("Whose sound", 13f, R.color.muted, bold = true), lp(MATCH, WRAP).apply { topMargin = dp(6) })
+        body.addView(soundRow, lp(MATCH, WRAP))
+        val (cols, rows) = app.videobrowser.player.player.ExportPlan.gridLayout(tiles.size)
+        body.addView(text("The ${tiles.size} videos side by side (${if (rows == 1) "in a row" else "two by two"}), each fitted in its place, all playing at once: made anew as an MP4, " +
+            (if (isPrivate) "kept in the private area." else "in Movies/${app.videobrowser.player.edits.VideoFiles.FOLDER}."), 13f, R.color.muted),
+            lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        return androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("🧩 Save the grid as one video")
+            .setView(android.widget.ScrollView(c).apply { addView(body) })
+            .setPositiveButton("Save") { _, _ ->
+                val parts = tiles.mapIndexed { i, t -> app.videobrowser.player.data.EditPart(t.ref!!, starts[i], starts[i] + length) }
+                val name = "🧩 " + tiles.joinToString(" + ") { it.ref!!.name.substringBeforeLast('.').take(20) }
+                export.saveGrid(name, parts, sound, isPrivate)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun chooseSleep() {

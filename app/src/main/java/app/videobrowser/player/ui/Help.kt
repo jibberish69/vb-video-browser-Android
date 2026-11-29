@@ -64,7 +64,7 @@ object Help {
         Topic("more", "⋯", "The ⋯ menu in the player", """
 • <b>⋯</b> on a video opens everything else for it, in groups: <b>Clips and edits</b>, <b>Playback</b>, <b>Picture</b>, <b>Videos on screen</b>, <b>Share and more</b>.<br>
 • The names along the top jump to a group. Each row shows how it's set now (Speed 1.5×, Subtitles On).<br>
-• <b>📍 Mark this moment</b> (Clips and edits) drops a mark where the video is: marks show as yellow ticks on the bar. <b>📍 Marks</b> lists them: tap one to go there, ✕ deletes it, ⏮ and ⏭ go to the one before or after.<br>
+• <b>📍 Mark this moment</b> (Clips and edits) drops a mark where the video is: marks show as yellow ticks on the bar. <b>📍 Marks</b> lists them: tap one to go there, ✕ deletes it, ⏮ and ⏭ go to the one before or after. <b>✨ Highlight reel</b> there makes a timeline of a few seconds around each mark.<br>
 • Long-press any button in the player to see its name.
 """),
         Topic("picture", "🖼", "Zoom and picture", """

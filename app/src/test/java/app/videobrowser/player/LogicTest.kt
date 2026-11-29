@@ -879,6 +879,35 @@ class LogicTest {
         assertEquals("1.0 s", ExportPlan.shiftSaid(1_000))
     }
 
+    @Test fun aHighlightReelTakesAFewSecondsAroundEachMark() {
+        // 2 s before, 3 s after; marks out of order are put in order.
+        assertEquals(listOf(8_000L to 13_000L, 48_000L to 53_000L), EditPlan.highlights(listOf(50_000, 10_000), 600_000, 2_000, 3_000))
+        assertEquals("overlapping moments joined", listOf(8_000L to 16_000L), EditPlan.highlights(listOf(10_000, 13_000), 600_000, 2_000, 3_000))
+        assertEquals("touching ones too", listOf(8_000L to 18_000L), EditPlan.highlights(listOf(10_000, 15_000), 600_000, 2_000, 3_000))
+        assertEquals("not before the start", listOf(0L to 4_000L), EditPlan.highlights(listOf(1_000), 600_000, 2_000, 3_000))
+        assertEquals("not past the end", listOf(58_000L to 60_000L), EditPlan.highlights(listOf(60_000), 60_000, 2_000, 3_000))
+        assertEquals("length not known: as asked", listOf(98_000L to 103_000L), EditPlan.highlights(listOf(100_000), 0, 2_000, 3_000))
+        assertTrue(EditPlan.highlights(emptyList(), 60_000, 2_000, 3_000).isEmpty())
+    }
+
+    @Test fun aGridSavedAsOneVideoPutsEachInItsPlace() {
+        assertEquals("2 side by side", 2 to 1, ExportPlan.gridLayout(2))
+        assertEquals("3 in two rows", 2 to 2, ExportPlan.gridLayout(3))
+        assertEquals(2 to 2, ExportPlan.gridLayout(4))
+        assertEquals("wide places", 960 to 540, ExportPlan.gridCell(allUpright = false))
+        assertEquals("upright when all are", 540 to 960, ExportPlan.gridCell(allUpright = true))
+        // Top left corners, row by row, in Media3's −1..1 (y up).
+        assertEquals(-1f to 1f, ExportPlan.gridAnchor(0, 2, 2))
+        assertEquals(0f to 1f, ExportPlan.gridAnchor(1, 2, 2))
+        assertEquals(-1f to 0f, ExportPlan.gridAnchor(2, 2, 2))
+        assertEquals(0f to 0f, ExportPlan.gridAnchor(3, 2, 2))
+        assertEquals("one row", 0f to 1f, ExportPlan.gridAnchor(1, 2, 1))
+        // As long as asked, never past the shortest's end from where each is.
+        assertEquals(30_000L, ExportPlan.gridLength(listOf(0, 10_000), listOf(120_000, 60_000), 30_000))
+        assertEquals(20_000L, ExportPlan.gridLength(listOf(0, 40_000), listOf(120_000, 60_000), 30_000))
+        assertEquals(0L, ExportPlan.gridLength(listOf(70_000), listOf(60_000), 30_000))
+    }
+
     @Test fun fadesDarkenEachSideOfAChangeOfPart() {
         // Three parts of 4 s, 1 s fades: half a second each side of each change.
         assertEquals("the start isn't faded", 1f, EditPlan.fadeLevel(0, 3, 0, 4_000, 1_000))

@@ -14,7 +14,11 @@ import app.videobrowser.player.player.ExportPlan
  * went. The work itself runs in [ExportService]. Use from the main thread.
  */
 object Exports {
-    class Job(val editId: String, val name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options()) {
+    class Job(
+        val editId: String, val name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options(),
+        /** 🧩 Videos saved side by side as one ([GridMaker]), not an edit; [sound]: which one's sound. */
+        val grid: List<EditPart>? = null, val sound: Int = 0,
+    ) {
         /** Saved privately. Once private, it stays so (see [stillPrivate]). */
         var private = private
             internal set
@@ -120,6 +124,16 @@ object Exports {
         waiting.addLast(Job(e.id, e.name, Store.isPrivateEdit(e), options))
         changed()
         ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+    }
+
+    /** 🧩 Saves 2–4 videos side by side as one ([parts], playing at once), with [sound]'s sound. */
+    fun startGrid(context: Context, name: String, parts: List<EditPart>, sound: Int, private: Boolean): Job {
+        val job = Job("grid-" + Store.newEditId(), name, private || parts.any { Store.isPrivateNow(it.video) }, ExportPlan.Options(), grid = parts, sound = sound)
+        job.parts = parts
+        waiting.addLast(job)
+        changed()
+        ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+        return job
     }
 
     /** Stops the export of this edit (or takes it off the waiting list). */

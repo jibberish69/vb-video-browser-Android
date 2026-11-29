@@ -552,6 +552,43 @@ class DeviceTest {
         assertTrue("green after 3 s of the video: $seen", near(colourIn(out, 1_000), FFMPEG_GREEN))
     }
 
+    @Test fun theGridIsSavedAsOneVideoWithEachInItsPlace() {
+        val vs = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4").map { video(it) }
+        val parts = vs.map { EditPart(it, 1_000, 3_000) }
+        val out = File(ctx.cacheDir, "test-grid.mp4").also { made += it }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val got = arrayOfNulls<androidx.media3.transformer.ExportResult>(1)
+        val error = arrayOfNulls<String>(1)
+        val maker = main { app.videobrowser.player.edits.GridMaker(ctx) }
+        main {
+            maker.start(parts, 2, out, object : Exporter.Listener {
+                override fun onDone(result: androidx.media3.transformer.ExportResult) { got[0] = result; done.countDown() }
+                override fun onError(message: String) { error[0] = message; done.countDown() }
+            })
+        }
+        assertTrue("grid finished in time", done.await(180, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, error[0])
+        val r = got[0]!!
+        log("grid: ${r.durationMs} ms, ${r.width}x${r.height}, video ${r.videoEncoderName}, audio ${r.audioEncoderName}")
+        assertEquals("2 s", 2_000.0, r.durationMs.toDouble(), 300.0)
+        val m = android.media.MediaMetadataRetriever()
+        try {
+            m.setDataSource(out.path)
+            assertEquals("1920", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
+            assertEquals("1080", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT))
+            assertEquals("with the third one's sound", "yes", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            val b = m.getFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!
+            fun at(x: Float, y: Float) = b.getPixel((b.width * x).toInt(), (b.height * y).toInt())
+            val seen = listOf(at(0.25f, 0.25f), at(0.75f, 0.25f), at(0.25f, 0.75f), at(0.75f, 0.75f))
+            log("grid quarters: ${seen.map { hex(it) }}")
+            listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4").forEachIndexed { i, name ->
+                assertTrue("$name in its place: ${seen.map { hex(it) }}", near(seen[i], colors.getValue(name)))
+            }
+        } finally {
+            m.release()
+        }
+    }
+
     @Test fun anEditIsSavedAsAVideoFile() {
         val red = video("red.mp4")
         val green = video("green.mp4")
