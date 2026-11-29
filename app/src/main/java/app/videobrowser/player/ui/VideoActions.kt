@@ -474,6 +474,9 @@ class VideoActions(
     /** How the move is going (a box with a bar), or, once it's done, what happened. */
     private fun showVault() {
         if (activity.isFinishing || activity.isDestroyed) return
+        // 🎭 A decoy session: a move the real session started isn't shown (its videos' names, and a
+        // Stop that would end it), and once done it waits for the real PIN to be taken and reported.
+        if (app.videobrowser.player.data.Privacy.decoy) { progress?.dismiss(); progress = null; return }
         val job = Vault.current
         if (job != null && !job.finished) {
             val box = progress ?: run {

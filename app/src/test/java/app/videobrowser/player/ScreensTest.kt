@@ -3574,6 +3574,34 @@ class ScreensTest {
         Privacy.lock()
     }
 
+    @Test fun aVaultMoveFromTheRealSessionIsNotShownUnderTheDecoyPin() {
+        // A big move into the vault started with the real PIN, still copying.
+        val job = Vault.Job(into = true, refs = listOf(ref(3).copy(name = "Secret beach.mp4")), total = 1_000_000)
+        Vault.currentForTest(job)
+        Privacy.unlock(decoy = true)
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle()
+        val d = ShadowDialog.getLatestDialog()
+        assertTrue("no progress box, no name, no Stop", d == null || !d.isShowing)
+        // Finished meanwhile: it waits for the real PIN (the decoy session neither takes nor reports it).
+        job.finished = true
+        priv.finish(); idle()
+        val again = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle()
+        assertTrue(!job.taken && !job.cancelled)
+        again.finish()
+        // The real PIN: the box shows while it copies, with its name.
+        Privacy.lock(); Privacy.unlock()
+        job.finished = false
+        open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle()
+        val box = ShadowDialog.getLatestDialog()
+        assertTrue(box != null && box.isShowing && treeText(box.window!!.decorView).contains("Secret beach"))
+        box.dismiss()
+        Vault.resetForTest()
+        Privacy.lock()
+    }
+
     @Test fun aVideoHiddenWhileAnExportWaitsIsSavedPrivately() {
         val e = Store.saveEdit(Edit(Store.newEditId(), "Holiday", listOf(EditPart(ref(0), 0, 5_000), EditPart(ref(2), 0, 5_000))))
         Exports.start(app, e)

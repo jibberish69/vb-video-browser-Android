@@ -1,12 +1,12 @@
 name: VB Player build and emulator tests
 
-# Started by hand only (Actions → VB Player build and emulator tests → Run workflow), so a
-# private repository's included Actions minutes aren't used up by every push. The unit, screen
-# and lint checks run on every change before it's pushed; this adds the emulator tests on demand.
-# To run it on every push again (free in a public repository), put back:
-#   push:
-#     branches: [main]
+# Every pull request and every push to main runs the unit, screen and lint checks and then the
+# emulator tests (free in a public repository). It can also be started by hand: Actions → VB Player
+# build and emulator tests → Run workflow.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 # A newer push to the same branch replaces a run still in progress.
