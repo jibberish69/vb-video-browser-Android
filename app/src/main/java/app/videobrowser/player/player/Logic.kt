@@ -1416,3 +1416,43 @@ object NightMath {
     const val MAKEUP_DB = 10f
     const val LIMIT_DB = -1f
 }
+
+/**
+ * ✂ A clip's name when none was given: its video's resolution, its length (mm:ss) and the first
+ * letters of its video's name, as "720p 01:23 Beach".
+ */
+object ClipNames {
+    /** How many letters of the video's name. */
+    const val SHORT = 5
+
+    /** 360p, 480p, 720p, 1080p, 4K… by the picture's shorter side; empty if unknown. */
+    fun resolution(w: Int, h: Int): String {
+        val s = minOf(w, h).takeIf { it > 0 } ?: return ""
+        return when {
+            s >= 2160 -> "4K"
+            s >= 1440 -> "1440p"
+            s >= 1080 -> "1080p"
+            s >= 720 -> "720p"
+            s >= 540 -> "540p"
+            s >= 480 -> "480p"
+            s >= 360 -> "360p"
+            s >= 240 -> "240p"
+            else -> "${s}p"
+        }
+    }
+
+    /** 01:23, 12:05, 75:10 (whole seconds). */
+    fun length(ms: Long): String {
+        val t = maxOf(ms, 0L) / 1000
+        return String.format(java.util.Locale.US, "%02d:%02d", t / 60, t % 60)
+    }
+
+    /** The first [SHORT] letters of a file name, without its extension. */
+    fun short(name: String): String = name.substringBeforeLast('.').trim().take(SHORT).trim()
+
+    fun auto(video: app.videobrowser.player.data.VideoRef, clip: app.videobrowser.player.data.Clip): String =
+        listOf(resolution(video.width, video.height), length(clip.length), short(video.name)).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** The name it's shown by: the one given, or [auto]. */
+    fun shown(video: app.videobrowser.player.data.VideoRef, clip: app.videobrowser.player.data.Clip): String = clip.name.ifBlank { auto(video, clip) }
+}

@@ -71,7 +71,7 @@ class Shelves(context: Context, private val private: Boolean, private val onPlay
         val clips = Store.allClips(private = private)
             .mapNotNull { c -> byKey[c.video.key]?.let { available(it) }?.let { ClipRef(it, c.clip) } }.take(MAX)
         if (clips.isNotEmpty()) row("✂ Recent clips", "shelf:clips", clips.map { c ->
-            card(c.video, c.clip.start, title = c.clip.name.ifBlank { c.video.name.substringBeforeLast('.') },
+            card(c.video, c.clip.start, title = app.videobrowser.player.player.ClipNames.shown(c.video, c.clip),
                 info = "${Format.dur(c.clip.start)} · " + String.format(java.util.Locale.US, "%.0f s", c.clip.length / 1000.0)) { playClip(c) }
         })
         val edits = Store.edits(private = private).take(MAX)

@@ -224,6 +224,7 @@ class SettingsActivity : VBActivity() {
         toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu). Five or more always make a grid.", Prefs.gridUpright) { Prefs.gridUpright = it }
 
         section("✂ Clips")
+        toggle("★ Star ratings for clips", "Off: each clip shows ⬇ Save as a video and 🎬 edit buttons instead of stars", Prefs.clipStars) { Prefs.clipStars = it }
         choice("⚡ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
             Prefs.quickClipSecs = Prefs.quickChoices[it]
         }

@@ -608,9 +608,9 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
 
         override fun onBindViewHolder(h: ShelfHolder, i: Int) {
             val c = inventory[i]
-            h.label.text = c.clip.name.ifBlank { c.video.name.substringBeforeLast('.') }
+            h.label.text = app.videobrowser.player.player.ClipNames.shown(c.video, c.clip)
             h.info.text = "${Format.dur(c.clip.start)} · " + String.format(java.util.Locale.US, "%.0f s", c.clip.length / 1000.0) +
-                (if (c.clip.rating > 0) " " + Format.stars(c.clip.rating) else "")
+                (if (app.videobrowser.player.data.Prefs.clipStars && c.clip.rating > 0) " " + Format.stars(c.clip.rating) else "")
             h.itemView.setOnClickListener { add(c) }
             h.itemView.setOnLongClickListener { addTimes(c); true }
             h.itemView.contentDescription = "Add ${h.label.text} to the timeline"

@@ -272,10 +272,6 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
             image.scaleType = ImageView.ScaleType.CENTER_CROP
             image.setBackgroundColor(context.color(R.color.surface))
             frame.addView(image, flp(MATCH, MATCH))
-            frame.addView(context.text("🎬", 18f, R.color.text).apply {
-                setBackgroundResource(R.drawable.bubble_bg)
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-            }, flp(WRAP, WRAP, Gravity.CENTER))
             addView(frame, lp(MATCH, WRAP))
             title = context.text("", 13f, R.color.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
             info = context.text("", 11f, R.color.muted).apply { maxLines = 1 }

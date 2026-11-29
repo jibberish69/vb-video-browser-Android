@@ -181,7 +181,10 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                     android.widget.Toast.makeText(this, "Not renamed: it's saved already, or the name was empty", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton("Cancel", null)
+            .setNeutralButton("✕ Cancel this save") { _, _ ->
+                if (Exports.current?.editId == j.editId) confirmCancel(j.editId, j.name) else Exports.cancel(this, j.editId)
+            }
+            .setNegativeButton("Keep", null)
             .show()
     }
 

@@ -89,6 +89,14 @@ object Prefs {
         }
         set(v) = sp.edit().putString("libraryFilters", listOf(v.length, v.shape, v.quality, v.watched).joinToString("|")).apply()
 
+    /** ★ Star ratings for clips (off: clip rows offer ⬇ save and 🎬 edit tools instead). */
+    var clipStars: Boolean
+        get() = sp.getBoolean("clipStars", false)
+        set(v) = sp.edit().putBoolean("clipStars", v).apply()
+
+    /** The stars a clip needs to show, while ★ ratings are on. */
+    val clipMinStarsNow: Int get() = if (clipStars) clipMinStars else 0
+
     var clipMinStars: Int
         get() = sp.getInt("clipMinStars", 0)
         set(v) = sp.edit().putInt("clipMinStars", v).apply()

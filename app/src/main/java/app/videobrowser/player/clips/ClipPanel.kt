@@ -1,5 +1,7 @@
 package app.videobrowser.player.clips
 
+import app.videobrowser.player.player.ClipNames
+import app.videobrowser.player.data.Prefs
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
@@ -466,6 +468,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun paintStars() {
         starsRow.removeAllViews()
+        // ★ Only while ratings are on (⚙ Settings → Clips).
+        starsRow.visibility = if (Prefs.clipStars) VISIBLE else GONE
+        if (!Prefs.clipStars) return
         for (i in 1..5) {
             starsRow.addView(context.barButton(if (i <= rating) "★" else "☆", "$i stars") {
                 rating = if (rating == i) 0 else i
@@ -514,8 +519,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     private fun rowText(n: Int, c: Clip, start: Long, end: Long) =
-        "$n. " + (if (c.name.isNotBlank()) "${c.name} · " else "") + "${Format.precise(start)}–${Format.precise(end)} · " + String.format(java.util.Locale.US, "%.1f s", (end - start) / 1000.0) + "  " +
-            Format.stars(c.rating) + (if (c.repeat > 1) "  ${c.repeat}×" else "") +
+        "$n. " + (tile?.ref?.let { ClipNames.shown(it, c.copy(start = start, end = end)) + " · " } ?: if (c.name.isNotBlank()) "${c.name} · " else "") +
+            "${Format.precise(start)}–${Format.precise(end)}" +
+            (if (Prefs.clipStars) "  " + Format.stars(c.rating) else "") + (if (c.repeat > 1) "  ${c.repeat}×" else "") +
             (c.zoom?.let { "  🔍" + String.format(java.util.Locale.US, "%.1f×", it.s) } ?: "") +
             (if (!c.on) "  (off)" else "")
 
@@ -524,16 +530,21 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val c0 = context
         var cur = c
         val label = c0.text(rowText(n, c, c.start, c.end), 14f, if (c.on) R.color.text else R.color.muted)
-        val label2 = c.name.ifBlank { Format.dur(c.start) + "–" + Format.dur(c.end) }
+        val label2 = tile?.ref?.let { ClipNames.shown(it, c) } ?: c.name.ifBlank { Format.dur(c.start) + "–" + Format.dur(c.end) }
         val buttons = LinearLayout(c0).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(label, lp(0, WRAP, 1f))
             addView(c0.iconButton(R.drawable.ic_play, "Play this clip") { playClip(cur, cur.repeat, label2) })
             addView(c0.iconButton(R.drawable.ic_repeat, "Repeat this clip") { playClip(cur, -1, label2) })
-            addView(c0.barButton("★", "Change the stars") {
+            if (Prefs.clipStars) addView(c0.barButton("★", "Change the stars") {
                 Store.updateClip(key, cur.copy(rating = (cur.rating + 1) % 6)); paintList()
             }.apply { setTextColor(context.color(R.color.gold)) })
+            else {
+                // ⚙ Stars off: the tools instead, ⬇ save it as a file and 🎬 edit it.
+                addView(c0.barButton("⬇", "Save this clip as a video file") { tile?.ref?.let { activity.saveClipAsVideo(it, cur) } }.named("clip:rowSave$n"))
+                addView(c0.barButton("🎬", "Edit this clip: cut, keep or split parts") { tile?.let { activity.editClip(it, cur) } }.named("clip:rowEdit$n"))
+            }
             addView(c0.iconButton(R.drawable.ic_more, "More") { v -> rowMenu(v, key, cur) })
         }
         lateinit var bar: TrimBar

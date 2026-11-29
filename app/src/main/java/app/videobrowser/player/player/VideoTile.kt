@@ -681,7 +681,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (player.isPlaying) playStartedAt = now
         wallClip = c
         ref = c.video
-        title.text = c.clip.name.ifBlank { c.video.name }
+        title.text = ClipNames.shown(c.video, c.clip)
         pendingZoom = c.clip.zoom ?: Zoom(1f, 0.5f, 0.5f)
         applyPendingZoom()
         paintFav()

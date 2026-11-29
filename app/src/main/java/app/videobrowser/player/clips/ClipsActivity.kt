@@ -179,10 +179,10 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             setPadding(dp(10), dp(2), dp(10), dp(4))
             // (In a row that scrolls sideways, with the private button there may be more than fit.)
             addView(pill("▦ Clip wall", primary = true) {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query.trim(), inOrder = false, tag = tagFilter).forWall())
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStarsNow, query.trim(), inOrder = false, tag = tagFilter).forWall())
             }.named("clips:wall"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(pill("▶ Play these in order") {
-                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStars, query.trim(), inOrder = true, tag = tagFilter).forWall())
+                startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStarsNow, query.trim(), inOrder = true, tag = tagFilter).forWall())
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
             addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
@@ -208,7 +208,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             setPadding(dp(14), dp(6), dp(6), dp(6))
             setBackgroundColor(color(R.color.surface))
             addView(pickLabel, lp(0, WRAP, 1f))
-            addView(barButton("★", "Stars for the picked clips") { starsForPicked() }.apply { setTextColor(color(R.color.gold)) }.named("clips:pickstars"))
+            if (Prefs.clipStars) addView(barButton("★", "Stars for the picked clips") { starsForPicked() }.apply { setTextColor(color(R.color.gold)) }.named("clips:pickstars"))
             addView(barButton("🏷", "Tags for the picked clips") { tagsForPicked() }.named("clips:picktags"))
             addView(barButton("🧩", "Add the picked clips to a timeline") { timelineForPicked() }.named("clips:picktimeline"))
             addView(barButton("🗑", "Delete the picked clips") { deletePicked() }.named("clips:pickdelete"))
@@ -236,7 +236,8 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             setBackgroundColor(color(R.color.bg))
             addView(top, lp(MATCH, WRAP))
             addView(search, lp(MATCH, WRAP).apply { setMargins(dp(10), dp(4), dp(10), dp(6)) })
-            addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(stars) }, lp(MATCH, WRAP))
+            // ★ The stars filter only while ratings are on (⚙ Settings → Clips).
+            if (Prefs.clipStars) addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(stars) }, lp(MATCH, WRAP))
             addView(tagRow, lp(MATCH, WRAP))
             addView(HorizontalScrollView(this@ClipsActivity).apply { isHorizontalScrollBarEnabled = false; addView(actions) }, lp(MATCH, WRAP))
             addView(body, lp(MATCH, 0, 1f))
@@ -298,7 +299,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             return
         }
         val taken = (Store.edits(false) + Store.edits(true)).map { it.name }
-        val base = query.ifBlank { if (Prefs.clipMinStars > 0) "${"★".repeat(Prefs.clipMinStars)} clips" else "My clips" }
+        val base = query.ifBlank { if (Prefs.clipMinStarsNow > 0) "${"★".repeat(Prefs.clipMinStarsNow)} clips" else "My clips" }
         val name = app.videobrowser.player.player.EditPlan.uniqueName(base, taken, "video")
         export.ask(app.videobrowser.player.data.Edit(Store.newEditId(), name, parts), unsaved = true)
     }
@@ -309,7 +310,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         paintTags()
         shown = all.filter { c ->
-            c.clip.rating >= Prefs.clipMinStars &&
+            c.clip.rating >= Prefs.clipMinStarsNow &&
                 (tagFilter.isEmpty() || tagFilter in c.clip.tags) &&
                 words.all { w -> (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w) }
         }
@@ -449,7 +450,8 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             menu.add(0, 9, 0, "✏ Rename…")
             menu.add(0, 10, 0, "🏷 Tags…")
             menu.add(0, 8, 4, "✏ Edit start and end times…")
-            menu.add(0, 4, 4, "★ Stars…")
+            if (Prefs.clipStars) menu.add(0, 4, 4, "★ Stars…")
+            menu.add(0, 11, 3, "⬇ Save this clip as a video file…")
             menu.add(0, 5, 5, "🗑 Delete")
             setOnMenuItemClickListener {
                 when (it.itemId) {
@@ -458,6 +460,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                     3 -> startActivity(PlayerActivity.intent(this@ClipsActivity, listOf(c.video)).putExtra(PlayerActivity.EXTRA_WHOLE, true).privateFor(c))
                     6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).privateFor(c))
                     7 -> addToEdit(c)
+                    11 -> saveOne(c)
                     10 -> TagDialog.show(this@ClipsActivity, "🏷 Tags for this clip", knownTags(), c.clip.tags.toSet()) { chosen ->
                         Store.updateClip(c.video.key, c.clip.copy(tags = chosen.toList()))
                         refresh()
@@ -489,6 +492,13 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             }
             show()
         }
+    }
+
+    /** ⬇ One clip as a video file, named by the clip ("720p 01:23 Beach" if it has none of its own). */
+    private fun saveOne(c: ClipRef) {
+        val taken = (Store.edits(false) + Store.edits(true)).map { it.name }
+        val name = EditPlan.uniqueName(app.videobrowser.player.player.ClipNames.shown(c.video, c.clip), taken, "clip")
+        export.ask(Edit(Store.newEditId(), name, listOf(EditPart(c.video, c.clip.start, c.clip.end, zoom = c.clip.zoom))), unsaved = true)
     }
 
     /** 🎬 Adds the clip at the end of an edit (with its framing), or starts a new edit with it. */
@@ -528,13 +538,14 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
         override fun onBindViewHolder(h: Holder, position: Int) {
             val c = shown[position]
             // ✏ A named clip shows its name, and which video it's from.
-            h.tile.title.text = (if (!isPrivate && Store.isPrivate(c.video.key)) "🔒 " else "") + c.clip.name.ifBlank { c.video.name }
+            h.tile.title.text = (if (!isPrivate && Store.isPrivate(c.video.key)) "🔒 " else "") + app.videobrowser.player.player.ClipNames.shown(c.video, c.clip)
             h.tile.info.text = listOf(
                 c.clip.tags.joinToString(" ") { "#$it" },
-                if (c.clip.name.isNotBlank()) c.video.name else "",
+                // Which video it's from (the title is the clip's name, or "720p 00:04 Beach").
+                c.video.name,
                 "${Format.dur(c.clip.start)}–${Format.dur(c.clip.end)}",
                 String.format(java.util.Locale.US, "%.1f s", c.clip.length / 1000.0),
-                Format.stars(c.clip.rating),
+                if (Prefs.clipStars) Format.stars(c.clip.rating) else "",
                 if (c.clip.repeat > 1) "${c.clip.repeat}×" else "",
             ).filter { it.isNotEmpty() }.joinToString(" · ")
             h.tile.zoom.visibility = if (c.clip.zoom != null) View.VISIBLE else View.GONE
@@ -547,6 +558,12 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             h.tile.setOnClickListener { if (picked.isNotEmpty()) togglePick(c) else play(c, -1) }
             h.tile.setOnLongClickListener { togglePick(c); true }
             h.tile.more.setOnClickListener { menuFor(c, it) }
+            // ⚙ Stars off: ⬇ save it as a file and 🎬 put it in an edit, one tap each.
+            h.tile.tools.visibility = if (Prefs.clipStars || picked.isNotEmpty()) View.GONE else View.VISIBLE
+            h.tile.save.setOnClickListener { saveOne(c) }
+            h.tile.edit.setOnClickListener { addToEdit(c) }
+            h.tile.save.named("clips:save$position")
+            h.tile.edit.named("clips:edit$position")
             h.tile.more.named("clips:more$position")
             h.tile.named("clips:tile$position")
         }
@@ -562,6 +579,9 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
         val info: TextView
         val zoom: TextView
         val more: ImageView
+        val save: TextView
+        val edit: TextView
+        val tools: LinearLayout
 
         init {
             orientation = VERTICAL
@@ -569,6 +589,9 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             val out = android.util.TypedValue()
             context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
             setBackgroundResource(out.resourceId)
+            save = context.barButton("⬇", "Save this clip as a video file") {}
+            edit = context.barButton("🎬", "Add this clip to an edit") {}
+            tools = LinearLayout(context).apply { orientation = HORIZONTAL; addView(save); addView(edit) }
             val frame = AspectFrame(context, 16f / 9f)
             image.scaleType = ImageView.ScaleType.CENTER_CROP
             image.setBackgroundColor(context.color(R.color.surface))
@@ -605,6 +628,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(textCol, lp(0, WRAP, 1f))
+                addView(tools)
                 addView(more)
             }, lp(MATCH, WRAP))
         }

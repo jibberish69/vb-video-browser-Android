@@ -23,6 +23,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
+import app.videobrowser.player.player.ClipNames
 import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.clips.TrimBar
 import app.videobrowser.player.clips.ClipsActivity
@@ -1642,6 +1643,7 @@ class ScreensTest {
     }
 
     @Test fun clipsCanBeTaggedFoundByTagAndChangedSeveralAtATime() {
+        Prefs.clipStars = true
         grant()
         seedHistory()
         val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
@@ -1833,7 +1835,7 @@ class ScreensTest {
         d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
         assertTrue(clips.showingPrivate())
         val text = treeText(clips.window.decorView)
-        assertTrue(text, text.contains("(2)") && text.contains("🔒 ${ref(2).name}") && text.contains("Hide private clips"))
+        assertTrue(text, text.contains("(2)") && text.contains("🔒 ") && text.contains(ref(2).name) && text.contains("Hide private clips"))
         assertTrue("no screenshots while they show", clips.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
         shot(clips, "48-clips-with-private")
         // A private clip plays in the private player; an ordinary one in the ordinary player.
@@ -3225,6 +3227,7 @@ class ScreensTest {
         Store.addClip(ref(1), 5_000, 9_000, 1, 5, null)
         Store.addClip(ref(0), 1_000, 3_000, 1, 2, null)
         Store.addClip(ref(0), 20_000, 22_000, 1, 0, null)
+        Prefs.clipStars = true
         Prefs.clipMinStars = 2
         val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
         idle(20)
@@ -3902,6 +3905,43 @@ class ScreensTest {
         assertTrue(Exports.rename(Exports.current!!.editId, "Beach day"))
         assertEquals("Beach day", Exports.current!!.name)
         assertTrue("blank: not renamed", !Exports.rename(Exports.current!!.editId, "  "))
+        Exports.cancelAll(app)
+    }
+
+    @Test fun clipsShowSaveAndEditToolsUnlessStarsAreTurnedOnInSettings() {
+        Store.addClip(ref(0), 1_000, 6_000, 1, 3, null)
+        assertTrue("stars off by default", !Prefs.clipStars)
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        val t = treeText(clips.window.decorView)
+        assertTrue(t, named(clips, "clips:save0")!!.visibility == View.VISIBLE && named(clips, "clips:edit0")!!.visibility == View.VISIBLE)
+        assertTrue("no stars filter", !t.contains("★★★+"))
+        assertTrue("named by resolution, length and video", t.contains(ClipNames.auto(ref(0), Store.clips(ref(0).key).single())))
+        // ⬇ One tap: the save box for just that clip.
+        named(clips, "clips:save0")!!.performClick(); idle()
+        assertTrue(ShadowDialog.getLatestDialog().isShowing)
+        ShadowDialog.getLatestDialog().dismiss()
+        clips.finish()
+        // ⚙ Ratings back on: stars, no tools.
+        Prefs.clipStars = true
+        val again = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        assertTrue(named(again, "clips:save0").let { it == null || it.visibility != View.VISIBLE })
+        assertTrue(treeText(again.window.decorView).contains("★★★+"))
+        Prefs.clipStars = false
+        again.finish()
+    }
+
+    @Test fun aWaitingSaveCanBeCancelledFromItsRenameBox() {
+        val e1 = Store.saveEdit(Edit(Store.newEditId(), "One", listOf(EditPart(ref(0), 0, 5_000))))
+        val e2 = Store.saveEdit(Edit(Store.newEditId(), "Two", listOf(EditPart(ref(1), 0, 5_000))))
+        Exports.start(app, e1); Exports.start(app, e2)
+        Exports.current = Exports.next()
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        named(jobs, "jobs:rename1")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle()
+        assertTrue("Two is off the list", Exports.waitingJobs().isEmpty())
         Exports.cancelAll(app)
     }
 

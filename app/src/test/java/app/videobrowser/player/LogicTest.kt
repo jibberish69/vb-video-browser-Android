@@ -9,6 +9,7 @@ import app.videobrowser.player.player.BoostMath
 import app.videobrowser.player.player.Box
 import app.videobrowser.player.player.FrameMath
 import app.videobrowser.player.player.LookMath
+import app.videobrowser.player.player.ClipNames
 import app.videobrowser.player.player.ClipPlan
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.EditPlan.Mark
@@ -930,6 +931,20 @@ class LogicTest {
         assertTrue("would save less than a fifth", ExportPlan.shrinkChoices(1920, 1080, 80_000_000L, 300_000).isEmpty())
         assertTrue("720p has nothing smaller here", ExportPlan.shrinkChoices(1280, 720, 900_000_000L, 300_000).isEmpty())
         assertTrue("unknown sizes", ExportPlan.shrinkChoices(0, 0, 1L, 1L).isEmpty())
+    }
+
+    @Test fun aClipWithoutANameIsCalledByResolutionLengthAndItsVideosFirstLetters() {
+        val v = app.videobrowser.player.data.VideoRef("content://x/1", "Concert - Front Row.mp4", 1, durationMs = 600_000, width = 1280, height = 720)
+        val c = app.videobrowser.player.data.Clip("c1", 30_000, 113_400)
+        assertEquals("720p 01:23 Conce", ClipNames.auto(v, c))
+        assertEquals("a name given wins", "Encore", ClipNames.shown(v, c.copy(name = "Encore")))
+        assertEquals("360p", ClipNames.resolution(640, 360))
+        assertEquals("480p", ClipNames.resolution(854, 480))
+        assertEquals("upright: by the shorter side", "1080p", ClipNames.resolution(1080, 1920))
+        assertEquals("4K", ClipNames.resolution(3840, 2160))
+        assertEquals("size unknown: left out", "", ClipNames.resolution(0, 0))
+        assertEquals("75:05", ClipNames.length(4_505_900))
+        assertEquals("short names stay whole", "Cat", ClipNames.short("Cat.mov"))
     }
 
     @Test fun blendedPartsOverlapAndCrossfade() {

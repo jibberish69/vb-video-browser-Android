@@ -898,8 +898,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             return
         }
         val first = parts.first().video
-        val name = if (videos.distinctBy { it.key }.size > 1) EditPlan.uniqueName(first.name.substringBeforeLast('.') + " and more", takenEditNames(), "clips")
-            else EditPlan.defaultName(first, takenEditNames(), "clips")
+        val name = when {
+            videos.distinctBy { it.key }.size > 1 -> EditPlan.uniqueName(first.name.substringBeforeLast('.') + " and more", takenEditNames(), "clips")
+            // ✂ One clip: its name ("720p 01:23 Beach" if it has none of its own).
+            clips.size == 1 -> EditPlan.uniqueName(ClipNames.shown(clips[0].first, clips[0].second), takenEditNames(), "clip")
+            else -> EditPlan.defaultName(first, takenEditNames(), "clips")
+        }
         export.ask(Edit(Store.newEditId(), name, parts), unsaved = true)
     }
 
