@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs VB Player and its device tests on the running emulator (or a phone over adb),
 # runs them, and collects the results (test log, logcat, screenshots) into out/.
-# Run from player-app/ after: ./gradlew assembleDebug assembleDebugAndroidTest
+# Run from the repository root after: ./gradlew assembleDebug assembleDebugAndroidTest
 set -u
 PKG=app.videobrowser.player
 mkdir -p out

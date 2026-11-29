@@ -1,0 +1,74 @@
+name: VB Player build and emulator tests
+
+# Started by hand only (Actions → VB Player build and emulator tests → Run workflow), so a
+# private repository's included Actions minutes aren't used up by every push. The unit, screen
+# and lint checks run on every change before it's pushed; this adds the emulator tests on demand.
+# To run it on every push again (free in a public repository), put back:
+#   push:
+#     branches: [main]
+on:
+  workflow_dispatch:
+
+# A newer push to the same branch replaces a run still in progress.
+concurrency:
+  group: vb-player-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vb-player:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The emulator will not start with less than about 7.4 GB free for its
+      # storage, and newer runner images can leave less than that after the
+      # build. Remove preinstalled toolchains this build never uses.
+      - name: Free disk space for the emulator
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/lib/android/sdk/ndk
+          df -h /
+
+      # Gradle's downloads are kept between runs: fetching every library each time from Maven
+      # Central got the shared runners turned away (429 Too Many Requests).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle*
+            **/gradle-wrapper.properties
+
+      - name: Unit and screen tests, lint, build
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run device tests on an Android 14 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          disk-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash ci/device-tests.sh
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vb-player-test-output
+          path: |
+            out/
+            app/build/screens/
+            app/build/reports/
