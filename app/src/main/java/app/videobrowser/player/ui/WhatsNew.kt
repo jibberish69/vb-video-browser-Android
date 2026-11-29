@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("⚡", "Saving a video is now Same as source unless you pick otherwise: copied as it is, in seconds, at the videos' own quality. Each part starts at a keyframe, up to about a second early (the save box says how much)."),
         Line("📃", "Playlists: long-press videos, then ⋯ → Add to a playlist. Each has a chip above your videos; ▶ plays them whole, one after another, or 🔀 shuffled."),
         Line("🔎", "Filters next to sort: only short or long videos, wide or upright ones, HD or 4K, or the ones you haven't started. ✕ on the 🔎 chip shows them all."),
         Line("🤏", "Pinch the videos with two fingers for bigger or smaller tiles."),

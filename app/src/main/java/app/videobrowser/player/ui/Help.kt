@@ -141,7 +141,7 @@ object Help {
 """),
         Topic("export", "⬇", "Save an edit as a video file", """
 • ⋯ on an edit in the Edits tab, or ⋯ → Clips and edits in the player: <b>⬇ Save the edit as a video file</b>.<br>
-• It makes a real MP4 of the edit in Movies/VB Player, to share, put on Google Drive or play on a TV. Choose its <b>picture size</b> (as filmed, up to 4K; 1080p; 720p; 480p) and <b>quality</b> (High, Standard, Smaller file): the dialog says about how big the file will be. Your choice is kept for next time.<br>
+• It makes a real MP4 of the edit in Movies/VB Player, to share, put on Google Drive or play on a TV. <b>⚡ Same as source</b> is the default: the videos are copied as they are, so it's quick and looks exactly the same. Several parts each start at a keyframe of their video, up to about a second before the start you chose (the dialog says how much); pick another <b>quality</b> (High, Standard, Smaller file) and a <b>picture size</b> (as filmed, up to 4K; 1080p; 720p; 480p) for exact starts. A speed, zoom, turn or fade means it's made anew at the videos' own size and quality. The dialog says about how big the file will be.<br>
 • <b>🖼 GIF</b>: a clip or edit up to 15 seconds can be saved as a GIF instead: a small, silent picture that loops, which any app shows. It goes in Pictures/VB Player (private ones in the private area's 📷 Pictures).<br>
 • It runs in the background with a notification (Cancel is there) and takes a few minutes.<br>
 • The <b>⬇ Jobs</b> tab shows the one being made (how far, about how long left), the ones waiting, and how recent ones went: <b>⏹ Cancel</b> any of them, or ▶ Play a finished one. Private ones show there without their names; 🔒 Private → ⋮ → ⬇ Private jobs shows them in full.<br>

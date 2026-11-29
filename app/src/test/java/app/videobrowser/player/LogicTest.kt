@@ -821,7 +821,7 @@ class LogicTest {
     }
 
     @Test fun exportOptionsSetTheSizeTheQualityAndAboutHowBig() {
-        val o = ExportPlan.Options()
+        val o = ExportPlan.Options(quality = ExportPlan.STANDARD)
         assertEquals(1920 to 1080, ExportPlan.outputSize(3840, 2160, o))
         assertEquals(3840 to 2160, ExportPlan.outputSize(3840, 2160, o.copy(size = 0)))
         assertEquals("never bigger than filmed", 1280 to 720, ExportPlan.outputSize(1280, 720, o.copy(size = 0)))
@@ -843,6 +843,40 @@ class LogicTest {
         assertEquals(50, ExportPlan.gifFrames(5_000, ExportPlan.STANDARD))
         assertEquals(51, ExportPlan.gifFrames(5_001, ExportPlan.STANDARD))
         assertEquals(50L * (360 * 202 / 2 + 800), ExportPlan.estimateBytes(5_000, 360, 202, g))
+    }
+
+    @Test fun sameAsSourceIsTheDefaultAndCopiesWhatNeedsNoRedrawing() {
+        val o = ExportPlan.Options()
+        assertEquals("the default", ExportPlan.SOURCE, o.quality)
+        assertEquals("the videos' own size, even 4K", 3840 to 2160, ExportPlan.outputSize(3840, 2160, o))
+        assertEquals("upright too", 1080 to 1920, ExportPlan.outputSize(1080, 1920, o))
+        assertEquals("first in the list", ExportPlan.SOURCE, ExportPlan.qualities.first().first)
+        // A GIF is always small, whatever the quality says.
+        assertEquals(360 to 202, ExportPlan.outputSize(1920, 1080, o.copy(gif = true)))
+        // Copied as it is only when nothing is redrawn.
+        val v = VideoRef("content://media/1", "Beach.mp4", 60_000_000, durationMs = 60_000)
+        val w = VideoRef("content://media/2", "Park.mp4", 30_000_000, durationMs = 30_000)
+        val plain = listOf(EditPart(v, 1_000, 5_000), EditPart(w, 0, 3_000))
+        val none: (VideoRef) -> Boolean = { true }
+        assertTrue(ExportPlan.copyable(plain, 0, none))
+        assertTrue(!ExportPlan.copyable(emptyList(), 0, none))
+        assertTrue("a speed", !ExportPlan.copyable(listOf(EditPart(v, 0, 4_000, speed = 2f)), 0, none))
+        assertTrue("a zoom", !ExportPlan.copyable(listOf(EditPart(v, 0, 4_000, zoom = Zoom(2f, 0.5f, 0.5f))), 0, none))
+        assertTrue("not zoomed in is no zoom", ExportPlan.copyable(listOf(EditPart(v, 0, 4_000, zoom = Zoom(1f, 0.5f, 0.5f))), 0, none))
+        assertTrue("a turn or shape", !ExportPlan.copyable(plain, 0) { it.uri != w.uri })
+        assertTrue("fades between parts", !ExportPlan.copyable(plain, 500, none))
+        assertTrue("a fade with one part fades nothing", ExportPlan.copyable(plain.take(1), 500, none))
+        // About as big as the parts' shares of their files: 4 s of 1 MB/s, 3 s of 1 MB/s.
+        assertEquals(7_000_000L, ExportPlan.copyBytes(plain))
+        assertEquals("sizes not known", 0L, ExportPlan.copyBytes(listOf(EditPart(VideoRef("x", "x", 0), 0, 1_000))))
+        // Made anew at the videos' quality: the fullest of theirs (8 Mbit/s less the sound), at least High.
+        assertEquals(8_000_000 - ExportPlan.AUDIO_BITRATE, ExportPlan.sourceBitrate(listOf(v, w), 1280, 720))
+        assertEquals("never under High", ExportPlan.videoBitrate(3840, 2160, ExportPlan.HIGH), ExportPlan.sourceBitrate(listOf(v), 3840, 2160))
+        assertEquals("not known: High", ExportPlan.videoBitrate(1920, 1080, ExportPlan.HIGH), ExportPlan.sourceBitrate(emptyList(), 1920, 1080))
+        // How much earlier the parts start, said.
+        assertEquals("", ExportPlan.shiftSaid(30))
+        assertEquals("0.6 s", ExportPlan.shiftSaid(633))
+        assertEquals("1.0 s", ExportPlan.shiftSaid(1_000))
     }
 
     @Test fun fadesDarkenEachSideOfAChangeOfPart() {

@@ -28,6 +28,7 @@ import app.videobrowser.player.player.Frames
 import app.videobrowser.player.player.LookMath
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.PrivateActivity
+import app.videobrowser.player.util.CrashLog
 import java.io.File
 
 /**
@@ -121,28 +122,52 @@ class ExportService : Service() {
             val shown = LookMath.shownSize(filmed.first, filmed.second, Store.look(first.key))
             val o = job.options
             val size = ExportPlan.outputSize(shown.first, shown.second, o)
+            // ⬇ Same as source: copied as it is if it can be (the files are read for that here, off the main thread).
+            val copy = if (!o.gif && o.quality == ExportPlan.SOURCE) Copier.plan(app, e.parts, e.fadeMs) else null
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile
                 val out = madeFile(job)
-                if (o.gif) {
-                    val g = GifMaker(app)
-                    exporter = g
-                    g.start(e, size, o.quality, out, object : GifMaker.Listener {
-                        override fun onDone() = saveGif(job, e.parts, out)
-                        override fun onError(message: String) = finish(job, null, message)
-                    })
-                } else {
-                    val ex = Exporter(app)
-                    exporter = ex
-                    ex.start(e, size, out, object : Exporter.Listener {
-                        override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
-                        override fun onError(message: String) = finish(job, null, message)
-                    }, bitrate = ExportPlan.videoBitrate(size.first, size.second, o.quality))
+                when {
+                    o.gif -> {
+                        val g = GifMaker(app)
+                        exporter = g
+                        g.start(e, size, o.quality, out, object : GifMaker.Listener {
+                            override fun onDone() = saveGif(job, e.parts, out)
+                            override fun onError(message: String) = finish(job, null, message)
+                        })
+                    }
+                    copy?.ok == true -> {
+                        val c = Copier(app)
+                        exporter = c
+                        c.start(copy, out, object : Exporter.Listener {
+                            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+                            override fun onError(message: String) {
+                                // This phone couldn't join them as they are: made anew at the videos' own size and quality.
+                                if (Exports.current !== job || exporter !== c) return
+                                CrashLog.note("export: copy failed ($message), making it anew")
+                                make(job, e, size, out)
+                            }
+                        })
+                    }
+                    else -> make(job, e, size, out)
                 }
                 main.removeCallbacks(tick)
                 main.post(tick)
             }
         }.start()
+    }
+
+    /** Makes the picture and sound anew ([Exporter]): at the chosen quality, or the videos' own ([ExportPlan.SOURCE]). */
+    private fun make(job: Exports.Job, e: app.videobrowser.player.data.Edit, size: Pair<Int, Int>, out: File) {
+        val o = job.options
+        val bitrate = if (o.quality == ExportPlan.SOURCE) ExportPlan.sourceBitrate(e.parts.map { it.video }.distinctBy { it.uri }, size.first, size.second)
+        else ExportPlan.videoBitrate(size.first, size.second, o.quality)
+        val ex = Exporter(applicationContext)
+        exporter = ex
+        ex.start(e, size, out, object : Exporter.Listener {
+            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+            override fun onError(message: String) = finish(job, null, message)
+        }, bitrate = bitrate)
     }
 
     private fun madeFile(job: Exports.Job) = File(cacheDir, job.madeName)
@@ -155,18 +180,20 @@ class ExportService : Service() {
         job.private = Exports.stillPrivate(job, parts)
         val app = applicationContext
         Thread {
+            // A copied file's result may not carry its size: read from the file then.
+            val (w, h) = if (r.width > 0 && r.height > 0) r.width to r.height else Exporter.shownSize(app, android.net.Uri.fromFile(made).toString())
             val saved = runCatching {
                 val name = ExportPlan.fileName(job.name)
-                if (job.private) VideoFiles.keepPrivate(app, made, name, r.durationMs, r.width, r.height)
+                if (job.private) VideoFiles.keepPrivate(app, made, name, r.durationMs, w, h)
                 else try {
                     VideoFiles.publish(
-                        app, made, name, r.durationMs, r.width, r.height,
+                        app, made, name, r.durationMs, w, h,
                         staysPrivate = { Exports.stillPrivate(job, parts) }, cancelled = { job.cancelled },
                     )
                 } catch (_: VideoFiles.BecamePrivate) {
                     // A video in it was hidden while the file was being copied out: it stays in VB Player.
                     job.private = true
-                    VideoFiles.keepPrivate(app, made, name, r.durationMs, r.width, r.height)
+                    VideoFiles.keepPrivate(app, made, name, r.durationMs, w, h)
                 }
             }
             main.post {

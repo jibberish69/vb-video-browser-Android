@@ -585,15 +585,48 @@ object ExportPlan {
     /**
      * ⬇ How to save: the picture's size ([size]: the lines of the shorter side, 0 for as filmed, up
      * to 4K), how good it looks against how big the file is ([quality]), or a GIF (a short, silent,
-     * looping picture).
+     * looping picture). The default is [SOURCE]: the videos as they are, at their own size.
      */
-    data class Options(val size: Int = 1080, val quality: Int = STANDARD, val gif: Boolean = false)
+    data class Options(val size: Int = 1080, val quality: Int = SOURCE, val gif: Boolean = false)
 
     const val SMALL = 0
     const val STANDARD = 1
     const val HIGH = 2
+    /**
+     * Same as the videos: copied as they are, without making the picture anew, where nothing in
+     * the edit needs redrawing ([copyable]); otherwise made anew at their own size and quality.
+     */
+    const val SOURCE = 3
     val sizes = listOf(0 to "As filmed", 1080 to "1080p", 720 to "720p", 480 to "480p")
-    val qualities = listOf(HIGH to "High", STANDARD to "Standard", SMALL to "Smaller file")
+    val qualities = listOf(SOURCE to "Same as source", HIGH to "High", STANDARD to "Standard", SMALL to "Smaller file")
+
+    /**
+     * Whether [parts] can be copied as they are: nothing in them needs redrawing (no speed change,
+     * zoom, forced shape, turn or mirror ([plain]), and no fades between parts).
+     */
+    fun copyable(parts: List<EditPart>, fadeMs: Long, plain: (VideoRef) -> Boolean): Boolean =
+        parts.isNotEmpty() && (fadeMs <= 0 || parts.size == 1) &&
+            parts.all { p -> p.speed == 1f && p.zoom?.isZoomed != true && plain(p.video) }
+
+    /** About how big a copy is: each part's share of its video's file (0 if their sizes aren't known). */
+    fun copyBytes(parts: List<EditPart>): Long = parts.sumOf { p ->
+        val v = p.video
+        if (v.size > 0 && v.durationMs > 0) (v.size.toDouble() * (p.end - p.start).coerceAtLeast(0) / v.durationMs).toLong() else 0L
+    }
+
+    /**
+     * Bits a second of picture for an edit made anew at its videos' own quality ([SOURCE] when it
+     * can't be copied): the fullest of theirs (each file's size over its length, less its sound),
+     * and never less than [HIGH] for [w]×[h], since a picture made anew needs a little more to look the same.
+     */
+    fun sourceBitrate(videos: List<VideoRef>, w: Int, h: Int): Int {
+        val theirs = videos.filter { it.size > 0 && it.durationMs > 0 }
+            .maxOfOrNull { it.size * 8_000.0 / it.durationMs - AUDIO_BITRATE } ?: 0.0
+        return maxOf(theirs.roundToInt(), videoBitrate(w, h, HIGH)).coerceIn(400_000, 80_000_000)
+    }
+
+    /** How far a copy's parts start before the starts chosen, said (blank when it's under a frame or two). */
+    fun shiftSaid(ms: Long): String = if (ms < 50) "" else String.format(java.util.Locale.US, "%.1f s", ms / 1000.0)
 
     /** A GIF is for short moments: at most this long. */
     const val MAX_GIF_MS = 15_000L
@@ -609,11 +642,11 @@ object ExportPlan {
 
     /** The file's picture size for these options, from the first part's [w]×[h] as shown. */
     fun outputSize(w: Int, h: Int, o: Options): Pair<Int, Int> =
-        if (o.gif) gifSize(w, h, o.quality) else limits(o.size).let { (l, s) -> outputSize(w, h, l, s) }
+        if (o.gif) gifSize(w, h, o.quality) else limits(if (o.quality == SOURCE) 0 else o.size).let { (l, s) -> outputSize(w, h, l, s) }
 
     /** Bits a second of picture for [w]×[h] at [quality] (as if 30 frames a second). */
     fun videoBitrate(w: Int, h: Int, quality: Int): Int {
-        val perPixel = when (quality) { HIGH -> 0.15; SMALL -> 0.04; else -> 0.08 }
+        val perPixel = when (quality) { HIGH, SOURCE -> 0.15; SMALL -> 0.04; else -> 0.08 }
         return (w.toDouble() * h * 30 * perPixel).roundToInt().coerceIn(400_000, 60_000_000)
     }
 

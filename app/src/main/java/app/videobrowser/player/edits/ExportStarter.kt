@@ -57,7 +57,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     private fun waiting(): Edit? = pending ?: runCatching {
         activity.savedStateRegistry.consumeRestoredStateForKey(STATE_KEY)?.let { b ->
             b.getString("edit")?.let { Store.edit(it) }?.also {
-                pendingOptions = ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.STANDARD), b.getBoolean("gif"))
+                pendingOptions = ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.SOURCE), b.getBoolean("gif"))
             }
         }
     }.getOrNull()?.also { pending = it }
@@ -76,29 +76,38 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     /**
      * Asks how to save it (a video at a size and quality, or a 🖼 GIF of a short one), with about
      * how big the file will be. [unsaved]: made just for this (clips saved as a video); kept in
-     * 🎬 Edits only once Save is pressed.
+     * 🎬 Edits only once Save is pressed. ⬇ Same as source is chosen every time unless changed.
      */
     fun ask(e: Edit, unsaved: Boolean = false): AlertDialog {
         val private = Store.isPrivateEdit(e)
         val total = EditPlan.totalMs(e.parts)
         val canGif = total <= ExportPlan.MAX_GIF_MS
-        var o = ExportPlan.Options(Prefs.exportSize.takeIf { s -> ExportPlan.sizes.any { it.first == s } } ?: 1080,
-            Prefs.exportQuality.coerceIn(ExportPlan.SMALL, ExportPlan.HIGH))
+        var o = ExportPlan.Options(Prefs.exportSize.takeIf { s -> ExportPlan.sizes.any { it.first == s } } ?: 1080, ExportPlan.SOURCE)
+        // Whether it can be copied as it is: worked out from the files in the background.
+        var copy: Copier.Plan? = null
         val c = activity
         val first = e.parts.first().video
         val shown = LookMath.shownSize(first.width, first.height, Store.look(first.key))
         val estimate = c.text("", 14f, R.color.text, bold = true).named("export:estimate")
-        val about = c.text("", 13f, R.color.muted)
+        val about = c.text("", 13f, R.color.muted).named("export:about")
         val sizeLabel = c.text("Picture size", 13f, R.color.muted, bold = true)
         val sizeRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
         val qualityRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
         val kindRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        fun source() = !o.gif && o.quality == ExportPlan.SOURCE
         fun paint() {
-            sizeLabel.visibility = if (o.gif) View.GONE else View.VISIBLE
-            sizeRow.visibility = if (o.gif) View.GONE else View.VISIBLE
+            // Same as source keeps the videos' own size: nothing to choose.
+            val sizes = if (o.gif || source()) View.GONE else View.VISIBLE
+            sizeLabel.visibility = sizes
+            sizeRow.visibility = sizes
+            (0 until qualityRow.childCount).map { qualityRow.getChildAt(it) as Chip }.forEach { chip ->
+                if (chip.tag == ExportPlan.SOURCE) chip.isEnabled = !o.gif
+                chip.isChecked = chip.tag == o.quality
+            }
             val (w, h) = ExportPlan.outputSize(shown.first, shown.second, o)
-            val bytes = ExportPlan.estimateBytes(total, w, h, o)
-            estimate.text = "About ${Format.size(bytes)} · $w×$h · ${Format.dur(total)}"
+            val bytes = if (source()) ExportPlan.copyBytes(e.parts).takeIf { it > 0 } ?: ExportPlan.estimateBytes(total, w, h, o)
+            else ExportPlan.estimateBytes(total, w, h, o)
+            estimate.text = "About ${Format.size(bytes)} · " + (if (source()) "as filmed" else "$w×$h") + " · ${Format.dur(total)}"
             val where = when {
                 o.gif && private -> "It stays private: kept in the private area's 📷 Pictures."
                 o.gif -> "It's saved in Pictures/${Frames.FOLDER}, where the gallery and apps like WhatsApp see it."
@@ -108,44 +117,67 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             val parts = if (e.parts.size == 1) "its part" else "its ${e.parts.size} parts"
             val what = if (o.gif) "A GIF from $parts: a silent picture that loops (${ExportPlan.gifFrames(total, o.quality)} pictures). "
             else "A new MP4 video from $parts, with its sound. "
+            val how = when {
+                !source() -> "\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; ⬇ Jobs and a notification show how it's going."
+                copy == null -> "\n\n⏳ Checking whether it can be copied as it is…"
+                copy?.ok != true -> "\n\nIt can't be copied as it is (${copy?.why}), so it's made anew at the videos' own size and quality. That takes longer: ⬇ Jobs and a notification show how it's going."
+                e.parts.size == 1 -> "\n\n⚡ Copied as it is, without making the picture anew: quick, and exactly as good as the video. It starts where you chose."
+                else -> "\n\n⚡ Copied as it is, without making the picture anew: quick, and exactly as good as the videos. A video can only be cut at a keyframe, so each part starts at the one at or before your start" +
+                    ExportPlan.shiftSaid(copy!!.shiftMs).let { if (it.isEmpty()) ": here, that's where you chose." else ": up to $it earlier here. Pick another quality for exact starts." }
+            }
             about.text = what + where + (if (unsaved) " It's also kept in 🎬 Edits as “${e.name}”, to play or change." else "") +
-                (if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this is ${Format.dur(total)}." else "") +
-                "\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; ⬇ Jobs and a notification show how it's going."
+                (if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this is ${Format.dur(total)}." else "") + how
         }
-        fun chip(row: ChipGroup, label: String, name: String, on: Boolean, enabled: Boolean = true, pick: () -> Unit) =
+        fun chip(row: ChipGroup, label: String, name: String, on: Boolean, enabled: Boolean = true, key: Int? = null, pick: () -> Unit) =
             row.addView(Chip(c).apply {
                 text = label
                 isCheckable = true
                 isChecked = on
                 isEnabled = enabled
+                tag = key
                 named(name)
                 setOnClickListener { pick(); paint() }
             })
         chip(kindRow, "🎞 Video (MP4)", "export:video", true) { o = o.copy(gif = false) }
-        chip(kindRow, "🖼 GIF", "export:gif", false, enabled = canGif) { o = o.copy(gif = true) }
+        // A GIF is always made anew (small): it can't be the same as the videos.
+        chip(kindRow, "🖼 GIF", "export:gif", false, enabled = canGif) {
+            o = o.copy(gif = true, quality = if (o.quality == ExportPlan.SOURCE) ExportPlan.STANDARD else o.quality)
+        }
         ExportPlan.sizes.forEach { (s, label) -> chip(sizeRow, label, "export:size$s", s == o.size) { o = o.copy(size = s) } }
-        ExportPlan.qualities.forEach { (q, label) -> chip(qualityRow, label, "export:q$q", q == o.quality) { o = o.copy(quality = q) } }
+        ExportPlan.qualities.forEach { (q, label) ->
+            chip(qualityRow, if (q == ExportPlan.SOURCE) "⚡ $label" else label, "export:q$q", q == o.quality, key = q) { o = o.copy(quality = q) }
+        }
         paint()
         val body = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(c.dp(22), c.dp(6), c.dp(22), 0)
             addView(kindRow, lp(MATCH, WRAP))
-            addView(sizeLabel, lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
-            addView(sizeRow, lp(MATCH, WRAP))
             addView(c.text("Quality", 13f, R.color.muted, bold = true), lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
             addView(qualityRow, lp(MATCH, WRAP))
+            addView(sizeLabel, lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
+            addView(sizeRow, lp(MATCH, WRAP))
             addView(estimate, lp(MATCH, WRAP).apply { topMargin = c.dp(10) })
             addView(about, lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
         }
-        return AlertDialog.Builder(activity)
+        val dialog = AlertDialog.Builder(activity)
             .setTitle("⬇ Save “${e.name}”")
             .setView(ScrollView(c).apply { addView(body) })
             .setPositiveButton("Save") { _, _ ->
-                if (!o.gif) { Prefs.exportSize = o.size; Prefs.exportQuality = o.quality }
+                // A size picked is remembered for next time another quality is chosen; Same as source stays the default.
+                if (!o.gif && o.quality != ExportPlan.SOURCE) Prefs.exportSize = o.size
                 askStorage(if (unsaved) Store.saveEdit(e) else e, private, o)
             }
             .setNegativeButton("Cancel", null)
             .show()
+        val app = activity.applicationContext
+        Thread {
+            val plan = runCatching { Copier.plan(app, e.parts, e.fadeMs) }.getOrElse { Copier.Plan(emptyList(), false, 0, "a video in it can't be read") }
+            activity.runOnUiThread {
+                copy = plan
+                if (dialog.isShowing) paint()
+            }
+        }.start()
+        return dialog
     }
 
     private fun askStorage(e: Edit, private: Boolean, options: ExportPlan.Options) {

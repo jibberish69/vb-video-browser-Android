@@ -2635,10 +2635,15 @@ class ScreensTest {
         var d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         fun chip(name: String) = d.window!!.decorView.findNamed(name) as com.google.android.material.chip.Chip
         fun estimate() = (d.window!!.decorView.findNamed("export:estimate") as android.widget.TextView).text.toString()
-        assertTrue("1080p unless chosen otherwise", chip("export:size1080").isChecked)
-        assertTrue("standard quality", chip("export:q${ExportPlan.STANDARD}").isChecked)
+        // ⚡ Same as source unless chosen otherwise: the videos' own size, nothing to pick.
+        assertTrue(chip("export:q${ExportPlan.SOURCE}").isChecked)
+        assertTrue("no size to pick", d.window!!.decorView.findNamed("export:size1080") == null)
+        assertTrue(estimate(), estimate().startsWith("About ") && estimate().contains("as filmed"))
         assertTrue("a minute is too long for a GIF", !chip("export:gif").isEnabled)
         assertTrue(said(d), said(d).contains("A GIF is for short moments"))
+        // Another quality: then the size can be picked, 1080p unless chosen before.
+        chip("export:q${ExportPlan.STANDARD}").performClick(); idle()
+        assertTrue("1080p unless chosen otherwise", chip("export:size1080").isChecked)
         val before = estimate()
         chip("export:size720").performClick(); idle()
         chip("export:q${ExportPlan.HIGH}").performClick(); idle()
@@ -2650,8 +2655,11 @@ class ScreensTest {
         // A short one can be a GIF: no picture size to choose, and it goes in Pictures.
         askToExport(list, short)
         d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue("Same as source again: the default every time", chip("export:q${ExportPlan.SOURCE}").isChecked)
+        chip("export:q${ExportPlan.STANDARD}").performClick(); idle()
         assertTrue("the size chosen last time", chip("export:size720").isChecked)
         chip("export:gif").performClick(); idle()
+        assertTrue("a GIF is always made anew", !chip("export:q${ExportPlan.SOURCE}").isEnabled)
         assertTrue(said(d), said(d).contains("Pictures/VB Player") && said(d).contains("A GIF from its 2 parts"))
         assertTrue(d.window!!.decorView.findNamed("export:size720") == null)
         d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
@@ -2665,6 +2673,32 @@ class ScreensTest {
         Exports.last = Exports.Done(short.id, "Moment", false, null, null, gif = true)
         Exports.changed(); idle()
         assertTrue(treeText(jobs.window.decorView), treeText(jobs.window.decorView).contains("GIF saved in Pictures/VB Player"))
+    }
+
+    @Test fun theSaveBoxSaysWhetherAnEditCanBeCopiedAsItIs() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val list = open(Robolectric.buildActivity(EditsActivity::class.java, EditsActivity.intent(app)))
+        idle(30)
+        fun waitFor(d: android.app.Dialog, text: String) {
+            val end = System.currentTimeMillis() + 10_000
+            while (!said(d).contains(text) && System.currentTimeMillis() < end) { Thread.sleep(20); idle() }
+            assertTrue(said(d), said(d).contains(text))
+        }
+        // Something redrawn (a part at 2×): made anew at the videos' own size and quality.
+        val fast = Store.saveEdit(Edit(Store.newEditId(), "Fast", listOf(EditPart(ref(0), 0, 4_000, speed = 2f), EditPart(ref(1), 0, 3_000))))
+        askToExport(list, fast)
+        var d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        waitFor(d, "can't be copied as it is (something in it is redrawn")
+        assertTrue(said(d), said(d).contains("made anew at the videos' own size and quality"))
+        d.dismiss()
+        // Nothing redrawn, but these made-up videos can't be read: made anew too, and it says why.
+        val plain = Store.saveEdit(Edit(Store.newEditId(), "Plain", listOf(EditPart(ref(0), 1_000, 4_000), EditPart(ref(1), 0, 3_000))))
+        askToExport(list, plain)
+        d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        waitFor(d, "can't be copied as it is (a video in it can't be read)")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals("saved as the source unless changed", ExportPlan.SOURCE, Exports.job(plain.id)!!.options.quality)
+        Exports.cancel(list, plain.id)
     }
 
     @Test fun aPrivateGifIsKeptWithThePrivatePictures() {

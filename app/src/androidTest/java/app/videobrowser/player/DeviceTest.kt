@@ -479,6 +479,76 @@ class DeviceTest {
         return out to got[0]!!
     }
 
+    /** Copies [plan] as it is (⬇ Same as source) with the copier itself, and waits for it. */
+    private fun copyNow(plan: app.videobrowser.player.edits.Copier.Plan): Pair<File, androidx.media3.transformer.ExportResult> {
+        val out = File(ctx.cacheDir, "test-copy.mp4").also { made += it }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val got = arrayOfNulls<androidx.media3.transformer.ExportResult>(1)
+        val error = arrayOfNulls<String>(1)
+        val copier = main { app.videobrowser.player.edits.Copier(ctx) }
+        main {
+            copier.start(plan, out, object : Exporter.Listener {
+                override fun onDone(result: androidx.media3.transformer.ExportResult) { got[0] = result; done.countDown() }
+                override fun onError(message: String) { error[0] = message; done.countDown() }
+            })
+        }
+        assertTrue("copy finished in time", done.await(120, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, error[0])
+        return out to got[0]!!
+    }
+
+    /** The colour in the middle of [file]'s picture at [ms]. */
+    private fun colourIn(file: File, ms: Long): Int {
+        val m = android.media.MediaMetadataRetriever()
+        return try {
+            m.setDataSource(file.path)
+            val b = m.getFrameAtTime(ms * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!
+            b.getPixel(b.width / 2, b.height / 2)
+        } finally {
+            m.release()
+        }
+    }
+
+    @Test fun aTimelineSavedAsTheSourceIsCopiedFromKeyframes() {
+        // Made by ci/device-tests.sh: red, green, blue, 3 s each, a keyframe every second, no sound.
+        val f = File("/sdcard/Movies/vbtest-scenes.mp4")
+        assertTrue("the scenes test video is there", f.canRead() && f.length() > 0)
+        val v = VideoRef(Uri.fromFile(f).toString(), f.name, f.length(), durationMs = 9_000)
+        // Green from 3.5 s to 5.5 s, then blue from 6.4 s to 8 s.
+        val plan = app.videobrowser.player.edits.Copier.plan(ctx, listOf(EditPart(v, 3_500, 5_500), EditPart(v, 6_400, 8_000)), 0)
+        log("copy plan: ok ${plan.ok} ${plan.why ?: ""}, starts ${plan.pieces.map { it.startUs }} us, earlier by ${plan.shiftMs} ms, sound ${plan.sound}")
+        assertTrue(plan.why ?: "", plan.ok)
+        assertEquals("each part from the keyframe at or before its start", listOf(3_000_000L, 6_000_000L), plan.pieces.map { it.startUs })
+        assertEquals("the furthest moved", 500L, plan.shiftMs)
+        val t0 = SystemClock.uptimeMillis()
+        val (out, r) = copyNow(plan)
+        log("copy: ${r.durationMs} ms of video in ${SystemClock.uptimeMillis() - t0} ms, video ${r.videoConversionProcess} (encoder ${r.videoEncoderName}), ${r.fileSizeBytes} bytes")
+        assertEquals("copied, not made anew", androidx.media3.transformer.ExportResult.CONVERSION_PROCESS_TRANSMUXED, r.videoConversionProcess)
+        assertEquals("3 to 5.5 s, then 6 to 8 s", 4_500.0, r.durationMs.toDouble(), 200.0)
+        val seen = listOf(200L, 2_300L, 2_800L, 4_300L).map { hex(colourIn(out, it)) }
+        log("copy colours at 0.2, 2.3, 2.8, 4.3 s: $seen")
+        assertTrue("green from its keyframe: $seen", near(colourIn(out, 200), Color.GREEN) && near(colourIn(out, 2_300), Color.GREEN))
+        assertTrue("then blue: $seen", near(colourIn(out, 2_800), Color.BLUE) && near(colourIn(out, 4_300), Color.BLUE))
+    }
+
+    @Test fun oneClipSavedAsTheSourceKeepsItsExactStart() {
+        val f = File("/sdcard/Movies/vbtest-scenes.mp4")
+        assertTrue("the scenes test video is there", f.canRead() && f.length() > 0)
+        val v = VideoRef(Uri.fromFile(f).toString(), f.name, f.length(), durationMs = 9_000)
+        // 2.5 s to 4.5 s: half a second of red, then green. One part keeps its start (no keyframe there).
+        val plan = app.videobrowser.player.edits.Copier.plan(ctx, listOf(EditPart(v, 2_500, 4_500)), 0)
+        assertTrue(plan.why ?: "", plan.ok)
+        assertEquals(listOf(2_500_000L), plan.pieces.map { it.startUs })
+        assertEquals(0L, plan.shiftMs)
+        val (out, r) = copyNow(plan)
+        log("one clip copied: ${r.durationMs} ms, video ${r.videoConversionProcess}, optimization ${r.optimizationResult}, encoder ${r.videoEncoderName}")
+        assertEquals("2 s", 2_000.0, r.durationMs.toDouble(), 600.0)
+        val seen = listOf(150L, 1_000L).map { hex(colourIn(out, it)) }
+        log("one clip colours at 0.15 and 1 s: $seen")
+        assertTrue("red at its start (2.65 s of the video): $seen", near(colourIn(out, 150), Color.RED))
+        assertTrue("green after 3 s of the video: $seen", near(colourIn(out, 1_000), Color.GREEN))
+    }
+
     @Test fun anEditIsSavedAsAVideoFile() {
         val red = video("red.mp4")
         val green = video("green.mp4")
