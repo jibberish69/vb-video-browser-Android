@@ -658,20 +658,20 @@ class DeviceTest {
         }
     }
 
-    @Test fun sidewaysTheLibraryAndThePlayerShareTheScreen() {
+    @Test fun onAWideScreenTheLibraryAndThePlayerShareIt() {
         if (Build.VERSION.SDK_INT < 30) return
         val ui = inst.uiAutomation
         fun shell(cmd: String) = ui.executeShellCommand(cmd).use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().readText() }
-        shell("settings put system accelerometer_rotation 0")
-        shell("settings put system user_rotation 1")
-        ui.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
+        // The test emulator never turns its screen (it stays 320×640 however it's asked), so it's
+        // given a wide screen instead, as a tablet or a phone held sideways has.
+        shell("wm size 1280x720")
         try {
             val s = ActivityScenario.launch(MainActivity::class.java)
             scenarios += s
             var home: MainActivity? = null
             s.onActivity { home = it }
             try {
-                waitFor("the library sideways", 20_000) { home!!.resources.configuration.screenWidthDp > home!!.resources.configuration.screenHeightDp || home!!.window.decorView.width > home!!.window.decorView.height }
+                waitFor("the library on a wide screen", 20_000) { home!!.resources.configuration.screenWidthDp > home!!.resources.configuration.screenHeightDp || home!!.window.decorView.width > home!!.window.decorView.height }
             } catch (e: AssertionError) {
                 val state = main { "config ${home!!.resources.configuration.screenWidthDp}x${home!!.resources.configuration.screenHeightDp} dp, window ${home!!.window.decorView.width}x${home!!.window.decorView.height}, rotation ${home!!.display?.rotation}" } +
                     "; " + shell("wm size").trim() + "; " + shell("dumpsys window displays").lineSequence().filter { "mRotation" in it || "mDisplayRotation" in it || "rotation=" in it }.take(3).joinToString(" | ") { it.trim() }
@@ -717,8 +717,7 @@ class DeviceTest {
                 assertTrue("whole width", main { p.window.decorView.width } >= screen * 0.9)
             }
         } finally {
-            ui.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
-            shell("settings put system user_rotation 0")
+            shell("wm size reset")
         }
     }
 

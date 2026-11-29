@@ -82,7 +82,9 @@ class GridMaker(private val context: Context) : Maker {
 
     /** Upright places when every video shows upright (as VB Player shows it: a saved turn counts). */
     private fun cell(parts: List<EditPart>) = ExportPlan.gridCell(parts.all { p ->
-        val (w, h) = app.videobrowser.player.player.LookMath.shownSize(p.video.width, p.video.height, app.videobrowser.player.data.Store.look(p.video.key))
+        // The file's own turn first (a phone films upright videos as wide pictures turned a quarter), then VB Player's.
+        val (fw, fh) = Exporter.shownSize(context, p.video.uri).takeIf { it.first > 0 } ?: (p.video.width to p.video.height)
+        val (w, h) = app.videobrowser.player.player.LookMath.shownSize(fw, fh, app.videobrowser.player.data.Store.look(p.video.key))
         h > w && w > 0
     })
 

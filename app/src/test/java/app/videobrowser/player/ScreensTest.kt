@@ -1246,7 +1246,7 @@ class ScreensTest {
         val (left, right) = a.tiles
         left.player.seekTo(20_000); right.player.seekTo(5_000); idle()
         // ⋯ offers it with two videos or more.
-        assertTrue(a.moreMenu(left).find(50) != null)
+        assertTrue(a.moreMenu(left).find(PlayerActivity.MORE_GRID) != null)
         val d = a.showSaveGrid()!!; idle()
         assertTrue(said(d), said(d).contains("side by side (in a row)"))
         d.window!!.decorView.findNamed("grid:len10000")!!.performClick()
@@ -1261,7 +1261,7 @@ class ScreensTest {
         // One video: not offered.
         val one = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Solo.mp4", 60_000)))))
         idle()
-        assertTrue(one.moreMenu(one.tiles.single()).find(50) == null)
+        assertTrue(one.moreMenu(one.tiles.single()).find(PlayerActivity.MORE_GRID) == null)
         one.finish()
     }
 
@@ -1328,7 +1328,7 @@ class ScreensTest {
         assertEquals(androidx.media3.common.Player.REPEAT_MODE_OFF, t.player.repeatMode)
         assertEquals(ref(3).key, a.nextInQueue(t)!!.key)
         // ⋯ → Up next: ⬆ moves one up, ✕ takes one off.
-        assertTrue(a.moreMenu(t).find(52) != null)
+        assertTrue(a.moreMenu(t).find(PlayerActivity.MORE_QUEUE) != null)
         val d = a.showQueue(); idle()
         d.window!!.decorView.findNamed("queue:up1")!!.performClick(); idle()
         assertEquals(listOf(ref(2).key, ref(1).key), q.list(false).map { it.key })
@@ -1344,10 +1344,10 @@ class ScreensTest {
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
         val t = a.tiles.single()
-        assertEquals("Off", a.moreMenu(t).find(51)!!.state)
-        a.onMoreItem(t, 51, t); idle()
+        assertEquals("Off", a.moreMenu(t).find(PlayerActivity.MORE_NIGHT)!!.state)
+        a.onMoreItem(t, PlayerActivity.MORE_NIGHT, t); idle()
         assertTrue(Prefs.nightSound)
-        assertEquals("On", a.moreMenu(t).find(51)!!.state)
+        assertEquals("On", a.moreMenu(t).find(PlayerActivity.MORE_NIGHT)!!.state)
         a.finish()
         val settings = open(Robolectric.buildActivity(SettingsActivity::class.java))
         idle()

@@ -969,7 +969,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 m.add(8, "", "Only this video", icon = R.drawable.ic_solo)
                 m.add(11, "✕", "Close this video")
             }
-            if (gridTiles().size in 2..4) m.add(50, "🧩", "Save the grid as one video…")
+            if (gridTiles().size in 2..4) m.add(MORE_GRID, "🧩", "Save the grid as one video…")
         }
         val videosFirst = many || wall != null
         if (videosFirst) videosOnScreen()
@@ -1001,7 +1001,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if (!tile.editDraft) m.add(31, "⬇", "Save the edit as a video file…")
         }
         if (tile.mode != VideoTile.Mode.WALL) m.add(19, "⏬", if (inEdit) "Add a video to this edit…" else "Play next (after this one)…")
-        PlayQueue.size(isPrivate).let { n -> if (n > 0 || tile.mode == VideoTile.Mode.NORMAL) m.add(52, "⏭", "Up next (the queue)…", if (n > 0) "$n" else null) }
+        PlayQueue.size(isPrivate).let { n -> if (n > 0 || tile.mode == VideoTile.Mode.NORMAL) m.add(MORE_QUEUE, "⏭", "Up next (the queue)…", if (n > 0) "$n" else null) }
         if (tile.mode == VideoTile.Mode.WALL) {
             m.add(2, "⏭", "Next clip")
             if (!wallInOrder) m.add(21, "🔁", "Repeat each clip until ⏭", MoreMenu.onOff(Prefs.wallRepeat))
@@ -1024,7 +1024,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }
         if (tile.soundTracks().size > 1) m.add(33, "🔈", "Sound track…")
         m.add(36, "🔊", "Volume boost…", if (tile.boost > 100) "${tile.boost} %" else "Off")
-        if (android.os.Build.VERSION.SDK_INT >= 28) m.add(51, "🌙", "Night sound (quiet talk louder, bangs softer)", MoreMenu.onOff(Prefs.nightSound))
+        if (android.os.Build.VERSION.SDK_INT >= 28) m.add(MORE_NIGHT, "🌙", "Night sound (quiet talk louder, bangs softer)", MoreMenu.onOff(Prefs.nightSound))
         m.add(23, "🌙", "Sleep timer…", if (sleepAt > 0) "${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left" else "Off")
 
         m.section("🖼 Picture")
@@ -1104,9 +1104,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             44 -> pickClip(tile)
             47 -> Toast.makeText(this, tile.markHere()?.let { tile.buzz(); "📍 Marked ${app.videobrowser.player.util.Format.dur(it)}" } ?: "There's a mark there already", Toast.LENGTH_SHORT).show()
             48 -> showMarks(tile)
-            50 -> showSaveGrid()
-            51 -> setNightSound(!Prefs.nightSound)
-            52 -> showQueue()
+            MORE_GRID -> showSaveGrid()
+            MORE_NIGHT -> setNightSound(!Prefs.nightSound)
+            MORE_QUEUE -> showQueue()
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
@@ -2007,6 +2007,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         private const val MAX_WALL_SKIPS = 200
         /** ⋯ ids for 🔐 Open in a trusted app (one per app). */
         private const val MORE_OPEN_IN = 50
+        // Clear of MORE_OPEN_IN's range (one id per installed companion app, up to 10).
+        internal const val MORE_GRID = 70
+        internal const val MORE_NIGHT = 71
+        internal const val MORE_QUEUE = 72
         /** 📉 How often the decoders are looked at. */
         private const val WATCH_MS = 2_000L
         /** 🔗 How often the videos in sync are brought together. */
