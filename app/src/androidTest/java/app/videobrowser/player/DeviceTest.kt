@@ -617,6 +617,31 @@ class DeviceTest {
         }
     }
 
+    @Test fun aQueuedVideoPlaysWhenTheOneBeforeEnds() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        main { app.videobrowser.player.player.PlayQueue.clear(false); app.videobrowser.player.player.PlayQueue.add(listOf(green), private = false, next = true) }
+        val a = player(PlayerActivity.intent(ctx, listOf(red)))
+        waitFor("playing", 20_000) { a.tiles.size == 1 && playing(a.tiles[0]) }
+        val t = a.tiles[0]
+        main { t.player.seekTo(maxOf(0L, t.player.duration - 1_000)) }
+        waitFor("the queued one playing", 30_000) { main { t.ref?.key } == green.key && playing(t) }
+        log("queue: now ${main { t.ref?.name }}, waiting ${main { app.videobrowser.player.player.PlayQueue.size(false) }}")
+        assertEquals(0, main { app.videobrowser.player.player.PlayQueue.size(false) })
+    }
+
+    @Test fun nightSoundWorksOnAVideosSound() {
+        if (Build.VERSION.SDK_INT < 28) return
+        main { app.videobrowser.player.data.Prefs.nightSound = true }
+        try {
+            val a = player(PlayerActivity.intent(ctx, listOf(video("red.mp4"))))
+            waitFor("playing", 20_000) { a.tiles.size == 1 && playing(a.tiles[0]) }
+            waitFor("night sound on", 10_000) { main { a.tiles[0].nightActive() } }
+        } finally {
+            main { app.videobrowser.player.data.Prefs.nightSound = false }
+        }
+    }
+
     @Test fun anEditIsSavedAsAVideoFile() {
         val red = video("red.mp4")
         val green = video("green.mp4")

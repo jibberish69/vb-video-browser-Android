@@ -1362,3 +1362,17 @@ object StatsMath {
         }
     }
 }
+
+/**
+ * 🌙 Night sound's settings: one band over all sound, pressed down 4:1 above −30 dB (quick to
+ * come in, slow to let go, so loud bangs don't jump out), 10 dB made up after (quiet talking comes
+ * up), and a limiter at −1 dB so the result never clips.
+ */
+object NightMath {
+    const val THRESHOLD_DB = -30f
+    const val RATIO = 4f
+    const val ATTACK_MS = 5f
+    const val RELEASE_MS = 300f
+    const val MAKEUP_DB = 10f
+    const val LIMIT_DB = -1f
+}

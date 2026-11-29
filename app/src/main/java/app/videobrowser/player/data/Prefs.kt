@@ -136,6 +136,11 @@ object Prefs {
         get() = sp.getBoolean("tutorialMode", false)
         set(v) = sp.edit().putBoolean("tutorialMode", v).apply()
 
+    /** 🌙 Night sound: quiet talking louder, loud bangs softer (every video, until turned off). */
+    var nightSound: Boolean
+        get() = sp.getBoolean("nightSound", false)
+        set(v) = sp.edit().putBoolean("nightSound", v).apply()
+
     /** 📳 A light buzz for jumps, A and B, marks, picking videos. */
     var haptics: Boolean
         get() = sp.getBoolean("haptics", true)

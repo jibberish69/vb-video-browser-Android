@@ -76,6 +76,10 @@ import kotlin.math.roundToInt
 class VideoTile(context: Context, private val host: Host) : FrameLayout(context) {
 
     interface Host {
+        /** ⏭ Videos are waiting in the queue: a video doesn't play again by itself, the next one comes. */
+        fun hasQueue(): Boolean = false
+        /** ⏭ The next video in the queue for [tile], taken off it (null: none). */
+        fun nextInQueue(tile: VideoTile): VideoRef? = null
         fun tileCount(): Int
         fun isFirst(tile: VideoTile): Boolean
         fun isAudible(tile: VideoTile): Boolean
@@ -141,7 +145,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     var loop: Loop? = null
         private set(v) {
             field = v
-            if (mode == Mode.NORMAL) player.repeatMode = if (v == null && Prefs.atEnd == "repeat") Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            if (mode == Mode.NORMAL) player.repeatMode = if (v == null && Prefs.atEnd == "repeat" && !host.hasQueue()) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         }
     /** Clip wall: the clip playing now. */
     var wallClip: ClipRef? = null
@@ -472,8 +476,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         mode = Mode.NORMAL
         cancelDecoderRetry(); freshDecoder()
         clearClipsLoop()
-        // ⚙ When a video ends: stop, or play it again.
-        player.repeatMode = if (Prefs.atEnd == "repeat") Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        // ⚙ When a video ends: stop, or play it again (unless ⏭ others are waiting in the queue).
+        player.repeatMode = if (Prefs.atEnd == "repeat" && !host.hasQueue()) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         startSettings()
         wallClip = null
         loop = loopSpec
@@ -741,6 +745,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             }
             Mode.WALL, Mode.EDIT -> Unit
         }
+    }
+
+    /** ⏭ The queue changed: a whole video plays again by itself only while nothing waits. */
+    fun refreshRepeat() {
+        if (mode == Mode.NORMAL && loop == null) player.repeatMode = if (Prefs.atEnd == "repeat" && !host.hasQueue()) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
     /** Back to playing the video now showing, whole, from where it is. */
@@ -1092,6 +1101,28 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             e.setTargetGain(BoostMath.gainMb(boost))
             e.enabled = true
         }
+    }
+
+    /* ---------- 🌙 night sound ---------- */
+
+    private var night: android.media.audiofx.AudioEffect? = null
+
+    /** For tests: whether night sound is working on this tile's sound now. */
+    fun nightActive(): Boolean = runCatching { night?.enabled == true }.getOrDefault(false)
+
+    /**
+     * 🌙 ⚙ Night sound on (or off) for this tile: Android's dynamics effect (Android 9+) evens the
+     * sound out, quiet talking up and loud bangs down, with a limiter so it never clips.
+     */
+    fun applyNight() {
+        if (!Prefs.nightSound || android.os.Build.VERSION.SDK_INT < 28) {
+            night?.let { e -> runCatching { e.enabled = false } }
+            return
+        }
+        val session = player.audioSessionId
+        if (session == C.AUDIO_SESSION_ID_UNSET) return
+        val e = night ?: runCatching { NightSound.make(session) }.getOrNull()?.also { night = it } ?: return
+        runCatching { e.enabled = true }
     }
 
     /* ---------- 💬 subtitles and 🔈 sound tracks ---------- */
@@ -2287,6 +2318,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             // A loop whose B is the very end can reach the end before the ticker sees B.
             val l = loop
             if (state == Player.STATE_ENDED && mode == Mode.NORMAL && l != null) { loopAround(l); return }
+            // ⏭ The next one in the queue.
+            if (state == Player.STATE_ENDED && mode == Mode.NORMAL) {
+                saveProgress()
+                host.nextInQueue(this@VideoTile)?.let { open(it); return }
+            }
             if (state == Player.STATE_ENDED) { setPlayIcon(false); saveProgress() }
         }
 
@@ -2320,6 +2356,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             enhancer?.let { runCatching { it.release() } }
             enhancer = null
             applyBoost()
+            night?.let { runCatching { it.release() } }
+            night = null
+            applyNight()
         }
 
         override fun onCues(cueGroup: CueGroup) {
@@ -2579,6 +2618,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         cancelPendingTap()
         enhancer?.let { runCatching { it.release() } }
         enhancer = null
+        night?.let { runCatching { it.release() } }
+        night = null
         player.release()
     }
 

@@ -268,6 +268,7 @@ class VideoActions(
             // Close what shows them first: a closing player tile saves its place, which would bring
             // the saved record back (and, for a private video, outside the private area).
             onDeleted(done + trashed)
+            app.videobrowser.player.player.PlayQueue.drop((done + trashed).mapTo(HashSet()) { it.key })
             if (done.isNotEmpty()) forget(done, copiesOf)
             // 🗑 Their saved data waits with them in the bin (extra copies' moves onto the copy kept).
             if (trashed.isNotEmpty()) { if (copiesOf != null) forget(trashed, copiesOf) else Store.toBin(trashed) }

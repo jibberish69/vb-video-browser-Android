@@ -75,6 +75,7 @@ import app.videobrowser.player.player.EditPlan.Mark
 import app.videobrowser.player.player.KidsLock
 import app.videobrowser.player.player.PlaybackService
 import app.videobrowser.player.player.PlayerActivity
+import app.videobrowser.player.player.PlayQueue
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.ui.VaultStorageActivity
@@ -180,6 +181,8 @@ class ScreensTest {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
         Store.resetForTest()
         Exports.resetForTest()
+        PlayQueue.resetForTest()
+        Prefs.nightSound = false
         VideoFiles.privateDir(app).deleteRecursively()
     }
 
@@ -1292,6 +1295,54 @@ class ScreensTest {
         val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(said(ask), said(ask).contains("Sideways.mp4"))
         Exports.clearHistory()
+    }
+
+    @Test fun videosQueuedFromTheLibraryPlayNextInOrder() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        // Long-press ref(1) → ⏭ Play next; then ref(2) → ➕ Add to the queue; then ref(3) → ⏭ Play next.
+        fun pick(r: VideoRef, id: Int) { panel.selectForTest(listOf(r)); panel.onSelectionAction(id); idle() }
+        pick(ref(1), LibraryPanel.MENU_PLAY_NEXT)
+        pick(ref(2), LibraryPanel.MENU_QUEUE)
+        pick(ref(3), LibraryPanel.MENU_PLAY_NEXT)
+        val q = PlayQueue
+        assertEquals(listOf(ref(3).key, ref(1).key, ref(2).key), q.list(false).map { it.key })
+        assertTrue("never in the private area's queue", q.list(true).isEmpty())
+        // The player: with others waiting, a video doesn't play again by itself; the next one comes.
+        Prefs.atEnd = "repeat"
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val t = a.tiles.single()
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_OFF, t.player.repeatMode)
+        assertEquals(ref(3).key, a.nextInQueue(t)!!.key)
+        // ⋯ → Up next: ⬆ moves one up, ✕ takes one off.
+        assertTrue(a.moreMenu(t).find(52) != null)
+        val d = a.showQueue(); idle()
+        d.window!!.decorView.findNamed("queue:up1")!!.performClick(); idle()
+        assertEquals(listOf(ref(2).key, ref(1).key), q.list(false).map { it.key })
+        d.window!!.decorView.findNamed("queue:del0")!!.performClick(); idle()
+        assertEquals(listOf(ref(1).key), q.list(false).map { it.key })
+        d.window!!.decorView.findNamed("queue:clear")!!.performClick(); idle()
+        assertTrue(q.list(false).isEmpty())
+        assertEquals("nothing waiting: it repeats again", androidx.media3.common.Player.REPEAT_MODE_ONE, t.player.repeatMode)
+        a.finish()
+    }
+
+    @Test fun nightSoundIsOneSwitchForEveryVideo() {
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val t = a.tiles.single()
+        assertEquals("Off", a.moreMenu(t).find(51)!!.state)
+        a.onMoreItem(t, 51, t); idle()
+        assertTrue(Prefs.nightSound)
+        assertEquals("On", a.moreMenu(t).find(51)!!.state)
+        a.finish()
+        val settings = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        assertTrue(treeText(settings.window.decorView).contains("🌙 Night sound"))
+        Prefs.nightSound = false
     }
 
     @Test fun aFolderLeftOutOfTheLibraryComesBackFromSettings() {

@@ -819,6 +819,8 @@ class LibraryPanel(
             if (refs.size == 1 && !refs[0].isRemote) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             if (!pickMode) menu.add(0, MENU_ADD_LIST, 1, "📃 Add to a playlist…")
+            if (!pickMode) menu.add(0, MENU_PLAY_NEXT, 1, "⏭ Play next")
+            if (!pickMode) menu.add(0, MENU_QUEUE, 1, "➕ Add to the queue")
             if (!pickMode && currentList() != null) {
                 menu.add(0, MENU_LIST_TOP, 1, "⬆ Move to the top of the playlist")
                 menu.add(0, MENU_LIST_BOTTOM, 1, "⬇ Move to the bottom")
@@ -862,6 +864,12 @@ class LibraryPanel(
                 listener.onLoopClips(refs)
             }
             MENU_ADD_LIST -> if (refs.isNotEmpty()) addToList(refs)
+            MENU_PLAY_NEXT, MENU_QUEUE -> if (refs.isNotEmpty()) {
+                selected.clear(); selectedRefs.clear(); paintSelection()
+                app.videobrowser.player.player.PlayQueue.add(refs, privateMode, next = id == MENU_PLAY_NEXT)
+                val n = app.videobrowser.player.player.PlayQueue.size(privateMode)
+                android.widget.Toast.makeText(context, (if (id == MENU_PLAY_NEXT) "⏭ Next up" else "➕ In the queue") + " ($n waiting): it plays when the video playing ends", android.widget.Toast.LENGTH_SHORT).show()
+            }
             MENU_TURN -> refs.singleOrNull()?.let { r ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 listener.onTurnFile(r)
@@ -978,6 +986,13 @@ class LibraryPanel(
     /** For tests: the playlist chosen. */
     internal fun listForTest() = currentList()
     internal fun chooseForTest(id: String) { filter = id; buildChips(); refresh() }
+
+    /** For tests: [refs] picked, as a long-press would. */
+    internal fun selectForTest(refs: List<VideoRef>) {
+        selected.clear(); selectedRefs.clear()
+        refs.forEach { selected += it.uri; selectedRefs[it.uri] = it }
+        paintSelection()
+    }
 
     /** After videos were deleted: take them off the screen. */
     fun removeDeleted(refs: List<VideoRef>) {
@@ -1299,6 +1314,8 @@ class LibraryPanel(
         const val MENU_LIST_DELETE = 13
         const val MENU_REEL = 14
         const val MENU_TURN = 15
+        const val MENU_PLAY_NEXT = 16
+        const val MENU_QUEUE = 17
         private const val NO_MATCH = "No videos match the 🔎 filters.\n\nTap ✕ on the 🔎 chip above to show them all."
         private const val EMPTY_LIST = "Nothing in this playlist yet.\n\nLong-press videos, then ⋯ → 📃 Add to a playlist."
         private const val PAYLOAD_SELECTION = "sel"

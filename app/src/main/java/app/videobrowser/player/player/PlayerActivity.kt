@@ -227,6 +227,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             }
         })
 
+        PlayQueue.addListener(queueChanged)
         if (privateRefused()) {
             // The private area is locked, or open with the 🎭 decoy PIN: open nothing (not even for the
             // moment before the lock closes this), whatever asked for it or was on screen before.
@@ -536,6 +537,48 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     /* ---------- Host ---------- */
 
     override fun tileCount() = grid.order.size
+
+    /** ⏭ This screen's queue: the private area's own in a private player. */
+    override fun hasQueue() = PlayQueue.list(isPrivate).any { allowed(it) }
+
+    override fun nextInQueue(tile: VideoTile): VideoRef? {
+        while (true) {
+            val next = PlayQueue.take(isPrivate) ?: return null
+            // Hidden since it was queued: not here.
+            if (allowed(next)) return next
+        }
+    }
+
+    private val queueChanged = { if (::grid.isInitialized) grid.order.forEach { it.refreshRepeat() } }
+
+    /** ⏭ ⋯ → Queue: what plays after the videos now, in order; ⬆ moves one up, ✕ takes one off. */
+    internal fun showQueue(): androidx.appcompat.app.AlertDialog {
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(8), 0) }
+        fun paint() {
+            list.removeAllViews()
+            val q = PlayQueue.list(isPrivate)
+            if (q.isEmpty()) list.addView(text("Nothing waiting. In the library, long-press videos → ⋯ → ⏭ Play next or ➕ Add to queue.", 14f, R.color.muted).named("queue:empty"))
+            q.forEachIndexed { i, v ->
+                if (!allowed(v)) return@forEachIndexed
+                list.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    addView(text("${i + 1}. ${v.name}", 15f, R.color.text).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) }.named("queue:item$i"), lp(0, WRAP, 1f))
+                    if (i > 0) addView(pill("⬆") { PlayQueue.moveUp(isPrivate, i); paint() }.named("queue:up$i"))
+                    addView(iconButton(R.drawable.ic_close, "Take ${v.name} out of the queue") { PlayQueue.remove(isPrivate, i); paint() }.named("queue:del$i"))
+                }, lp(MATCH, WRAP))
+            }
+            if (q.isNotEmpty()) list.addView(pill("Clear the queue") { PlayQueue.clear(isPrivate); paint() }.named("queue:clear"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+        }
+        paint()
+        dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("⏭ Up next")
+            .setView(android.widget.ScrollView(this).apply { addView(list) })
+            .setNegativeButton("Close", null)
+            .show()
+        return dialog
+    }
     override fun isFirst(tile: VideoTile) = grid.order.firstOrNull() === tile
     override fun isAudible(tile: VideoTile) = audible === tile
 
@@ -949,6 +992,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if (!tile.editDraft) m.add(31, "⬇", "Save the edit as a video file…")
         }
         if (tile.mode != VideoTile.Mode.WALL) m.add(19, "⏬", if (inEdit) "Add a video to this edit…" else "Play next (after this one)…")
+        PlayQueue.size(isPrivate).let { n -> if (n > 0 || tile.mode == VideoTile.Mode.NORMAL) m.add(52, "⏭", "Up next (the queue)…", if (n > 0) "$n" else null) }
         if (tile.mode == VideoTile.Mode.WALL) {
             m.add(2, "⏭", "Next clip")
             if (!wallInOrder) m.add(21, "🔁", "Repeat each clip until ⏭", MoreMenu.onOff(Prefs.wallRepeat))
@@ -971,6 +1015,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }
         if (tile.soundTracks().size > 1) m.add(33, "🔈", "Sound track…")
         m.add(36, "🔊", "Volume boost…", if (tile.boost > 100) "${tile.boost} %" else "Off")
+        if (android.os.Build.VERSION.SDK_INT >= 28) m.add(51, "🌙", "Night sound (quiet talk louder, bangs softer)", MoreMenu.onOff(Prefs.nightSound))
         m.add(23, "🌙", "Sleep timer…", if (sleepAt > 0) "${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left" else "Off")
 
         m.section("🖼 Picture")
@@ -1051,6 +1096,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             47 -> Toast.makeText(this, tile.markHere()?.let { tile.buzz(); "📍 Marked ${app.videobrowser.player.util.Format.dur(it)}" } ?: "There's a mark there already", Toast.LENGTH_SHORT).show()
             48 -> showMarks(tile)
             50 -> showSaveGrid()
+            51 -> setNightSound(!Prefs.nightSound)
+            52 -> showQueue()
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
@@ -1527,6 +1574,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         return dialog
     }
 
+    /** 🌙 Night sound on or off, for every video (kept for next time). */
+    internal fun setNightSound(on: Boolean) {
+        Prefs.nightSound = on
+        grid.order.forEach { it.applyNight() }
+        Toast.makeText(this, if (on) "🌙 Night sound on: talking louder, loud bits softer" else "Night sound off", Toast.LENGTH_SHORT).show()
+    }
+
     /** 🧩 The tiles a grid can be saved from: whole videos (not clips, edits or a wall), in their places. */
     private fun gridTiles(): List<VideoTile> =
         if (wall != null) emptyList() else grid.order.filter { it.mode == VideoTile.Mode.NORMAL && it.ref != null }
@@ -1927,6 +1981,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private val privacyWatch: () -> Unit = { root.post { if (!isFinishing && !isDestroyed) closeNowPrivate() } }
 
     override fun onDestroy() {
+        PlayQueue.removeListener(queueChanged)
         Store.removeListener(privacyWatch)
         root.removeCallbacks(syncTick)
         root.removeCallbacks(watchDecoders)
