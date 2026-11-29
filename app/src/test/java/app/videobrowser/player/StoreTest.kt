@@ -192,6 +192,30 @@ class StoreTest {
         assertTrue(!Store.inBin(v.key))
     }
 
+    @Test fun aNewFileOfAVideoGetsItsClipsMarksAndHistory() {
+        val v = VideoRef("content://media/external/video/media/40", "Long.mp4", 90_000, durationMs = 600_000)
+        Store.addView(v); Store.savePosition(v, 120_000, 600_000); Store.setFavorite(v, true)
+        Store.addMark(v, 50_000); Store.addMark(v, 150_000)
+        Store.addClip(v, 110_000, 130_000, 1, 3, null)
+        Store.addClip(v, 10_000, 20_000, 1, 3, null)
+        Store.setLook(v, app.videobrowser.player.data.Look(turn = 90))
+        // ✂ Trimmed to 1:40–3:00: what's inside, moved to the new start.
+        val trimmed = VideoRef("content://media/external/video/media/41", "Long (trimmed).mp4", 20_000, durationMs = 80_000)
+        Store.carryOver(v, trimmed, 100_000, 180_000)
+        val t = Store.get(trimmed.key)!!
+        assertEquals(listOf(10_000L to 30_000L), t.clips.map { it.start to it.end })
+        assertEquals(listOf(50_000L), t.marks)
+        assertEquals(20_000L, t.pos)
+        assertTrue(t.fav)
+        assertEquals("the picture as shown", 90, t.look.turn)
+        // 🔄 Turned for good: the turn is in the file now, so not again on top.
+        val turned = VideoRef("content://media/external/video/media/42", "Long (turned).mp4", 90_000, durationMs = 600_000)
+        Store.carryOver(v, turned, turnedBy = 90)
+        assertEquals(0, Store.get(turned.key)!!.look.turn)
+        assertEquals(2, Store.get(turned.key)!!.clips.size)
+        assertEquals("the original keeps its own", 2, Store.get(v.key)!!.clips.size)
+    }
+
     @Test fun keyFollowsNameAndSize() {
         assertEquals("beach day.mp4|123456", ref.key)
         assertEquals(ref.key, ref.copy(uri = "content://other/9").key)

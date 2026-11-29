@@ -605,6 +605,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             menu.add(0, 5, 1, "✏ Edit start and end times…")
             menu.add(0, 6, 2, "⬇ Save this clip as a video file…")
             menu.add(0, 7, 2, "🎬 Edit this clip: cut, keep or split parts…")
+            if (tile?.ref?.let { !it.isRemote } == true) menu.add(0, 8, 2, "✂ Trim the video file to this clip…")
             menu.add(0, 3, 3, "Use the current zoom")
             menu.add(0, 4, 4, "🗑 Delete")
             setOnMenuItemClickListener {
@@ -622,6 +623,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                     5 -> editTimes(key, c)
                     6 -> tile?.ref?.let { activity.saveClipAsVideo(it, c) }
                     7 -> tile?.let { activity.editClip(it, c) }
+                    8 -> tile?.ref?.let { activity.trimFile(it, c.start, c.end) }
                     3 -> tile?.let { t -> Store.updateClip(key, c.copy(zoom = t.currentZoom().takeIf { z -> z.isZoomed })); paintList() }
                     4 -> AlertDialog.Builder(context)
                         .setMessage("Delete the clip ${Format.clipTitle(c)}?")

@@ -21,6 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🗑", "Deleted videos wait 30 days in ⋮ → Recently deleted (Android 11+): ↩ Restore brings them back with their clips and history."),
+        Line("🗜", "⋮ → Shrink big videos: smaller copies of your biggest videos, then ↩ Replace the original."),
+        Line("🔄", "A video's ⋯ → Turn the file for good, and a clip's ⋯ → Trim the video file: copied as they are, in seconds, nothing lost."),
         Line("✨", "Highlight reel: 📍 Marks → ✨, or a video's ⋯ in the library. A few seconds around each mark, one after another, in 🧩 Timeline."),
         Line("🧩", "With 2–4 videos playing, ⋯ → Save the grid as one video: side by side, from where they are, with the sound you pick."),
         Line("⚡", "Saving a video is now Same as source unless you pick otherwise: copied as it is, in seconds, at the videos' own quality. Each part starts at a keyframe, up to about a second early (the save box says how much)."),

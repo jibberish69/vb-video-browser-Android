@@ -838,6 +838,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     /** ⬇ One saved clip as a video file of its own. */
+    /** ✂ A copy of the file with just [start]..[end] (from a clip's ⋯). */
+    fun trimFile(video: VideoRef, start: Long, end: Long) = app.videobrowser.player.edits.FileTools.askTrim(this, export, video, start, end)
+
     fun saveClipAsVideo(video: VideoRef, clip: app.videobrowser.player.data.Clip) = saveClipList(listOf(video to clip.copy(on = true)), listOf(video))
 
     private fun saveClipList(clips: List<Pair<VideoRef, app.videobrowser.player.data.Clip>>, videos: List<VideoRef>) {

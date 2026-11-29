@@ -29,6 +29,8 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     private lateinit var library: LibraryPanel
     private var askedOnce = false
     private val actions = VideoActions(this, onVaultChanged = { library.privacyChanged() }) { library.removeDeleted(it) }
+    /** 🔄 Saving a turned copy (asks for what Android needs first). */
+    private val export = app.videobrowser.player.edits.ExportStarter(this)
 
     private val askAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         library.reload()
@@ -168,6 +170,8 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     /** ▤ A video's clips: pick one to start its clips playlist at (or the whole video). */
+    override fun onTurnFile(ref: VideoRef) { app.videobrowser.player.edits.FileTools.askTurn(this, export, ref) }
+
     override fun onClipsOf(ref: VideoRef) {
         ClipChooser.show(this, ref, onWhole = { startActivity(PlayerActivity.intent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_WHOLE, true)) }) { c ->
             startActivity(PlayerActivity.loopIntent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_START_CLIP, c.id))
@@ -211,6 +215,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 8, 4, "🧹 Find videos kept twice")
             menu.add(0, 9, 4, "📊 Watch stats")
             if (app.videobrowser.player.data.Trash.supported()) menu.add(0, 10, 4, "🗑 Recently deleted")
+            menu.add(0, 11, 4, "🗜 Shrink big videos")
             menu.add(0, 5, 5, "⚙ Settings")
             menu.add(0, 6, 6, "❓ Help and tutorials")
             setOnMenuItemClickListener {
@@ -224,6 +229,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
                     8 -> startActivity(DuplicatesActivity.intent(this@MainActivity))
                     9 -> startActivity(StatsActivity.intent(this@MainActivity))
                     10 -> startActivity(TrashActivity.intent(this@MainActivity))
+                    11 -> startActivity(ShrinkActivity.intent(this@MainActivity))
                     6 -> Help.show(this@MainActivity)
                 }
                 true

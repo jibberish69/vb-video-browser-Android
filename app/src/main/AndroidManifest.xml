@@ -114,6 +114,9 @@
         <activity
             android:name=".ui.TrashActivity"
             android:exported="false" />
+        <activity
+            android:name=".ui.ShrinkActivity"
+            android:exported="false" />
         <!-- 🧩 The Continue watching widget for the home screen. -->
         <receiver
             android:name=".ui.ContinueWidget"

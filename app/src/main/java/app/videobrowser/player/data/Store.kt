@@ -319,6 +319,31 @@ object Store {
         privacyChanged()
     }
 
+    /**
+     * 🗜 🔄 ✂ A new file made from [from]: what was saved for it goes with the new one ([to]), its
+     * times moved back by [offsetMs] and only what's within [offsetMs]..[endMs] (a trimmed file);
+     * a turn of [turnedBy] degrees baked into the file comes off the picture's turn.
+     */
+    fun carryOver(from: VideoRef, to: VideoRef, offsetMs: Long = 0, endMs: Long = Long.MAX_VALUE, turnedBy: Int = 0) {
+        synchronized(this) {
+            val src = records[from.key] ?: return
+            val dst = touch(to)
+            fun inside(ms: Long) = ms in offsetMs..endMs
+            for (c in src.clips) if (c.start >= offsetMs && c.end <= endMs) {
+                dst.clips += c.copy(id = UUID.randomUUID().toString().substring(0, 8), start = c.start - offsetMs, end = c.end - offsetMs)
+            }
+            for (m in src.marks) if (inside(m)) MarkMath.add(dst.marks, m - offsetMs)?.let { dst.marks.clear(); dst.marks.addAll(it) }
+            dst.fav = dst.fav || src.fav
+            dst.views = maxOf(dst.views, src.views)
+            dst.playMs = maxOf(dst.playMs, src.playMs)
+            if (inside(src.pos)) dst.pos = src.pos - offsetMs
+            dst.last = maxOf(dst.last, src.last)
+            dst.sound = src.sound
+            dst.look = src.look.copy(turn = ((src.look.turn - turnedBy) % 360 + 360) % 360)
+        }
+        changed()
+    }
+
     /* ---------- 🗑 Recently deleted ---------- */
 
     /**

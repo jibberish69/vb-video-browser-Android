@@ -666,6 +666,22 @@ object ExportPlan {
     fun gridLength(starts: List<Long>, durations: List<Long>, wanted: Long): Long =
         starts.indices.minOfOrNull { i -> (durations[i] - starts[i]).coerceAtLeast(0) }?.let { minOf(it, wanted) } ?: 0L
 
+    /**
+     * 🗜 The smaller sizes worth offering for a video of [w]×[h], [bytes] big and [durationMs] long:
+     * each (lines of the shorter side, about how big at Standard), only below its own size and when
+     * it saves a fifth or more.
+     */
+    fun shrinkChoices(w: Int, h: Int, bytes: Long, durationMs: Long): List<Pair<Int, Long>> {
+        if (w <= 0 || h <= 0 || bytes <= 0 || durationMs <= 0) return emptyList()
+        val short = minOf(w, h)
+        return listOf(1080, 720).filter { it < short }.mapNotNull { size ->
+            val o = Options(size, STANDARD)
+            val (ow, oh) = outputSize(w, h, o)
+            val est = estimateBytes(durationMs, ow, oh, o)
+            (size to est).takeIf { est <= bytes * 4 / 5 }
+        }
+    }
+
     /** How far a copy's parts start before the starts chosen, said (blank when it's under a frame or two). */
     fun shiftSaid(ms: Long): String = if (ms < 50) "" else String.format(java.util.Locale.US, "%.1f s", ms / 1000.0)
 

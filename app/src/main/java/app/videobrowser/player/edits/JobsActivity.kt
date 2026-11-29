@@ -38,6 +38,12 @@ import app.videobrowser.player.util.text
 class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
+    /** ↩ Replace the original: deleted (to 🗑 Recently deleted) through Android's own question when needed. */
+    private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }) { gone ->
+        val keys = gone.mapTo(HashSet()) { it.key }
+        Exports.history().filter { it.original?.key in keys }.forEach { Exports.replaced += it.editId }
+        paint()
+    }
     private lateinit var list: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private val changed = { paint() }
@@ -173,6 +179,11 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                         orientation = LinearLayout.VERTICAL
                         addView(text("$glyph " + shown(d.name, d.private), 15f, R.color.text))
                         addView(text(what + " · " + ago(d.at), 13f, if (d.error != null && d.error != Exports.CANCELLED) R.color.accent else R.color.muted))
+                        // 🗜 🔄 ✂ A new file of one video: the old one can go now.
+                        val o = d.original
+                        if (o != null && d.video != null && d.editId !in Exports.replaced && (!d.private || isPrivate)) {
+                            addView(pill("↩ Replace the original") { actions.confirmDelete(listOf(o)) }.named("jobs:replace"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
+                        }
                     }, lp(0, WRAP, 1f))
                     val v = d.video
                     // A private one plays only in the private area.

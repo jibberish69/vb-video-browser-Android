@@ -589,6 +589,34 @@ class DeviceTest {
         }
     }
 
+    @Test fun aVideoTurnedForGoodIsCopiedWithItsNewTurn() {
+        val red = video("red.mp4")
+        val out = File(ctx.cacheDir, "test-turned.mp4").also { made += it }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val got = arrayOfNulls<androidx.media3.transformer.ExportResult>(1)
+        val error = arrayOfNulls<String>(1)
+        val copier = main { app.videobrowser.player.edits.Copier(ctx) }
+        main {
+            copier.startTurned(red, 90, out, object : Exporter.Listener {
+                override fun onDone(result: androidx.media3.transformer.ExportResult) { got[0] = result; done.countDown() }
+                override fun onError(message: String) { error[0] = message; done.countDown() }
+            })
+        }
+        assertTrue("turned in time", done.await(120, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, error[0])
+        val r = got[0]!!
+        val m = android.media.MediaMetadataRetriever()
+        try {
+            m.setDataSource(out.path)
+            val rot = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            log("turned: video ${r.videoConversionProcess}, rotation $rot, ${r.fileSizeBytes} bytes from ${red.size}")
+            assertEquals("copied, not made anew", androidx.media3.transformer.ExportResult.CONVERSION_PROCESS_TRANSMUXED, r.videoConversionProcess)
+            assertEquals("a quarter turn to the right", "90", rot)
+        } finally {
+            m.release()
+        }
+    }
+
     @Test fun anEditIsSavedAsAVideoFile() {
         val red = video("red.mp4")
         val green = video("green.mp4")

@@ -42,6 +42,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     private var waitingForFilesAccess = false
     private var reportNextScan = false
     private val actions = VideoActions(this, beforeSystemPrompt = { guard.expectReturn() }, onVaultChanged = { library.reload() }) { library.removeDeleted(it) }
+    /** 🔄 Saving a turned copy, kept private. */
+    private val export = app.videobrowser.player.edits.ExportStarter(this) { guard.expectReturn() }
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) {
@@ -136,6 +138,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     /** ▤ A private video's clips: pick one to start its clips playlist at (or the whole video). */
+    override fun onTurnFile(ref: VideoRef) { app.videobrowser.player.edits.FileTools.askTurn(this, export, ref) }
+
     override fun onClipsOf(ref: VideoRef) {
         ClipChooser.show(this, ref, onWhole = {
             startActivity(PlayerActivity.intent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_WHOLE, true).putExtra(PlayerActivity.EXTRA_PRIVATE, true))

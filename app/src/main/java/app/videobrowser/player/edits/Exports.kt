@@ -18,6 +18,14 @@ object Exports {
         val editId: String, val name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options(),
         /** 🧩 Videos saved side by side as one ([GridMaker]), not an edit; [sound]: which one's sound. */
         val grid: List<EditPart>? = null, val sound: Int = 0,
+        /** What kind of file: an edit's, or one made from a single video ([original]). */
+        val made: Made = Made.EDIT,
+        /** 🗜 🔄 ✂ Made from this one video (not an edit): the part of it to make the file from. */
+        val source: List<EditPart>? = null,
+        /** 🗜 🔄 ✂ The video it's made from: "Replace the original" once it's saved. */
+        val original: VideoRef? = null,
+        /** 🔄 Degrees to turn it, clockwise. */
+        val turn: Int = 0,
     ) {
         /** Saved privately. Once private, it stays so (see [stillPrivate]). */
         var private = private
@@ -45,7 +53,17 @@ object Exports {
      * A finished export: the new video, or why there isn't one ([CANCELLED] if it was stopped).
      * [gif]: a 🖼 GIF, saved in Pictures/VB Player (or, private, in 📷 Pictures), with no video.
      */
-    data class Done(val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?, val at: Long = System.currentTimeMillis(), val gif: Boolean = false)
+    data class Done(
+        val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?, val at: Long = System.currentTimeMillis(), val gif: Boolean = false,
+        /** 🗜 🔄 ✂ Made from this video: it can be replaced by the new one. */
+        val original: VideoRef? = null, val made: Made = Made.EDIT,
+    )
+
+    /** What a job makes: an edit's video, a grid, or a new file of one video (smaller, turned or trimmed). */
+    enum class Made { EDIT, GRID, SHRINK, TURN, TRIM }
+
+    /** ⬇ Jobs: finished files whose originals were replaced (their button goes). */
+    val replaced = HashSet<String>()
 
     const val CANCELLED = "cancelled"
 
@@ -130,6 +148,19 @@ object Exports {
     fun startGrid(context: Context, name: String, parts: List<EditPart>, sound: Int, private: Boolean): Job {
         val job = Job("grid-" + Store.newEditId(), name, private || parts.any { Store.isPrivateNow(it.video) }, ExportPlan.Options(), grid = parts, sound = sound)
         job.parts = parts
+        waiting.addLast(job)
+        changed()
+        ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+        return job
+    }
+
+    /**
+     * 🗜 🔄 ✂ Makes a new file of [original]: from [part] of it, smaller ([Made.SHRINK], at [options]),
+     * turned [turn] degrees ([Made.TURN], copied as it is) or trimmed ([Made.TRIM], copied as it is).
+     */
+    fun startFile(context: Context, made: Made, name: String, original: VideoRef, part: EditPart, options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0): Job {
+        val job = Job("file-" + Store.newEditId(), name, Store.isPrivateNow(original), options, made = made, source = listOf(part), original = original, turn = turn)
+        job.parts = listOf(part)
         waiting.addLast(job)
         changed()
         ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))

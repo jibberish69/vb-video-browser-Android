@@ -919,6 +919,19 @@ class LogicTest {
         assertEquals(0, t.daysLeft(now - 1, now))
     }
 
+    @Test fun shrinkingOffersSmallerSizesOnlyWhenWorthIt() {
+        // A 4K video of 5 minutes at 40 Mbit/s (1.5 GB): both 1080p and 720p save plenty.
+        val big = ExportPlan.shrinkChoices(3840, 2160, 1_500_000_000L, 300_000)
+        assertEquals(listOf(1080, 720), big.map { it.first })
+        assertTrue("about 1080p Standard", big[0].second in 150_000_000L..250_000_000L)
+        assertTrue(big[1].second < big[0].second)
+        // Already 1080p: only 720p; already small for its size: nothing.
+        assertEquals(listOf(720), ExportPlan.shrinkChoices(1920, 1080, 600_000_000L, 300_000).map { it.first })
+        assertTrue("would save less than a fifth", ExportPlan.shrinkChoices(1920, 1080, 80_000_000L, 300_000).isEmpty())
+        assertTrue("720p has nothing smaller here", ExportPlan.shrinkChoices(1280, 720, 900_000_000L, 300_000).isEmpty())
+        assertTrue("unknown sizes", ExportPlan.shrinkChoices(0, 0, 1L, 1L).isEmpty())
+    }
+
     @Test fun fadesDarkenEachSideOfAChangeOfPart() {
         // Three parts of 4 s, 1 s fades: half a second each side of each change.
         assertEquals("the start isn't faded", 1f, EditPlan.fadeLevel(0, 3, 0, 4_000, 1_000))

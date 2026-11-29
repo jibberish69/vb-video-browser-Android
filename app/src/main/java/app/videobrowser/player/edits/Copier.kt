@@ -73,6 +73,39 @@ class Copier(private val context: Context) : Maker {
         t.start(composition(plan), out.path)
     }
 
+    /**
+     * 🔄 [ref] turned [degrees] clockwise for good, copied as it is: Media3 only changes the file's
+     * turn setting (a quarter turn needs nothing redrawn), so it takes seconds and loses nothing.
+     */
+    fun startTurned(ref: app.videobrowser.player.data.VideoRef, degrees: Int, out: File, listener: Exporter.Listener) {
+        out.parentFile?.mkdirs()
+        out.delete()
+        val t = Transformer.Builder(context)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    transformer = null
+                    listener.onDone(exportResult)
+                }
+
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    transformer = null
+                    out.delete()
+                    listener.onError("${exportException.errorCodeName} (${exportException.message ?: "no details"})")
+                }
+            })
+            .build()
+        transformer = t
+        t.start(turned(ref, degrees), out.path)
+    }
+
+    internal fun turned(ref: app.videobrowser.player.data.VideoRef, degrees: Int): Composition {
+        // Media3 turns counterclockwise; VB Player's turns are clockwise.
+        val turn = androidx.media3.effect.ScaleAndRotateTransformation.Builder().setRotationDegrees(-degrees.toFloat()).build()
+        val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(ref.uri)))
+            .setEffects(androidx.media3.transformer.Effects(emptyList(), listOf(turn))).build()
+        return Composition.Builder(EditedMediaItemSequence.Builder(item).build()).build()
+    }
+
     override fun progress(): Int {
         val t = transformer ?: return -1
         return if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) holder.progress else -1

@@ -84,6 +84,8 @@ class LibraryPanel(
         fun onLoopClips(refs: List<VideoRef>) {}
         /** ▤ The ✂ badge of a video with clips: pick one of them to play. */
         fun onClipsOf(ref: VideoRef) {}
+        /** 🔄 Turn [ref]'s file for good. */
+        fun onTurnFile(ref: VideoRef) {}
         /** ? on the top bar: what this screen's buttons do. */
         fun onHelp() {}
         /** 🔐 Private area, selection ⋯ → Open in a trusted app (one video). */
@@ -824,6 +826,7 @@ class LibraryPanel(
             }
             if (!pickMode && refs.size == 1 && Store.loopableClips(refs[0].key).isNotEmpty()) menu.add(0, MENU_PICK_CLIP, 0, "▤ Play one of its clips…")
             if (!pickMode && refs.size == 1 && Store.marks(refs[0].key).isNotEmpty()) menu.add(0, MENU_REEL, 0, "✨ Highlight reel from its marks…")
+            if (!pickMode && refs.size == 1 && !refs[0].isRemote && !refs[0].uri.startsWith("android.resource")) menu.add(0, MENU_TURN, 3, "🔄 Turn the file for good…")
             menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
             // 🔐 One private video at a time, in an app VB Player trusts.
             if (privateMode && refs.size == 1 && VaultShare.canOpen(refs[0])) {
@@ -859,6 +862,10 @@ class LibraryPanel(
                 listener.onLoopClips(refs)
             }
             MENU_ADD_LIST -> if (refs.isNotEmpty()) addToList(refs)
+            MENU_TURN -> refs.singleOrNull()?.let { r ->
+                selected.clear(); selectedRefs.clear(); paintSelection()
+                listener.onTurnFile(r)
+            }
             MENU_REEL -> refs.singleOrNull()?.let { r ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 (context as? android.app.Activity)?.let { app.videobrowser.player.edits.Highlights.ask(it, r, privateMode) }
@@ -1291,6 +1298,7 @@ class LibraryPanel(
         const val MENU_LIST_RENAME = 12
         const val MENU_LIST_DELETE = 13
         const val MENU_REEL = 14
+        const val MENU_TURN = 15
         private const val NO_MATCH = "No videos match the 🔎 filters.\n\nTap ✕ on the 🔎 chip above to show them all."
         private const val EMPTY_LIST = "Nothing in this playlist yet.\n\nLong-press videos, then ⋯ → 📃 Add to a playlist."
         private const val PAYLOAD_SELECTION = "sel"

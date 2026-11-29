@@ -65,6 +65,8 @@ import app.videobrowser.player.util.Format
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.edits.EditsActivity
+import app.videobrowser.player.edits.ExportStarter
+import app.videobrowser.player.edits.FileTools
 import app.videobrowser.player.edits.ExportService
 import app.videobrowser.player.edits.Exporter
 import app.videobrowser.player.edits.Exports
@@ -1256,6 +1258,40 @@ class ScreensTest {
         idle()
         assertTrue(one.moreMenu(one.tiles.single()).find(50) == null)
         one.finish()
+    }
+
+    @Test fun aVideoIsTurnedOrTrimmedAsANewFileAndTheOriginalCanBeReplaced() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val v = longRef("Sideways.mp4", 120_000)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(v))))
+        idle()
+        val starter = a.javaClass.getDeclaredField("export").apply { isAccessible = true }.get(a) as ExportStarter
+        // 🔄 The way chosen; copied as it is.
+        val d = FileTools.askTurn(a, starter, v); idle()
+        shadowOf(d.listView).performItemClick(0); idle()
+        fun jobs() = Exports.waitingJobs() + listOfNotNull(Exports.current)
+        val turn = jobs().single { it.made == Exports.Made.TURN }
+        assertEquals(90, turn.turn)
+        assertEquals(v.key, turn.original!!.key)
+        assertEquals("Sideways (turned)", turn.name)
+        // ✂ From a clip: just that part.
+        a.trimFile(v, 30_000, 45_000); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val trim = jobs().single { it.made == Exports.Made.TRIM }
+        assertEquals(listOf(30_000L to 45_000L), trim.source!!.map { it.start to it.end })
+        assertEquals("copied as it is", ExportPlan.SOURCE, trim.options.quality)
+        jobs().forEach { Exports.cancel(a, it.editId) }
+        a.finish()
+        // Saved: ⬇ Jobs offers ↩ Replace the original.
+        val made = longRef("Sideways (turned).mp4", 120_000)
+        Exports.last = Exports.Done("file-x", "Sideways (turned)", false, made, null, original = v, made = Exports.Made.TURN)
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        assertTrue(jobs.window.decorView.findNamed("jobs:replace") != null)
+        jobs.window.decorView.findNamed("jobs:replace")!!.performClick(); idle()
+        val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(said(ask), said(ask).contains("Sideways.mp4"))
+        Exports.clearHistory()
     }
 
     @Test fun aFolderLeftOutOfTheLibraryComesBackFromSettings() {

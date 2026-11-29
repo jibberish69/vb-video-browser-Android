@@ -81,11 +81,25 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     private var pendingGrid: (() -> Unit)? = null
 
     /** 🧩 Saves [parts] side by side as one video, with [sound]'s sound, after any permission it needs. */
-    fun saveGrid(name: String, parts: List<app.videobrowser.player.data.EditPart>, sound: Int, private: Boolean) {
-        val start = {
-            pendingGrid = null
+    fun saveGrid(name: String, parts: List<app.videobrowser.player.data.EditPart>, sound: Int, private: Boolean) =
+        queue(private) {
             Exports.startGrid(activity, name, parts, sound, private)
             Toast.makeText(activity, "Saving “$name”: ${parts.size} videos side by side. ⬇ Jobs (and the notification) shows how it's going.", Toast.LENGTH_LONG).show()
+        }
+
+    /** 🗜 🔄 ✂ Makes a new file of one video ([Exports.startFile]), after any permission it needs. */
+    fun saveFile(made: Exports.Made, name: String, original: app.videobrowser.player.data.VideoRef, part: app.videobrowser.player.data.EditPart,
+                 options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0) =
+        queue(Store.isPrivateNow(original)) {
+            Exports.startFile(activity, made, name, original, part, options, turn)
+            Toast.makeText(activity, "Making “$name”. ⬇ Jobs shows how it's going, then ↩ Replace the original if you like.", Toast.LENGTH_LONG).show()
+        }
+
+    /** Runs [then] once storage (Android 8 and 9) and notifications (13+, asked once) are sorted. */
+    private fun queue(private: Boolean, then: () -> Unit) {
+        val start = {
+            pendingGrid = null
+            then()
         }
         pendingGrid = start
         val needsStorage = !private && Build.VERSION.SDK_INT <= 28 &&

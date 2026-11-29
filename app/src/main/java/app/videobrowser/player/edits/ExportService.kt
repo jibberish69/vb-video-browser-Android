@@ -100,7 +100,7 @@ class ExportService : Service() {
             return
         }
         // 🧩 A grid isn't an edit: what it's made of came with it.
-        val e = job.grid?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: Store.edit(job.editId)
+        val e = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: Store.edit(job.editId)
         if (e == null) {
             finish(job, null, "the edit was deleted")
             return
@@ -129,6 +129,15 @@ class ExportService : Service() {
                 if (Exports.current !== job) return@post // cancelled meanwhile
                 val out = madeFile(job)
                 when {
+                    // 🔄 Turned for good: copied as it is, only the file's turn changes.
+                    job.made == Exports.Made.TURN && job.original != null -> {
+                        val c = Copier(app)
+                        exporter = c
+                        c.startTurned(job.original, job.turn, out, object : Exporter.Listener {
+                            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+                            override fun onError(message: String) = finish(job, null, message)
+                        })
+                    }
                     job.grid != null -> {
                         val g = GridMaker(app)
                         exporter = g
@@ -215,6 +224,12 @@ class ExportService : Service() {
                 saved.onSuccess { ref ->
                     // A private one belongs to the private area, so it never shows anywhere else.
                     if (job.private) Store.setPrivate(listOf(ref), true)
+                    // 🗜 🔄 ✂ Its clips, marks and history go with the new file (a trimmed one's moved to its new start).
+                    job.original?.let { o ->
+                        val part = parts.firstOrNull()
+                        if (job.made == Exports.Made.TRIM && part != null) Store.carryOver(o, ref, part.start, part.end)
+                        else Store.carryOver(o, ref, turnedBy = job.turn)
+                    }
                     finish(job, ref, null)
                 }.onFailure {
                     made.delete()
@@ -267,7 +282,7 @@ class ExportService : Service() {
         exporter = null
         working = false
         if (Exports.current === job) Exports.current = null
-        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif)
+        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif, original = job.original, made = job.made)
         Exports.changed()
         post(NOTE_DONE, doneNote(job, video, error, gif))
         startNext()
