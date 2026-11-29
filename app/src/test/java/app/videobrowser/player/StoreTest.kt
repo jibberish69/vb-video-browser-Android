@@ -216,6 +216,15 @@ class StoreTest {
         assertEquals("the original keeps its own", 2, Store.get(v.key)!!.clips.size)
     }
 
+    @Test fun aBlendIsKeptWithTheEdit() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Blended", listOf(EditPart(ref, 0, 4_000), EditPart(ref, 9_000, 12_000)), fadeMs = 1_000, blend = true))
+        val back = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), edits = listOf(e))).single()
+        assertTrue(back.blend)
+        assertEquals(1_000L, back.fadeMs)
+        val plain = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), edits = listOf(e.copy(blend = false)))).single()
+        assertTrue("through black, as before", !plain.blend)
+    }
+
     @Test fun keyFollowsNameAndSize() {
         assertEquals("beach day.mp4|123456", ref.key)
         assertEquals(ref.key, ref.copy(uri = "content://other/9").key)

@@ -688,7 +688,7 @@ object Store {
                 ed.put(
                     JSONObject().put("id", e.id).put("name", e.name).put("loop", e.loop)
                         .put("created", e.created).put("updated", e.updated).put("parts", parts)
-                        .apply { if (e.fadeMs > 0) put("fade", e.fadeMs) },
+                        .apply { if (e.fadeMs > 0) put("fade", e.fadeMs); if (e.blend) put("blend", true) },
                 )
             }
             val pl = JSONArray()
@@ -795,6 +795,7 @@ object Store {
                     created = o.optLong("created"),
                     updated = o.optLong("updated"),
                     fadeMs = o.optLong("fade").coerceIn(0, EditPlan.MAX_FADE_MS),
+                    blend = o.optBoolean("blend"),
                 )
             }
             return out

@@ -67,6 +67,8 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private var name = ""
     private var loop = true
     private var fadeMs = 0L
+    /** 🔀 Clips blend one into the next (in the saved video) instead of fading through black. */
+    private var blend = false
     private var blocks: List<Block> = emptyList()
     private var query = ""
     private var inventory: List<ClipRef> = emptyList()
@@ -253,6 +255,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         name = e.name
         loop = e.loop
         fadeMs = e.fadeMs
+        blend = e.blend
         blocks = TimelineMath.blocks(e.parts)
         remembered = e.id
         paint()
@@ -263,6 +266,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         name = TimelineMath.newName(Store.edits(private = false).map { it.name } + Store.edits(private = true).map { it.name })
         loop = true
         fadeMs = 0
+        blend = false
         blocks = emptyList()
         remembered = editId
         paint()
@@ -272,7 +276,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private fun changed() {
         blocks = TimelineMath.tidy(blocks)
         val now = Store.edit(editId)
-        val e = (now ?: Edit(editId, name, emptyList())).copy(name = name, parts = TimelineMath.parts(blocks), loop = loop, fadeMs = fadeMs)
+        val e = (now ?: Edit(editId, name, emptyList())).copy(name = name, parts = TimelineMath.parts(blocks), loop = loop, fadeMs = fadeMs, blend = blend && fadeMs > 0)
         Store.saveEdit(e)
         paint()
     }
@@ -285,6 +289,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         loopButton.text = if (loop) "🔁 Loop: on" else "🔁 Loop: off"
         fadeButton.text = when {
             fadeMs <= 0 -> "🌗 Fade: off"
+            blend -> if (fadeMs < 700) "🔀 Blend: quick" else "🔀 Blend: gentle"
             fadeMs < 700 -> "🌗 Fade: quick"
             else -> "🌗 Fade: gentle"
         }
@@ -319,20 +324,28 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         }
     }
 
-    /** 🌗 None, quick or gentle fades between clips (also in the saved video or GIF). */
+    /**
+     * 🌗 None, quick or gentle fades through black between clips (also in the saved video or GIF),
+     * or 🔀 blends one into the next (in the saved video; shown as a fade while it plays here).
+     */
     private fun chooseFade() {
-        val labels = EditPlan.fades.map { it.second }.toTypedArray()
-        val now = EditPlan.fades.indexOfFirst { it.first == fadeMs }.coerceAtLeast(0)
+        val options = EditPlan.betweenParts
+        val labels = options.map { it.third }.toTypedArray()
+        val now = options.indexOfFirst { it.first == fadeMs && it.second == (blend && fadeMs > 0) }.coerceAtLeast(0)
         AlertDialog.Builder(this)
             .setTitle("🌗 Between clips")
             .setSingleChoiceItems(labels, now) { d, i ->
-                setFade(EditPlan.fades[i].first)
+                setFade(options[i].first, options[i].second)
                 d.dismiss()
             }
             .show()
     }
 
-    internal fun setFade(ms: Long) { fadeMs = ms.coerceIn(0, EditPlan.MAX_FADE_MS); if (blocks.isNotEmpty()) changed() else paint() }
+    internal fun setFade(ms: Long, blend: Boolean = false) {
+        fadeMs = ms.coerceIn(0, EditPlan.MAX_FADE_MS)
+        this.blend = blend && fadeMs > 0
+        if (blocks.isNotEmpty()) changed() else paint()
+    }
 
     /**
      * ✂ Trims a clip here, on a strip of its pictures: drag A and B. It changes every play of it in

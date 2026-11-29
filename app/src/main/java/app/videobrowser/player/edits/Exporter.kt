@@ -103,6 +103,7 @@ class Exporter(private val context: Context) : Maker {
     }
 
     internal fun composition(e: Edit, size: Pair<Int, Int>): Composition {
+        if (e.blend && e.fadeMs > 0 && e.parts.size > 1) return blended(e, size)
         val items = e.parts.mapIndexed { i, p -> item(p, size, i, e.parts.size, e.fadeMs) }
         // Picture and sound, said up front (Media3 1.9): parts without sound get silence, so the
         // file has sound all the way through.
@@ -115,7 +116,47 @@ class Exporter(private val context: Context) : Maker {
             .build()
     }
 
-    private fun item(p: EditPart, size: Pair<Int, Int>, index: Int = 0, count: Int = 1, fadeMs: Long = 0): EditedMediaItem {
+    /**
+     * 🔀 Parts blended one into the next: they overlap by the edit's fade time. The even parts go in
+     * one sequence and the odd ones in another, each waiting (a gap) until its turn; Media3 lays
+     * the first over the second, and the first's parts show as much as their blend weight says
+     * (none in its gaps), so the second's come through as each blend goes on. The sound crossfades
+     * with the same weights.
+     */
+    private fun blended(e: Edit, size: Pair<Int, Int>): Composition {
+        val lengths = e.parts.map { EditPlan.playMs(it) }
+        val starts = EditPlan.blendStarts(lengths, e.fadeMs)
+        val total = EditPlan.blendTotal(lengths, e.fadeMs)
+        val sequences = (0..1).map { k ->
+            val b = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+            var at = 0L
+            e.parts.forEachIndexed { i, p ->
+                if (i % 2 != k) return@forEachIndexed
+                if (starts[i] > at) b.addGap((starts[i] - at) * 1000)
+                b.addItem(item(p, size, sound = BlendSound { ms -> EditPlan.blendWeight(lengths, i, ms, e.fadeMs) }))
+                at = starts[i] + lengths[i]
+            }
+            if (total > at) b.addGap((total - at) * 1000)
+            b.build()
+        }
+        val places = object : androidx.media3.common.VideoCompositorSettings {
+            override fun getOutputSize(inputSizes: List<androidx.media3.common.util.Size>) = androidx.media3.common.util.Size(size.first, size.second)
+
+            override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): androidx.media3.common.OverlaySettings {
+                if (inputId != 0) return androidx.media3.effect.StaticOverlaySettings.Builder().build()
+                val t = presentationTimeUs / 1000
+                val i = e.parts.indices.firstOrNull { it % 2 == 0 && t >= starts[it] && t < starts[it] + lengths[it] }
+                val alpha = if (i == null) 0f else EditPlan.blendWeight(lengths, i, t - starts[i], e.fadeMs)
+                return androidx.media3.effect.StaticOverlaySettings.Builder().setAlphaScale(alpha).build()
+            }
+        }
+        return Composition.Builder(sequences)
+            .setVideoCompositorSettings(places)
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build()
+    }
+
+    private fun item(p: EditPart, size: Pair<Int, Int>, index: Int = 0, count: Int = 1, fadeMs: Long = 0, sound: AudioProcessor? = null): EditedMediaItem {
         val media = MediaItem.Builder()
             .setUri(Uri.parse(p.video.uri))
             .setClippingConfiguration(
@@ -148,6 +189,7 @@ class Exporter(private val context: Context) : Maker {
         }
         // Every part the same size: fitted in, with black bars if its shape differs from the first.
         video += Presentation.createForWidthAndHeight(size.first, size.second, Presentation.LAYOUT_SCALE_TO_FIT)
+        sound?.let { audio += it }
         // 🌗 Fades through black (and quiet) into and out of the parts next to it.
         if (fadeMs > 0 && count > 1) {
             val len = EditPlan.playMs(p)
@@ -205,9 +247,18 @@ internal class FadeMatrix(private val index: Int, private val count: Int, privat
     }
 }
 
-/** 🌗 A part's sound fading out and in with its picture ([FadeMatrix]): 16-bit sound, counted in samples. */
+/** 🔀 A blended part's sound, as loud as its blend weight says at each moment ([level], by ms into the part). */
 @OptIn(UnstableApi::class)
-internal class FadeSound(private val index: Int, private val count: Int, private val lengthMs: Long, private val fadeMs: Long) : BaseAudioProcessor() {
+internal class BlendSound(level: (Long) -> Float) : LevelSound(level)
+
+/** 🌗 A part's sound fading out and in with its picture ([FadeMatrix]). */
+@OptIn(UnstableApi::class)
+internal class FadeSound(index: Int, count: Int, lengthMs: Long, fadeMs: Long) :
+    LevelSound({ ms -> EditPlan.fadeLevel(index, count, ms, lengthMs, fadeMs) })
+
+/** A part's sound at [level] (0–1, by ms into the part): 16-bit sound, counted in samples. */
+@OptIn(UnstableApi::class)
+internal open class LevelSound(private val level: (Long) -> Float) : BaseAudioProcessor() {
     private var frames = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -220,7 +271,7 @@ internal class FadeSound(private val index: Int, private val count: Int, private
         val rate = inputAudioFormat.sampleRate.coerceAtLeast(1)
         val out = replaceOutputBuffer(inputBuffer.remaining())
         while (inputBuffer.remaining() >= 2 * channels) {
-            val g = EditPlan.fadeLevel(index, count, frames * 1000 / rate, lengthMs, fadeMs)
+            val g = level(frames * 1000 / rate)
             for (c in 0 until channels) {
                 val v = inputBuffer.getShort()
                 out.putShort(if (g >= 1f) v else (v * g).toInt().toShort())

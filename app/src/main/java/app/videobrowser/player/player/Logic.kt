@@ -418,6 +418,46 @@ object EditPlan {
 
     /** 🌗 Fades to choose from between parts: none, quick, gentle. */
     val fades = listOf(0L to "No fade (a straight cut)", 400L to "Quick fade", 1_000L to "Gentle fade")
+
+    /** 🔀 Between parts: through black ([fades]), or blended one into the next (true), with its length. */
+    val betweenParts = listOf(
+        Triple(0L, false, "No fade (a straight cut)"), Triple(400L, false, "Quick fade through black"), Triple(1_000L, false, "Gentle fade through black"),
+        Triple(500L, true, "🔀 Quick blend, one into the next (in the saved video; a fade here)"),
+        Triple(1_000L, true, "🔀 Gentle blend, one into the next (in the saved video; a fade here)"),
+    )
+
+    /**
+     * 🔀 Blended parts overlap by [blendMs] (at most half of either part next to it): when each
+     * starts in the saved video, in ms, from their [lengths] as they play.
+     */
+    fun blendStarts(lengths: List<Long>, blendMs: Long): List<Long> {
+        val out = ArrayList<Long>(lengths.size)
+        var at = 0L
+        lengths.forEachIndexed { i, len ->
+            if (i > 0) at -= blendOf(lengths, i, blendMs)
+            out += at
+            at += len
+        }
+        return out
+    }
+
+    /** 🔀 How long parts [i] − 1 and [i] overlap: [blendMs], but at most half of either. */
+    fun blendOf(lengths: List<Long>, i: Int, blendMs: Long): Long =
+        if (i <= 0 || i >= lengths.size) 0L else minOf(blendMs, lengths[i - 1] / 2, lengths[i] / 2).coerceAtLeast(0)
+
+    /** 🔀 How much of part [i] shows (and is heard), 0–1, at [atMs] into it: rising over its overlap with the one before, falling over the one after. */
+    fun blendWeight(lengths: List<Long>, i: Int, atMs: Long, blendMs: Long): Float {
+        val len = lengths[i]
+        val inMs = blendOf(lengths, i, blendMs)
+        val outMs = blendOf(lengths, i + 1, blendMs)
+        val rise = if (inMs > 0) atMs.toFloat() / inMs else 1f
+        val fall = if (outMs > 0) (len - atMs).toFloat() / outMs else 1f
+        return minOf(rise, fall).coerceIn(0f, 1f)
+    }
+
+    /** 🔀 How long the saved video of blended parts is. */
+    fun blendTotal(lengths: List<Long>, blendMs: Long): Long =
+        if (lengths.isEmpty()) 0L else blendStarts(lengths, blendMs).last() + lengths.last()
     const val MAX_FADE_MS = 2_000L
 
     /**

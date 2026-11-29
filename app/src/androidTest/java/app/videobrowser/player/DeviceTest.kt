@@ -642,6 +642,22 @@ class DeviceTest {
         }
     }
 
+    @Test fun partsBlendedOneIntoTheNextMixInTheSavedFile() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        // 2 s of red, then 2 s of green, blended over 1 s: 3 s in all, both at once from 1 s to 2 s.
+        val e = Edit(Store.newEditId(), "Blended", listOf(EditPart(red, 1_000, 3_000), EditPart(green, 1_000, 3_000)), fadeMs = 1_000, blend = true)
+        val (out, r) = exportNow(e, ExportPlan.outputSize(320, 180))
+        log("blend: ${r.durationMs} ms, ${r.width}x${r.height}")
+        assertEquals("2 + 2 less the 1 s blend", 3_000.0, r.durationMs.toDouble(), 300.0)
+        val seen = listOf(400L, 1_500L, 2_600L).map { hex(colourIn(out, it)) }
+        log("blend colours at 0.4, 1.5, 2.6 s: $seen")
+        val mid = colourIn(out, 1_500)
+        assertTrue("red first: $seen", near(colourIn(out, 400), colors.getValue("red.mp4")))
+        assertTrue("half and half in the middle of the blend: $seen", near(mid, Color.rgb(128, 64, 0)))
+        assertTrue("then green: $seen", near(colourIn(out, 2_600), colors.getValue("green.mp4")))
+    }
+
     @Test fun anEditIsSavedAsAVideoFile() {
         val red = video("red.mp4")
         val green = video("green.mp4")

@@ -932,6 +932,22 @@ class LogicTest {
         assertTrue("unknown sizes", ExportPlan.shrinkChoices(0, 0, 1L, 1L).isEmpty())
     }
 
+    @Test fun blendedPartsOverlapAndCrossfade() {
+        val lens = listOf(4_000L, 3_000L, 2_000L)
+        // 1 s blends: each starts a second before the one before ends.
+        assertEquals(listOf(0L, 3_000L, 5_000L), EditPlan.blendStarts(lens, 1_000))
+        assertEquals("4 + 3 + 2 less two blends", 7_000L, EditPlan.blendTotal(lens, 1_000))
+        // The first: whole, then down over its last second; the second: up, then down.
+        assertEquals(1f, EditPlan.blendWeight(lens, 0, 0, 1_000))
+        assertEquals(0.5f, EditPlan.blendWeight(lens, 0, 3_500, 1_000), 0.001f)
+        assertEquals(0.5f, EditPlan.blendWeight(lens, 1, 500, 1_000), 0.001f)
+        assertEquals("the two add up to all of it", 1f, EditPlan.blendWeight(lens, 0, 3_250, 1_000) + EditPlan.blendWeight(lens, 1, 250, 1_000), 0.001f)
+        assertEquals("the last isn't faded at its end", 1f, EditPlan.blendWeight(lens, 2, 2_000, 1_000))
+        // A short part: its blends take at most half of it.
+        assertEquals(500L, EditPlan.blendOf(listOf(1_000L, 5_000L), 1, 2_000))
+        assertEquals("one part: nothing to blend", 0L, EditPlan.blendOf(listOf(3_000L), 1, 1_000))
+    }
+
     @Test fun fadesDarkenEachSideOfAChangeOfPart() {
         // Three parts of 4 s, 1 s fades: half a second each side of each change.
         assertEquals("the start isn't faded", 1f, EditPlan.fadeLevel(0, 3, 0, 4_000, 1_000))

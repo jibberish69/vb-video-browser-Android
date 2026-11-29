@@ -91,6 +91,8 @@ data class Edit(
     val updated: Long = created,
     /** 🌗 How long each change from one part to the next fades through black (0: a straight cut). */
     val fadeMs: Long = 0,
+    /** 🔀 Parts blend one into the next over [fadeMs] instead (in the saved video; a fade while playing). */
+    val blend: Boolean = false,
 )
 
 /** Everything remembered about one video. */
