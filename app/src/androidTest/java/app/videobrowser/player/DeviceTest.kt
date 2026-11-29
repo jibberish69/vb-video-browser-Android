@@ -642,6 +642,59 @@ class DeviceTest {
         }
     }
 
+    @Test fun sidewaysTheLibraryAndThePlayerShareTheScreen() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val ui = inst.uiAutomation
+        ui.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
+        try {
+            val s = ActivityScenario.launch(MainActivity::class.java)
+            scenarios += s
+            var home: MainActivity? = null
+            s.onActivity { home = it }
+            waitFor("the library sideways", 10_000) { home!!.resources.configuration.screenWidthDp > home!!.resources.configuration.screenHeightDp || home!!.window.decorView.width > home!!.window.decorView.height }
+            val application = ctx.applicationContext as android.app.Application
+            val got = java.util.concurrent.atomic.AtomicReference<PlayerActivity?>()
+            val watch = object : android.app.Application.ActivityLifecycleCallbacks {
+                override fun onActivityResumed(activity: Activity) { if (activity is PlayerActivity) got.compareAndSet(null, activity) }
+                override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) {}
+                override fun onActivityStarted(activity: Activity) {}
+                override fun onActivityPaused(activity: Activity) {}
+                override fun onActivityStopped(activity: Activity) {}
+                override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
+                override fun onActivityDestroyed(activity: Activity) {}
+            }
+            application.registerActivityLifecycleCallbacks(watch)
+            try {
+                // As a tap on a tile does: the player opened from the library.
+                main { home!!.startActivity(PlayerActivity.intent(home!!, listOf(video("red.mp4")))) }
+                waitFor("the player open", 30_000) { got.get() != null }
+            } finally {
+                application.unregisterActivityLifecycleCallbacks(watch)
+            }
+            val p = got.get()!!.also { opened += it }
+            waitFor("it plays", 20_000) { p.tiles.size == 1 && playing(p.tiles[0]) }
+            val screen = main { p.windowManager.maximumWindowMetrics.bounds.width() }
+            if (app.videobrowser.player.ui.SideBySide.supported(ctx)) {
+                waitFor("the player beside the library", 10_000) { app.videobrowser.player.ui.SideBySide.isBeside(p) }
+                val (pw, hw) = main { p.window.decorView.width to home!!.window.decorView.width }
+                log("side by side: library $hw px, player $pw px of $screen px")
+                assertTrue("the player has the right part: $pw of $screen", pw in (screen * 0.45).toInt()..(screen * 0.75).toInt())
+                assertTrue("the library stays on the left: $hw of $screen", hw in (screen * 0.25).toInt()..(screen * 0.55).toInt())
+                assertTrue("the library is still showing", main { !home!!.isFinishing } && s.state.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+                // Back closes the player: the library has the whole screen again.
+                main { p.finish() }
+                waitFor("the library fills the screen", 10_000) { home!!.window.decorView.width >= screen * 0.9 }
+            } else {
+                // No side-by-side on this phone: the player covers the screen, as before.
+                log("side by side: not available on this device; the player covers the screen")
+                assertTrue("not embedded", !app.videobrowser.player.ui.SideBySide.isBeside(p))
+                assertTrue("whole width", main { p.window.decorView.width } >= screen * 0.9)
+            }
+        } finally {
+            ui.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+        }
+    }
+
     @Test fun partsBlendedOneIntoTheNextMixInTheSavedFile() {
         val red = video("red.mp4")
         val green = video("green.mp4")

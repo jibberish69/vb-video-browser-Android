@@ -558,7 +558,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         fun paint() {
             list.removeAllViews()
             val q = PlayQueue.list(isPrivate)
-            if (q.isEmpty()) list.addView(text("Nothing waiting. In the library, long-press videos → ⋯ → ⏭ Play next or ➕ Add to queue.", 14f, R.color.muted).named("queue:empty"))
+            if (q.isEmpty()) list.addView(text("Nothing waiting. In the library, long-press videos → ⋯ → ⏭ Play next or ➕ Add to the queue.", 14f, R.color.muted).named("queue:empty"))
             q.forEachIndexed { i, v ->
                 if (!allowed(v)) return@forEachIndexed
                 list.addView(LinearLayout(this).apply {
@@ -610,12 +610,14 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     /** ⚙ Screen: "video" turns the screen to match a single video's shape. */
     override fun onVideoAspect(tile: VideoTile, aspect: Float) {
         if (Prefs.orientation != "video" || rotationLocked || grid.order.size != 1) return
+        // 📱 Beside the library: turning the screen would undo the side-by-side view.
+        if (app.videobrowser.player.ui.SideBySide.isBeside(this)) return
         val want = if (aspect >= 1f) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         if (requestedOrientation != want) requestedOrientation = want
     }
 
     private fun applyOrientation() {
-        requestedOrientation = when (Prefs.orientation) {
+        requestedOrientation = if (app.videobrowser.player.ui.SideBySide.isBeside(this)) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED else when (Prefs.orientation) {
             "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED

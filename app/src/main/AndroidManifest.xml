@@ -50,6 +50,11 @@
         android:requestLegacyExternalStorage="true"
         tools:targetApi="35">
 
+        <!-- 📱 Side by side on wide screens (Android 15 and later ask apps to say so). -->
+        <property
+            android:name="android.window.PROPERTY_ACTIVITY_EMBEDDING_SPLITS_ENABLED"
+            android:value="true" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"

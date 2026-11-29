@@ -140,6 +140,10 @@ class SettingsActivity : VBActivity() {
         toggle("Swipe up/down on the left: brightness", "For the player only; the phone's own brightness stays as it is", Prefs.swipeBrightness) { Prefs.swipeBrightness = it }
         toggle("Swipe up/down on the right: volume", null, Prefs.swipeVolume) { Prefs.swipeVolume = it }
         toggle("Swiping the volume past the top boosts it", "Up to 200 %, for quiet videos (also ⋯ → 🔊 Volume boost in the player)", Prefs.swipeBoost) { Prefs.swipeBoost = it }
+        toggle("📱 Side by side on wide screens", "On a tablet, or the phone held sideways, a video picked in the library plays on the right with the list still on the left (from the next video you open)", Prefs.sideBySide) {
+            Prefs.sideBySide = it
+            SideBySide.apply(this)
+        }
         if (android.os.Build.VERSION.SDK_INT >= 28) toggle("🌙 Night sound", "Evens the sound out: quiet talking louder, loud bangs softer, for late at night or the phone's speaker (also ⋯ in the player)", Prefs.nightSound) { Prefs.nightSound = it }
         toggle("Swipe left/right: move back or ahead", "Across the whole video moves up to 2 minutes; it lands where you let go", Prefs.swipeSeek) { Prefs.swipeSeek = it }
         note("When a video is zoomed in, swiping moves the picture instead.")

@@ -103,6 +103,7 @@ import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.CrashLog
 import app.videobrowser.player.util.findNamed
 import app.videobrowser.player.ui.SettingsActivity
+import app.videobrowser.player.ui.SideBySide
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -1343,6 +1344,18 @@ class ScreensTest {
         idle()
         assertTrue(treeText(settings.window.decorView).contains("🌙 Night sound"))
         Prefs.nightSound = false
+    }
+
+    @Test fun sideBySideIsOnUntilTurnedOffInSettings() {
+        assertTrue("on by default", Prefs.sideBySide)
+        val settings = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        assertTrue(treeText(settings.window.decorView).contains("📱 Side by side on wide screens"))
+        Prefs.sideBySide = false
+        SideBySide.apply(app)
+        assertTrue("no rules: the player covers the screen", androidx.window.embedding.RuleController.getInstance(app).getRules().isEmpty())
+        Prefs.sideBySide = true
+        settings.finish()
     }
 
     @Test fun aFolderLeftOutOfTheLibraryComesBackFromSettings() {

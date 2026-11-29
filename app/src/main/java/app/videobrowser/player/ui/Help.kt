@@ -112,6 +112,7 @@ object Help {
         Topic("loops", "🔁", "Clip loops and the clip wall", """
 • <b>🔁 Loop all saved clips</b> (in ✂, or ⋯ → Clips and edits) plays a video's clips in order, then starts again. The video remembers this and opens that way next time; ⋯ → ▶ Play normally stops it.<br>
 • ⋯ → <b>⏬ Play next</b> queues another video after this one. Each plays its clips (or all of it, if it has none), round and round. ⏭ goes to the next clip.<br>
+• <b>The queue</b>: in the library, long-press videos, then ⋯ → <b>⏭ Play next</b> (before the rest) or <b>➕ Add to the queue</b> (after them). When the video playing ends, the next one in the queue starts. In the player, ⋯ → <b>⏭ Up next</b> shows them, moves one up, takes one off or clears them all.<br>
 • In the library, long-press videos, then ⋯ → <b>🔁 Loop their clips</b> to play them like that one after another.<br>
 • <b>▦ Clip wall</b> (Clips tab) fills four tiles with your clips (⚙ Settings → Clips: from 1 to 12; ＋ adds more). Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
 """),

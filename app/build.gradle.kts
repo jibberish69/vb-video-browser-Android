@@ -23,8 +23,8 @@ android {
         applicationId = "app.videobrowser.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "3.3"
+        versionCode = 37
+        versionName = "3.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -80,6 +80,8 @@ dependencies {
     // 🎧 Sound in the background, with notification, lock-screen and headset controls.
     implementation("androidx.media3:media3-session:1.9.4")
     implementation("androidx.biometric:biometric:1.1.0")
+    // 📱 Side by side: the library and the player share a wide screen (activity embedding).
+    implementation("androidx.window:window:1.4.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

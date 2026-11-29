@@ -136,6 +136,11 @@ object Prefs {
         get() = sp.getBoolean("tutorialMode", false)
         set(v) = sp.edit().putBoolean("tutorialMode", v).apply()
 
+    /** 📱 Side by side: on a wide screen the player opens beside the library instead of over it. */
+    var sideBySide: Boolean
+        get() = sp.getBoolean("sideBySide", true)
+        set(v) = sp.edit().putBoolean("sideBySide", v).apply()
+
     /** 🌙 Night sound: quiet talking louder, loud bangs softer (every video, until turned off). */
     var nightSound: Boolean
         get() = sp.getBoolean("nightSound", false)

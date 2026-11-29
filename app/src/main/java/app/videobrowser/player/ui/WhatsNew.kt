@@ -21,6 +21,10 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("📱", "On a tablet, or the phone held sideways, a video picked in the library plays on the right with the list on the left. Back gives the list the whole screen; ⚙ Settings turns it off."),
+        Line("🔀", "Timelines and edits can blend one part into the next: 🔀 between parts → Blend 0.5 s or 1 s."),
+        Line("⏭", "A queue: long-press videos → ⋯ → ⏭ Play next or ➕ Add to the queue. When the video playing ends, the next one starts; ⋯ → Up next shows, reorders and clears it."),
+        Line("🌙", "Night sound (⋯ or ⚙ Settings): quiet talking louder, loud bangs softer, for late at night or the phone's speaker."),
         Line("🗑", "Deleted videos wait 30 days in ⋮ → Recently deleted (Android 11+): ↩ Restore brings them back with their clips and history."),
         Line("🗜", "⋮ → Shrink big videos: smaller copies of your biggest videos, then ↩ Replace the original."),
         Line("🔄", "A video's ⋯ → Turn the file for good, and a clip's ⋯ → Trim the video file: copied as they are, in seconds, nothing lost."),
