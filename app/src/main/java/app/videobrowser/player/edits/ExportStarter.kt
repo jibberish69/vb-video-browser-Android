@@ -49,13 +49,84 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                     putInt("quality", pendingOptions.quality)
                     putBoolean("gif", pendingOptions.gif)
                 }
+                pendingJob?.let { putBundle("job", it.toBundle()) }
             }
         }
     }
 
+    /**
+     * 🧩 🗜 🔄 ✂ A grid or one-video file waiting for a permission answer: kept as data (not a
+     * lambda) so it survives the screen being recreated, or VB Player being stopped meanwhile.
+     */
+    internal class PendingJob(
+        val grid: Boolean, val name: String, val parts: List<app.videobrowser.player.data.EditPart>, val sound: Int, val private: Boolean,
+        val made: Exports.Made? = null, val original: app.videobrowser.player.data.VideoRef? = null,
+        val options: ExportPlan.Options = ExportPlan.Options(), val turn: Int = 0,
+    ) {
+        fun toBundle() = android.os.Bundle().apply {
+            putBoolean("grid", grid); putString("name", name); putInt("sound", sound); putBoolean("private", private)
+            putString("made", made?.name); putInt("turn", turn)
+            putInt("size", options.size); putInt("quality", options.quality); putBoolean("gif", options.gif)
+            // The parts (and the original, as one more part) in the saved-data format.
+            val all = parts + listOfNotNull(original?.let { app.videobrowser.player.data.EditPart(it, 0, 1) })
+            putString("parts", Store.Codec.encode(emptyMap(), edits = listOf(Edit("pending", name, all))))
+            putBoolean("hasOriginal", original != null)
+        }
+
+        companion object {
+            fun from(b: android.os.Bundle): PendingJob? = runCatching {
+                val all = Store.Codec.decodeEdits(b.getString("parts") ?: return null).single().parts
+                val hasOriginal = b.getBoolean("hasOriginal")
+                PendingJob(
+                    b.getBoolean("grid"), b.getString("name") ?: return null,
+                    if (hasOriginal) all.dropLast(1) else all, b.getInt("sound"), b.getBoolean("private"),
+                    b.getString("made")?.let { Exports.Made.valueOf(it) }, if (hasOriginal) all.last().video else null,
+                    ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.SOURCE), b.getBoolean("gif")), b.getInt("turn"),
+                )
+            }.getOrNull()
+        }
+    }
+
+    private var pendingJob: PendingJob? = null
+    private var restoredJob = false
+
+    /** The grid or file waiting for a permission answer, also after the screen was recreated. */
+    private fun waitingJob(): PendingJob? {
+        if (pendingJob == null && !restoredJob) {
+            restoredJob = true
+            pendingJob = runCatching {
+                restoredState()?.getBundle("job")?.let { PendingJob.from(it) }
+            }.getOrNull()
+        }
+        return pendingJob
+    }
+
+    private fun start(j: PendingJob) {
+        pendingJob = null
+        if (j.grid) {
+            Exports.startGrid(activity, j.name, j.parts, j.sound, j.private)
+            Toast.makeText(activity, "Saving “${j.name}”: ${j.parts.size} videos side by side. ⬇ Jobs (and the notification) shows how it's going.", Toast.LENGTH_LONG).show()
+        } else {
+            Exports.startFile(activity, j.made ?: return, j.name, j.original ?: return, j.parts.single(), j.options, j.turn)
+            Toast.makeText(activity, "Making “${j.name}”. ⬇ Jobs shows how it's going, then ↩ Replace the original if you like.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     /** The edit waiting for a permission answer, also after the screen was recreated. */
+    private var restored: android.os.Bundle? = null
+    private var consumed = false
+
+    /** What the screen kept before it was recreated (read once; both the edit and the job are in it). */
+    private fun restoredState(): android.os.Bundle? {
+        if (!consumed) {
+            consumed = true
+            restored = runCatching { activity.savedStateRegistry.consumeRestoredStateForKey(STATE_KEY) }.getOrNull()
+        }
+        return restored
+    }
+
     private fun waiting(): Edit? = pending ?: runCatching {
-        activity.savedStateRegistry.consumeRestoredStateForKey(STATE_KEY)?.let { b ->
+        restoredState()?.let { b ->
             b.getString("edit")?.let { Store.edit(it) }?.also {
                 pendingOptions = ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.SOURCE), b.getBoolean("gif"))
             }
@@ -63,52 +134,42 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     }.getOrNull()?.also { pending = it }
 
     private val askStorage = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        val grid = pendingGrid
-        val e = if (grid == null) waiting() ?: return@registerForActivityResult else null
+        val job = waitingJob()
+        val e = if (job == null) waiting() ?: return@registerForActivityResult else null
         if (!ok) {
-            pendingGrid = null
+            pendingJob = null
             Toast.makeText(activity, "VB Player needs the storage permission to save videos in Movies", Toast.LENGTH_LONG).show()
-        } else if (grid != null) askNotifications(grid) else askNotifications { go(e!!) }
+        } else if (job != null) askNotifications { start(job) } else askNotifications { go(e!!) }
     }
 
     private val askNotify = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Either way: without notifications it still runs, and 🎬 My edits shows how it's going.
-        pendingGrid?.let { it(); return@registerForActivityResult }
+        waitingJob()?.let { start(it); return@registerForActivityResult }
         waiting()?.let { go(it) }
     }
 
-    /** 🧩 A grid waiting for a permission answer (asked again if the screen is recreated meanwhile). */
-    private var pendingGrid: (() -> Unit)? = null
-
     /** 🧩 Saves [parts] side by side as one video, with [sound]'s sound, after any permission it needs. */
     fun saveGrid(name: String, parts: List<app.videobrowser.player.data.EditPart>, sound: Int, private: Boolean) =
-        queue(private) {
-            Exports.startGrid(activity, name, parts, sound, private)
-            Toast.makeText(activity, "Saving “$name”: ${parts.size} videos side by side. ⬇ Jobs (and the notification) shows how it's going.", Toast.LENGTH_LONG).show()
-        }
+        queue(PendingJob(true, name, parts, sound, private))
 
     /** 🗜 🔄 ✂ Makes a new file of one video ([Exports.startFile]), after any permission it needs. */
     fun saveFile(made: Exports.Made, name: String, original: app.videobrowser.player.data.VideoRef, part: app.videobrowser.player.data.EditPart,
                  options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0) =
-        queue(Store.isPrivateNow(original)) {
-            Exports.startFile(activity, made, name, original, part, options, turn)
-            Toast.makeText(activity, "Making “$name”. ⬇ Jobs shows how it's going, then ↩ Replace the original if you like.", Toast.LENGTH_LONG).show()
-        }
+        queue(PendingJob(false, name, listOf(part), 0, Store.isPrivateNow(original), made, original, options, turn))
 
-    /** Runs [then] once storage (Android 8 and 9) and notifications (13+, asked once) are sorted. */
-    private fun queue(private: Boolean, then: () -> Unit) {
-        val start = {
-            pendingGrid = null
-            then()
-        }
-        pendingGrid = start
+    /** Starts [job] once storage (Android 8 and 9) and notifications (13+, asked once) are sorted. */
+    private fun queue(job: PendingJob) {
+        pendingJob = job
+        restoredJob = true
+        val private = job.private
+        val begin = { start(job) }
         val needsStorage = !private && Build.VERSION.SDK_INT <= 28 &&
             ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         if (needsStorage) {
             beforeSystemPrompt()
             askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            askNotifications(start)
+            askNotifications(begin)
         }
     }
 

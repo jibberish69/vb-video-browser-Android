@@ -322,9 +322,11 @@ object Store {
     /**
      * 🗜 🔄 ✂ A new file made from [from]: what was saved for it goes with the new one ([to]), its
      * times moved back by [offsetMs] and only what's within [offsetMs]..[endMs] (a trimmed file);
-     * a turn of [turnedBy] degrees baked into the file comes off the picture's turn.
+     * [turned]: 🔄 the file itself now has the turn asked for, so the picture's own turn comes off
+     * (never an opposite one added); [baked]: the picture was made anew as VB Player shows it
+     * (shape, turn and mirror are in the file), so none of them applies again.
      */
-    fun carryOver(from: VideoRef, to: VideoRef, offsetMs: Long = 0, endMs: Long = Long.MAX_VALUE, turnedBy: Int = 0) {
+    fun carryOver(from: VideoRef, to: VideoRef, offsetMs: Long = 0, endMs: Long = Long.MAX_VALUE, turned: Boolean = false, baked: Boolean = false) {
         synchronized(this) {
             val src = records[from.key] ?: return
             val dst = touch(to)
@@ -339,7 +341,11 @@ object Store {
             if (inside(src.pos)) dst.pos = src.pos - offsetMs
             dst.last = maxOf(dst.last, src.last)
             dst.sound = src.sound
-            dst.look = src.look.copy(turn = ((src.look.turn - turnedBy) % 360 + 360) % 360)
+            dst.look = when {
+                baked -> Look()
+                turned -> src.look.copy(turn = 0)
+                else -> src.look
+            }
         }
         changed()
     }
@@ -620,6 +626,8 @@ object Store {
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0
                 if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.ref.key !in privateKeys) it.remove()
             }
+            // 🗑 And the videos waiting in Recently deleted: restoring one doesn't bring its history back.
+            for (r in bin.values) { r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0 }
         }
         changed()
     }

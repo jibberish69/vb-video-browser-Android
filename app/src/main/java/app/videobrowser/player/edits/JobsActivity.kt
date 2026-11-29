@@ -113,6 +113,78 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         setBackgroundColor(color(R.color.surface))
     }
 
+    /** Whether this job's name and parts may show here (a private one only in the private area). */
+    private fun canSee(j: Exports.Job) = !j.private || isPrivate
+
+    /** Jobs whose list of parts is open (tap the timeline to open or close it). */
+    private val opened = HashSet<String>()
+
+    /**
+     * 🧩 What [j] is made of, as a strip: one block per part, as long as it plays, with how many
+     * parts and how long in all. Tap it for the list of parts. A private job outside the private
+     * area shows 🔓 instead, which opens the private area's ⬇ Jobs.
+     */
+    private fun timeline(box: LinearLayout, j: Exports.Job, row: Int) {
+        if (!canSee(j)) {
+            if (!Privacy.decoy) box.addView(pill("🔓 Show its name and timeline") {
+                app.videobrowser.player.ui.Unlock.open(this) { startActivity(intent(this, private = true)); finish() }
+            }.named("jobs:unlock$row"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+            return
+        }
+        val parts = Exports.partsOf(j)
+        if (parts.isEmpty()) return
+        val grid = j.grid != null
+        val lengths = parts.map { app.videobrowser.player.player.EditPlan.playMs(it).coerceAtLeast(1) }
+        val total = if (grid) lengths.min() else lengths.sum()
+        val strip = LinearLayout(this).apply {
+            orientation = if (grid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            named("jobs:timeline$row")
+            setOnClickListener { if (!opened.remove(j.editId)) opened += j.editId; paint() }
+            parts.forEachIndexed { k, _ ->
+                addView(View(this@JobsActivity).apply {
+                    setBackgroundColor(color(if (k % 2 == 0) R.color.accent else R.color.muted))
+                    alpha = if (k % 2 == 0) 0.85f else 0.6f
+                }, if (grid) lp(MATCH, dp(5)).apply { bottomMargin = dp(2) } else lp(0, dp(14), lengths[k].toFloat()).apply { if (k > 0) marginStart = dp(2) })
+            }
+        }
+        box.addView(strip, lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        val what = when {
+            grid -> "${parts.size} videos side by side · ${app.videobrowser.player.util.Format.dur(total)}"
+            parts.size == 1 -> "1 part · ${app.videobrowser.player.util.Format.dur(total)}"
+            else -> "${parts.size} parts · ${app.videobrowser.player.util.Format.dur(total)} in all"
+        }
+        val open = j.editId in opened
+        box.addView(text(what + if (open) "  ▲" else "  ▼ tap for the parts", 12f, R.color.muted).apply {
+            setOnClickListener { strip.performClick() }
+        }.named("jobs:summary$row"), lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        if (open) parts.forEachIndexed { k, p ->
+            val speed = if (p.speed != 1f) " · ${p.speed}×" else ""
+            box.addView(text("${k + 1}. ${p.video.name}  ${app.videobrowser.player.util.Format.dur(p.start)}–${app.videobrowser.player.util.Format.dur(p.end)} (${app.videobrowser.player.util.Format.dur(lengths[k])})$speed", 13f, R.color.text)
+                .named("jobs:part$row:$k"), lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        }
+    }
+
+    /** ✏ A new name for the file [j] saves (while it waits, or while it's being made). */
+    internal fun rename(j: Exports.Job): AlertDialog {
+        val field = android.widget.EditText(this).apply {
+            setText(j.name)
+            setSelection(0, j.name.length)
+            isSingleLine = true
+            named("jobs:renameField")
+        }
+        val box = android.widget.FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) }
+        return AlertDialog.Builder(this)
+            .setTitle("✏ Name the saved file")
+            .setView(box)
+            .setPositiveButton("Rename") { _, _ ->
+                if (!Exports.rename(j.editId, field.text.toString())) {
+                    android.widget.Toast.makeText(this, "Not renamed: it's saved already, or the name was empty", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun paint() {
         Exports.refreshPrivacy()
         list.removeAllViews()
@@ -138,17 +210,26 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                     if (now.progress >= 0) progress = now.progress
                 }, lp(MATCH, WRAP).apply { topMargin = dp(8) })
                 addView(text(status(now), 13f, R.color.muted).apply { named("jobs:status") })
-                addView(pill("⏹ Cancel") { confirmCancel(now.editId, shown(now.name, now.private)) }.named("jobs:cancel0"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+                timeline(this, now, 0)
+                addView(LinearLayout(this@JobsActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(pill("⏹ Cancel") { confirmCancel(now.editId, shown(now.name, now.private)) }.named("jobs:cancel0"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+                    if (canSee(now)) addView(pill("✏ Rename") { rename(now) }.named("jobs:rename0"))
+                }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
             }, lp(MATCH, WRAP))
         }
         if (waiting.isNotEmpty()) {
             heading("WAITING (${waiting.size})")
             waiting.forEachIndexed { i, j ->
                 list.addView(card().apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(text("${i + 1}. " + shown(j.name, j.private), 15f, R.color.text), lp(0, WRAP, 1f))
-                    addView(pill("✕ Cancel") { Exports.cancel(this@JobsActivity, j.editId) }.named("jobs:cancel${i + 1}"))
+                    addView(LinearLayout(this@JobsActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(text("${i + 1}. " + shown(j.name, j.private), 15f, R.color.text).named("jobs:name${i + 1}"), lp(0, WRAP, 1f))
+                        if (canSee(j)) addView(pill("✏") { rename(j) }.named("jobs:rename${i + 1}"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                        addView(pill("✕ Cancel") { Exports.cancel(this@JobsActivity, j.editId) }.named("jobs:cancel${i + 1}"))
+                    }, lp(MATCH, WRAP))
+                    timeline(this, j, i + 1)
                 }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
             }
         }
@@ -182,7 +263,7 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                         // 🗜 🔄 ✂ A new file of one video: the old one can go now.
                         val o = d.original
                         if (o != null && d.video != null && d.editId !in Exports.replaced && (!d.private || isPrivate)) {
-                            addView(pill("↩ Replace the original") { actions.confirmDelete(listOf(o)) }.named("jobs:replace"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
+                            addView(pill("↩ Replace the original") { replace(d, o) }.named("jobs:replace"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
                         }
                     }, lp(0, WRAP, 1f))
                     val v = d.video
@@ -229,5 +310,17 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     companion object {
         fun intent(context: Context, private: Boolean = false): Intent =
             Intent(context, JobsActivity::class.java).apply { if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) }
+    }
+
+    /** ↩ Deletes the video [d] was made from, but only while the new file is still there. */
+    private fun replace(d: Exports.Done, original: app.videobrowser.player.data.VideoRef) {
+        val made = d.video ?: return
+        if (!VideoFiles.stillThere(this, made.uri)) {
+            Exports.replaced += d.editId
+            android.widget.Toast.makeText(this, "“${made.name}” isn't there any more, so the original stays.", android.widget.Toast.LENGTH_LONG).show()
+            paint()
+            return
+        }
+        actions.confirmDelete(listOf(original))
     }
 }

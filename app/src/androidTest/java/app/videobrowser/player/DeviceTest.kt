@@ -625,7 +625,16 @@ class DeviceTest {
         waitFor("playing", 20_000) { a.tiles.size == 1 && playing(a.tiles[0]) }
         val t = a.tiles[0]
         main { t.player.seekTo(maxOf(0L, t.player.duration - 1_000)) }
-        waitFor("the queued one playing", 30_000) { main { t.ref?.key } == green.key && playing(t) }
+        try {
+            waitFor("the queued one playing", 30_000) { t.ref?.key == green.key && playing(t) }
+        } catch (e: AssertionError) {
+            val state = main {
+                "tile ${t.ref?.name} mode ${t.mode} state ${t.player.playbackState} repeat ${t.player.repeatMode} at ${t.player.currentPosition}/${t.player.duration} " +
+                    "playing ${t.player.isPlaying}; waiting ${app.videobrowser.player.player.PlayQueue.size(false)}; hasQueue ${a.hasQueue()}"
+            }
+            log("queue: $state")
+            throw AssertionError("${e.message}: $state")
+        }
         log("queue: now ${main { t.ref?.name }}, waiting ${main { app.videobrowser.player.player.PlayQueue.size(false) }}")
         assertEquals(0, main { app.videobrowser.player.player.PlayQueue.size(false) })
     }
@@ -636,7 +645,14 @@ class DeviceTest {
         try {
             val a = player(PlayerActivity.intent(ctx, listOf(video("red.mp4"))))
             waitFor("playing", 20_000) { a.tiles.size == 1 && playing(a.tiles[0]) }
-            waitFor("night sound on", 10_000) { main { a.tiles[0].nightActive() } }
+            try {
+                waitFor("night sound on", 10_000) { a.tiles[0].nightActive() }
+            } catch (e: AssertionError) {
+                val why = main { "session ${a.tiles[0].player.audioSessionId}, ${a.tiles[0].nightError}" }
+                log("night sound: $why")
+                throw AssertionError("${e.message}: $why")
+            }
+            log("night sound: on, session ${main { a.tiles[0].player.audioSessionId }}")
         } finally {
             main { app.videobrowser.player.data.Prefs.nightSound = false }
         }
@@ -645,13 +661,23 @@ class DeviceTest {
     @Test fun sidewaysTheLibraryAndThePlayerShareTheScreen() {
         if (Build.VERSION.SDK_INT < 30) return
         val ui = inst.uiAutomation
+        fun shell(cmd: String) = ui.executeShellCommand(cmd).use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().readText() }
+        shell("settings put system accelerometer_rotation 0")
+        shell("settings put system user_rotation 1")
         ui.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
         try {
             val s = ActivityScenario.launch(MainActivity::class.java)
             scenarios += s
             var home: MainActivity? = null
             s.onActivity { home = it }
-            waitFor("the library sideways", 10_000) { home!!.resources.configuration.screenWidthDp > home!!.resources.configuration.screenHeightDp || home!!.window.decorView.width > home!!.window.decorView.height }
+            try {
+                waitFor("the library sideways", 20_000) { home!!.resources.configuration.screenWidthDp > home!!.resources.configuration.screenHeightDp || home!!.window.decorView.width > home!!.window.decorView.height }
+            } catch (e: AssertionError) {
+                val state = main { "config ${home!!.resources.configuration.screenWidthDp}x${home!!.resources.configuration.screenHeightDp} dp, window ${home!!.window.decorView.width}x${home!!.window.decorView.height}, rotation ${home!!.display?.rotation}" } +
+                    "; " + shell("wm size").trim() + "; " + shell("dumpsys window displays").lineSequence().filter { "mRotation" in it || "mDisplayRotation" in it || "rotation=" in it }.take(3).joinToString(" | ") { it.trim() }
+                log("side by side: $state")
+                throw AssertionError("${e.message}: $state")
+            }
             val application = ctx.applicationContext as android.app.Application
             val got = java.util.concurrent.atomic.AtomicReference<PlayerActivity?>()
             val watch = object : android.app.Application.ActivityLifecycleCallbacks {
@@ -692,6 +718,7 @@ class DeviceTest {
             }
         } finally {
             ui.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+            shell("settings put system user_rotation 0")
         }
     }
 
@@ -1467,13 +1494,15 @@ class DeviceTest {
     @Test fun aDeletedVideoWaitsInRecentlyDeletedAndComesBack() {
         if (Build.VERSION.SDK_INT < 30) return
         val uri = phoneVideo("red.mp4")
-        val ref = app.videobrowser.player.data.MediaRepo.load(ctx).single { it.uri == uri.toString() }
+        // The same row by its number: the library lists it under external/, it was put in through external_primary/.
+        val id = android.content.ContentUris.parseId(uri)
+        val ref = app.videobrowser.player.data.MediaRepo.load(ctx).single { it.mediaId == id }
         main { Store.addMark(ref, 1_500); Store.toBin(listOf(ref)) }
         // VB Player made it, so it goes to Recently deleted without Android asking.
         assertTrue(app.videobrowser.player.data.Trash.setDirect(ctx, uri, true))
-        assertTrue("out of the library", app.videobrowser.player.data.MediaRepo.load(ctx).none { it.uri == uri.toString() })
+        assertTrue("out of the library", app.videobrowser.player.data.MediaRepo.load(ctx).none { it.mediaId == id })
         val bin = app.videobrowser.player.data.Trash.list(ctx)
-        val item = bin.single { it.ref.uri == uri.toString() }
+        val item = bin.singleOrNull { it.ref.mediaId == id } ?: throw AssertionError("not in Recently deleted: ${bin.map { it.ref.uri }}")
         log("recently deleted: ${item.ref.name}, ${app.videobrowser.player.data.Trash.daysLeft(item.expiresAt)} days left")
         assertEquals("its own name, not Android's .trashed one", "vbtest_red.mp4", item.ref.name)
         assertEquals(ref.key, item.ref.key)
@@ -1481,7 +1510,7 @@ class DeviceTest {
         // Restored: back in the library, with its mark.
         assertTrue(app.videobrowser.player.data.Trash.setDirect(ctx, uri, false))
         main { Store.fromBin(listOf(item.ref)) }
-        assertTrue(app.videobrowser.player.data.MediaRepo.load(ctx).any { it.uri == uri.toString() })
+        assertTrue(app.videobrowser.player.data.MediaRepo.load(ctx).any { it.mediaId == id })
         assertEquals(listOf(1_500L), main { Store.marks(ref.key) })
     }
 

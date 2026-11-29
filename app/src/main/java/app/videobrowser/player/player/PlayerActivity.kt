@@ -159,6 +159,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // ⚙ Screenshots allowed or blocked may have changed while this player was away (Settings).
         if (isPrivate) guard.create() else app.videobrowser.player.ui.Secure.apply(this)
         if (!isPrivate) app.videobrowser.player.ui.Walkthroughs.attach(this)
+        // 🌙 Night sound may have been turned on or off in ⚙ Settings meanwhile.
+        if (::grid.isInitialized) grid.order.forEach { it.applyNight() }
     }
 
     override fun onPause() {
@@ -355,7 +357,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (isPrivate) return true
         val u = Uri.parse(ref.uri)
         val shared = u.scheme == "content" && u.authority == "$packageName.files"
-        return !shared && !Store.isPrivate(ref.key) && !Store.isPrivateUri(ref.uri) &&
+        // isPrivateNow follows a video moved or renamed since this reference was made (a queued one, say).
+        return !shared && !Store.isPrivate(ref.key) && !Store.isPrivateUri(ref.uri) && !Store.isPrivateNow(ref) &&
             !app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, ref.uri)
     }
 

@@ -29,9 +29,23 @@ object Trash {
     fun daysLeft(expiresAt: Long, now: Long = System.currentTimeMillis()): Int =
         if (expiresAt <= now) 0 else ((expiresAt - now + 86_399_999L) / 86_400_000L).toInt()
 
-    /** The videos in Recently deleted, soonest gone first. */
+    /** The videos in Recently deleted, soonest gone first (none if they can't be read). */
     @RequiresApi(30)
-    fun list(context: Context): List<Item> {
+    fun list(context: Context): List<Item> = listOrNull(context) ?: emptyList()
+
+    /**
+     * Whether VB Player can see every video (not just some picked ones): only then does a video
+     * missing from [listOrNull] mean it's gone for good.
+     */
+    fun fullAccess(context: Context): Boolean {
+        fun has(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, p) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        return if (Build.VERSION.SDK_INT >= 33) has(android.Manifest.permission.READ_MEDIA_VIDEO)
+        else has(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    /** As [list], or null when Android couldn't be asked (so nothing can be taken as gone). */
+    @RequiresApi(30)
+    fun listOrNull(context: Context): List<Item>? {
         val base = MediaRepo.collection()
         val cols = arrayOf(
             MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.SIZE,
@@ -40,8 +54,9 @@ object Trash {
         )
         val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY) }
         val out = ArrayList<Item>()
-        runCatching {
-            context.contentResolver.query(base, cols, args, null)?.use { c ->
+        val read = runCatching {
+            val cursor = context.contentResolver.query(base, cols, args, null) ?: return null
+            cursor.use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
                     out += Item(
@@ -56,6 +71,7 @@ object Trash {
                 }
             }
         }
+        if (read.isFailure) return null
         return out.sortedBy { it.expiresAt }
     }
 

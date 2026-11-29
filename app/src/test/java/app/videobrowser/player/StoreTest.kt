@@ -210,10 +210,35 @@ class StoreTest {
         assertEquals("the picture as shown", 90, t.look.turn)
         // 🔄 Turned for good: the turn is in the file now, so not again on top.
         val turned = VideoRef("content://media/external/video/media/42", "Long (turned).mp4", 90_000, durationMs = 600_000)
-        Store.carryOver(v, turned, turnedBy = 90)
+        Store.carryOver(v, turned, turned = true)
         assertEquals(0, Store.get(turned.key)!!.look.turn)
+        // 🔄 A video VB Player showed as it is, turned for good: no opposite turn on the new file.
+        val plain = VideoRef("content://media/external/video/media/43", "Plain.mp4", 9_000, durationMs = 60_000)
+        Store.addView(plain)
+        val plainTurned = VideoRef("content://media/external/video/media/44", "Plain (turned).mp4", 9_000, durationMs = 60_000)
+        Store.carryOver(plain, plainTurned, turned = true)
+        assertTrue(Store.get(plainTurned.key)!!.look.isPlain)
+        // 🗜 Made anew as shown (turned and mirrored in the picture): nothing applied again.
+        Store.setLook(v, app.videobrowser.player.data.Look(turn = 90, mirror = true))
+        val shrunk = VideoRef("content://media/external/video/media/45", "Long (720p).mp4", 30_000, durationMs = 600_000)
+        Store.carryOver(v, shrunk, baked = true)
+        assertTrue(Store.get(shrunk.key)!!.look.isPlain)
         assertEquals(2, Store.get(turned.key)!!.clips.size)
         assertEquals("the original keeps its own", 2, Store.get(v.key)!!.clips.size)
+    }
+
+    @Test fun clearingWatchHistoryAlsoClearsVideosInRecentlyDeleted() {
+        val v = VideoRef("content://media/external/video/media/50", "Watched.mp4", 9_000, durationMs = 60_000)
+        Store.addView(v); Store.savePosition(v, 30_000, 60_000); Store.setFavorite(v, true)
+        Store.addClip(v, 1_000, 5_000, 0, 0, null)
+        Store.toBin(listOf(v))
+        Store.clearHistory()
+        Store.fromBin(listOf(v))
+        val back = Store.get(v.key)!!
+        assertEquals("no views come back", 0, back.views)
+        assertEquals("no place to resume", 0L, back.pos)
+        assertTrue("its favorite stays", back.fav)
+        assertEquals("its clips stay", 1, back.clips.size)
     }
 
     @Test fun aBlendIsKeptWithTheEdit() {

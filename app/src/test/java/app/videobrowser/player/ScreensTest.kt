@@ -1287,7 +1287,9 @@ class ScreensTest {
         jobs().forEach { Exports.cancel(a, it.editId) }
         a.finish()
         // Saved: ⬇ Jobs offers ↩ Replace the original.
-        val made = longRef("Sideways (turned).mp4", 120_000)
+        // The new file is there (↩ Replace checks before deleting the original).
+        val madeFile = File(app.filesDir, "Sideways (turned).mp4").apply { writeBytes(ByteArray(64)) }
+        val made = VideoRef(android.net.Uri.fromFile(madeFile).toString(), "Sideways (turned).mp4", 64, durationMs = 120_000)
         Exports.last = Exports.Done("file-x", "Sideways (turned)", false, made, null, original = v, made = Exports.Made.TURN)
         val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
         idle()
@@ -1295,6 +1297,12 @@ class ScreensTest {
         jobs.window.decorView.findNamed("jobs:replace")!!.performClick(); idle()
         val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(said(ask), said(ask).contains("Sideways.mp4"))
+        ask.dismiss(); idle()
+        // The new file deleted meanwhile: the original stays, and the button goes.
+        madeFile.delete()
+        jobs.window.decorView.findNamed("jobs:replace")!!.performClick(); idle()
+        assertTrue("no delete question", ShadowDialog.getLatestDialog() === ask || !ShadowDialog.getLatestDialog().isShowing)
+        assertTrue("file-x" in Exports.replaced)
         Exports.clearHistory()
     }
 
@@ -3868,6 +3876,33 @@ class ScreensTest {
         controllers += again
         again.setup(saved); idle()
         assertTrue(again.get().isFinishing && again.get().tiles.isEmpty())
+    }
+
+    @Test fun aWaitingJobShowsItsTimelineAndItsFileCanBeRenamed() {
+        val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
+        val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 2_000, 12_000), EditPart(ref(0), 0, 4_000), EditPart(ref(1), 30_000, 36_000))))
+        Exports.start(app, e1); Exports.start(app, e2)
+        Exports.current = Exports.next()!!.also { it.progress = 10 }
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        // 🧩 Its parts as a strip, with how many and how long.
+        assertTrue(named(jobs, "jobs:timeline1") != null)
+        assertEquals("3 parts · 0:20 in all  ▼ tap for the parts", (named(jobs, "jobs:summary1") as android.widget.TextView).text.toString())
+        named(jobs, "jobs:timeline1")!!.performClick(); idle()
+        assertTrue((named(jobs, "jobs:part1:1") as android.widget.TextView).text.toString().startsWith("2. ${ref(0).name}  0:00–0:04"))
+        shot(jobs, "68b-jobs-timeline")
+        // ✏ Renamed while it waits: the file gets the new name when it's saved.
+        named(jobs, "jobs:rename1")!!.performClick(); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        (d.window!!.decorView.findNamed("jobs:renameField") as android.widget.EditText).setText("Concert final cut")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals("Concert final cut", Exports.waitingJobs().single().name)
+        assertTrue(treeText(jobs.window.decorView).contains("1. Concert final cut"))
+        // And the one being made.
+        assertTrue(Exports.rename(Exports.current!!.editId, "Beach day"))
+        assertEquals("Beach day", Exports.current!!.name)
+        assertTrue("blank: not renamed", !Exports.rename(Exports.current!!.editId, "  "))
+        Exports.cancelAll(app)
     }
 
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {

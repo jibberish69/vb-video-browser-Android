@@ -48,10 +48,22 @@ class TrashActivity : VBActivity() {
         if (result.resultCode == RESULT_OK) done(restore, refs) else Toast.makeText(this, "Nothing changed", Toast.LENGTH_SHORT).show()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Android may recreate the screen while its question is up: what it was about is kept.
+        asking?.let { (restore, refs) ->
+            outState.putBoolean(ASK_RESTORE, restore)
+            outState.putString(ASK_REFS, Store.Codec.encode(emptyMap(), edits = listOf(app.videobrowser.player.data.Edit("asking", "", refs.map { app.videobrowser.player.data.EditPart(it, 0, 1) }))))
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
+        savedInstanceState?.getString(ASK_REFS)?.let { text ->
+            runCatching { Store.Codec.decodeEdits(text).single().parts.map { it.video } }.getOrNull()?.let { asking = savedInstanceState.getBoolean(ASK_RESTORE) to it }
+        }
         Secure.apply(this)
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -89,13 +101,16 @@ class TrashActivity : VBActivity() {
     private fun load() {
         if (!Trash.supported()) { paint(); return }
         io.execute {
-            val found = if (Build.VERSION.SDK_INT >= 30) Trash.list(this) else emptyList()
+            val read = if (Build.VERSION.SDK_INT >= 30) Trash.listOrNull(this) else emptyList()
+            val complete = read != null && Trash.fullAccess(this)
+            val found = read ?: emptyList()
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 // Never a private video here, whoever sent it.
                 items = found.filter { !Store.isPrivate(it.ref.key) }
-                // What was set aside for videos no longer here (deleted for good, or their 30 days up) goes.
-                Store.keepInBinOnly(found.mapTo(HashSet()) { it.ref.key })
+                // What was set aside for videos no longer here (deleted for good, or their 30 days up)
+                // goes: only when Android answered and VB Player sees every video, so none is missing by mistake.
+                if (complete) Store.keepInBinOnly(found.mapTo(HashSet()) { it.ref.key })
                 paint()
             }
         }
@@ -169,5 +184,7 @@ class TrashActivity : VBActivity() {
 
     companion object {
         fun intent(context: Context) = Intent(context, TrashActivity::class.java)
+        private const val ASK_RESTORE = "trash:askRestore"
+        private const val ASK_REFS = "trash:askRefs"
     }
 }

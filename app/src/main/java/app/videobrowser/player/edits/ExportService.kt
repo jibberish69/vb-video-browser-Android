@@ -227,8 +227,10 @@ class ExportService : Service() {
                     // 🗜 🔄 ✂ Its clips, marks and history go with the new file (a trimmed one's moved to its new start).
                     job.original?.let { o ->
                         val part = parts.firstOrNull()
-                        if (job.made == Exports.Made.TRIM && part != null) Store.carryOver(o, ref, part.start, part.end)
-                        else Store.carryOver(o, ref, turnedBy = job.turn)
+                        // Made anew (not copied): the shape, turn and mirror VB Player showed are in the picture now.
+                        val baked = r.videoConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSCODED
+                        if (job.made == Exports.Made.TRIM && part != null) Store.carryOver(o, ref, part.start, part.end, baked = baked)
+                        else Store.carryOver(o, ref, turned = job.made == Exports.Made.TURN, baked = baked && job.made != Exports.Made.TURN)
                     }
                     finish(job, ref, null)
                 }.onFailure {

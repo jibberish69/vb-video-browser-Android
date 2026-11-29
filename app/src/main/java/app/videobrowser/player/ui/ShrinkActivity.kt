@@ -120,7 +120,14 @@ class ShrinkActivity : VBActivity() {
                     job != null -> addView(text("⏳ Making the smaller copy…", 13f, R.color.text))
                     done != null -> {
                         addView(text("✓ Smaller copy saved: ${Format.size(done.video!!.size)}", 13f, R.color.text))
-                        addView(pill("↩ Replace the original") { actions.confirmDelete(listOf(v)) }.named("shrink:replace$i"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
+                        addView(pill("↩ Replace the original") {
+                            if (app.videobrowser.player.edits.VideoFiles.stillThere(this@ShrinkActivity, done.video!!.uri)) actions.confirmDelete(listOf(v))
+                            else {
+                                Exports.replaced += done.editId
+                                android.widget.Toast.makeText(this@ShrinkActivity, "The smaller copy isn't there any more, so the original stays.", android.widget.Toast.LENGTH_LONG).show()
+                                paint()
+                            }
+                        }.named("shrink:replace$i"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
                     }
                     else -> addView(LinearLayout(this@ShrinkActivity).apply {
                         orientation = LinearLayout.HORIZONTAL

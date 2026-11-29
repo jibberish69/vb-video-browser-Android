@@ -15,7 +15,7 @@ import app.videobrowser.player.player.ExportPlan
  */
 object Exports {
     class Job(
-        val editId: String, val name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options(),
+        val editId: String, name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options(),
         /** 🧩 Videos saved side by side as one ([GridMaker]), not an edit; [sound]: which one's sound. */
         val grid: List<EditPart>? = null, val sound: Int = 0,
         /** What kind of file: an edit's, or one made from a single video ([original]). */
@@ -27,6 +27,9 @@ object Exports {
         /** 🔄 Degrees to turn it, clockwise. */
         val turn: Int = 0,
     ) {
+        /** ✏ The name its file gets: can be changed while it waits or is being made (read when it's saved). */
+        @Volatile var name: String = name
+            internal set
         /** Saved privately. Once private, it stays so (see [stillPrivate]). */
         var private = private
             internal set
@@ -168,6 +171,21 @@ object Exports {
     }
 
     /** Stops the export of this edit (or takes it off the waiting list). */
+    /** ✏ ⬇ Jobs: a new name for the file a waiting (or running) job will save. False if it's done already or the name is blank. */
+    fun rename(editId: String, name: String): Boolean {
+        val n = name.trim().takeIf { it.isNotEmpty() } ?: return false
+        val j = (waiting + listOfNotNull(current)).firstOrNull { it.editId == editId } ?: return false
+        j.name = n
+        changed()
+        return true
+    }
+
+    /**
+     * 🧩 ⬇ Jobs: what a job will be made from, in order: its grid or video part, the parts it has
+     * started with, or (still waiting) its edit as saved now.
+     */
+    fun partsOf(j: Job): List<EditPart> = j.grid ?: j.source ?: j.parts.takeIf { it.isNotEmpty() } ?: Store.edit(j.editId)?.parts.orEmpty()
+
     fun cancel(context: Context, editId: String) {
         if (waiting.removeAll { it.editId == editId }) changed()
         // Names the attempt: if it finishes and the next starts before this arrives, the next one goes on.

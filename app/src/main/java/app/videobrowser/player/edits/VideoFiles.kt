@@ -46,6 +46,23 @@ object VideoFiles {
         return "$n.$ext"
     }
 
+    /**
+     * Whether the video at [uri] is still there to play (not deleted, nor in 🗑 Recently deleted):
+     * checked before ↩ Replace the original deletes the video it was made from.
+     */
+    fun stillThere(context: Context, uri: String): Boolean = runCatching {
+        val u = Uri.parse(uri)
+        if (u.scheme == "file") return@runCatching File(u.path ?: return@runCatching false).let { it.isFile && it.length() > 0 }
+        if (android.os.Build.VERSION.SDK_INT >= 30 && u.authority == android.provider.MediaStore.AUTHORITY) {
+            val trashed = context.contentResolver.query(u, arrayOf(android.provider.MediaStore.MediaColumns.IS_TRASHED), null, null, null)?.use { c ->
+                if (!c.moveToFirst()) return@runCatching false
+                c.getInt(0) == 1
+            } ?: return@runCatching false
+            if (trashed) return@runCatching false
+        }
+        context.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize != 0L } ?: false
+    }.getOrDefault(false)
+
     fun isPrivateFile(context: Context, uri: String): Boolean {
         val u = Uri.parse(uri)
         if (u.scheme != "file") return false

@@ -80,7 +80,11 @@ class GridMaker(private val context: Context) : Maker {
         transformer = null
     }
 
-    private fun cell(parts: List<EditPart>) = ExportPlan.gridCell(parts.all { it.video.height > it.video.width && it.video.width > 0 })
+    /** Upright places when every video shows upright (as VB Player shows it: a saved turn counts). */
+    private fun cell(parts: List<EditPart>) = ExportPlan.gridCell(parts.all { p ->
+        val (w, h) = app.videobrowser.player.player.LookMath.shownSize(p.video.width, p.video.height, app.videobrowser.player.data.Store.look(p.video.key))
+        h > w && w > 0
+    })
 
     internal fun composition(parts: List<EditPart>, sound: Int): Composition {
         val (cols, rows) = ExportPlan.gridLayout(parts.size)
@@ -91,7 +95,8 @@ class GridMaker(private val context: Context) : Maker {
                 .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(p.start).setEndPositionMs(p.end).build())
                 .build()
             // Each fitted in its place; only the chosen one's sound is kept.
-            val video = listOf<Effect>(Presentation.createForWidthAndHeight(cell.first, cell.second, Presentation.LAYOUT_SCALE_TO_FIT))
+            // Turned, mirrored and shaped as VB Player shows it, then fitted in its place.
+            val video = lookEffects(p.video.key) + Presentation.createForWidthAndHeight(cell.first, cell.second, Presentation.LAYOUT_SCALE_TO_FIT)
             val item = EditedMediaItem.Builder(media).setRemoveAudio(i != sound).setEffects(Effects(emptyList(), video)).build()
             // The one with the sound gets silence where its video has none, so the file has sound all through.
             EditedMediaItemSequence.Builder(if (i == sound) setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO) else setOf(C.TRACK_TYPE_VIDEO))

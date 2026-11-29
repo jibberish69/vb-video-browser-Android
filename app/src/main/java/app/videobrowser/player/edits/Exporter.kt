@@ -174,15 +174,7 @@ class Exporter(private val context: Context) : Maker {
         }
         // 🖼 The video's picture as VB Player shows it: in its forced shape, turned, mirrored
         // (the zoom below is of the picture as shown).
-        val look = Store.look(p.video.key)
-        LookMath.aspect(1f, look.copy(turn = 0)).takeIf { look.shape.isNotEmpty() && look.shape != "stretch" }?.let { a ->
-            video += Presentation.createForAspectRatio(a, Presentation.LAYOUT_STRETCH_TO_FIT)
-        }
-        if (look.turn % 360 != 0) {
-            // Media3 turns counterclockwise; the look turns clockwise.
-            video += ScaleAndRotateTransformation.Builder().setRotationDegrees(-look.turn.toFloat()).build()
-        }
-        if (look.mirror) video += ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build()
+        video += lookEffects(p.video.key)
         p.zoom?.takeIf { it.isZoomed }?.let { z ->
             val c = ExportPlan.crop(z)
             video += Crop(c[0], c[1], c[2], c[3])
@@ -286,4 +278,21 @@ internal open class LevelSound(private val level: (Long) -> Float) : BaseAudioPr
     override fun onFlush() { frames = 0 }
 
     override fun onReset() { frames = 0 }
+}
+
+/**
+ * 🖼 A video's picture as VB Player shows it ([Store.look]): its forced shape, turn and mirror, as
+ * Media3 effects (for saved edits and 🧩 saved grids alike).
+ */
+@OptIn(UnstableApi::class)
+internal fun lookEffects(key: String): List<Effect> {
+    val look = Store.look(key)
+    val out = ArrayList<Effect>()
+    LookMath.aspect(1f, look.copy(turn = 0)).takeIf { look.shape.isNotEmpty() && look.shape != "stretch" }?.let { a ->
+        out += Presentation.createForAspectRatio(a, Presentation.LAYOUT_STRETCH_TO_FIT)
+    }
+    // Media3 turns counterclockwise; the look turns clockwise.
+    if (look.turn % 360 != 0) out += ScaleAndRotateTransformation.Builder().setRotationDegrees(-look.turn.toFloat()).build()
+    if (look.mirror) out += ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build()
+    return out
 }

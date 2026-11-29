@@ -1110,6 +1110,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** For tests: whether night sound is working on this tile's sound now. */
     fun nightActive(): Boolean = runCatching { night?.enabled == true }.getOrDefault(false)
 
+    /** For tests: why night sound couldn't be made here, if it couldn't. */
+    var nightError: String? = null
+        private set
+
     /**
      * 🌙 ⚙ Night sound on (or off) for this tile: Android's dynamics effect (Android 9+) evens the
      * sound out, quiet talking up and loud bangs down, with a limiter so it never clips.
@@ -1121,8 +1125,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         val session = player.audioSessionId
         if (session == C.AUDIO_SESSION_ID_UNSET) return
-        val e = night ?: runCatching { NightSound.make(session) }.getOrNull()?.also { night = it } ?: return
-        runCatching { e.enabled = true }
+        val made = night?.let { Result.success(it) } ?: runCatching { NightSound.make(session) }
+        nightError = made.exceptionOrNull()?.let { it.javaClass.simpleName + ": " + it.message }
+        val e = made.getOrNull()?.also { night = it } ?: return
+        runCatching { e.enabled = true }.onFailure { nightError = "enable: ${it.message}" }
     }
 
     /* ---------- 💬 subtitles and 🔈 sound tracks ---------- */
@@ -2313,7 +2319,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
         override fun onPlaybackStateChanged(state: Int) {
             buffering.visibility = if (state == Player.STATE_BUFFERING) VISIBLE else GONE
-            if (state == Player.STATE_READY) message.visibility = GONE
+            if (state == Player.STATE_READY) {
+                message.visibility = GONE
+                // 🌙 The sound session is known by now (Media3 may never report a change of it).
+                applyNight()
+            }
             if (state == Player.STATE_ENDED && mode == Mode.WALL) wallNext()
             // A loop whose B is the very end can reach the end before the ticker sees B.
             val l = loop
