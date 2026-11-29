@@ -166,6 +166,32 @@ class StoreTest {
         assertEquals("the kept copy's own address", kept.uri, r.ref.uri)
     }
 
+    @Test fun aVideoInRecentlyDeletedKeepsItsClipsMarksAndHistoryForRestore() {
+        val v = VideoRef("content://media/external/video/media/30", "Trip.mp4", 9_000, durationMs = 120_000)
+        Store.addView(v); Store.savePosition(v, 40_000, 120_000); Store.setFavorite(v, true)
+        Store.addMark(v, 30_000)
+        val clip = Store.addClip(v, 1_000, 3_000, 1, 3, null)
+        Store.toBin(listOf(v))
+        assertNull("gone from the library's saved data", Store.get(v.key))
+        assertTrue(Store.inBin(v.key))
+        // Kept in the saved file meanwhile.
+        val back = Store.Codec.decodeBin(Store.Codec.encode(emptyMap(), bin = mapOf(v.key to app.videobrowser.player.data.VideoRecord(v, pos = 40_000, fav = true, marks = mutableListOf(30_000L)))))
+        assertEquals(listOf(30_000L), back[v.key]!!.marks)
+        assertTrue(back[v.key]!!.fav)
+        // Restored: all of it back.
+        Store.fromBin(listOf(v))
+        val r = Store.get(v.key)!!
+        assertEquals(listOf(30_000L), r.marks)
+        assertEquals(listOf(clip.id), r.clips.map { it.id })
+        assertTrue(r.fav)
+        assertEquals(40_000L, r.pos)
+        assertTrue(!Store.inBin(v.key))
+        // No longer in Recently deleted (its 30 days up): what was kept goes.
+        Store.toBin(listOf(v))
+        Store.keepInBinOnly(emptySet())
+        assertTrue(!Store.inBin(v.key))
+    }
+
     @Test fun keyFollowsNameAndSize() {
         assertEquals("beach day.mp4|123456", ref.key)
         assertEquals(ref.key, ref.copy(uri = "content://other/9").key)

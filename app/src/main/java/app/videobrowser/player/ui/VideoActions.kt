@@ -20,6 +20,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.Trash
 import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.util.Format
@@ -44,6 +45,10 @@ class VideoActions(
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var waiting: List<VideoRef> = emptyList()
+    /** 🗑 [waiting] are going to Recently deleted (Android's trash question), not deleted for good. */
+    private var waitingTrash = false
+    /** Asked about after the trash question: deleted for good (private videos never go to Recently deleted). */
+    private var thenDelete: List<VideoRef> = emptyList()
     /** 💾 The copy kept when [waiting] are extra copies of it (their saved data moves onto it). */
     private var waitingCopiesOf: VideoRef? = null
     /** 🔒 Gallery originals of videos copied into the vault, waiting for Android's OK to remove them. */
@@ -58,6 +63,8 @@ class VideoActions(
         registry.registerSavedStateProvider(STATE_KEY) {
             Bundle().apply {
                 putParcelableArrayList("waiting", ArrayList(waiting))
+                putBoolean("waitingTrash", waitingTrash)
+                putParcelableArrayList("thenDelete", ArrayList(thenDelete))
                 waitingCopiesOf?.let { putParcelable("copiesOf", it) }
                 putParcelableArrayList("removing", ArrayList(removing))
                 renameWaiting?.let { (r, n) -> putParcelable("renameRef", r); putString("renameName", n) }
@@ -67,6 +74,8 @@ class VideoActions(
             override fun onCreate(owner: androidx.lifecycle.LifecycleOwner) {
                 registry.consumeRestoredStateForKey(STATE_KEY)?.let { b ->
                     androidx.core.os.BundleCompat.getParcelableArrayList(b, "waiting", VideoRef::class.java)?.let { waiting = it }
+                    waitingTrash = b.getBoolean("waitingTrash")
+                    androidx.core.os.BundleCompat.getParcelableArrayList(b, "thenDelete", VideoRef::class.java)?.let { thenDelete = it }
                     waitingCopiesOf = androidx.core.os.BundleCompat.getParcelable(b, "copiesOf", VideoRef::class.java)
                     androidx.core.os.BundleCompat.getParcelableArrayList(b, "removing", VideoRef::class.java)?.let { removing = it }
                     val r = androidx.core.os.BundleCompat.getParcelable(b, "renameRef", VideoRef::class.java)
@@ -95,12 +104,22 @@ class VideoActions(
     private val askSystem = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val refs = waiting
         val copiesOf = waitingCopiesOf
+        val trash = waitingTrash
         waiting = emptyList()
         waitingCopiesOf = null
+        waitingTrash = false
         if (result.resultCode == AppCompatActivity.RESULT_OK) {
-            // Android 11+: the system deleted them. Android 10: allowed now, so try again.
-            if (Build.VERSION.SDK_INT >= 30) finished(refs, emptyList(), copiesOf) else deleteNow(refs, copiesOf)
+            // 🗑 Android 11+: the system moved them to Recently deleted, or deleted them. Android 10: allowed now, so try again.
+            when {
+                trash -> finished(emptyList(), emptyList(), copiesOf, trashed = refs)
+                Build.VERSION.SDK_INT >= 30 -> finished(refs, emptyList(), copiesOf)
+                else -> deleteNow(refs, copiesOf)
+            }
         }
+        // Private ones asked about next: those are deleted for good.
+        val next = thenDelete
+        thenDelete = emptyList()
+        if (next.isNotEmpty()) askToDelete(next, copiesOf)
     }
 
     /* ---------- delete ---------- */
@@ -120,8 +139,11 @@ class VideoActions(
         AlertDialog.Builder(activity)
             .setTitle("Delete $what?")
             .setMessage(
-                if (copiesOf != null) "This deletes the extra cop${if (local.size == 1) "y" else "ies"} from the phone. Clips, history and timeline parts stay, with the copy kept. It can't be undone."
-                else "This deletes the file${if (local.size == 1) "" else "s"} from the phone, with ${if (local.size == 1) "its" else "their"} clips and history in VB Player. It can't be undone." +
+                (if (copiesOf != null) "This deletes the extra cop${if (local.size == 1) "y" else "ies"} from the phone. Clips, history and timeline parts stay, with the copy kept. "
+                else "This deletes the file${if (local.size == 1) "" else "s"} from the phone, with ${if (local.size == 1) "its" else "their"} clips and history in VB Player. ") +
+                    // 🗑 Android 11+: gallery videos (not private ones) wait 30 days in Recently deleted first.
+                    (if (local.any { goesToTrash(it) }) "${if (local.all { goesToTrash(it) }) "It goes" else "Videos from the gallery go"} to 🗑 Recently deleted for 30 days first: ⋮ → Recently deleted brings ${if (local.size == 1) "it" else "them"} back, with clips, marks and history."
+                    else "It can't be undone.") +
                     if (links.isNotEmpty()) "\n\n${links.size} video${if (links.size == 1) "" else "s"} from the PC will be left alone." else ""
             )
             .setPositiveButton("Delete") { _, _ -> deleteNow(local, copiesOf) }
@@ -129,27 +151,67 @@ class VideoActions(
             .show()
     }
 
+    /** 🗑 Whether deleting [r] sends it to Android's Recently deleted: a gallery video, on Android 11+, not a private one. */
+    private fun goesToTrash(r: VideoRef) = Trash.supported() && r.uri.startsWith("content://media/") && !Store.isPrivate(r.key)
+
     /** Deletes without asking (after [confirmDelete], or for tests). */
     fun deleteNow(refs: List<VideoRef>, copiesOf: VideoRef? = null) {
-        val media = refs.filter { it.uri.startsWith("content://media/") }
-        val others = refs - media.toSet()
+        val toTrash = refs.filter { goesToTrash(it) }
+        val media = refs.filter { it.uri.startsWith("content://media/") } - toTrash.toSet()
+        val others = refs - media.toSet() - toTrash.toSet()
         io.execute {
             val done = ArrayList<VideoRef>()
             val failed = ArrayList<VideoRef>()
             val needAsk = ArrayList<VideoRef>()
+            val trashed = ArrayList<VideoRef>()
+            val needTrash = ArrayList<VideoRef>()
             try {
+                if (toTrash.isNotEmpty()) trashFiles(toTrash, trashed, failed, needTrash)
                 deleteFiles(others, media, done, failed, needAsk)
             } finally {
                 // Whatever happened, report it, so deleted videos are always forgotten.
                 main.post {
                     // The screen was recreated (turned) while deleting: its launcher and views are gone.
                     // Keep the saved data tidy; the new screen reloads its list, and the rest can be deleted again.
-                    if (activity.isDestroyed) { if (done.isNotEmpty()) forget(done, copiesOf); return@post }
-                    if (needAsk.isNotEmpty()) askToDelete(needAsk, copiesOf)
-                    if (done.isNotEmpty() || failed.isNotEmpty()) finished(done, failed, copiesOf)
+                    if (activity.isDestroyed) {
+                        if (done.isNotEmpty()) forget(done, copiesOf)
+                        if (trashed.isNotEmpty()) { if (copiesOf != null) forget(trashed, copiesOf) else Store.toBin(trashed) }
+                        return@post
+                    }
+                    when {
+                        needTrash.isNotEmpty() -> { thenDelete = needAsk.toList(); askToTrash(needTrash, copiesOf) }
+                        needAsk.isNotEmpty() -> askToDelete(needAsk, copiesOf)
+                    }
+                    if (done.isNotEmpty() || failed.isNotEmpty() || trashed.isNotEmpty()) finished(done, failed, copiesOf, trashed)
                 }
             }
         }
+    }
+
+    /** 🗑 Into Recently deleted at once where VB Player may (its own videos, or All files access); the rest after Android asks. */
+    private fun trashFiles(refs: List<VideoRef>, trashed: MutableList<VideoRef>, failed: MutableList<VideoRef>, needTrash: MutableList<VideoRef>) {
+        if (Build.VERSION.SDK_INT < 30) { failed += refs; return }
+        for (r in refs) {
+            try {
+                if (Trash.setDirect(activity.applicationContext, Uri.parse(r.uri), true)) trashed += r else needTrash += r
+            } catch (_: SecurityException) {
+                needTrash += r
+            } catch (_: Exception) {
+                failed += r
+            }
+        }
+    }
+
+    /** 🗑 Android asks the user itself before an app moves videos it didn't make to Recently deleted. */
+    private fun askToTrash(refs: List<VideoRef>, copiesOf: VideoRef?) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val sender = runCatching { Trash.request(activity, refs.map { Uri.parse(it.uri) }, true) }.getOrNull()
+        if (sender == null) { finished(emptyList(), refs, copiesOf); return }
+        waiting = refs
+        waitingCopiesOf = copiesOf
+        waitingTrash = true
+        beforeSystemPrompt()
+        askSystem.launch(IntentSenderRequest.Builder(sender).build())
     }
 
     private fun deleteFiles(others: List<VideoRef>, media: List<VideoRef>, done: MutableList<VideoRef>, failed: MutableList<VideoRef>, needAsk: MutableList<VideoRef>) {
@@ -201,17 +263,21 @@ class VideoActions(
         askSystem.launch(IntentSenderRequest.Builder(sender).build())
     }
 
-    private fun finished(done: List<VideoRef>, failed: List<VideoRef>, copiesOf: VideoRef?) {
-        if (done.isNotEmpty()) {
+    private fun finished(done: List<VideoRef>, failed: List<VideoRef>, copiesOf: VideoRef?, trashed: List<VideoRef> = emptyList()) {
+        if (done.isNotEmpty() || trashed.isNotEmpty()) {
             // Close what shows them first: a closing player tile saves its place, which would bring
             // the saved record back (and, for a private video, outside the private area).
-            onDeleted(done)
-            forget(done, copiesOf)
+            onDeleted(done + trashed)
+            if (done.isNotEmpty()) forget(done, copiesOf)
+            // 🗑 Their saved data waits with them in the bin (extra copies' moves onto the copy kept).
+            if (trashed.isNotEmpty()) { if (copiesOf != null) forget(trashed, copiesOf) else Store.toBin(trashed) }
         }
+        val gone = done.size + trashed.size
         val msg = when {
-            failed.isEmpty() -> "Deleted ${if (done.size == 1) "1 video" else "${done.size} videos"}"
-            done.isEmpty() -> "Couldn't delete ${if (failed.size == 1) "it" else "them"}"
-            else -> "Deleted ${done.size}; couldn't delete ${failed.size}"
+            failed.isEmpty() && trashed.isNotEmpty() && done.isEmpty() -> "🗑 ${if (gone == 1) "In" else "$gone in"} Recently deleted for 30 days (⋮ → Recently deleted to bring ${if (gone == 1) "it" else "them"} back)"
+            failed.isEmpty() -> "Deleted ${if (gone == 1) "1 video" else "$gone videos"}"
+            gone == 0 -> "Couldn't delete ${if (failed.size == 1) "it" else "them"}"
+            else -> "Deleted $gone; couldn't delete ${failed.size}"
         }
         Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
     }

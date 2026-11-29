@@ -210,6 +210,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 4, 4, "🖥 Video Browser on your PC")
             menu.add(0, 8, 4, "🧹 Find videos kept twice")
             menu.add(0, 9, 4, "📊 Watch stats")
+            if (app.videobrowser.player.data.Trash.supported()) menu.add(0, 10, 4, "🗑 Recently deleted")
             menu.add(0, 5, 5, "⚙ Settings")
             menu.add(0, 6, 6, "❓ Help and tutorials")
             setOnMenuItemClickListener {
@@ -222,6 +223,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
                     5 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
                     8 -> startActivity(DuplicatesActivity.intent(this@MainActivity))
                     9 -> startActivity(StatsActivity.intent(this@MainActivity))
+                    10 -> startActivity(TrashActivity.intent(this@MainActivity))
                     6 -> Help.show(this@MainActivity)
                 }
                 true

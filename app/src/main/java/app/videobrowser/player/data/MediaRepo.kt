@@ -34,7 +34,7 @@ object MediaRepo {
         }
     }
 
-    private fun collection(): Uri =
+    internal fun collection(): Uri =
         if (Build.VERSION.SDK_INT >= 29) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
 

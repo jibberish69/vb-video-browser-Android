@@ -908,6 +908,17 @@ class LogicTest {
         assertEquals(0L, ExportPlan.gridLength(listOf(70_000), listOf(60_000), 30_000))
     }
 
+    @Test fun recentlyDeletedShowsNamesAsTheyWereAndDaysLeft() {
+        val t = app.videobrowser.player.data.Trash
+        assertEquals("Trip.mp4", t.originalName(".trashed-1735000000-Trip.mp4"))
+        assertEquals("as it is when not trashed", "Trip.mp4", t.originalName("Trip.mp4"))
+        assertEquals(".trashed-x-Trip.mp4", t.originalName(".trashed-x-Trip.mp4"))
+        val now = 1_000_000_000_000L
+        assertEquals(30, t.daysLeft(now + 30L * 86_400_000L, now))
+        assertEquals("part of a day is a day", 1, t.daysLeft(now + 3_600_000L, now))
+        assertEquals(0, t.daysLeft(now - 1, now))
+    }
+
     @Test fun fadesDarkenEachSideOfAChangeOfPart() {
         // Three parts of 4 s, 1 s fades: half a second each side of each change.
         assertEquals("the start isn't faded", 1f, EditPlan.fadeLevel(0, 3, 0, 4_000, 1_000))

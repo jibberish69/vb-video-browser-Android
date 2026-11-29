@@ -48,6 +48,7 @@ object Store {
             runCatching { Codec.decodeEdits(text) }.getOrNull()?.forEach { edits[it.id] = it }
             runCatching { Codec.decodePlaylists(text) }.getOrNull()?.forEach { playlists[it.id] = it }
             runCatching { Codec.decodeDays(text) }.getOrNull()?.let { days.putAll(it) }
+            runCatching { Codec.decodeBin(text) }.getOrNull()?.let { bin.putAll(it) }
         }
     }
 
@@ -75,7 +76,7 @@ object Store {
 
     private fun writeNow() {
         val target = file ?: return
-        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days) }
+        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin) }
         writer.execute {
             runCatching {
                 val tmp = File(target.parentFile, "$FILE.tmp")
@@ -316,6 +317,50 @@ object Store {
         }
         changed()
         privacyChanged()
+    }
+
+    /* ---------- 🗑 Recently deleted ---------- */
+
+    /**
+     * 🗑 What was saved for videos now in Android's Recently deleted, by key: their clips, marks,
+     * history and favorite come back when they're restored. (Edits and playlists let them go, as
+     * for any deleted video.)
+     */
+    private val bin = LinkedHashMap<String, VideoRecord>()
+
+    /** 🗑 [refs] went to Recently deleted: what was saved for them is set aside, and they're forgotten. */
+    fun toBin(refs: Collection<VideoRef>) {
+        synchronized(this) { for (r in refs) records[r.key]?.let { bin[r.key] = it } }
+        forget(refs)
+    }
+
+    /** 🗑 [refs] were restored: what was set aside for them comes back (joined with anything saved since). */
+    fun fromBin(refs: Collection<VideoRef>) {
+        synchronized(this) {
+            for (r in refs) {
+                val kept = bin.remove(r.key) ?: continue
+                kept.ref = r
+                val now = records[r.key]
+                if (now == null) records[r.key] = kept else absorb(now, kept)
+            }
+        }
+        changed()
+    }
+
+    /** 🗑 Whether something is set aside for [key] in the bin. */
+    @Synchronized
+    fun inBin(key: String) = key in bin
+
+    /** 🗑 Deleted for good (or no longer in Recently deleted): what was set aside for these goes too. */
+    fun dropFromBin(keys: Collection<String>) {
+        synchronized(this) { keys.forEach { bin.remove(it) } }
+        changed()
+    }
+
+    /** 🗑 Keeps only what's set aside for videos still in Recently deleted ([present]: their keys). */
+    fun keepInBinOnly(present: Set<String>) {
+        val gone = synchronized(this) { bin.keys.filter { it !in present } }
+        if (gone.isNotEmpty()) dropFromBin(gone)
     }
 
     fun deleteClip(key: String, id: String) {
@@ -562,6 +607,7 @@ object Store {
         edits.clear()
         playlists.clear()
         days.clear()
+        bin.clear()
         movedKeys.clear()
         movedUris.clear()
         file = null
@@ -600,7 +646,42 @@ object Store {
             Zoom(it.optDouble("s", 1.0).toFloat(), it.optDouble("x", 0.5).toFloat(), it.optDouble("y", 0.5).toFloat())
         }
 
-        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(), playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap()): String {
+        fun encode(
+            records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(),
+            playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap(), bin: Map<String, VideoRecord> = emptyMap(),
+        ): String {
+            val vids = videosJson(records)
+            val ed = JSONArray()
+            for (e in edits) {
+                val parts = JSONArray()
+                for (p in e.parts) {
+                    val po = JSONObject().put("v", putRef(JSONObject(), p.video)).put("start", p.start).put("end", p.end)
+                    if (p.speed != 1f) po.put("speed", p.speed.toDouble())
+                    p.zoom?.let { po.put("zoom", zoomJson(it)) }
+                    parts.put(po)
+                }
+                ed.put(
+                    JSONObject().put("id", e.id).put("name", e.name).put("loop", e.loop)
+                        .put("created", e.created).put("updated", e.updated).put("parts", parts)
+                        .apply { if (e.fadeMs > 0) put("fade", e.fadeMs) },
+                )
+            }
+            val pl = JSONArray()
+            for (p in playlists) {
+                val vs = JSONArray()
+                for (v in p.videos) vs.put(putRef(JSONObject(), v))
+                pl.put(
+                    JSONObject().put("id", p.id).put("name", p.name).put("created", p.created).put("updated", p.updated).put("videos", vs)
+                        .apply { if (p.private) put("private", true) },
+                )
+            }
+            return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
+                .put("edits", ed).put("playlists", pl).put("days", JSONObject().apply { days.forEach { (d, ms) -> put(d, ms) } })
+                .apply { if (bin.isNotEmpty()) put("bin", videosJson(bin)) }.toString()
+        }
+
+        /** Each video's saved record, by key. */
+        private fun videosJson(records: Map<String, VideoRecord>): JSONObject {
             val vids = JSONObject()
             for ((key, r) in records) {
                 val o = putRef(JSONObject(), r.ref)
@@ -632,32 +713,13 @@ object Store {
                 o.put("clips", clips)
                 vids.put(key, o)
             }
-            val ed = JSONArray()
-            for (e in edits) {
-                val parts = JSONArray()
-                for (p in e.parts) {
-                    val po = JSONObject().put("v", putRef(JSONObject(), p.video)).put("start", p.start).put("end", p.end)
-                    if (p.speed != 1f) po.put("speed", p.speed.toDouble())
-                    p.zoom?.let { po.put("zoom", zoomJson(it)) }
-                    parts.put(po)
-                }
-                ed.put(
-                    JSONObject().put("id", e.id).put("name", e.name).put("loop", e.loop)
-                        .put("created", e.created).put("updated", e.updated).put("parts", parts)
-                        .apply { if (e.fadeMs > 0) put("fade", e.fadeMs) },
-                )
-            }
-            val pl = JSONArray()
-            for (p in playlists) {
-                val vs = JSONArray()
-                for (v in p.videos) vs.put(putRef(JSONObject(), v))
-                pl.put(
-                    JSONObject().put("id", p.id).put("name", p.name).put("created", p.created).put("updated", p.updated).put("videos", vs)
-                        .apply { if (p.private) put("private", true) },
-                )
-            }
-            return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
-                .put("edits", ed).put("playlists", pl).put("days", JSONObject().apply { days.forEach { (d, ms) -> put(d, ms) } }).toString()
+            return vids
+        }
+
+        /** 🗑 What's set aside for videos in Recently deleted, read like the videos themselves. */
+        fun decodeBin(text: String): Map<String, VideoRecord> {
+            val o = JSONObject(text).optJSONObject("bin") ?: return emptyMap()
+            return decode(JSONObject().put("videos", o).toString())
         }
 
         fun decodeDays(text: String): Map<String, Long> {

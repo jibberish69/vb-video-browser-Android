@@ -1342,6 +1342,27 @@ class DeviceTest {
         assertTrue(main { t.messageText()!! }.contains("can't play"))
     }
 
+    @Test fun aDeletedVideoWaitsInRecentlyDeletedAndComesBack() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val uri = phoneVideo("red.mp4")
+        val ref = app.videobrowser.player.data.MediaRepo.load(ctx).single { it.uri == uri.toString() }
+        main { Store.addMark(ref, 1_500); Store.toBin(listOf(ref)) }
+        // VB Player made it, so it goes to Recently deleted without Android asking.
+        assertTrue(app.videobrowser.player.data.Trash.setDirect(ctx, uri, true))
+        assertTrue("out of the library", app.videobrowser.player.data.MediaRepo.load(ctx).none { it.uri == uri.toString() })
+        val bin = app.videobrowser.player.data.Trash.list(ctx)
+        val item = bin.single { it.ref.uri == uri.toString() }
+        log("recently deleted: ${item.ref.name}, ${app.videobrowser.player.data.Trash.daysLeft(item.expiresAt)} days left")
+        assertEquals("its own name, not Android's .trashed one", "vbtest_red.mp4", item.ref.name)
+        assertEquals(ref.key, item.ref.key)
+        assertTrue(app.videobrowser.player.data.Trash.daysLeft(item.expiresAt) in 29..31)
+        // Restored: back in the library, with its mark.
+        assertTrue(app.videobrowser.player.data.Trash.setDirect(ctx, uri, false))
+        main { Store.fromBin(listOf(item.ref)) }
+        assertTrue(app.videobrowser.player.data.MediaRepo.load(ctx).any { it.uri == uri.toString() })
+        assertEquals(listOf(1_500L), main { Store.marks(ref.key) })
+    }
+
     /** A test video put into the phone's media index, the way a camera or download would. */
     private fun phoneVideo(n: String): Uri {
         val values = ContentValues().apply {
