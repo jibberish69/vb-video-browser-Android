@@ -164,6 +164,9 @@ object Exports {
     /** ⬇ Jobs → Clear the finished list. */
     fun clearHistory() { done.clear(); changed() }
 
+    /** 🧹 ⬇ Jobs: only the ones that didn't save (cancelled or failed) go; the saved ones stay listed. */
+    fun clearUnsaved() { done.removeAll { it.error != null }; changed() }
+
     /** ⏹ Cancel all: the waiting ones, then the one being made. */
     fun cancelAll(context: Context) {
         val ids = waiting.map { it.editId } + listOfNotNull(current?.editId)

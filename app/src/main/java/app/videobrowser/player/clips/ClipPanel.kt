@@ -463,7 +463,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         parts.forEachIndexed { i, p ->
             val name = Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end }?.let { ClipNames.shown(p.video, it) }
                 ?: (ClipNames.resolution(p.video.width, p.video.height) + " " + ClipNames.length(p.length) + " " + ClipNames.short(p.video.name)).trim()
-            strip.addView(c0.text("${i + 1}. $name", 13f, R.color.text).apply {
+            val marks = (if (p.speed != 1f) " ⏩${p.speed}×" else "") + (if (p.volume == 0f) " 🔇" else if (p.volume != 1f) " 🔊${(p.volume * 100).toInt()}%" else "")
+            strip.addView(c0.text("${i + 1}. $name$marks", 13f, R.color.text).apply {
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 setBackgroundColor(c0.color(if (i % 2 == 0) R.color.surface else R.color.bg))
                 setOnClickListener { v -> blockMenu(v, i) }
@@ -521,11 +522,15 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             menu.add(0, 1, 0, "⧉ Duplicate")
             menu.add(0, 2, 1, "◀ Move earlier")
             menu.add(0, 3, 2, "▶ Move later")
-            menu.add(0, 4, 3, "✕ Remove")
+            menu.add(0, 5, 3, "⏩ Speed…")
+            menu.add(0, 6, 3, "🔊 Volume…")
+            menu.add(0, 4, 4, "✕ Remove")
             setOnMenuItemClickListener {
                 val parts = buildEdit()?.parts.orEmpty().toMutableList()
                 if (i !in parts.indices) return@setOnMenuItemClickListener true
                 when (it.itemId) {
+                    5 -> { choosePart("⏩ Speed of part ${i + 1}", SPEEDS.map { v -> "$v×" }, SPEEDS.indexOf(parts[i].speed)) { k -> setPart(i) { p -> p.copy(speed = SPEEDS[k]) } }; return@setOnMenuItemClickListener true }
+                    6 -> { choosePart("🔊 Volume of part ${i + 1}", VOLUMES.map { v -> if (v == 0f) "🔇 Silent" else "${(v * 100).toInt()} %" }, VOLUMES.indexOf(parts[i].volume)) { k -> setPart(i) { p -> p.copy(volume = VOLUMES[k]) } }; return@setOnMenuItemClickListener true }
                     1 -> parts.add(i + 1, parts[i])
                     2 -> if (i > 0) parts.add(i - 1, parts.removeAt(i))
                     3 -> if (i < parts.size - 1) parts.add(i + 1, parts.removeAt(i))
@@ -544,6 +549,21 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             }
             show()
         }
+    }
+
+    private fun choosePart(title: String, labels: List<String>, checked: Int, onPick: (Int) -> Unit) {
+        AlertDialog.Builder(context).setTitle(title)
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { d, k -> onPick(k); d.dismiss() }
+            .show()
+    }
+
+    /** ⏩ 🔊 One part of the timeline changed (its speed or how loud it is). */
+    internal fun setPart(i: Int, change: (app.videobrowser.player.data.EditPart) -> app.videobrowser.player.data.EditPart) {
+        val parts = buildEdit()?.parts.orEmpty().toMutableList()
+        if (i !in parts.indices) return
+        parts[i] = change(parts[i])
+        saveBuild(parts)
+        paintBuild()
     }
 
     /** For tests: the timeline being built. */
@@ -993,5 +1013,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             }
             show()
         }
+    }
+
+    private companion object {
+        val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
+        val VOLUMES = listOf(0f, 0.25f, 0.5f, 0.75f, 1f, 1.5f, 2f)
     }
 }

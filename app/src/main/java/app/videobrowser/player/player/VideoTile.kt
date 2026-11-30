@@ -492,6 +492,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         // The old video's watch time goes to the old video, before the tile switches.
         addPlayTime(SystemClock.elapsedRealtime())
         this.ref = ref
+        partVolume = 1f
         mode = Mode.NORMAL
         cancelDecoderRetry(); freshDecoder()
         clearClipsLoop()
@@ -845,9 +846,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fadeShade.alpha = 1f - level
         if (fadeVolume != level) {
             fadeVolume = level
-            if (host.isAudible(this)) player.volume = level
+            if (host.isAudible(this)) player.volume = (level * partVolume).coerceIn(0f, 1f)
         }
     }
+
+    /** 🔊 An edit's part playing: how loud it is set (louder than as it is only shows in the saved file). */
+    private var partVolume = 1f
 
     /** 📉 Pictures its decoder has dropped so far (it couldn't keep up). */
     var droppedTotal = 0L
@@ -931,6 +935,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         title.text = p.video.name
         // Touch and hold keeps playing fast; letting go goes back to this part's speed.
         if (holding) speedBeforeHold = p.speed else player.setPlaybackSpeed(p.speed)
+        partVolume = p.volume
+        if (host.isAudible(this)) player.volume = (fadeVolume * partVolume).coerceIn(0f, 1f)
         pendingZoom = p.zoom ?: Zoom(1f, 0.5f, 0.5f)
         applyPendingZoom()
         paintFav()
@@ -1834,7 +1840,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun paintSound() {
         val audible = host.isAudible(this)
-        player.volume = if (audible) fadeVolume else 0f
+        player.volume = if (audible) (fadeVolume * partVolume).coerceIn(0f, 1f) else 0f
         // A muted tile doesn't decode its sound at all: four videos then need five decoders instead
         // of eight, which phones (and their batteries) may not have to spare.
         val params = player.trackSelectionParameters

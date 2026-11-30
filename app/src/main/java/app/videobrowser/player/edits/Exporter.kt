@@ -182,6 +182,8 @@ class Exporter(private val context: Context) : Maker {
         // Every part the same size: fitted in, with black bars if its shape differs from the first.
         video += Presentation.createForWidthAndHeight(size.first, size.second, Presentation.LAYOUT_SCALE_TO_FIT)
         sound?.let { audio += it }
+        // 🔊 This part louder, quieter or silent.
+        if (p.volume != 1f) audio += LevelSound { p.volume }
         // 🌗 Fades through black (and quiet) into and out of the parts next to it.
         if (fadeMs > 0 && count > 1) {
             val len = EditPlan.playMs(p)

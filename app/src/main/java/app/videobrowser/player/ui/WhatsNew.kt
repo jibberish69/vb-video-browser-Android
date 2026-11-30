@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🔊", "🧩 Build: tap a block → ⏩ Speed or 🔊 Volume to make that part faster, slower, quieter, louder or silent."),
         Line("✋", "🧩 Build: hold a block and drag it onto another to move it there; ▶ plays the timeline with its cuts before you save."),
         Line("↩", "Deleted a clip or removed a part by mistake? An ↩ Undo bar shows for five seconds."),
         Line("🎞", "The A and B handles are bigger, and snap onto a scene change with a light buzz once scenes are found."),

@@ -667,7 +667,7 @@ object ExportPlan {
      */
     fun copyable(parts: List<EditPart>, fadeMs: Long, plain: (VideoRef) -> Boolean): Boolean =
         parts.isNotEmpty() && (fadeMs <= 0 || parts.size == 1) &&
-            parts.all { p -> p.speed == 1f && p.zoom?.isZoomed != true && plain(p.video) }
+            parts.all { p -> p.speed == 1f && p.volume == 1f && p.zoom?.isZoomed != true && plain(p.video) }
 
     /** About how big a copy is: each part's share of its video's file (0 if their sizes aren't known). */
     fun copyBytes(parts: List<EditPart>): Long = parts.sumOf { p ->

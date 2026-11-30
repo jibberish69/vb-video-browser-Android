@@ -275,6 +275,14 @@ class StoreTest {
         assertEquals("not a backup", null, Store.restore("hello"))
     }
 
+    @Test fun aPartsVolumeIsKeptAndMeansItCantBeCopiedAsItIs() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Loud and quiet", listOf(EditPart(ref, 0, 4_000, volume = 0f), EditPart(ref, 9_000, 12_000, volume = 1.5f), EditPart(ref, 20_000, 22_000))))
+        val back = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), edits = listOf(e))).single()
+        assertEquals(listOf(0f, 1.5f, 1f), back.parts.map { it.volume })
+        assertTrue("made anew: its sound changes", !app.videobrowser.player.player.ExportPlan.copyable(back.parts.take(1), 0) { true })
+        assertTrue(app.videobrowser.player.player.ExportPlan.copyable(back.parts.drop(2), 0) { true })
+    }
+
     @Test fun aBlendIsKeptWithTheEdit() {
         val e = Store.saveEdit(Edit(Store.newEditId(), "Blended", listOf(EditPart(ref, 0, 4_000), EditPart(ref, 9_000, 12_000)), fadeMs = 1_000, blend = true))
         val back = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), edits = listOf(e))).single()

@@ -304,7 +304,11 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                     }
                 }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
             }
-            list.addView(pill("Clear this list") { Exports.clearHistory() }.named("jobs:clear"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+            list.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(pill("Clear this list") { Exports.clearHistory() }.named("jobs:clear"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+                if (done.any { it.error != null }) addView(pill("🧹 Only the cancelled and failed") { Exports.clearUnsaved() }.named("jobs:clearUnsaved"))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
         }
     }
 

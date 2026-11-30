@@ -763,6 +763,7 @@ object Store {
                 for (p in e.parts) {
                     val po = JSONObject().put("v", putRef(JSONObject(), p.video)).put("start", p.start).put("end", p.end)
                     if (p.speed != 1f) po.put("speed", p.speed.toDouble())
+                    if (p.volume != 1f) po.put("vol", p.volume.toDouble())
                     p.zoom?.let { po.put("zoom", zoomJson(it)) }
                     parts.put(po)
                 }
@@ -864,6 +865,7 @@ object Store {
                         start = p.optLong("start"),
                         end = p.optLong("end"),
                         speed = p.optDouble("speed", 1.0).toFloat(),
+                        volume = p.optDouble("vol", 1.0).toFloat().coerceIn(0f, 2f),
                         zoom = zoomOf(p.optJSONObject("zoom")),
                     )
                 }

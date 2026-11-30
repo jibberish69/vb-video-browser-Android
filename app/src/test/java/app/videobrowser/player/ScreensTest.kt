@@ -4090,6 +4090,10 @@ class ScreensTest {
         findView(a.window.decorView, ClipPanel::class.java)!!.moveBuild(2, 0); idle()
         assertEquals(listOf(20_000L, 20_000L, 1_000L), starts())
         assertTrue("▶ plays it", named(a, "build:play") != null)
+        // ⏩ 🔊 A part's speed and how loud it is.
+        findView(a.window.decorView, ClipPanel::class.java)!!.setPart(0) { it.copy(speed = 2f, volume = 0f) }; idle()
+        Store.edit(Prefs.timelineEdit)!!.parts[0].let { assertEquals(2f to 0f, it.speed to it.volume) }
+        assertTrue(treeText(a.window.decorView).contains("⏩2.0×") && treeText(a.window.decorView).contains("🔇"))
         // The same timeline in the 🧩 Timeline tab.
         named(a, "build:open")!!.performClick(); idle()
         assertEquals(TimelineActivity::class.java.name, shadowOf(a).nextStartedActivity.component?.className)

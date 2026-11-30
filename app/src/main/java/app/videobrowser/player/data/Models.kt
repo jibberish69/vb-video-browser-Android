@@ -72,6 +72,8 @@ data class EditPart(
     val end: Long,
     val speed: Float = 1f,
     val zoom: Zoom? = null,
+    /** 🔊 How loud this part is: 1 as it is, 0 silent, up to 2 (twice as loud). */
+    val volume: Float = 1f,
 ) {
     val length: Long get() = end - start
 }
