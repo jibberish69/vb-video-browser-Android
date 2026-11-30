@@ -1,5 +1,6 @@
 package app.videobrowser.player.ui
 
+import androidx.appcompat.app.AlertDialog
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
@@ -512,6 +513,49 @@ class LibraryPanel(
         }
     }
 
+    /**
+     * ✂ The same Main part for a series: so much off the start (the intro) and off the end (the
+     * credits) of each video picked. Each gets its "Main part" clip (in place of one it had).
+     */
+    internal fun askSeriesTrim(refs: List<VideoRef>): AlertDialog? {
+        if (refs.isEmpty()) return null
+        fun field(hint: String, name: String) = android.widget.EditText(context).apply {
+            this.hint = hint
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            named(name)
+        }
+        val start = field("Off the start, like 0:45", "series:start")
+        val end = field("Off the end, like 1:20", "series:end")
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), 0)
+            addView(context.text("Each of the ${refs.size} videos gets a “Main part” clip without that much at its start and end. Seconds, or m:ss.", 13f, R.color.muted))
+            addView(start); addView(end)
+        }
+        return AlertDialog.Builder(context)
+            .setTitle("✂ Same trim for ${refs.size} video${if (refs.size == 1) "" else "s"}")
+            .setView(box)
+            .setPositiveButton("Set") { _, _ ->
+                val a = if (start.text.isBlank()) 0L else app.videobrowser.player.util.Format.parseTime(start.text.toString())
+                val z = if (end.text.isBlank()) 0L else app.videobrowser.player.util.Format.parseTime(end.text.toString())
+                if (a == null || z == null) { android.widget.Toast.makeText(context, "Type times like 45 or 1:20", android.widget.Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                var done = 0
+                for (r in refs) {
+                    val range = app.videobrowser.player.player.MainPartMath.series(r.durationMs, a, z) ?: continue
+                    Store.clips(r.key).filter { it.name == app.videobrowser.player.player.ClipNames.MAIN }.forEach { Store.deleteClip(r.key, it.id) }
+                    val c = Store.addClip(r, range.first, range.last, 1, 0, null)
+                    Store.updateClip(r.key, c.copy(name = app.videobrowser.player.player.ClipNames.MAIN))
+                    Prefs.setMainPartAsked(r.key)
+                    done++
+                }
+                android.widget.Toast.makeText(context, "✓ Main part set for $done of ${refs.size}" + if (done < refs.size) " (the others are too short, or their length isn't known)" else "", android.widget.Toast.LENGTH_LONG).show()
+                refresh(keepScroll = true)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     /** While the private area's videos are being looked for the first time: say so, not an empty screen. */
     private fun showLoading() {
         message.text = "⏳ Getting your private videos…"
@@ -848,6 +892,10 @@ class LibraryPanel(
             if (refs.size == 1 && !refs[0].isRemote) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             if (!pickMode) menu.add(0, MENU_ADD_LIST, 1, "📃 Add to a playlist…")
+            if (!pickMode && refs.any { !it.isRemote }) {
+                menu.add(0, MENU_MAIN_BATCH, 2, if (refs.size == 1) "✂ Set where it really starts and ends…" else "✂ Set start and end, one video after another…")
+                menu.add(0, MENU_SERIES, 2, "✂ Same trim for all (a series' intro and credits)…")
+            }
             if (!pickMode) menu.add(0, MENU_PLAY_NEXT, 1, "⏭ Play next")
             if (!pickMode) menu.add(0, MENU_QUEUE, 1, "➕ Add to the queue")
             if (!pickMode && currentList() != null) {
@@ -893,6 +941,12 @@ class LibraryPanel(
                 listener.onLoopClips(refs)
             }
             MENU_ADD_LIST -> if (refs.isNotEmpty()) addToList(refs)
+            MENU_MAIN_BATCH -> {
+                val local = refs.filter { !it.isRemote }
+                selected.clear(); selectedRefs.clear(); paintSelection()
+                app.videobrowser.player.player.MainBatch.start(local, privateMode)?.let { listener.onPlay(listOf(it)) }
+            }
+            MENU_SERIES -> { val local = refs.filter { !it.isRemote }; selected.clear(); selectedRefs.clear(); paintSelection(); askSeriesTrim(local) }
             MENU_PLAY_NEXT, MENU_QUEUE -> if (refs.isNotEmpty()) {
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 app.videobrowser.player.player.PlayQueue.add(refs, privateMode, next = id == MENU_PLAY_NEXT)
@@ -1343,6 +1397,8 @@ class LibraryPanel(
         const val MENU_LIST_DELETE = 13
         const val MENU_REEL = 14
         const val MENU_TURN = 15
+        const val MENU_MAIN_BATCH = 18
+        const val MENU_SERIES = 19
         const val MENU_PLAY_NEXT = 16
         const val MENU_QUEUE = 17
         private const val NO_MATCH = "No videos match the 🔎 filters.\n\nTap ✕ on the 🔎 chip above to show them all."

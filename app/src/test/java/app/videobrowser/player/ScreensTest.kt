@@ -77,6 +77,7 @@ import app.videobrowser.player.player.KidsLock
 import app.videobrowser.player.player.PlaybackService
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.PlayQueue
+import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.ui.VaultStorageActivity
@@ -4171,6 +4172,52 @@ class ScreensTest {
         assertTrue(t, !t.contains("Holiday cut") && t.contains("🔒 A private video"))
         assertTrue("no file actions here", named(jobs, "jobs:done0") == null)
         Exports.clearHistory()
+    }
+
+    @Test fun aCategoryChosenInTheClipToolsGoesOnEachClipSavedAndCombinesIntoATimeline() {
+        Prefs.askMainPart = false
+        Store.addClip(ref(1), 3_000, 8_000, 1, 0, null).let { Store.updateClip(ref(1).key, it.copy(tags = listOf("goals"))) }
+        Store.addClip(ref(0), 1_000, 6_000, 1, 0, null).let { Store.updateClip(ref(0).key, it.copy(tags = listOf("goals"))) }
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle(20)
+        val d = clips.combineByCategory()!!
+        shadowOf(d.listView).performItemClick(0); idle()
+        val made = Store.edits(false).single { it.name == "goals" }
+        assertEquals("from both videos, by video name", listOf(ref(0).key, ref(1).key), made.parts.map { it.video.key })
+        assertEquals(TimelineActivity::class.java.name, shadowOf(clips).nextStartedActivity.component?.className)
+    }
+
+    @Test fun videosPickedForTheirMainPartAreGoneThroughOneAfterAnother() {
+        MainBatch.stop()
+        val first = MainBatch.start(listOf(ref(0), ref(1)), private = false)!!
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(first))))
+        idle()
+        val t = a.tiles.single()
+        a.onVideoReady(t); idle()
+        assertTrue(treeText(a.window.decorView).contains("Video 1 of 2"))
+        named(a, "clip:mainKeep")!!.performClick(); idle()
+        assertEquals("on to the second", ref(1).key, t.ref!!.key)
+        a.onVideoReady(t); idle()
+        assertTrue(treeText(a.window.decorView).contains("Video 2 of 2"))
+        named(a, "clip:mainSkip")!!.performClick(); idle()
+        assertTrue("done", !MainBatch.active && !a.clipToolsShowing())
+        assertEquals(ClipNames.MAIN, Store.clips(ref(0).key).single().name)
+        a.finish()
+    }
+
+    @Test fun aSeriesGetsTheSameTrimOnEveryVideo() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val d = panel.askSeriesTrim(listOf(ref(0), ref(1)))!!
+        (d.window!!.decorView.findNamed("series:start") as android.widget.EditText).setText("45")
+        (d.window!!.decorView.findNamed("series:end") as android.widget.EditText).setText("1:20")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val m0 = Store.clips(ref(0).key).single()
+        assertEquals(ClipNames.MAIN, m0.name)
+        assertEquals(45_000L to 100_000L, m0.start to m0.end) // 3:00 long, less 1:20
+        assertEquals(45_000L to 160_000L, Store.clips(ref(1).key).single().let { it.start to it.end })
     }
 
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {

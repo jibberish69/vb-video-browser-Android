@@ -784,13 +784,33 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
      * ends (past the intro, before the credits), kept as its "Main part" clip.
      */
     override fun onVideoReady(tile: VideoTile) {
-        if (!Prefs.askMainPart || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
+        if (grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
         val r = tile.ref ?: return
+        // ✂ Picked in the library to be gone through one after another: asked whatever the setting.
+        if (MainBatch.active && MainBatch.private == isPrivate && !r.isRemote && !kidsLock.locked) {
+            if (editPanel.visibility == View.VISIBLE) hideEdit()
+            onClips(tile)
+            clipPanel.askMainPart()
+            return
+        }
+        if (!Prefs.askMainPart) return
         if (r.isRemote || Prefs.mainPartAsked(r.key) || (tile.duration().takeIf { it > 1_000 } ?: r.durationMs) < MAIN_PART_MIN_MS) return
         if (Store.clips(r.key).any { it.name == app.videobrowser.player.player.ClipNames.MAIN }) return
         if (clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE || kidsLock.locked) return
         onClips(tile)
         clipPanel.askMainPart()
+    }
+
+    /** ✂ The next video picked to set its Main part (or done: back to the library). */
+    internal fun nextInMainBatch(tile: VideoTile) {
+        val next = MainBatch.next()
+        if (next == null) {
+            Toast.makeText(this, "✓ That was the last one", Toast.LENGTH_SHORT).show()
+            hideClips()
+            return
+        }
+        hideClips()
+        tile.open(next)
     }
 
     /** 💡 The clip tools' buttons: from their ? ([force]), or once if tips are on. */
@@ -2015,6 +2035,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private val privacyWatch: () -> Unit = { root.post { if (!isFinishing && !isDestroyed) closeNowPrivate() } }
 
     override fun onDestroy() {
+        // ✂ Left in the middle of a batch: the rest aren't asked about later, out of the blue.
+        if (isFinishing) MainBatch.stop()
         PlayQueue.removeListener(queueChanged)
         Store.removeListener(privacyWatch)
         root.removeCallbacks(syncTick)

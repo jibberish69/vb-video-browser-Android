@@ -21,6 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🗂", "Categories: pick 🗂 Category in the clip tools and every clip you save next gets it. Clips tab → 🗂 Combine by category gathers a category's clips from every video into one timeline (or one for each)."),
+        Line("✨", "Where does it really start and end? now has ✨ Suggest: it finds the scene changes and places A after the intro and B before the credits."),
+        Line("✂", "Long-press videos → ⋯: set start and end one video after another, or the same trim for all (a series' intro and credits)."),
         Line("▦", "Small tiles (four on an upright phone) swap the seek bar, too short to use, for ▶, sound, ✕ close and ⋯ across the row, with skip buttons below and a thin line for how far along."),
         Line("🔒", "The private area shows its videos at once when you come back to it, instead of an empty screen while it looks through the phone."),
         Line("⏪", "Hold a nudge button (−1 s, +0.1…) in the clip tools to set your own step. Inside a clip (🔍 closed up) they're finer: ±0.5 s and ±0.05."),

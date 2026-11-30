@@ -1507,3 +1507,78 @@ object NudgeMath {
 
     fun encode(steps: List<Long>) = steps.joinToString(",")
 }
+
+/**
+ * 🗂 Categories: a clip's tags, used to gather scenes of a kind from every video. A clip with several
+ * tags is in each of their categories.
+ */
+object CategoryMath {
+    /**
+     * The clips that are on, by category (most clips first, then by name), each category's clips in
+     * the order they're combined: by video name, then where they start.
+     */
+    fun byCategory(clips: List<app.videobrowser.player.data.ClipRef>): List<Pair<String, List<app.videobrowser.player.data.ClipRef>>> {
+        val on = clips.filter { it.clip.on }
+        return on.flatMap { c -> c.clip.tags.map { it to c } }.groupBy({ it.first }, { it.second })
+            .map { (tag, list) -> tag to list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) }
+            .sortedWith(compareByDescending<Pair<String, List<app.videobrowser.player.data.ClipRef>>> { it.second.size }.thenBy { it.first })
+    }
+
+    /** A category's clips as the parts of a timeline, in order. */
+    fun parts(clips: List<app.videobrowser.player.data.ClipRef>): List<EditPart> =
+        clips.map { EditPart(it.video, it.clip.start, maxOf(it.clip.end, it.clip.start + EditPlan.MIN_PART_MS), zoom = it.clip.zoom) }
+}
+
+/** ✂ A video's Main part: where it really starts and ends, without the intro and the credits. */
+object MainPartMath {
+    /** An intro is looked for in the first fifth of a video, up to this long. */
+    const val INTRO_MAX_MS = 180_000L
+    /** Credits are looked for in the last sixth, up to this long. */
+    const val CREDITS_MAX_MS = 240_000L
+
+    /**
+     * ✨ A guess from the scene changes ([cuts]): A at the last change in the opening stretch (the
+     * intro's end), B at the first change in the closing stretch (the credits' start). The very
+     * start or end where there's no change to go by.
+     */
+    fun suggest(cuts: List<Long>, durationMs: Long): Pair<Long, Long> {
+        if (durationMs <= 0) return 0L to 0L
+        val introBy = minOf(durationMs / 5, INTRO_MAX_MS)
+        val creditsFrom = durationMs - minOf(durationMs / 6, CREDITS_MAX_MS)
+        val a = cuts.filter { it in 1..introBy }.maxOrNull() ?: 0L
+        val b = cuts.filter { it in creditsFrom until durationMs }.minOrNull() ?: durationMs
+        return if (b - a >= ClipPlan.MIN_CLIP_MS) a to b else 0L to durationMs
+    }
+
+    /** The same trim for a series: [offStartMs] off the start and [offEndMs] off the end; null if nothing is left. */
+    fun series(durationMs: Long, offStartMs: Long, offEndMs: Long): LongRange? {
+        val a = offStartMs.coerceAtLeast(0)
+        val b = durationMs - offEndMs.coerceAtLeast(0)
+        return if (durationMs > 0 && b - a >= ClipPlan.MIN_CLIP_MS) a..b else null
+    }
+}
+
+/** ✂ Videos picked in the library to set their Main part one after another. Use from the main thread. */
+object MainBatch {
+    private val waiting = ArrayDeque<app.videobrowser.player.data.VideoRef>()
+    var total = 0
+        private set
+    /** The private area's videos (they only open in its player). */
+    var private = false
+        private set
+    val left: Int get() = waiting.size
+    val active: Boolean get() = total > 0
+
+    /** Starts with [refs]; the first is returned to open, the rest wait. */
+    fun start(refs: List<app.videobrowser.player.data.VideoRef>, private: Boolean): app.videobrowser.player.data.VideoRef? {
+        waiting.clear()
+        waiting.addAll(refs.drop(1))
+        total = refs.size
+        this.private = private
+        return refs.firstOrNull()
+    }
+
+    fun next(): app.videobrowser.player.data.VideoRef? = waiting.removeFirstOrNull().also { if (it == null) total = 0 }
+
+    fun stop() { waiting.clear(); total = 0 }
+}

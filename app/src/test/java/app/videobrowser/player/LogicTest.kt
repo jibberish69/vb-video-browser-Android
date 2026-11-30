@@ -941,6 +941,35 @@ class LogicTest {
             listOf(40_000L..90_000L, 90_000L..160_000L), app.videobrowser.player.player.SceneMath.within(scenes, 40_000L..160_000L))
     }
 
+    @Test fun theMainPartIsGuessedFromSceneChangesNearTheEnds() {
+        val d = 1_200_000L // 20 minutes
+        // Changes at 0:20 and 1:05 (the intro), in the middle, and at 18:30 and 19:40 (the credits).
+        val cuts = listOf(20_000L, 65_000L, 400_000L, 800_000L, 1_110_000L, 1_180_000L)
+        assertEquals(65_000L to 1_110_000L, app.videobrowser.player.player.MainPartMath.suggest(cuts, d))
+        assertEquals("nothing to go by: all of it", 0L to d, app.videobrowser.player.player.MainPartMath.suggest(listOf(600_000L), d))
+        // A series: 45 s off the start, 1:20 off the end.
+        assertEquals(45_000L..1_120_000L, app.videobrowser.player.player.MainPartMath.series(d, 45_000, 80_000))
+        assertEquals("too short for that", null, app.videobrowser.player.player.MainPartMath.series(60_000, 45_000, 80_000))
+    }
+
+    @Test fun clipsGatherByCategoryAcrossVideos() {
+        val v1 = VideoRef("content://x/1", "B video.mp4", 1, durationMs = 60_000)
+        val v2 = VideoRef("content://x/2", "A video.mp4", 1, durationMs = 60_000)
+        fun clip(id: String, start: Long, tags: List<String>, on: Boolean = true) = Clip(id, start, start + 5_000, tags = tags, on = on)
+        val clips = listOf(
+            app.videobrowser.player.data.ClipRef(v1, clip("a", 10_000, listOf("goals"))),
+            app.videobrowser.player.data.ClipRef(v2, clip("b", 30_000, listOf("goals", "funny"))),
+            app.videobrowser.player.data.ClipRef(v2, clip("c", 5_000, listOf("goals"))),
+            app.videobrowser.player.data.ClipRef(v1, clip("d", 20_000, listOf("funny"), on = false)),
+            app.videobrowser.player.data.ClipRef(v1, clip("e", 40_000, emptyList())),
+        )
+        val cats = app.videobrowser.player.player.CategoryMath.byCategory(clips)
+        assertEquals(listOf("goals", "funny"), cats.map { it.first })
+        assertEquals("by video name, then time", listOf("c", "b", "a"), cats[0].second.map { it.clip.id })
+        assertEquals("the one that's off is left out", listOf("b"), cats[1].second.map { it.clip.id })
+        assertEquals(3, app.videobrowser.player.player.CategoryMath.parts(cats[0].second).size)
+    }
+
     @Test fun nudgeStepsAreShownSignedAndTypedInSeconds() {
         assertEquals(listOf("−1 s", "−0.1", "+0.1", "+1 s"), NudgeMath.COARSE.mapIndexed { i, s -> NudgeMath.label(i, s) })
         assertEquals("finer inside a clip", listOf("−0.5", "−0.05", "+0.05", "+0.5"), NudgeMath.FINE.mapIndexed { i, s -> NudgeMath.label(i, s) })

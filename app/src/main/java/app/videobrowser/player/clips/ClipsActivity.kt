@@ -186,6 +186,8 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
             addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            // 🗂 The clips of a category (a tag), from every video, as one timeline; or one for each category.
+            addView(pill("🗂 Combine by category") { combineByCategory() }.named("clips:categories"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // The private area has no tabs: its edits are reached from here.
             if (isPrivate) addView(pill("🎬 Edits") { startActivity(EditsActivity.intent(this@ClipsActivity, isPrivate)) })
             privateToggle = pill("🔒 Show private clips") {
@@ -288,6 +290,41 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
     private fun columns(): Int {
         val c = resources.configuration
         return if (c.screenWidthDp > c.screenHeightDp) 3 else 2
+    }
+
+    /**
+     * 🗂 One timeline per category: every clip that's on with that tag, from all videos, by video
+     * name then time. One category opens in the 🧩 Timeline tab, ready to reorder or ⬇ save.
+     */
+    internal fun combineByCategory(): AlertDialog? {
+        val cats = app.videobrowser.player.player.CategoryMath.byCategory(all)
+        if (cats.isEmpty()) {
+            android.widget.Toast.makeText(this, "No categories yet: give clips a 🏷 tag (a clip's ⋯ → Tags, or 🗂 in the clip tools)", android.widget.Toast.LENGTH_LONG).show()
+            return null
+        }
+        val labels = (cats.map { (t, l) -> "🗂 $t · ${l.size} clip${if (l.size == 1) "" else "s"} · ${Format.dur(l.sumOf { it.clip.length })}" } +
+            if (cats.size > 1) listOf("✨ All ${cats.size}: a timeline for each") else emptyList()).toTypedArray()
+        return AlertDialog.Builder(this)
+            .setTitle("🗂 Combine by category")
+            .setItems(labels) { _, i ->
+                val chosen = if (i < cats.size) listOf(cats[i]) else cats
+                var last: Edit? = null
+                var lastPrivate = false
+                for ((tag, list) in chosen) {
+                    val names = (Store.edits(false) + Store.edits(true)).map { it.name }
+                    val private = isPrivate || list.any { Store.isPrivate(it.video.key) }
+                    last = Store.saveEdit(Edit(Store.newEditId(), EditPlan.freeName(tag, names, "timeline"), app.videobrowser.player.player.CategoryMath.parts(list), loop = false))
+                    lastPrivate = private
+                }
+                val e = last ?: return@setItems
+                if (chosen.size == 1) {
+                    if (lastPrivate) Prefs.privateTimelineEdit = e.id else Prefs.timelineEdit = e.id
+                    startActivity(app.videobrowser.player.edits.TimelineActivity.intent(this, lastPrivate, e.id))
+                } else {
+                    android.widget.Toast.makeText(this, "Made ${chosen.size} timelines, one per category: 🧩 Timeline → its name at the top to pick one", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
     }
 
     /** ⬇ The clips shown (stars and search applied), in play-in-order order, as one video file. */

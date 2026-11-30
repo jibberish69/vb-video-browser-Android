@@ -1,6 +1,7 @@
 package app.videobrowser.player.clips
 
 import app.videobrowser.player.player.ClipNames
+import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.NudgeMath
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.data.Prefs
@@ -64,6 +65,48 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** ✂ Marking a new clip, and ▤ the saved clips (tabs). */
     private val markBox = LinearLayout(context)
     private val mainBox = LinearLayout(context)
+    /** ✂ Going through several videos: which one this is. */
+    private val mainCount = context.text("", 12f, R.color.muted)
+    /** ✨ Scenes are being found to place A and B by. */
+    private var suggesting = false
+
+    /** ✨ A after the intro and B before the credits, from the scene changes (found first if need be). */
+    private fun suggestMainPart() {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        val d = t.duration().takeIf { it > 1_000 } ?: ref.durationMs
+        val cuts = SceneFinder.known(ref.uri, d)
+        if (cuts != null) { applySuggestion(cuts, d); return }
+        suggesting = true
+        findScenes()
+    }
+
+    private fun applySuggestion(cuts: List<Long>, d: Long) {
+        suggesting = false
+        val (sa, sb) = app.videobrowser.player.player.MainPartMath.suggest(cuts, d)
+        a = sa; b = sb; target = 'A'
+        Toast.makeText(context, if (sa == 0L && sb == d) "No clear intro or credits found: drag A and B yourself" else "✨ ${Format.dur(sa)}–${Format.dur(sb)}: check both ends, then ✓ Keep", Toast.LENGTH_LONG).show()
+        tile?.player?.seekTo(sa)
+        paint()
+    }
+    private lateinit var categoryButton: TextView
+    /** 🗂 Tags given to each clip saved from here on (until changed). */
+    internal var nextTags: Set<String> = emptySet()
+        private set
+
+    private fun knownTags() = (Store.allTags(private = false) + Store.allTags(private = true)).map { it.first }.distinct()
+        .let { all -> if (activity.privatePlayer()) all else Store.allTags(private = false).map { it.first } }
+
+    private fun chooseCategory() {
+        app.videobrowser.player.ui.TagDialog.show(context, "🗂 Category for the clips you save next", knownTags(), nextTags) { chosen ->
+            nextTags = chosen
+            categoryButton.text = if (chosen.isEmpty()) "🗂 Category: none" else "🗂 " + chosen.joinToString(" ") { "#$it" }
+        }
+    }
+
+    /** A clip just saved gets the category chosen. */
+    private fun categorize(key: String, c: Clip): Clip =
+        if (nextTags.isEmpty()) c else c.copy(tags = (c.tags + nextTags).distinct()).also { Store.updateClip(key, it) }
     private val nudgeButtons = ArrayList<TextView>()
 
     /** Inside a clip (the strip closed up on part of the video): the finer steps. */
@@ -181,8 +224,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 addView(context.pill("✓ Keep this part", primary = true) { keepMainPart() }.named("clip:mainKeep"), lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+                addView(context.pill("✨ Suggest") { suggestMainPart() }.named("clip:mainSuggest"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
                 addView(context.pill("Skip") { skipMainPart() }.named("clip:mainSkip"), lp(WRAP, WRAP))
             }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            addView(mainCount, lp(MATCH, WRAP))
             named("clip:main")
         }
         markBox.addView(mainBox, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
@@ -248,6 +293,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(context.pill(if (Prefs.clipStars) "★ Save clip" else "✓ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f))
         }
         markBox.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        // 🗂 The category (tags) the next clips saved get, so scenes are sorted as they're marked.
+        categoryButton = context.pill("🗂 Category: none") { chooseCategory() }.named("clip:category")
+        markBox.addView(categoryButton, lp(WRAP, WRAP).apply { topMargin = dp(4) })
         val extras = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -586,7 +634,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         showTab(false)
         a = 0; b = d; target = 'A'
         askingMain = true
+        mainCount.text = if (MainBatch.active) "Video ${MainBatch.total - MainBatch.left} of ${MainBatch.total}" else ""
+        mainCount.visibility = if (MainBatch.active) VISIBLE else GONE
         mainBox.visibility = VISIBLE
+        // ✨ Its scenes are known already: A and B start at the likely intro's end and credits' start.
+        t.ref?.let { r -> SceneFinder.known(r.uri, d) }?.let { cuts ->
+            val (sa, sb) = app.videobrowser.player.player.MainPartMath.suggest(cuts, d)
+            a = sa; b = sb
+        }
         trim.zoomTo(null)
         paint()
     }
@@ -601,10 +656,13 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         val ref = t.ref ?: return
         if (!ready()) return
+        // One Main part per video: a new one takes the old one's place.
+        Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
         val c = Store.addClip(ref, a, b, 1, 0, null)
         Store.updateClip(ref.key, c.copy(name = ClipNames.MAIN))
         Prefs.setMainPartAsked(ref.key)
         endMainPart()
+        if (MainBatch.active) { a = -1; b = -1; target = 'A'; activity.nextInMainBatch(t); return }
         Toast.makeText(context, "✓ ${ClipNames.MAIN}: ${Format.dur(c.start)}–${Format.dur(c.end)}. Now mark clips inside it, or 🎬 Find scenes.", Toast.LENGTH_LONG).show()
         trim.zoomTo(c.start..c.end)
         a = -1; b = -1; target = 'A'
@@ -617,6 +675,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         tile?.ref?.let { Prefs.setMainPartAsked(it.key) }
         endMainPart()
         a = -1; b = -1; target = 'A'
+        val t = tile
+        if (MainBatch.active && t != null) { activity.nextInMainBatch(t); return }
         activity.hideClips()
     }
 
@@ -624,8 +684,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         val ref = t.ref ?: return
         if (!ready()) return
-        Store.addClip(ref, a, b, repeat, rating, t.currentZoom())
-        Toast.makeText(context, "Clip saved (${Format.precise(a)}–${Format.precise(b)})", Toast.LENGTH_SHORT).show()
+        categorize(ref.key, Store.addClip(ref, a, b, repeat, rating, t.currentZoom()))
+        Toast.makeText(context, "Clip saved (${Format.precise(a)}–${Format.precise(b)})" + if (nextTags.isEmpty()) "" else " in " + nextTags.joinToString(" ") { "#$it" }, Toast.LENGTH_SHORT).show()
         a = -1; b = -1; target = 'A'
         paint()
     }
@@ -654,8 +714,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         sceneButton.text = "🎬 Find scenes"
         val cuts = scan.cuts
-        if (cuts == null) { sceneLabel.text = "Couldn't look through this video"; return }
+        if (cuts == null) { sceneLabel.text = "Couldn't look through this video"; suggesting = false; return }
         showScenes(cuts, scan.durationMs)
+        if (suggesting && askingMain) applySuggestion(cuts, scan.durationMs)
     }
 
     private fun showScenes(cuts: List<Long>, durationMs: Long) {
@@ -690,7 +751,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         var n = 0
         for (r in scenes) {
             if (r.last - r.first < app.videobrowser.player.player.ClipPlan.MIN_CLIP_MS || (r.first to r.last) in have) continue
-            Store.addClip(ref, r.first, r.last, repeat, rating, null)
+            categorize(ref.key, Store.addClip(ref, r.first, r.last, repeat, rating, null))
             n++
         }
         Toast.makeText(context, if (n == 0) "They're all saved already" else "Saved $n clip${if (n == 1) "" else "s"}: ▤ Saved clips", Toast.LENGTH_SHORT).show()
@@ -763,6 +824,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private fun rowText(n: Int, c: Clip, start: Long, end: Long) =
         "$n. " + (tile?.ref?.let { ClipNames.shown(it, c.copy(start = start, end = end)) + " · " } ?: if (c.name.isNotBlank()) "${c.name} · " else "") +
             "${Format.precise(start)}–${Format.precise(end)}" +
+            (if (c.tags.isEmpty()) "" else "  " + c.tags.joinToString(" ") { "#$it" }) +
             (if (Prefs.clipStars) "  " + Format.stars(c.rating) else "") + (if (c.repeat > 1) "  ${c.repeat}×" else "") +
             (c.zoom?.let { "  🔍" + String.format(java.util.Locale.US, "%.1f×", it.s) } ?: "") +
             (if (!c.on) "  (off)" else "")
@@ -859,6 +921,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             menu.add(0, 1, 1, "Set A and B from this clip (to trim it)")
             menu.add(0, 2, 2, if (c.on) "Turn off (leave out of loops, the wall and My clips)" else "Turn on")
             menu.add(0, 9, 0, "✏ Rename…")
+            menu.add(0, 10, 0, "🗂 Category (tags)…")
             menu.add(0, 5, 1, "✏ Edit start and end times…")
             menu.add(0, 6, 2, "⬇ Save this clip as a video file…")
             menu.add(0, 7, 2, "🎬 Edit this clip: cut, keep or split parts…")
@@ -877,6 +940,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                     }
                     2 -> { Store.updateClip(key, c.copy(on = !c.on)); paintList() }
                     9 -> renameClip(key, c)
+                    10 -> app.videobrowser.player.ui.TagDialog.show(context, "🗂 Category for this clip", knownTags(), c.tags.toSet()) { chosen ->
+                        Store.updateClip(key, c.copy(tags = chosen.toList())); paintList()
+                    }
                     5 -> editTimes(key, c)
                     6 -> tile?.ref?.let { activity.saveClipAsVideo(it, c) }
                     7 -> tile?.let { activity.editClip(it, c) }
