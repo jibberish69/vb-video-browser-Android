@@ -4088,6 +4088,27 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun clipsTurnOnOrOffForTheVideosMadeFromThem() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val first = Store.addClip(ref(0), 1_000, 3_000, 1, 0, null)
+        Store.addClip(ref(1), 5_000, 9_000, 1, 0, null)
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle(20)
+        // ☐ The first one out: it still shows (dimmed), and can come back.
+        val tile = (0..1).first { i -> treeText(named(clips, "clips:tile$i")!!).contains("01:3") || treeText(named(clips, "clips:tile$i")!!).contains("00:02") }
+        named(clips, "clips:use$tile")!!.performClick(); idle()
+        assertTrue(!Store.clips(ref(0).key).single { it.id == first.id }.on)
+        assertTrue("still listed", treeText(clips.window.decorView).contains("☐"))
+        // ⬇ Save as one video: only the clips that are on.
+        named(clips, "clips:save")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val e = Store.edits(false).first { it.name.startsWith("My clips") }
+        assertEquals(listOf(ref(1).key), e.parts.map { it.video.key })
+        Exports.cancel(app, e.id)
+        named(clips, "clips:use$tile")!!.performClick(); idle()
+        assertTrue("back on", Store.clips(ref(0).key).single { it.id == first.id }.on)
+    }
+
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))

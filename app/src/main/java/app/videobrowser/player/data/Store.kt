@@ -509,9 +509,9 @@ object Store {
 
     /** Clips from normal videos, or (private = true) only from private ones. */
     @Synchronized
-    fun allClips(private: Boolean = false): List<ClipRef> = if (private && Privacy.decoy) emptyList() else
+    fun allClips(private: Boolean = false, withOff: Boolean = false): List<ClipRef> = if (private && Privacy.decoy) emptyList() else
         records.values.filter { (it.ref.key in privateKeys) == private }
-            .flatMap { r -> r.clips.filter { it.on }.map { ClipRef(r.ref, it) } }
+            .flatMap { r -> r.clips.filter { withOff || it.on }.map { ClipRef(r.ref, it) } }
             .sortedByDescending { it.clip.created }
 
     /** 🏷 Every tag on these clips (normal ones, or private ones), with how many clips have it, most used first. */

@@ -292,7 +292,8 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
 
     /** ⬇ The clips shown (stars and search applied), in play-in-order order, as one video file. */
     private fun saveShownAsVideo() {
-        val inOrder = shown.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start }))
+        // ☑ Only the clips turned on go into the video.
+        val inOrder = shown.filter { it.clip.on }.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start }))
         val parts = app.videobrowser.player.player.EditPlan.fromClips(inOrder.map { it.video to it.clip })
         if (parts.isEmpty()) {
             android.widget.Toast.makeText(this, "No clips to save here", android.widget.Toast.LENGTH_SHORT).show()
@@ -305,8 +306,9 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
     }
 
     private fun refresh() {
-        all = if (withPrivate && Privacy.unlocked) (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
-            else Store.allClips(private = isPrivate)
+        // ☑ Clips turned off show too (dimmed), so they can be turned back on.
+        all = if (withPrivate && Privacy.unlocked) (Store.allClips(private = false, withOff = true) + Store.allClips(private = true, withOff = true)).sortedByDescending { it.clip.created }
+            else Store.allClips(private = isPrivate, withOff = true)
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         paintTags()
         shown = all.filter { c ->
@@ -559,7 +561,14 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             h.tile.setOnLongClickListener { togglePick(c); true }
             h.tile.more.setOnClickListener { menuFor(c, it) }
             // ⚙ Stars off: ⬇ save it as a file and 🎬 put it in an edit, one tap each.
-            h.tile.tools.visibility = if (Prefs.clipStars || picked.isNotEmpty()) View.GONE else View.VISIBLE
+            h.tile.save.visibility = if (Prefs.clipStars || picked.isNotEmpty()) View.GONE else View.VISIBLE
+            h.tile.edit.visibility = h.tile.save.visibility
+            // ☑ In or out of videos made from the clips (and loops, the wall, play in order).
+            h.tile.use.text = if (c.clip.on) "☑" else "☐"
+            h.tile.use.contentDescription = if (c.clip.on) "In: tap to leave this clip out" else "Out: tap to use this clip"
+            h.tile.use.setOnClickListener { Store.updateClip(c.video.key, c.clip.copy(on = !c.clip.on)); refresh() }
+            h.tile.use.named("clips:use$position")
+            if (!c.clip.on && picked.isEmpty()) h.tile.alpha = 0.5f
             h.tile.save.setOnClickListener { saveOne(c) }
             h.tile.edit.setOnClickListener { addToEdit(c) }
             h.tile.save.named("clips:save$position")
@@ -582,6 +591,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
         val save: TextView
         val edit: TextView
         val tools: LinearLayout
+        val use: TextView
 
         init {
             orientation = VERTICAL
@@ -591,7 +601,8 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             setBackgroundResource(out.resourceId)
             save = context.barButton("⬇", "Save this clip as a video file") {}
             edit = context.barButton("🎬", "Add this clip to an edit") {}
-            tools = LinearLayout(context).apply { orientation = HORIZONTAL; addView(save); addView(edit) }
+            use = context.barButton("☑", "In or out of videos made from the clips") {}.apply { textSize = 18f }
+            tools = LinearLayout(context).apply { orientation = HORIZONTAL; addView(use); addView(save); addView(edit) }
             val frame = AspectFrame(context, 16f / 9f)
             image.scaleType = ImageView.ScaleType.CENTER_CROP
             image.setBackgroundColor(context.color(R.color.surface))

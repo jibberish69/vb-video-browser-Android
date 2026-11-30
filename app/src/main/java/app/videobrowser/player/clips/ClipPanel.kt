@@ -724,6 +724,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val buttons = LinearLayout(c0).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            // ☑ In or out of the loops, the wall and videos made from the clips.
+            addView(c0.barButton(if (c.on) "☑" else "☐", if (c.on) "In: tap to leave this clip out" else "Out: tap to use this clip") {
+                Store.updateClip(key, cur.copy(on = !cur.on)); paintList()
+            }.apply { textSize = 18f; named("clip:use$n") })
             addView(label, lp(0, WRAP, 1f))
             addView(c0.iconButton(R.drawable.ic_play, "Play this clip") { playClip(cur, cur.repeat, label2) })
             addView(c0.iconButton(R.drawable.ic_repeat, "Repeat this clip") { playClip(cur, -1, label2) })
