@@ -147,6 +147,9 @@ object Exports {
             if (nowPrivate) j.private = true
             any = true
         }
+        // The one being made: its inputs are in use as they are, but what was saved for the video it's
+        // made from is now under the new reference (its clips and history go with the new file from there).
+        current?.let { j -> if (j.original?.let(::moved) == true) { j.original = to; any = true } }
         for (i in done.indices) {
             var d = done[i]
             // The video it was made from, wherever its own file is: ↩ Replace the original deletes it where it is now.

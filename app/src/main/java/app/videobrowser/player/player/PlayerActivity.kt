@@ -803,7 +803,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** ✂ The next video picked to set its Main part (or done: back to the library). */
     internal fun nextInMainBatch(tile: VideoTile) {
-        val next = MainBatch.next()
+        // Hidden since it was picked: never opened in this player (as with the queue).
+        var next = MainBatch.next()
+        while (next != null && !allowed(next)) next = MainBatch.next()
         if (next == null) {
             Toast.makeText(this, "✓ That was the last one", Toast.LENGTH_SHORT).show()
             hideClips()

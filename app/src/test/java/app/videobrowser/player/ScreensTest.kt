@@ -4220,6 +4220,20 @@ class ScreensTest {
         assertEquals(45_000L to 160_000L, Store.clips(ref(1).key).single().let { it.start to it.end })
     }
 
+    @Test fun aBatchVideoHiddenMeanwhileIsNeverOpenedInThePublicPlayer() {
+        MainBatch.stop()
+        val first = MainBatch.start(listOf(ref(0), ref(2), ref(1)), private = false)!!
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(first))))
+        idle()
+        val t = a.tiles.single()
+        a.onVideoReady(t); idle()
+        Store.setPrivate(listOf(ref(2)), true)
+        named(a, "clip:mainSkip")!!.performClick(); idle()
+        assertEquals("the hidden one is passed over", ref(1).key, t.ref!!.key)
+        MainBatch.stop()
+        a.finish()
+    }
+
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))
