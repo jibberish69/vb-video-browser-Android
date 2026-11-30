@@ -11,6 +11,7 @@ import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
@@ -32,6 +33,32 @@ class SettingsActivity : VBActivity() {
     private lateinit var jumps: LinearLayout
     private lateinit var nothing: android.widget.TextView
     private var query = ""
+
+    /** 💾 Writes the backup to the file picked (the private area's too only while it's unlocked). */
+    private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val text = Store.backupText(Privacy.unlocked && !Privacy.decoy)
+        val ok = runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray()) } }.isSuccess
+        android.widget.Toast.makeText(this, if (ok) "💾 Backup saved" else "The backup couldn't be saved there", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private val openBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val text = runCatching { contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
+        restoreFrom(text)
+    }
+
+    /** 📂 Adds a backup's contents to what's here (nothing is taken away). */
+    internal fun restoreFrom(text: String?) {
+        val got = text?.let { Store.restore(it) }
+        android.widget.Toast.makeText(
+            this,
+            if (got == null) "That file isn't a VB Player backup"
+            else "📂 Restored: ${got.videos} videos' clips and history, ${got.edits} new edits, ${got.playlists} new playlists",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        if (got != null) { Store.flush(); build() }
+    }
 
     /** One setting on the screen: its view, its words (to search), and the heading it's under. */
     private class Block(val view: android.view.View, val words: String, val header: android.view.View?)
@@ -304,6 +331,19 @@ class SettingsActivity : VBActivity() {
         }, "show the tips again", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("✨ What's new") { WhatsNew.show(this) {} }, "whats new update version", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("❓ Help and tutorials") { Help.show(this) }, "help how to tutorials practice welcome", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
+        section("💾 Backup")
+        val withPrivate = Privacy.unlocked && !Privacy.decoy
+        val n = Store.backupCount(withPrivate)
+        add(text("Your clips, marks, categories, timelines, edits, playlists, favorites and history, in one file you keep (Drive, the PC, anywhere). " +
+            "Not the videos themselves: after a new phone or a reinstall, copy the videos over and Restore finds them by name and size. " +
+            (if (withPrivate) "The private area is unlocked, so its clips and names are included: keep the file somewhere safe."
+            else "The private area's aren't included unless it's unlocked first."), 13f, R.color.muted), "backup restore save file", lp(MATCH, WRAP))
+        add(pill("💾 Save a backup (${n.videos} videos, ${n.edits} edits)") {
+            saveBackup.launch("VB Player backup ${java.time.LocalDate.now()}.json")
+        }.named("settings:backup"), "backup save file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("📂 Restore a backup…") { openBackup.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }.named("settings:restore"),
+            "backup restore file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         section("🕘 History and reset")
         add(pill("Clear watch history") {

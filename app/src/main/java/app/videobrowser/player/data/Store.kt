@@ -620,6 +620,65 @@ object Store {
         if (into.sound == 0) into.sound = from.sound
     }
 
+    /* ---------- 💾 backup ---------- */
+
+    /** How many videos, edits and playlists a backup or a restore held. */
+    class BackupCount(val videos: Int, val edits: Int, val playlists: Int)
+
+    /**
+     * 💾 Everything saved about the videos (clips, marks, favorites, history, edits and timelines,
+     * playlists), as text to keep in a file. The private area's only with [withPrivate] (it's
+     * unlocked). The videos themselves aren't in it: a backup is matched to them by name and size.
+     */
+    @Synchronized
+    fun backupText(withPrivate: Boolean): String {
+        val recs = records.filter { withPrivate || it.key !in privateKeys }
+        val eds = edits.values.filter { withPrivate || !isPrivateEdit(it) }
+        val lists = playlists.values.filter { withPrivate || (!it.private && it.videos.none { v -> v.key in privateKeys }) }
+        return Codec.encode(recs, if (withPrivate) privateKeys else emptySet(), eds, lists, days)
+    }
+
+    @Synchronized
+    fun backupCount(withPrivate: Boolean) = BackupCount(
+        records.count { withPrivate || it.key !in privateKeys },
+        edits.values.count { withPrivate || !isPrivateEdit(it) },
+        playlists.values.count { withPrivate || !it.private },
+    )
+
+    /**
+     * 💾 A backup read back in. Nothing here is taken away: clips and marks are added to what a
+     * video has, the higher views and play time are kept, edits and playlists not here yet are
+     * added, and what was private in the backup is private here. Null if [text] isn't a backup.
+     */
+    fun restore(text: String): BackupCount? {
+        val recs = runCatching { Codec.decode(text) }.getOrNull() ?: return null
+        val priv = runCatching { Codec.decodePrivate(text) }.getOrDefault(emptySet())
+        val eds = runCatching { Codec.decodeEdits(text) }.getOrDefault(emptyList())
+        val lists = runCatching { Codec.decodePlaylists(text) }.getOrDefault(emptyList())
+        val dayMs = runCatching { Codec.decodeDays(text) }.getOrDefault(emptyMap())
+        if (recs.isEmpty() && eds.isEmpty() && lists.isEmpty()) return null
+        var e = 0
+        var p = 0
+        synchronized(this) {
+            for ((key, r) in recs) {
+                val have = records[key]
+                if (have == null) { records[key] = r; continue }
+                val views = maxOf(have.views, r.views)
+                val play = maxOf(have.playMs, r.playMs)
+                absorb(have, r)
+                have.views = views
+                have.playMs = play
+            }
+            privateKeys.addAll(priv)
+            for (x in eds) if (x.id !in edits) { edits[x.id] = x; e++ }
+            for (x in lists) if (x.id !in playlists) { playlists[x.id] = x; p++ }
+            for ((d, ms) in dayMs) days[d] = maxOf(days[d] ?: 0L, ms)
+        }
+        changed()
+        privacyChanged()
+        return BackupCount(recs.size, e, p)
+    }
+
     /** Forgets resume points, views and play time; keeps favorites and clips. */
     fun clearHistory() {
         synchronized(this) {

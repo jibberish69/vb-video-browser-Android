@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("💾", "⚙ Settings → Backup: save your clips, categories, timelines, playlists and history to a file, and restore it after a new phone or a reinstall. Restoring only adds; nothing is taken away."),
         Line("🗂", "Categories: pick 🗂 Category in the clip tools and every clip you save next gets it. Clips tab → 🗂 Combine by category gathers a category's clips from every video into one timeline (or one for each)."),
         Line("✨", "Where does it really start and end? now has ✨ Suggest: it finds the scene changes and places A after the intro and B before the credits."),
         Line("✂", "Long-press videos → ⋯: set start and end one video after another, or the same trim for all (a series' intro and credits)."),

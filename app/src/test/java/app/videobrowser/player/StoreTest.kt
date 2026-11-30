@@ -241,6 +241,40 @@ class StoreTest {
         assertEquals("its clips stay", 1, back.clips.size)
     }
 
+    @Test fun aBackupBringsEverythingBackWithoutTakingAnythingAway() {
+        val v = VideoRef("content://media/external/video/media/60", "Trip.mp4", 9_000, durationMs = 60_000)
+        val secret = VideoRef("content://media/external/video/media/61", "Secret.mp4", 8_000, durationMs = 60_000)
+        Store.addView(v); Store.setFavorite(v, true)
+        val clip = Store.addClip(v, 1_000, 5_000, 1, 0, null)
+        Store.updateClip(v.key, clip.copy(tags = listOf("goals")))
+        Store.addMark(v, 30_000)
+        Store.addClip(secret, 2_000, 4_000, 1, 0, null)
+        Store.setPrivate(listOf(secret), true)
+        val edit = Store.saveEdit(Edit(Store.newEditId(), "Cut", listOf(EditPart(v, 0, 4_000))))
+        val public = Store.backupText(withPrivate = false)
+        assertTrue("nothing private in it unless unlocked", !public.contains("Secret.mp4"))
+        val all = Store.backupText(withPrivate = true)
+        assertTrue(all.contains("Secret.mp4"))
+        // A new phone: nothing saved; then one clip made before the restore.
+        Store.resetForTest()
+        val later = Store.addClip(v, 40_000, 45_000, 1, 0, null)
+        val got = Store.restore(all)!!
+        assertEquals(2, got.videos)
+        assertEquals(1, got.edits)
+        val clips = Store.clips(v.key)
+        assertEquals("the backup's clip and the one made since", setOf(clip.id, later.id), clips.map { it.id }.toSet())
+        assertEquals(listOf("goals"), clips.first { it.id == clip.id }.tags)
+        assertEquals(listOf(30_000L), Store.marks(v.key))
+        assertTrue(Store.isFavorite(v.key))
+        assertTrue("still private", Store.isPrivate(secret.key))
+        assertEquals("Cut", Store.edit(edit.id)!!.name)
+        // Restored twice: nothing doubled.
+        Store.restore(all)
+        assertEquals(2, Store.clips(v.key).size)
+        assertEquals(1, Store.get(v.key)!!.views)
+        assertEquals("not a backup", null, Store.restore("hello"))
+    }
+
     @Test fun aBlendIsKeptWithTheEdit() {
         val e = Store.saveEdit(Edit(Store.newEditId(), "Blended", listOf(EditPart(ref, 0, 4_000), EditPart(ref, 9_000, 12_000)), fadeMs = 1_000, blend = true))
         val back = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), edits = listOf(e))).single()
