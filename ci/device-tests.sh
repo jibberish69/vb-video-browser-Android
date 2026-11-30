@@ -17,7 +17,11 @@ adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow || adb shell appop
 # for the test of adding a second video to one playing (the reported crash): the test videos
 # bundled with the tests are tiny, so they never fill a player's read-ahead.
 # (Not on GitHub's machines: installed here, after refreshing the package lists, which may be stale.)
-command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; } || true
+# A mirror can be mid-update ("Unable to locate package"): tried a few times before giving up.
+for try in 1 2 3 4; do
+  command -v ffmpeg >/dev/null && break
+  { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; } || sleep 15
+done
 for n in 1 2; do
   if command -v ffmpeg >/dev/null; then
     ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1920x1080:rate=30,noise=alls=40:allf=t+u" \

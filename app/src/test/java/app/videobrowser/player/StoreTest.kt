@@ -227,6 +227,26 @@ class StoreTest {
         assertEquals("the original keeps its own", 2, Store.get(v.key)!!.clips.size)
     }
 
+    @Test fun aVideoIsWatchedToTheEndOnlyWhenReallyPlayedThere() {
+        val short = VideoRef("content://media/external/video/media/60", "Short.mp4", 1_000, durationMs = 8_000)
+        Store.savePosition(short, 0, 8_000)
+        assertEquals("opened and left: not watched", 0L, Store.get(short.key)!!.done)
+        Store.savePosition(short, 7_500, 8_000)
+        assertTrue(Store.get(short.key)!!.done > 0)
+        val long = VideoRef("content://media/external/video/media/61", "Long.mp4", 2_000, durationMs = 600_000)
+        Store.savePosition(long, 300_000, 600_000)
+        assertEquals(0L, Store.get(long.key)!!.done)
+        Store.savePosition(long, 595_000, 600_000)
+        assertTrue(Store.get(long.key)!!.done > 0)
+        // Kept for its favourite, and one waiting in Recently deleted: clearing history clears "watched" too.
+        Store.setFavorite(long, true); Store.setFavorite(short, true)
+        Store.toBin(listOf(short))
+        Store.clearHistory()
+        Store.fromBin(listOf(short))
+        assertEquals(0L, Store.get(long.key)!!.done)
+        assertEquals(0L, Store.get(short.key)!!.done)
+    }
+
     @Test fun clearingWatchHistoryAlsoClearsVideosInRecentlyDeleted() {
         val v = VideoRef("content://media/external/video/media/50", "Watched.mp4", 9_000, durationMs = 60_000)
         Store.addView(v); Store.savePosition(v, 30_000, 60_000); Store.setFavorite(v, true)

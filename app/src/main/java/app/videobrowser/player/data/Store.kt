@@ -165,7 +165,8 @@ object Store {
         // Near the end counts as finished, so the next play starts at the beginning.
         val finished = durationMs > 0 && pos > durationMs - 10_000
         r.pos = if (finished) 0 else pos
-        if (finished) r.done = System.currentTimeMillis()
+        // Watched to the end: really played up to it (opening a ten-second video and leaving isn't that).
+        if (finished && pos > 0 && pos >= durationMs * 9 / 10) r.done = System.currentTimeMillis()
         if (durationMs > 0 && r.ref.durationMs <= 0) r.ref = r.ref.copy(durationMs = durationMs)
         changed()
     }
@@ -698,11 +699,11 @@ object Store {
             val it = records.values.iterator()
             while (it.hasNext()) {
                 val r = it.next()
-                r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0
+                r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0
                 if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.ref.key !in privateKeys) it.remove()
             }
             // 🗑 And the videos waiting in Recently deleted: restoring one doesn't bring its history back.
-            for (r in bin.values) { r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0 }
+            for (r in bin.values) { r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0 }
         }
         changed()
     }
