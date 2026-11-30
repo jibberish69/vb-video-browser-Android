@@ -465,16 +465,24 @@ class LibraryPanel(
             return
         }
         spinner.visibility = VISIBLE
+        // The list as it was last time shows at once (while still unlocked); the phone is looked through again behind it.
+        privateCache?.takeIf { Privacy.unlocked && !loaded }?.let { last ->
+            all = last.filter { Store.isPrivate(it.key) }
+            if (all.isNotEmpty()) { loaded = true; buildChips(); refresh() }
+        }
+        if (!loaded) showLoading()
         val app = context.applicationContext
-        io.execute {
-            val hidden = HiddenRepo.load(app)
+        // Its own worker, so it never waits behind the main library's loading; and each step on its
+        // own, so one that fails (a folder no longer allowed, say) doesn't leave the list empty.
+        privateIo.execute {
+            val hidden = runCatching { HiddenRepo.load(app) }.getOrElse { HiddenRepo.Result(emptyList(), emptyMap(), searchedPhone = false) }
             // Private videos VB Player made from private edits, in its own storage.
-            val made = VideoFiles.privateVideos(app) { f ->
-                Store.get(VideoRef.keyOf(f.name, f.length()))?.ref?.durationMs ?: 0
-            }
+            val made = runCatching {
+                VideoFiles.privateVideos(app) { f -> Store.get(VideoRef.keyOf(f.name, f.length()))?.ref?.durationMs ?: 0 }
+            }.getOrDefault(emptyList())
             // Gallery videos the vault already has copies of (by the gallery entry, never by name).
-            val copied = Vault.copiedFrom(app)
-            val phone = if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList()
+            val copied = runCatching { Vault.copiedFrom(app) }.getOrDefault(emptySet())
+            val phone = runCatching { if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList() }.getOrDefault(emptyList())
             main.post {
                 spinner.visibility = GONE
                 // Hidden files belong to the private area, so they never show up anywhere else.
@@ -495,12 +503,20 @@ class LibraryPanel(
                 val saved = Store.all(private = true).map { it.ref }
                     .filter { it.key !in keys && (it.isRemote || it.uri in readable) }
                 all = (found + saved).distinctBy { it.uri }
+                privateCache = all
                 loaded = true
                 buildChips()
                 refresh()
                 listener.onScanned(hidden)
             }
         }
+    }
+
+    /** While the private area's videos are being looked for the first time: say so, not an empty screen. */
+    private fun showLoading() {
+        message.text = "⏳ Getting your private videos…"
+        messageButton.visibility = GONE
+        messageBox.visibility = VISIBLE
     }
 
     private fun showGalleryNote() {
@@ -1336,6 +1352,12 @@ class LibraryPanel(
         private const val TYPE_HEADER = 1
         private const val TYPE_ROW = 2
         private val io = Executors.newSingleThreadExecutor()
+        private val privateIo = Executors.newSingleThreadExecutor()
+        /** 🔒 The private area's videos as last found: shown at once the next time it opens (only while unlocked). */
+        @Volatile private var privateCache: List<VideoRef>? = null
+
+        /** Locked: nothing of the private area is kept ready. */
+        fun forgetPrivate() { privateCache = null }
     }
 }
 

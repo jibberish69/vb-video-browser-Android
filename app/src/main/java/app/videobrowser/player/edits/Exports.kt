@@ -148,7 +148,9 @@ object Exports {
             any = true
         }
         for (i in done.indices) {
-            val d = done[i]
+            var d = done[i]
+            // The video it was made from, wherever its own file is: ↩ Replace the original deletes it where it is now.
+            if (d.original?.let(::moved) == true) { d = d.copy(original = to); done[i] = d; any = true }
             if (d.video?.key != from.key && d.video?.uri != from.uri) continue
             done[i] = d.copy(video = to, name = to.name.substringBeforeLast('.'), private = nowPrivate)
             any = true

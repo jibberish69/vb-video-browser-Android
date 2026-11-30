@@ -244,6 +244,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private lateinit var frameAhead: TextView
     private val buttonsRow = LinearLayout(context)
     private val compactSlot = LinearLayout(context)
+    /** A narrow tile (four on an upright phone): how far along, as a thin line where the seek bar has no room. */
+    private val thinLine = android.widget.ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
+    /** A narrow tile: its bar holds ▶, 🔊, ✕ and ⋯ (and jumps below) instead of a seek bar too short to use. */
+    private var narrow = false
+
+    private fun showAt(progress: Int) {
+        seek.progress = progress
+        if (narrow) thinLine.progress = progress
+    }
     private val bubble: TextView
     private val loopChip: TextView
     private val message: TextView
@@ -454,6 +463,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             setBackgroundResource(R.drawable.bar_bg)
             setPadding(dp(4), dp(14), dp(4), dp(2))
             addView(loopChip, lp(WRAP, WRAP).apply { marginStart = dp(8); bottomMargin = dp(4) })
+            thinLine.max = SEEK_MAX
+            thinLine.progressTintList = ColorStateList.valueOf(context.color(R.color.accent))
+            thinLine.visibility = GONE
+            addView(thinLine, lp(MATCH, dp(3)).apply { marginStart = dp(6); marginEnd = dp(6) })
             addView(row1, lp(MATCH, WRAP))
             addView(buttonsRow, lp(MATCH, WRAP))
         }
@@ -1764,7 +1777,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val t = (barPosition() + step).coerceIn(0L, if (d > 0) d else Long.MAX_VALUE)
         player.setSeekParameters(SeekParameters.EXACT)
         seekOnBar(t)
-        if (d > 0) seek.progress = ((t * SEEK_MAX) / d).toInt()
+        if (d > 0) showAt(((t * SEEK_MAX) / d).toInt())
         time.text = Format.hundredths(t)
         lastStepAt = SystemClock.elapsedRealtime()
     }
@@ -1898,6 +1911,33 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         buttonsRow.removeAllViews()
         val c = context
         val more = c.iconButton(R.drawable.ic_more, "More: everything else for this video") { host.onMore(this, it) }.named("tile:more")
+        narrow = compact && width in 1 until dp(330)
+        seek.visibility = if (narrow) GONE else VISIBLE
+        thinLine.visibility = if (narrow) VISIBLE else GONE
+        if (narrow) {
+            // No room for a seek bar worth touching: the row is ▶ 🔊 ✕ ⋯, spread out, with a thin line
+            // for how far along, and the jumps on a row below when the tile is tall enough.
+            thinLine.progress = seek.progress
+            fun spread(v: View) { compactSlot.addView(v, lp(0, WRAP, 1f)) }
+            spread(soundButton)
+            if (many) spread(c.iconButton(R.drawable.ic_close, "Close this video") { host.onClose(this@VideoTile) }.named("tile:close"))
+            spread(more)
+            (compactSlot.layoutParams as LinearLayout.LayoutParams).apply { width = 0; weight = 1f }
+            compactSlot.requestLayout()
+            time.visibility = GONE
+            jumpBack.visibility = GONE
+            jumpAhead.visibility = GONE
+            val tall = height == 0 || height >= dp(190)
+            buttonsRow.visibility = if (tall) VISIBLE else GONE
+            if (tall) {
+                val back = backSecs()
+                val ahead = fwdSecs()
+                buttonsRow.addView(c.barButton("−$back", "Back $back seconds") { seekBy(-back * 1000L) }.named("tile:back"), lp(0, WRAP, 1f))
+                buttonsRow.addView(c.barButton("+$ahead", "Ahead $ahead seconds") { seekBy(ahead * 1000L) }.named("tile:ahead"), lp(0, WRAP, 1f))
+            }
+            return
+        }
+        (compactSlot.layoutParams as LinearLayout.LayoutParams).apply { width = WRAP; weight = 0f }
         if (compact) {
             compactSlot.addView(soundButton)
             // ＋ stays in sight on the first video (with several, the others keep just sound and ⋯).
@@ -2527,7 +2567,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             // An edit: the whole edit's time (its parts at their speeds), the bar spanning all of it.
             val t = editPosition()
             val d = barDuration()
-            if (d > 0) seek.progress = ((t * SEEK_MAX) / d).toInt()
+            if (d > 0) showAt(((t * SEEK_MAX) / d).toInt())
             val left = Prefs.showRemaining
             time.text = when {
                 compact -> if (left) "−${Format.dur((d - t).coerceAtLeast(0))}" else Format.dur(t)
@@ -2536,7 +2576,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             }
         } else if (!seeking && controlsShown && SystemClock.elapsedRealtime() - lastStepAt > 1500) {
             val d = duration()
-            if (d > 0) seek.progress = ((pos * SEEK_MAX) / d).toInt()
+            if (d > 0) showAt(((pos * SEEK_MAX) / d).toInt())
             // A clip in a clips loop: the time in the video, and where the clip ends (the bar spans the clip).
             val clip = segment?.clip?.takeIf { mode == Mode.CLIPS }
             val left = Prefs.showRemaining

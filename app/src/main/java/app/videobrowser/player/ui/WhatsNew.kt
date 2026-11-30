@@ -21,6 +21,8 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("▦", "Small tiles (four on an upright phone) swap the seek bar, too short to use, for ▶, sound, ✕ close and ⋯ across the row, with skip buttons below and a thin line for how far along."),
+        Line("🔒", "The private area shows its videos at once when you come back to it, instead of an empty screen while it looks through the phone."),
         Line("⏪", "Hold a nudge button (−1 s, +0.1…) in the clip tools to set your own step. Inside a clip (🔍 closed up) they're finer: ±0.5 s and ±0.05."),
         Line("☑", "Each clip has a ☑ switch: off, it's left out of videos made from your clips (and loops and the wall) but stays listed, to turn back on."),
         Line("🧩", "The clip tools have a third tab, 🧩 Build: a timeline above the video's clips. ＋ adds a clip at the end (again to repeat it, in any order); tap a block to duplicate, move or remove it; ⬇ saves it."),
