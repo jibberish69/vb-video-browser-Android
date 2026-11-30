@@ -21,7 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🧽", "⋮ → Free up space: the videos you've finished, haven't opened in three months, or that are simply the biggest. Tick the ones to go and delete them together."),
+        Line("🧽", "⋮ → Free up space: the videos you've watched to the end from now on, haven't opened in three months, or that are simply the biggest. Tick the ones to go and delete them together."),
         Line("🖐", "⚙ Settings → Screen → One-hand mode: the library's search and tools move to the bottom, and the player's bottom row gains ← Back and ♥."),
         Line("✨", "A smoother look: rounded thumbnails that fade in, tiles that give a little under your finger, and the clip and edit tools sliding up."),
         Line("🔊", "🧩 Build: tap a block → ⏩ Speed or 🔊 Volume to make that part faster, slower, quieter, louder or silent."),

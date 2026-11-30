@@ -1604,14 +1604,15 @@ object CleanupMath {
     const val MAX = 60
 
     /** What VB Player knows about a video: plays, where it stopped, when it was last opened. */
-    data class Seen(val views: Int = 0, val pos: Long = 0, val last: Long = 0, val fav: Boolean = false, val clips: Int = 0)
+    data class Seen(val views: Int = 0, val pos: Long = 0, val last: Long = 0, val fav: Boolean = false, val clips: Int = 0, val done: Long = 0)
 
     fun pick(videos: List<VideoRef>, seen: (VideoRef) -> Seen?, kind: Kind, now: Long): List<VideoRef> =
         videos.filter { v ->
             val s = seen(v) ?: Seen()
             when (kind) {
-                // Finished: played, and not stopped part-way.
-                Kind.WATCHED -> !s.fav && s.views > 0 && s.pos == 0L
+                // Finished: the video itself reached its end (a clip loop or an edit of it doesn't count),
+                // and it isn't part-way through again.
+                Kind.WATCHED -> !s.fav && s.done > 0 && s.pos == 0L
                 // The file's own date counts too: something just downloaded isn't stale yet.
                 Kind.STALE -> !s.fav && now - maxOf(s.last, v.modified) > STALE_MS
                 Kind.BIGGEST -> true

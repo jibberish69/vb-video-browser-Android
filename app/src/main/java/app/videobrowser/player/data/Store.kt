@@ -163,7 +163,9 @@ object Store {
         if (!keepHistory() || builtIn(ref)) return
         val r = touch(ref)
         // Near the end counts as finished, so the next play starts at the beginning.
-        r.pos = if (durationMs > 0 && pos > durationMs - 10_000) 0 else pos
+        val finished = durationMs > 0 && pos > durationMs - 10_000
+        r.pos = if (finished) 0 else pos
+        if (finished) r.done = System.currentTimeMillis()
         if (durationMs > 0 && r.ref.durationMs <= 0) r.ref = r.ref.copy(durationMs = durationMs)
         changed()
     }
@@ -797,6 +799,7 @@ object Store {
                 o.put("views", r.views)
                 o.put("fav", r.fav)
                 o.put("playMs", r.playMs)
+                if (r.done > 0) o.put("done", r.done)
                 if (r.loopClips) o.put("loopClips", true)
                 if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
                 if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
@@ -920,6 +923,7 @@ object Store {
                     views = o.optInt("views"),
                     fav = o.optBoolean("fav"),
                     playMs = o.optLong("playMs"),
+                    done = o.optLong("done"),
                     clips = clips,
                     loopClips = o.optBoolean("loopClips"),
                     subs = o.optString("subs"),

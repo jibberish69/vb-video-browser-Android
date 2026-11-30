@@ -105,6 +105,8 @@ class VideoRecord(
     var views: Int = 0,
     var fav: Boolean = false,
     var playMs: Long = 0,
+    /** When the video itself (not a clip loop or an edit of it) was last played to its end; 0: never. */
+    var done: Long = 0,
     val clips: MutableList<Clip> = mutableListOf(),
     /** Opening this video plays its clips in a loop (set by "Loop the clips", cleared by playing it normally). */
     var loopClips: Boolean = false,

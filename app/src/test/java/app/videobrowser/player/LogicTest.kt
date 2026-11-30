@@ -1047,13 +1047,14 @@ class LogicTest {
         fun v(n: String, size: Long, modified: Long = now - 200 * day) = VideoRef("content://media/external/video/media/$n", "$n.mp4", size, modified = modified)
         val done = v("done", 300); val half = v("half", 500); val loved = v("loved", 900); val fresh = v("fresh", 700, now - day); val never = v("never", 100)
         val seen = mapOf(
-            done.key to CM.Seen(views = 2, pos = 0, last = now - 2 * day),
+            done.key to CM.Seen(views = 2, pos = 0, last = now - 2 * day, done = now - 2 * day),
+            never.key to CM.Seen(views = 3, pos = 0, last = now - 120 * day),
             half.key to CM.Seen(views = 1, pos = 40_000, last = now - 100 * day),
-            loved.key to CM.Seen(views = 5, pos = 0, last = now - 300 * day, fav = true),
+            loved.key to CM.Seen(views = 5, pos = 0, last = now - 300 * day, fav = true, done = now - 300 * day),
         )
         val all = listOf(done, half, loved, fresh, never, v("empty", -1))
         fun names(k: CM.Kind) = CM.pick(all, { seen[it.key] }, k, now).map { it.name.removeSuffix(".mp4") }
-        assertEquals("played to the end, favourites kept out", listOf("done"), names(CM.Kind.WATCHED))
+        assertEquals("played to the end (clip loops alone don't count), favourites kept out", listOf("done"), names(CM.Kind.WATCHED))
         assertEquals("not opened in three months; a new file isn't stale", listOf("half", "never"), names(CM.Kind.STALE))
         assertEquals("biggest first, sizes known", listOf("loved", "fresh", "half", "done", "never"), names(CM.Kind.BIGGEST))
         assertEquals(800L, CM.total(listOf(done, half, v("empty", -1))))

@@ -721,6 +721,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         trim.zoomTo(c.start..c.end)
         a = -1; b = -1; target = 'A'
         t.player.seekTo(c.start)
+        // Scenes found before this: cut again to the part just kept, so none is saved from outside it.
+        if (scenes.isNotEmpty()) SceneFinder.known(ref.uri, t.duration())?.let { showScenes(it, t.duration()) }
         paint()
     }
 

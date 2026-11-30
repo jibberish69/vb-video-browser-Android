@@ -4245,13 +4245,16 @@ class ScreensTest {
     }
 
     @Test fun freeUpSpaceListsWatchedVideosToTickAndDelete() {
-        Store.addView(ref(2)); Store.savePosition(ref(2), 0, ref(2).durationMs)
+        Store.addView(ref(2)); Store.savePosition(ref(2), ref(2).durationMs - 1_000, ref(2).durationMs)
+        // Seen only as a clip loop: a view, no resume point, never finished.
+        Store.addView(ref(7))
         Store.addView(ref(3)); Store.savePosition(ref(3), 30_000, ref(3).durationMs)
         val c = open(Robolectric.buildActivity(CleanupActivity::class.java))
         idle()
         c.setVideosForTest(listOf(ref(2), ref(3), ref(7))); idle()
         assertTrue("the finished one is listed", treeText(c.window.decorView).contains(ref(2).name))
         assertTrue("one stopped part-way isn't", !treeText(c.window.decorView).contains(ref(3).name))
+        assertTrue("nor one only seen through its clips", !treeText(c.window.decorView).contains(ref(7).name))
         assertTrue(!named(c, "cleanup:delete")!!.isEnabled)
         named(c, "cleanup:tick0")!!.performClick(); idle()
         assertTrue((named(c, "cleanup:delete") as android.widget.TextView).text.toString().contains("Delete 1"))

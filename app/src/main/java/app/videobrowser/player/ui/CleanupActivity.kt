@@ -108,7 +108,7 @@ class CleanupActivity : VBActivity() {
     }
 
     private fun seen(v: VideoRef): CleanupMath.Seen? =
-        Store.get(v.key)?.let { CleanupMath.Seen(it.views, it.pos, it.last, it.fav, it.clips.size) }
+        Store.get(v.key)?.let { CleanupMath.Seen(it.views, it.pos, it.last, it.fav, it.clips.size, it.done) }
 
     private fun paint() {
         list.removeAllViews()
@@ -176,6 +176,7 @@ class CleanupActivity : VBActivity() {
                     val seenText = when {
                         s == null || s.views == 0 -> "never played"
                         s.pos > 0 -> "stopped at ${Format.dur(s.pos)}"
+                        s.done > 0 -> "watched to the end"
                         else -> "played ${s.views}×"
                     }
                     addView(text("${Format.size(v.size)} · ${Format.dur(v.durationMs)} · $seenText" + (if ((s?.clips ?: 0) > 0) " · ✂ ${s!!.clips}" else "") + (if (s?.fav == true) " · ♥" else ""), 12f, R.color.muted))
