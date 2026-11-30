@@ -1066,7 +1066,8 @@ object TimelineMath {
 
     /** The same clip (video, stretch, speed and framing), whatever else its video details say. */
     fun same(a: EditPart, b: EditPart) =
-        a.video.key == b.video.key && a.start == b.start && a.end == b.end && a.speed == b.speed && a.zoom == b.zoom
+        a.video.key == b.video.key && a.start == b.start && a.end == b.end && a.speed == b.speed && a.zoom == b.zoom &&
+            a.volume == b.volume
 
     /** An edit's parts as blocks: the same clip in a row is one block. */
     fun blocks(parts: List<EditPart>): List<Block> {
@@ -1589,4 +1590,34 @@ object MainBatch {
     }
 
     fun stop() { waiting.clear(); total = 0; owner = null }
+}
+
+/** 🧹 Free up space: which videos are worth a look, biggest first. */
+object CleanupMath {
+    enum class Kind(val label: String, val why: String) {
+        WATCHED("✓ Watched", "Played to the end at least once, and not a favourite."),
+        STALE("💤 Not played lately", "Not opened in three months (or never), and not a favourite."),
+        BIGGEST("🐘 Biggest", "The videos taking the most room."),
+    }
+
+    const val STALE_MS = 90L * 24 * 60 * 60 * 1000
+    const val MAX = 60
+
+    /** What VB Player knows about a video: plays, where it stopped, when it was last opened. */
+    data class Seen(val views: Int = 0, val pos: Long = 0, val last: Long = 0, val fav: Boolean = false, val clips: Int = 0)
+
+    fun pick(videos: List<VideoRef>, seen: (VideoRef) -> Seen?, kind: Kind, now: Long): List<VideoRef> =
+        videos.filter { v ->
+            val s = seen(v) ?: Seen()
+            when (kind) {
+                // Finished: played, and not stopped part-way.
+                Kind.WATCHED -> !s.fav && s.views > 0 && s.pos == 0L
+                // The file's own date counts too: something just downloaded isn't stale yet.
+                Kind.STALE -> !s.fav && now - maxOf(s.last, v.modified) > STALE_MS
+                Kind.BIGGEST -> true
+            }
+        }.filter { it.size > 0 }.sortedByDescending { it.size }.take(MAX)
+
+    /** "3 videos · 1.2 GB" worth of bytes. */
+    fun total(videos: Collection<VideoRef>): Long = videos.sumOf { it.size.coerceAtLeast(0) }
 }

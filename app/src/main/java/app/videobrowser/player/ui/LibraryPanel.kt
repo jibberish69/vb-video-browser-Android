@@ -339,6 +339,13 @@ class LibraryPanel(
             addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); selectedRefs.clear(); paintSelection() })
             visibility = GONE
         }
+        // 🖐 One-hand mode: search, the tools and the chips sit under the videos, in thumb's reach.
+        if (Prefs.oneHand) {
+            removeView(scroller); removeView(top)
+            val at = indexOfChild(body) + 1
+            addView(scroller, at, lp(MATCH, WRAP))
+            addView(top, at + 1, lp(MATCH, WRAP))
+        }
         addView(selectBar, lp(MATCH, WRAP))
     }
 

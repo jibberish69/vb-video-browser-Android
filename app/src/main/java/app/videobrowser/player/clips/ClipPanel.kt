@@ -369,13 +369,15 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             trim.zoomTo(null)
         }
         // 🎬 Another video: its scenes if they're known, else none yet.
-        if (tile !== t || videoKey != t.ref?.key) {
+        val other = tile !== t || videoKey != t.ref?.key
+        // The new video is bound first: its scenes are cut to its own Main part.
+        tile = t
+        videoKey = t.ref?.key
+        if (other) {
             scenes = emptyList(); sceneChips.removeAllViews(); sceneStrip.visibility = GONE; saveScenes.visibility = GONE
             sceneLabel.text = ""; sceneButton.text = "🎬 Find scenes"; trim.setScenes(emptyList())
             t.ref?.let { r -> SceneFinder.known(r.uri, t.duration())?.let { showScenes(it, t.duration()) } }
         }
-        tile = t
-        videoKey = t.ref?.key
         trim.setVideo(t.ref?.uri, t.duration())
         paint()
         if (building) paintBuild()

@@ -1,5 +1,6 @@
 package app.videobrowser.player
 
+import app.videobrowser.player.player.CleanupMath as CM
 import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Look
@@ -794,6 +795,8 @@ class LogicTest {
         val a = EditPart(v, 0, 1_000); val b = EditPart(w, 0, 2_000); val c = EditPart(v, 5_000, 6_000)
         // The same clip side by side is one block, however its video details read.
         assertEquals(listOf(a to 2, b to 1, a to 1), tm.blocks(listOf(a, a.copy(video = v.copy(durationMs = 9)), b, a)).map { it.part.copy(video = it.part.video.copy(durationMs = 0)) to it.repeat })
+        // The same clip at another volume is its own block.
+        assertEquals(listOf(1, 1, 2), tm.blocks(listOf(a, a.copy(volume = 0.5f), a, a)).map { it.repeat })
         var bl = tm.add(emptyList(), a)
         bl = tm.add(bl, b, 3)
         bl = tm.add(bl, b)
@@ -1036,6 +1039,24 @@ class LogicTest {
         assertEquals("one part: nothing to fade between", 1f, EditPlan.fadeLevel(0, 1, 3_999, 4_000, 1_000))
         // A short part: each fade takes at most half of it.
         assertEquals(250f / 300f, EditPlan.fadeLevel(1, 3, 250, 600, 1_000), 0.01f)
+    }
+
+    @Test fun freeUpSpacePicksFinishedStaleAndBigVideos() {
+        val day = 24L * 60 * 60 * 1000
+        val now = 1_000 * day
+        fun v(n: String, size: Long, modified: Long = now - 200 * day) = VideoRef("content://media/external/video/media/$n", "$n.mp4", size, modified = modified)
+        val done = v("done", 300); val half = v("half", 500); val loved = v("loved", 900); val fresh = v("fresh", 700, now - day); val never = v("never", 100)
+        val seen = mapOf(
+            done.key to CM.Seen(views = 2, pos = 0, last = now - 2 * day),
+            half.key to CM.Seen(views = 1, pos = 40_000, last = now - 100 * day),
+            loved.key to CM.Seen(views = 5, pos = 0, last = now - 300 * day, fav = true),
+        )
+        val all = listOf(done, half, loved, fresh, never, v("empty", -1))
+        fun names(k: CM.Kind) = CM.pick(all, { seen[it.key] }, k, now).map { it.name.removeSuffix(".mp4") }
+        assertEquals("played to the end, favourites kept out", listOf("done"), names(CM.Kind.WATCHED))
+        assertEquals("not opened in three months; a new file isn't stale", listOf("half", "never"), names(CM.Kind.STALE))
+        assertEquals("biggest first, sizes known", listOf("loved", "fresh", "half", "done", "never"), names(CM.Kind.BIGGEST))
+        assertEquals(800L, CM.total(listOf(done, half, v("empty", -1))))
     }
 
     @Test fun aTimelinesClipIsTrimmedInPlace() {

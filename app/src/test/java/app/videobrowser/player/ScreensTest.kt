@@ -80,6 +80,7 @@ import app.videobrowser.player.player.PlayQueue
 import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.ui.CleanupActivity
 import app.videobrowser.player.ui.ShrinkActivity
 import app.videobrowser.player.ui.VaultStorageActivity
 import app.videobrowser.player.ui.ContinueWidget
@@ -4241,6 +4242,54 @@ class ScreensTest {
         assertEquals("the hidden one is passed over", ref(1).key, t.ref!!.key)
         MainBatch.stop()
         a.finish()
+    }
+
+    @Test fun freeUpSpaceListsWatchedVideosToTickAndDelete() {
+        Store.addView(ref(2)); Store.savePosition(ref(2), 0, ref(2).durationMs)
+        Store.addView(ref(3)); Store.savePosition(ref(3), 30_000, ref(3).durationMs)
+        val c = open(Robolectric.buildActivity(CleanupActivity::class.java))
+        idle()
+        c.setVideosForTest(listOf(ref(2), ref(3), ref(7))); idle()
+        assertTrue("the finished one is listed", treeText(c.window.decorView).contains(ref(2).name))
+        assertTrue("one stopped part-way isn't", !treeText(c.window.decorView).contains(ref(3).name))
+        assertTrue(!named(c, "cleanup:delete")!!.isEnabled)
+        named(c, "cleanup:tick0")!!.performClick(); idle()
+        assertTrue((named(c, "cleanup:delete") as android.widget.TextView).text.toString().contains("Delete 1"))
+        // 🐘 Biggest: every video, the biggest on top; the ticks start again.
+        named(c, "cleanup:kind:BIGGEST")!!.performClick(); idle()
+        assertEquals(ref(7).name, (named(c, "cleanup:name0") as android.widget.TextView).text.toString())
+        assertTrue(!named(c, "cleanup:delete")!!.isEnabled)
+        // Hidden from another screen: gone from here at once.
+        Store.setPrivate(listOf(ref(7)), true); idle()
+        assertTrue(!treeText(c.window.decorView).contains(ref(7).name))
+        Store.setPrivate(listOf(ref(7)), false)
+        c.finish()
+    }
+
+    @Test fun oneHandModePutsBackAndFavoriteInThePlayersBottomRow() {
+        Prefs.oneHand = true
+        val a = player(0)
+        idle()
+        assertTrue(named(a, "tile:backlow") != null)
+        named(a, "tile:favlow")!!.performClick(); idle()
+        assertTrue(Store.isFavorite(ref(0).key))
+        Prefs.oneHand = false
+        a.finish()
+        val b = player(0)
+        idle()
+        assertTrue(named(b, "tile:backlow") == null)
+        b.finish()
+    }
+
+    @Test fun oneHandModePutsTheLibrarysToolsUnderTheVideos() {
+        Prefs.oneHand = true
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle()
+        val menu = named(home, "lib:menu")!!
+        val at = IntArray(2).also { menu.getLocationInWindow(it) }
+        assertTrue("the tools are in the lower half", at[1] > home.window.decorView.height / 2)
+        Prefs.oneHand = false
+        home.finish()
     }
 
     @Test fun aVideoHiddenWhileShrinkIsOpenLeavesItsList() {

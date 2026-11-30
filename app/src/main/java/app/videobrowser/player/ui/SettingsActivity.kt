@@ -244,6 +244,11 @@ class SettingsActivity : VBActivity() {
         }
         val turns = listOf("auto" to "Turns with the phone", "video" to "Follows the video", "landscape" to "Always sideways", "portrait" to "Always upright")
         choice("The player's screen", turns.map { it.second }, turns.indexOfFirst { it.first == Prefs.orientation }.coerceAtLeast(0)) { Prefs.orientation = turns[it].first }
+        toggle("🖐 One-hand mode", "The library's search and tools move to the bottom, and the player's bottom row gains ← Back and ♥, all in thumb's reach", Prefs.oneHand) {
+            Prefs.oneHand = it
+            // Open screens are laid out again.
+            app.videobrowser.player.util.Looks.layoutChanged()
+        }
         toggle("Show the time left", "Instead of the length (or tap the time in the player)", Prefs.showRemaining) { Prefs.showRemaining = it }
         toggle("Kids' lock also pins the screen", "⋯ → 🧒 Lock the screen in the player. With this on, Android's screen pinning keeps Home and Recents closed too (Android asks the first time, and shows how to unpin)", Prefs.kidsPin) { Prefs.kidsPin = it }
         toggle("Videos grow when the controls drop away", "Fills the tiles, cropping a little off the edges; they shrink back when you touch", Prefs.enlargeIdle) { Prefs.enlargeIdle = it }

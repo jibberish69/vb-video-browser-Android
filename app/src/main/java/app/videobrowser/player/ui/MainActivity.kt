@@ -217,6 +217,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 9, 4, "📊 Watch stats")
             if (app.videobrowser.player.data.Trash.supported()) menu.add(0, 10, 4, "🗑 Recently deleted")
             menu.add(0, 11, 4, "🗜 Shrink big videos")
+            menu.add(0, 12, 4, "🧽 Free up space")
             menu.add(0, 5, 5, "⚙ Settings")
             menu.add(0, 6, 6, "❓ Help and tutorials")
             setOnMenuItemClickListener {
@@ -231,6 +232,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
                     9 -> startActivity(StatsActivity.intent(this@MainActivity))
                     10 -> startActivity(TrashActivity.intent(this@MainActivity))
                     11 -> startActivity(ShrinkActivity.intent(this@MainActivity))
+                    12 -> startActivity(CleanupActivity.intent(this@MainActivity))
                     6 -> Help.show(this@MainActivity)
                 }
                 true

@@ -61,6 +61,9 @@ object Looks {
     @Volatile var version = 0
         private set
 
+    /** A layout setting changed (🖐 one-hand mode): open screens are made again, as for a new look. */
+    fun layoutChanged() { version++ }
+
     private fun prefs(context: Context) = context.getSharedPreferences("prefs", 0)
 
     fun theme(context: Context): String = prefs(context).getString("theme", DARK)?.takeIf { t -> themes.any { it.first == t } } ?: DARK

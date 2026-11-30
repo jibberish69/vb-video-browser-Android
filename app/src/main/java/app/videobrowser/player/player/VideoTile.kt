@@ -1968,6 +1968,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         // Each button with its place on the bar and how much it matters; what doesn't fit is in ⋯.
         data class B(val place: Int, val rank: Int, val view: View)
         val all = buildList {
+            // 🖐 One-hand mode: Back and ♥ down here too, in thumb's reach.
+            if (Prefs.oneHand) {
+                if (host.isFirst(this@VideoTile)) add(B(-2, 0, c.iconButton(R.drawable.ic_back, "Back") { host.onBack() }.named("tile:backlow")))
+                if (ref != null) add(B(-1, 3, c.iconButton(if (Store.isFavorite(ref!!.key)) R.drawable.ic_fav else R.drawable.ic_fav_border, "Favorite") { toggleFav(); buildButtons() }.named("tile:favlow")))
+            }
             add(B(0, 6, c.barButton("−$back", "Back $back seconds") { seekBy(-back * 1000L) }))
             add(B(1, 7, c.barButton("+$ahead", "Ahead $ahead seconds") { seekBy(ahead * 1000L) }))
             add(B(2, 1, soundButton))

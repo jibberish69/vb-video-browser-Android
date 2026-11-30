@@ -89,6 +89,11 @@ object Prefs {
         }
         set(v) = sp.edit().putString("libraryFilters", listOf(v.length, v.shape, v.quality, v.watched).joinToString("|")).apply()
 
+    /** 🖐 One-hand mode: the library's search and tools, and the player's Back and ♥, sit at the bottom in thumb's reach. */
+    var oneHand: Boolean
+        get() = sp.getBoolean("oneHand", false)
+        set(v) = sp.edit().putBoolean("oneHand", v).apply()
+
     /** ★ Star ratings for clips (off: clip rows offer ⬇ save and 🎬 edit tools instead). */
     var clipStars: Boolean
         get() = sp.getBoolean("clipStars", false)
