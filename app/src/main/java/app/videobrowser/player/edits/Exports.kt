@@ -115,6 +115,15 @@ object Exports {
             val e = Store.edit(j.editId)
             if ((e != null && Store.isPrivateEdit(e)) || stillPrivate(j, j.parts)) { j.private = true; any = true }
         }
+        // Finished ones whose file was hidden since (or a video in it): private rows from now on.
+        for (i in done.indices) {
+            val d = done[i]
+            if (d.private) continue
+            if (d.video?.let { Store.isPrivateNow(it) } == true || d.original?.let { Store.isPrivateNow(it) } == true) {
+                done[i] = d.copy(private = true)
+                any = true
+            }
+        }
         return any
     }
 

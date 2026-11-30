@@ -4158,6 +4158,21 @@ class ScreensTest {
         Exports.cancelAll(app)
     }
 
+    @Test fun aSavedFileHiddenFromJobsDisappearsFromThePublicList() {
+        val made = ref(3)
+        Exports.last = Exports.Done("file-h", "Holiday cut", false, made, null)
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        assertTrue(treeText(jobs.window.decorView).contains("Holiday cut"))
+        // Hidden in VB Player only (no move): the row turns private, its name and actions go.
+        Store.setPrivate(listOf(made), true)
+        jobs.recreate(); idle()
+        val t = treeText(jobs.window.decorView)
+        assertTrue(t, !t.contains("Holiday cut") && t.contains("🔒 A private video"))
+        assertTrue("no file actions here", named(jobs, "jobs:done0") == null)
+        Exports.clearHistory()
+    }
+
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))
