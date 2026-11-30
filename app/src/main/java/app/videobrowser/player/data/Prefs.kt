@@ -97,6 +97,19 @@ object Prefs {
     /** The stars a clip needs to show, while ★ ratings are on. */
     val clipMinStarsNow: Int get() = if (clipStars) clipMinStars else 0
 
+    /** ✂ The first time a video opens: set where it really starts and ends (its "Main part" clip). */
+    var askMainPart: Boolean
+        get() = sp.getBoolean("askMainPart", true)
+        set(v) = sp.edit().putBoolean("askMainPart", v).apply()
+
+    /** ✂ Videos already asked about (kept, or skipped for good), by key. */
+    fun mainPartAsked(key: String): Boolean = key in sp.getStringSet("mainAsked", emptySet()).orEmpty()
+
+    fun setMainPartAsked(key: String) {
+        val now = sp.getStringSet("mainAsked", emptySet()).orEmpty().toMutableSet()
+        if (now.add(key)) sp.edit().putStringSet("mainAsked", now).apply()
+    }
+
     var clipMinStars: Int
         get() = sp.getInt("clipMinStars", 0)
         set(v) = sp.edit().putInt("clipMinStars", v).apply()

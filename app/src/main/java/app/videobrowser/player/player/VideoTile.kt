@@ -115,6 +115,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun setVolume(level: Int) {}
         /** The picture's shape is known (for "follow the video" rotation). */
         fun onVideoAspect(tile: VideoTile, aspect: Float) {}
+        /** The video just opened in [tile] is ready to play (once per video opened, its length known). */
+        fun onVideoReady(tile: VideoTile) {}
         /** 📊 Playback stats are on for this screen. */
         fun showStats(): Boolean = false
         /** ? on the top bar. */
@@ -467,8 +469,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     var opens = 0
         private set
 
+    /** Whether [Host.onVideoReady] was called for the video open now. */
+    private var readyTold = false
+
     fun open(ref: VideoRef, startMs: Long = -1, loopSpec: Loop? = null) {
         opens++
+        readyTold = false
         saveProgress()
         // The old video's watch time goes to the old video, before the tile switches.
         addPlayTime(SystemClock.elapsedRealtime())
@@ -2323,6 +2329,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                 message.visibility = GONE
                 // 🌙 The sound session is known by now (Media3 may never report a change of it).
                 applyNight()
+                if (!readyTold) { readyTold = true; host.onVideoReady(this@VideoTile) }
             }
             if (state == Player.STATE_ENDED && mode == Mode.WALL) wallNext()
             // A loop whose B is the very end can reach the end before the ticker sees B.

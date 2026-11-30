@@ -1422,6 +1422,9 @@ object NightMath {
  * letters of its video's name, as "720p 01:23 Beach".
  */
 object ClipNames {
+    /** ✂ The name of a video's main part (without the intro and the credits). */
+    const val MAIN = "Main part"
+
     /** How many letters of the video's name. */
     const val SHORT = 5
 

@@ -61,6 +61,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val list = LinearLayout(context)
     /** ✂ Marking a new clip, and ▤ the saved clips (tabs). */
     private val markBox = LinearLayout(context)
+    private val mainBox = LinearLayout(context)
+    /** ✂ Asking for the video's main part (A and B start at its very start and end). */
+    internal var askingMain = false
+        private set
     private val savedBox = LinearLayout(context)
     private lateinit var markTab: TextView
     private lateinit var savedTab: TextView
@@ -121,6 +125,22 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
 
         markBox.orientation = VERTICAL
+        // ✂ The first time a video opens: where it really starts and ends.
+        mainBox.apply {
+            orientation = VERTICAL
+            visibility = GONE
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(context.color(R.color.surface))
+            addView(context.text("✂ Where does it really start and end?", 15f, R.color.text, bold = true))
+            addView(context.text("Drag A past the intro and B to before the credits. ✓ Keep saves that as the clip “${ClipNames.MAIN}”; scenes and clips come from inside it after.", 13f, R.color.muted))
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                addView(context.pill("✓ Keep this part", primary = true) { keepMainPart() }.named("clip:mainKeep"), lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+                addView(context.pill("Skip") { skipMainPart() }.named("clip:mainSkip"), lp(WRAP, WRAP))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            named("clip:main")
+        }
+        markBox.addView(mainBox, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         aLabel = mark('A')
         bLabel = mark('B')
         val marks = LinearLayout(context).apply {
@@ -173,7 +193,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
-            addView(context.pill("★ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f))
+            addView(context.pill(if (Prefs.clipStars) "★ Save clip" else "✓ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f))
         }
         markBox.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
         val extras = LinearLayout(context).apply {
@@ -257,6 +277,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     fun unbind() {
+        // Closed without an answer: asked again next time this video opens.
+        if (askingMain) endMainPart()
         tile = null
         removeCallbacks(tick)
         trim.release()
@@ -380,6 +402,48 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         if (!ready()) return
         t.startLoop(a, b, -1, "A–B")
+    }
+
+    /** ✂ A at the very start, B at the very end, and the question above them. */
+    fun askMainPart() {
+        val t = tile ?: return
+        // The player's length (the library's while the player doesn't know it yet).
+        val d = t.duration().takeIf { it > 1_000 } ?: t.ref?.durationMs?.takeIf { it > 0 } ?: return
+        showTab(false)
+        a = 0; b = d; target = 'A'
+        askingMain = true
+        mainBox.visibility = VISIBLE
+        trim.zoomTo(null)
+        paint()
+    }
+
+    private fun endMainPart() {
+        askingMain = false
+        mainBox.visibility = GONE
+    }
+
+    /** ✓ Kept as the "Main part" clip; the strip closes up on it, for the scenes and clips inside it. */
+    private fun keepMainPart() {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        if (!ready()) return
+        val c = Store.addClip(ref, a, b, 1, 0, null)
+        Store.updateClip(ref.key, c.copy(name = ClipNames.MAIN))
+        Prefs.setMainPartAsked(ref.key)
+        endMainPart()
+        Toast.makeText(context, "✓ ${ClipNames.MAIN}: ${Format.dur(c.start)}–${Format.dur(c.end)}. Now mark clips inside it, or 🎬 Find scenes.", Toast.LENGTH_LONG).show()
+        trim.zoomTo(c.start..c.end)
+        a = -1; b = -1; target = 'A'
+        t.player.seekTo(c.start)
+        paint()
+    }
+
+    /** Not for this video (never asked again for it). */
+    private fun skipMainPart() {
+        tile?.ref?.let { Prefs.setMainPartAsked(it.key) }
+        endMainPart()
+        a = -1; b = -1; target = 'A'
+        activity.hideClips()
     }
 
     private fun save() {

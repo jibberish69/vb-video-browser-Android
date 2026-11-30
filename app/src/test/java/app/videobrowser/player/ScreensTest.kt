@@ -3986,6 +3986,40 @@ class ScreensTest {
         assertTrue("backed out: nothing", !Unlock.pinAfter(androidx.biometric.BiometricPrompt.ERROR_USER_CANCELED))
     }
 
+    @Test fun theFirstTimeAVideoOpensItAsksWhereItReallyStartsAndEnds() {
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val t = a.tiles.single()
+        a.onVideoReady(t); idle()
+        assertTrue("the clip tools, with the question", a.clipToolsShowing() && named(a, "clip:main") != null)
+        assertTrue(treeText(a.window.decorView).contains("A 0:00.0") && treeText(a.window.decorView).contains("B 3:00.0"))
+        shot(a, "40b-main-part")
+        named(a, "clip:mainKeep")!!.performClick(); idle()
+        val main = Store.clips(ref(0).key).single()
+        assertEquals(ClipNames.MAIN, main.name)
+        assertEquals(0L to 180_000L, main.start to main.end)
+        assertTrue("not asked again", named(a, "clip:main") == null)
+        a.hideClips(); idle()
+        a.onVideoReady(t); idle()
+        assertTrue("asked once per video", !a.clipToolsShowing())
+        a.finish()
+        // Skip: never asked again for that video; ⚙ off: never asked at all.
+        val b = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(1)))))
+        idle()
+        b.onVideoReady(b.tiles.single()); idle()
+        named(b, "clip:mainSkip")!!.performClick(); idle()
+        assertTrue(!b.clipToolsShowing() && Store.clips(ref(1).key).isEmpty())
+        b.onVideoReady(b.tiles.single()); idle()
+        assertTrue(!b.clipToolsShowing())
+        b.finish()
+        Prefs.askMainPart = false
+        val c = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(2)))))
+        idle()
+        c.onVideoReady(c.tiles.single()); idle()
+        assertTrue(!c.clipToolsShowing())
+        c.finish()
+    }
+
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))
