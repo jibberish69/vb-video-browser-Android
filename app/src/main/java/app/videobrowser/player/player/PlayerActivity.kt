@@ -39,6 +39,7 @@ import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.ui.Help
 import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.R
+import app.videobrowser.player.util.slideUp
 import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
@@ -774,7 +775,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (tile.mode != VideoTile.Mode.NORMAL) return
         if (editPanel.visibility == View.VISIBLE) hideEdit()
         clipPanel.bind(tile)
-        clipPanel.visibility = View.VISIBLE
+        if (clipPanel.visibility != View.VISIBLE) clipPanel.slideUp()
         setControls(true)
         root.post { clipTips() }
     }
@@ -843,7 +844,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (tile.mode != VideoTile.Mode.EDIT) return
         if (clipPanel.visibility == View.VISIBLE) hideClips()
         editPanel.bind(tile)
-        editPanel.visibility = View.VISIBLE
+        if (editPanel.visibility != View.VISIBLE) editPanel.slideUp()
         setControls(true)
         root.post { editTips() }
     }

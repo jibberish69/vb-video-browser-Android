@@ -28,6 +28,7 @@ import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.AspectFrame
 import app.videobrowser.player.ui.ThumbLoader
+import app.videobrowser.player.util.pressScale
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
@@ -268,6 +269,7 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
             val out = android.util.TypedValue()
             context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
             setBackgroundResource(out.resourceId)
+            pressScale()
             val frame = AspectFrame(context, 16f / 9f)
             image.scaleType = ImageView.ScaleType.CENTER_CROP
             image.setBackgroundColor(context.color(R.color.surface))

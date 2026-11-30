@@ -33,6 +33,8 @@ import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.TrustedApps
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.util.rounded
+import app.videobrowser.player.util.pressScale
 import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
@@ -1285,6 +1287,7 @@ class LibraryPanel(
             val out = android.util.TypedValue()
             context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
             setBackgroundResource(out.resourceId)
+            pressScale()
 
             image.scaleType = ImageView.ScaleType.CENTER_CROP
             image.setBackgroundColor(context.color(R.color.surface))
@@ -1420,6 +1423,8 @@ class LibraryPanel(
 /** A frame that keeps a fixed shape (16:9 for video tiles). */
 @SuppressLint("ViewConstructor")
 class AspectFrame(context: Context, private val ratio: Float) : FrameLayout(context) {
+    init { rounded() }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = (w / ratio).toInt()

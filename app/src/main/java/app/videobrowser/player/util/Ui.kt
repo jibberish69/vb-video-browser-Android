@@ -140,3 +140,56 @@ fun android.view.View.undoBar(text: String, onUndo: () -> Unit) {
             .show()
     }
 }
+
+/**
+ * ✨ Whether the small animations run: not when Android's animations are turned off (accessibility,
+ * battery saver), nor in the screen tests on the computer, whose clock they would move on.
+ */
+object Motion {
+    val on: Boolean get() = android.os.Build.FINGERPRINT != "robolectric" &&
+        (android.os.Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled())
+}
+
+/** ✨ A tile gives a little under a finger: slightly smaller while pressed, back when let go. */
+fun android.view.View.pressScale() {
+    if (!Motion.on) return
+    val down = android.animation.AnimatorSet().apply {
+        playTogether(
+            android.animation.ObjectAnimator.ofFloat(this@pressScale, "scaleX", 0.96f),
+            android.animation.ObjectAnimator.ofFloat(this@pressScale, "scaleY", 0.96f),
+        )
+        duration = 90
+    }
+    val up = android.animation.AnimatorSet().apply {
+        playTogether(
+            android.animation.ObjectAnimator.ofFloat(this@pressScale, "scaleX", 1f),
+            android.animation.ObjectAnimator.ofFloat(this@pressScale, "scaleY", 1f),
+        )
+        duration = 140
+    }
+    stateListAnimator = android.animation.StateListAnimator().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), down)
+        addState(intArrayOf(), up)
+    }
+}
+
+/** ✨ Rounded corners: the view's contents are cut to them. */
+fun android.view.View.rounded(radiusDp: Int = 10) {
+    val r = context.resources.displayMetrics.density * radiusDp
+    outlineProvider = object : android.view.ViewOutlineProvider() {
+        override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, r)
+        }
+    }
+    clipToOutline = true
+}
+
+/** ✨ A panel comes up from the bottom edge instead of popping in. */
+fun android.view.View.slideUp() {
+    visibility = android.view.View.VISIBLE
+    if (!Motion.on) return
+    val from = (if (height > 0) height else (resources.displayMetrics.density * 220).toInt()).toFloat()
+    translationY = from
+    alpha = 0.6f
+    animate().translationY(0f).alpha(1f).setDuration(180).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+}

@@ -34,6 +34,7 @@ import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.AspectFrame
 import app.videobrowser.player.ui.ThumbLoader
+import app.videobrowser.player.util.pressScale
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.ui.TagDialog
 import app.videobrowser.player.player.TagMath
@@ -640,6 +641,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             val out = android.util.TypedValue()
             context.theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
             setBackgroundResource(out.resourceId)
+            pressScale()
             save = context.barButton("⬇", "Save this clip as a video file") {}
             edit = context.barButton("🎬", "Add this clip to an edit") {}
             use = context.barButton("☑", "In or out of videos made from the clips") {}.apply { textSize = 18f }
