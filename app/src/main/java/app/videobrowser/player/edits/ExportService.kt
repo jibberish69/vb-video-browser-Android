@@ -133,7 +133,7 @@ class ExportService : Service() {
                     job.made == Exports.Made.TURN && job.original != null -> {
                         val c = Copier(app)
                         exporter = c
-                        c.startTurned(job.original, job.turn, out, object : Exporter.Listener {
+                        c.startTurned(job.original!!, job.turn, out, object : Exporter.Listener {
                             override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
                             override fun onError(message: String) = finish(job, null, message)
                         })

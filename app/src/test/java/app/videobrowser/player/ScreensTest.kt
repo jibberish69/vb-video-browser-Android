@@ -2172,9 +2172,11 @@ class ScreensTest {
         shot(wall, "12-clip-wall")
         wall.finish()
 
+        // ★ With ratings on, a wall asked for 4★ gets only the 4★ and 5★ clips (off: stars aren't counted).
+        Prefs.clipStars = true
         val starred = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 4, "", inOrder = false)))
         idle()
-        assertEquals(2, starred.tiles.size) // only the 4★ and 5★ clips
+        assertEquals(2, starred.tiles.size)
         starred.finish()
     }
 
@@ -4128,6 +4130,32 @@ class ScreensTest {
         assertEquals("−0.5", label(0))
         assertEquals("+0.05", label(2))
         a.finish()
+    }
+
+    @Test fun buildNeverShowsATimelineThatWentPrivateOutsideThePrivateArea() {
+        Prefs.askMainPart = false
+        val secret = Store.saveEdit(Edit(Store.newEditId(), "Secret timeline", listOf(EditPart(ref(2), 0, 5_000))))
+        Prefs.timelineEdit = secret.id
+        Store.setPrivate(listOf(ref(2)), true)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        a.onClips(a.tiles.single()); idle()
+        named(a, "clips:tab:build")!!.performClick(); idle()
+        val t = treeText(a.window.decorView)
+        assertTrue(t, !t.contains("Secret timeline") && named(a, "build:empty") != null)
+        a.finish()
+    }
+
+    @Test fun aWaitingFileJobFollowsItsVideoWhenItIsRenamed() {
+        val e1 = Store.saveEdit(Edit(Store.newEditId(), "First", listOf(EditPart(ref(0), 0, 5_000))))
+        Exports.start(app, e1)
+        Exports.current = Exports.next()
+        val j = Exports.startFile(app, Exports.Made.TRIM, "Trim", ref(1), EditPart(ref(1), 1_000, 4_000))
+        val renamed = ref(1).copy(uri = ref(1).uri + "-new", name = "New.mp4")
+        Store.relocate(ref(1), renamed, private = false); idle()
+        assertEquals(renamed.uri, j.original!!.uri)
+        assertEquals(renamed.uri, j.source!!.single().video.uri)
+        Exports.cancelAll(app)
     }
 
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {

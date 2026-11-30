@@ -934,6 +934,13 @@ class LogicTest {
         assertTrue("unknown sizes", ExportPlan.shrinkChoices(0, 0, 1L, 1L).isEmpty())
     }
 
+    @Test fun scenesStayInsideTheMainPart() {
+        val scenes = listOf(0L..30_000L, 30_000L..90_000L, 90_000L..170_000L, 170_000L..180_000L)
+        assertEquals(scenes, app.videobrowser.player.player.SceneMath.within(scenes, null))
+        assertEquals("the intro and the credits go; the edges are cut",
+            listOf(40_000L..90_000L, 90_000L..160_000L), app.videobrowser.player.player.SceneMath.within(scenes, 40_000L..160_000L))
+    }
+
     @Test fun nudgeStepsAreShownSignedAndTypedInSeconds() {
         assertEquals(listOf("−1 s", "−0.1", "+0.1", "+1 s"), NudgeMath.COARSE.mapIndexed { i, s -> NudgeMath.label(i, s) })
         assertEquals("finer inside a clip", listOf("−0.5", "−0.05", "+0.05", "+0.5"), NudgeMath.FINE.mapIndexed { i, s -> NudgeMath.label(i, s) })

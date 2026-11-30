@@ -81,9 +81,16 @@ class GridMaker(private val context: Context) : Maker {
     }
 
     /** Upright places when every video shows upright (as VB Player shows it: a saved turn counts). */
-    private fun cell(parts: List<EditPart>) = ExportPlan.gridCell(parts.all { p ->
-        // The file's own turn first (a phone films upright videos as wide pictures turned a quarter), then VB Player's.
-        val (fw, fh) = Exporter.shownSize(context, p.video.uri).takeIf { it.first > 0 } ?: (p.video.width to p.video.height)
+    /** The places' size, worked out once per grid (it reads the files). */
+    private var cellFor: Pair<List<EditPart>, Pair<Int, Int>>? = null
+
+    private fun cell(parts: List<EditPart>): Pair<Int, Int> =
+        cellFor?.takeIf { it.first == parts }?.second ?: findCell(parts).also { cellFor = parts to it }
+
+    private fun findCell(parts: List<EditPart>) = ExportPlan.gridCell(parts.all { p ->
+        // The file's own turn first (a phone films upright videos as wide pictures turned a quarter), then
+        // VB Player's. A video from the PC isn't opened for it (never over the network on the main thread).
+        val (fw, fh) = (if (p.video.isRemote) null else Exporter.shownSize(context, p.video.uri).takeIf { it.first > 0 }) ?: (p.video.width to p.video.height)
         val (w, h) = app.videobrowser.player.player.LookMath.shownSize(fw, fh, app.videobrowser.player.data.Store.look(p.video.key))
         h > w && w > 0
     })

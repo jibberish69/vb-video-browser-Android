@@ -362,8 +362,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     /** The timeline being built: the 🧩 Timeline tab's current one (made on the first ＋). */
     private fun buildEdit(): app.videobrowser.player.data.Edit? {
-        val id = if (activity.privatePlayer()) Prefs.privateTimelineEdit else Prefs.timelineEdit
-        return id.takeIf { it.isNotEmpty() }?.let { Store.edit(it) }
+        val private = activity.privatePlayer()
+        val id = if (private) Prefs.privateTimelineEdit else Prefs.timelineEdit
+        // One whose videos were hidden since is private now: never shown (or changed) outside the private area.
+        return id.takeIf { it.isNotEmpty() }?.let { Store.edit(it) }?.takeIf { Store.isPrivateEdit(it) == private }
     }
 
     private fun saveBuild(parts: List<app.videobrowser.player.data.EditPart>) {
@@ -657,7 +659,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     private fun showScenes(cuts: List<Long>, durationMs: Long) {
-        scenes = app.videobrowser.player.player.SceneMath.scenes(cuts, durationMs)
+        // ✂ Within the video's Main part, when it has one (no intro or credits).
+        val main = tile?.ref?.let { r -> Store.clips(r.key).firstOrNull { it.name == ClipNames.MAIN } }?.let { it.start..it.end }
+        scenes = app.videobrowser.player.player.SceneMath.within(app.videobrowser.player.player.SceneMath.scenes(cuts, durationMs), main)
         trim.setScenes(cuts)
         sceneLabel.text = if (scenes.size <= 1) "One scene: no clear changes" else "${scenes.size} scenes · tap one for A–B"
         sceneChips.removeAllViews()

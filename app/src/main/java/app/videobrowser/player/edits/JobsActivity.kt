@@ -39,7 +39,7 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
     /** ↩ Replace the original: deleted (to 🗑 Recently deleted) through Android's own question when needed. */
-    private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }) { gone ->
+    private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }, onVaultChanged = { paint() }) { gone ->
         val keys = gone.mapTo(HashSet()) { it.key }
         Exports.history().filter { it.original?.key in keys }.forEach { Exports.replaced += it.editId }
         paint()

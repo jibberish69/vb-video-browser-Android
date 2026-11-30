@@ -512,7 +512,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
             else Store.allClips(private = isPrivate)
         val clips = pool.filter { c ->
-            c.clip.rating >= minStars && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
+            // ★ A shortcut made while ratings were on asks for stars: only counted while they still are.
+            c.clip.rating >= (if (Prefs.clipStars) minStars else 0) && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
                 (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
             }
         }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }

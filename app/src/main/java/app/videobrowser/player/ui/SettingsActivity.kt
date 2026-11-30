@@ -225,7 +225,7 @@ class SettingsActivity : VBActivity() {
 
         section("✂ Clips")
         toggle("✂ Ask where a video really starts and ends", "The first time a video (a minute or longer) opens on its own: drag past the intro and the credits, kept as its “Main part” clip", Prefs.askMainPart) { Prefs.askMainPart = it }
-        toggle("★ Star ratings for clips", "Off: each clip shows ⬇ Save as a video and 🎬 edit buttons instead of stars", Prefs.clipStars) { Prefs.clipStars = it }
+        toggle("★ Star ratings for clips", "Off: each clip shows ⬇ Save as a video and 🎬 edit buttons instead of stars", Prefs.clipStars) { Prefs.clipStars = it; Shortcuts.update(this) }
         choice("⚡ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
             Prefs.quickClipSecs = Prefs.quickChoices[it]
         }

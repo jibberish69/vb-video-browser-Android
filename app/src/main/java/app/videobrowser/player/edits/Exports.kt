@@ -17,16 +17,24 @@ object Exports {
     class Job(
         val editId: String, name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options(),
         /** 🧩 Videos saved side by side as one ([GridMaker]), not an edit; [sound]: which one's sound. */
-        val grid: List<EditPart>? = null, val sound: Int = 0,
+        grid: List<EditPart>? = null, val sound: Int = 0,
         /** What kind of file: an edit's, or one made from a single video ([original]). */
         val made: Made = Made.EDIT,
         /** 🗜 🔄 ✂ Made from this one video (not an edit): the part of it to make the file from. */
-        val source: List<EditPart>? = null,
+        source: List<EditPart>? = null,
         /** 🗜 🔄 ✂ The video it's made from: "Replace the original" once it's saved. */
-        val original: VideoRef? = null,
+        original: VideoRef? = null,
         /** 🔄 Degrees to turn it, clockwise. */
         val turn: Int = 0,
     ) {
+        /** What it's made from, followed when a video in it is renamed or moved before it starts. */
+        @Volatile var grid: List<EditPart>? = grid
+            internal set
+        @Volatile var source: List<EditPart>? = source
+            internal set
+        @Volatile var original: VideoRef? = original
+            internal set
+
         /** ✏ The name its file gets: can be changed while it waits or is being made (read when it's saved). */
         @Volatile var name: String = name
             internal set
@@ -119,6 +127,17 @@ object Exports {
      */
     fun relocate(from: VideoRef, to: VideoRef, nowPrivate: Boolean) {
         var any = false
+        // Waiting ones: made from the video where it is now (and private from now on if it went there).
+        fun moved(v: VideoRef) = v.key == from.key || v.uri == from.uri
+        fun follow(parts: List<EditPart>?) = parts?.map { p -> if (moved(p.video)) p.copy(video = to) else p }
+        for (j in waiting) {
+            if (j.grid?.any { moved(it.video) } != true && j.source?.any { moved(it.video) } != true && j.original?.let(::moved) != true) continue
+            j.grid = follow(j.grid)
+            j.source = follow(j.source)
+            if (j.original?.let(::moved) == true) j.original = to
+            if (nowPrivate) j.private = true
+            any = true
+        }
         for (i in done.indices) {
             val d = done[i]
             if (d.video?.key != from.key && d.video?.uri != from.uri) continue

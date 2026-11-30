@@ -1156,6 +1156,19 @@ object ScrubMath {
 
 /** 🎬 The scene finder's arithmetic: how different two pictures are, and where the scenes change. */
 object SceneMath {
+    /**
+     * ✂ [scenes] cut to [bounds] (a video's Main part): those outside it go, those across its
+     * edges are shortened, and ones left shorter than a clip can be go too. All of them without bounds.
+     */
+    fun within(scenes: List<LongRange>, bounds: LongRange?): List<LongRange> {
+        if (bounds == null) return scenes
+        return scenes.mapNotNull { r ->
+            val a = maxOf(r.first, bounds.first)
+            val b = minOf(r.last, bounds.last)
+            if (b - a >= ClipPlan.MIN_CLIP_MS) a..b else null
+        }
+    }
+
     /** Small pictures compared: this wide and high. */
     const val W = 48
     const val H = 27
