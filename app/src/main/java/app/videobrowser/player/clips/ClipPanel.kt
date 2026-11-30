@@ -1,6 +1,7 @@
 package app.videobrowser.player.clips
 
 import app.videobrowser.player.player.ClipNames
+import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.data.Prefs
 import android.annotation.SuppressLint
 import android.content.Context
@@ -62,6 +63,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** ✂ Marking a new clip, and ▤ the saved clips (tabs). */
     private val markBox = LinearLayout(context)
     private val mainBox = LinearLayout(context)
+    private lateinit var buildTab: TextView
+    private val buildBox = LinearLayout(context)
+    private var building = false
     /** ✂ Asking for the video's main part (A and B start at its very start and end). */
     internal var askingMain = false
         private set
@@ -115,13 +119,15 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         addView(top, lp(MATCH, WRAP))
 
         // Two tabs: ✂ marking a new clip, and ▤ the clips saved (each with its own short timeline).
-        markTab = context.pill("✂ Mark a clip") { showTab(false) }.apply { named("clips:tab:mark") }
-        savedTab = context.pill("▤ Saved clips") { showTab(true) }.apply { named("clips:tab:saved") }
+        markTab = context.pill("✂ Mark") { showTab(false) }.apply { named("clips:tab:mark") }
+        savedTab = context.pill("▤ Saved") { showTab(true) }.apply { named("clips:tab:saved") }
+        buildTab = context.pill("🧩 Build") { showBuild() }.apply { named("clips:tab:build") }
         addView(LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(markTab, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
-            addView(savedTab, lp(0, WRAP, 1f))
+            addView(savedTab, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            addView(buildTab, lp(0, WRAP, 1f))
         }, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
 
         markBox.orientation = VERTICAL
@@ -225,6 +231,11 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         list.orientation = VERTICAL
         savedBox.addView(ScrollView(context).apply { addView(list) }, lp(MATCH, 0, 1f))
         addView(savedBox, lp(MATCH, 0, 1f))
+
+        // 🧩 Build: the timeline (the 🧩 Timeline tab's) above this video's clips, to add, repeat and order.
+        buildBox.orientation = VERTICAL
+        buildBox.visibility = GONE
+        addView(buildBox, lp(MATCH, 0, 1f))
         showTab(false)
     }
 
@@ -272,6 +283,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         videoKey = t.ref?.key
         trim.setVideo(t.ref?.uri, t.duration())
         paint()
+        if (building) paintBuild()
         removeCallbacks(tick)
         post(tick)
     }
@@ -289,12 +301,125 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** ✂ Mark a clip, or ▤ the saved clips. */
     fun showTab(saved: Boolean) {
         showingSaved = saved
+        building = false
         (markBox.parent as? View)?.visibility = if (saved) GONE else VISIBLE
         savedBox.visibility = if (saved) VISIBLE else GONE
+        buildBox.visibility = GONE
         markTab.alpha = if (saved) 0.55f else 1f
         savedTab.alpha = if (saved) 1f else 0.55f
+        buildTab.alpha = 0.55f
         requestLayout()
     }
+
+    /* ---------- 🧩 Build: a timeline from the clips ---------- */
+
+
+    /** The timeline being built: the 🧩 Timeline tab's current one (made on the first ＋). */
+    private fun buildEdit(): app.videobrowser.player.data.Edit? {
+        val id = if (activity.privatePlayer()) Prefs.privateTimelineEdit else Prefs.timelineEdit
+        return id.takeIf { it.isNotEmpty() }?.let { Store.edit(it) }
+    }
+
+    private fun saveBuild(parts: List<app.videobrowser.player.data.EditPart>) {
+        val private = activity.privatePlayer()
+        val e = buildEdit()?.copy(parts = parts, updated = System.currentTimeMillis()) ?: run {
+            val taken = (Store.edits(false) + Store.edits(true)).map { it.name }
+            val base = tile?.ref?.name?.substringBeforeLast('.')?.ifBlank { null } ?: "Clips"
+            app.videobrowser.player.data.Edit(Store.newEditId(), EditPlan.uniqueName(base, taken, "timeline"), parts, loop = false)
+        }
+        val saved = Store.saveEdit(e)
+        if (private) Prefs.privateTimelineEdit = saved.id else Prefs.timelineEdit = saved.id
+    }
+
+    fun showBuild() {
+        building = true
+        showingSaved = true
+        (markBox.parent as? View)?.visibility = GONE
+        savedBox.visibility = GONE
+        buildBox.visibility = VISIBLE
+        markTab.alpha = 0.55f
+        savedTab.alpha = 0.55f
+        buildTab.alpha = 1f
+        paintBuild()
+        requestLayout()
+    }
+
+    private fun paintBuild() {
+        buildBox.removeAllViews()
+        val c0 = context
+        val e = buildEdit()
+        val parts = e?.parts.orEmpty()
+        val ref = tile?.ref
+        // The timeline: one block per part, in order (repeats and any order allowed).
+        buildBox.addView(LinearLayout(c0).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(c0.text(if (e == null) "🧩 A new timeline" else "🧩 ${e.name} · ${parts.size} part${if (parts.size == 1) "" else "s"} · ${Format.dur(EditPlan.totalMs(parts))}", 14f, R.color.text, bold = true).named("build:title"), lp(0, WRAP, 1f))
+            if (parts.isNotEmpty()) {
+                addView(c0.barButton("⬇", "Save the timeline as a video file") { e?.let { activity.saveEditAsVideo(it) } }.named("build:save"))
+                addView(c0.barButton("🧩", "Open it in the Timeline tab (clips of other videos too)") { e?.let { activity.openTimeline(it.id) } }.named("build:open"))
+            }
+        }, lp(MATCH, WRAP))
+        val strip = LinearLayout(c0).apply { orientation = HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+        if (parts.isEmpty()) strip.addView(c0.text("Empty: ＋ a clip below to start. Add a clip more than once to repeat it, in any order.", 13f, R.color.muted).named("build:empty"))
+        parts.forEachIndexed { i, p ->
+            val name = Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end }?.let { ClipNames.shown(p.video, it) }
+                ?: (ClipNames.resolution(p.video.width, p.video.height) + " " + ClipNames.length(p.length) + " " + ClipNames.short(p.video.name)).trim()
+            strip.addView(c0.text("${i + 1}. $name", 13f, R.color.text).apply {
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setBackgroundColor(c0.color(if (i % 2 == 0) R.color.surface else R.color.bg))
+                setOnClickListener { v -> blockMenu(v, i) }
+                contentDescription = "Part ${i + 1}: $name. Tap to duplicate, move or remove it"
+                named("build:part$i")
+            }, lp(WRAP, WRAP).apply { marginEnd = dp(4) })
+        }
+        buildBox.addView(android.widget.HorizontalScrollView(c0).apply { isHorizontalScrollBarEnabled = false; addView(strip) }, lp(MATCH, WRAP))
+        // This video's clips (the ones turned on), each to add at the end.
+        val clips = ref?.let { r -> Store.clips(r.key).filter { it.on }.sortedBy { it.start } }.orEmpty()
+        buildBox.addView(c0.text(if (clips.isEmpty()) "No clips of this video to add yet: ✂ Mark one first." else "This video's clips: ＋ adds one at the end", 13f, R.color.muted)
+            .apply { setPadding(0, dp(6), 0, dp(2)) }, lp(MATCH, WRAP))
+        val rows = LinearLayout(c0).apply { orientation = VERTICAL }
+        clips.forEachIndexed { k, c ->
+            rows.addView(LinearLayout(c0).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(c0.text("${ClipNames.shown(ref!!, c)} · ${Format.dur(c.start)}–${Format.dur(c.end)}", 14f, R.color.text), lp(0, WRAP, 1f))
+                addView(c0.pill("＋") {
+                    val part = app.videobrowser.player.data.EditPart(ref, c.start, maxOf(c.end, c.start + EditPlan.MIN_PART_MS), zoom = c.zoom)
+                    saveBuild(buildEdit()?.parts.orEmpty() + part)
+                    paintBuild()
+                }.named("build:add$k"))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        }
+        buildBox.addView(ScrollView(c0).apply { addView(rows) }, lp(MATCH, 0, 1f))
+    }
+
+    /** A block in the timeline: ⧉ again right after it, earlier, later, or out. */
+    private fun blockMenu(anchor: View, i: Int) {
+        android.widget.PopupMenu(context, anchor).apply {
+            menu.add(0, 1, 0, "⧉ Duplicate")
+            menu.add(0, 2, 1, "◀ Move earlier")
+            menu.add(0, 3, 2, "▶ Move later")
+            menu.add(0, 4, 3, "✕ Remove")
+            setOnMenuItemClickListener {
+                val parts = buildEdit()?.parts.orEmpty().toMutableList()
+                if (i !in parts.indices) return@setOnMenuItemClickListener true
+                when (it.itemId) {
+                    1 -> parts.add(i + 1, parts[i])
+                    2 -> if (i > 0) parts.add(i - 1, parts.removeAt(i))
+                    3 -> if (i < parts.size - 1) parts.add(i + 1, parts.removeAt(i))
+                    4 -> parts.removeAt(i)
+                }
+                saveBuild(parts)
+                paintBuild()
+                true
+            }
+            show()
+        }
+    }
+
+    /** For tests: the timeline being built. */
+    internal fun buildForTest() = buildEdit()
 
     /** For tests: the saved clips' timelines, top to bottom. */
     internal fun clipBars(): List<TrimBar> = rowBars.toList()
@@ -574,7 +699,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val key = videoKey ?: return
         val clips = Store.clips(key).sortedBy { it.start }
         listTitle.text = if (clips.isEmpty()) "No clips saved for this video yet." else "${clips.size} saved · drag A and B to fine-tune"
-        if (::savedTab.isInitialized) savedTab.text = "▤ Saved clips (${clips.size})"
+        if (::savedTab.isInitialized) savedTab.text = "▤ Saved (${clips.size})"
+        if (building) paintBuild()
         loopAll.visibility = if (clips.any { it.on }) VISIBLE else GONE
         saveAll.visibility = loopAll.visibility
         clips.forEachIndexed { i, c -> list.addView(clipRow(i + 1, key, c)) }

@@ -497,7 +497,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
     /** ⬇ One clip as a video file, named by the clip ("720p 01:23 Beach" if it has none of its own). */
     private fun saveOne(c: ClipRef) {
         val taken = (Store.edits(false) + Store.edits(true)).map { it.name }
-        val name = EditPlan.uniqueName(app.videobrowser.player.player.ClipNames.shown(c.video, c.clip), taken, "clip")
+        val name = EditPlan.freeName(app.videobrowser.player.player.ClipNames.shown(c.video, c.clip), taken, "clip")
         export.ask(Edit(Store.newEditId(), name, listOf(EditPart(c.video, c.clip.start, c.clip.end, zoom = c.clip.zoom))), unsaved = true)
     }
 

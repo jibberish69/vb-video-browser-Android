@@ -3438,7 +3438,7 @@ class ScreensTest {
         val t = a.tiles[0]
         a.onClips(t); idle()
         val panel = findView(a.window.decorView, ClipPanel::class.java)!!
-        assertTrue(treeText(panel), treeText(panel).contains("▤ Saved clips (12)"))
+        assertTrue(treeText(panel), treeText(panel).contains("▤ Saved (12)"))
         named(a, "clips:tab:saved")!!.performClick(); idle(10)
         val bars = panel.clipBars()
         assertEquals(12, bars.size)
@@ -4056,6 +4056,36 @@ class ScreensTest {
         val made = treeText(priv.window.decorView)
         assertTrue(made, made.contains("Combined cut.mp4") && !made.contains("Downloaded clip.mp4"))
         shot(priv, "96b-private-sources")
+    }
+
+    @Test fun theClipToolsBuildATimelineFromClipsInAnyOrderWithRepeats() {
+        Prefs.askMainPart = false
+        Store.addClip(ref(0), 1_000, 6_000, 1, 0, null)
+        Store.addClip(ref(0), 20_000, 30_000, 1, 0, null)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        a.onClips(a.tiles.single()); idle()
+        named(a, "clips:tab:build")!!.performClick(); idle()
+        assertTrue(named(a, "build:empty") != null)
+        // ＋ the second, then the first: out of order is fine.
+        named(a, "build:add1")!!.performClick(); idle()
+        named(a, "build:add0")!!.performClick(); idle()
+        val panel = a.window.decorView.findNamed("build:title")!!.rootView
+        fun starts() = Store.edit(Prefs.timelineEdit)!!.parts.map { it.start }
+        assertEquals(listOf(20_000L, 1_000L), starts())
+        // ⧉ the first block, then move the last one earlier.
+        named(a, "build:part0")!!.performClick(); idle()
+        org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().let { m -> shadowOf(m).onMenuItemClickListener.onMenuItemClick(m.menu.getItem(0)) }; idle()
+        assertEquals(listOf(20_000L, 20_000L, 1_000L), starts())
+        named(a, "build:part2")!!.performClick(); idle()
+        org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().let { m -> shadowOf(m).onMenuItemClickListener.onMenuItemClick(m.menu.getItem(1)) }; idle()
+        assertEquals(listOf(20_000L, 1_000L, 20_000L), starts())
+        assertTrue(treeText(panel).contains("3 parts"))
+        shot(a, "40c-clip-build")
+        // The same timeline in the 🧩 Timeline tab.
+        named(a, "build:open")!!.performClick(); idle()
+        assertEquals(TimelineActivity::class.java.name, shadowOf(a).nextStartedActivity.component?.className)
+        a.finish()
     }
 
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {

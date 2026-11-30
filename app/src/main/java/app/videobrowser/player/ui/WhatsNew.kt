@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🧩", "The clip tools have a third tab, 🧩 Build: a timeline above the video's clips. ＋ adds a clip at the end (again to repeat it, in any order); tap a block to duplicate, move or remove it; ⬇ saves it."),
         Line("🔒", "The private area sorts its videos by where they came from: ⬇ Downloaded, 🧩 Made in VB Player, 📦 From the gallery, 👁 Hidden in place."),
         Line("✏", "⬇ Jobs: hold a saved video to rename it, move it (into the private area, or from it to the phone's gallery) or delete it."),
         Line("✂", "The first time a video opens, drag A past the intro and B before the credits: ✓ Keep saves it as its “Main part” clip, and the clip tools close up on it for scenes and clips. Skip, or ⚙ Settings → Clips to turn it off."),

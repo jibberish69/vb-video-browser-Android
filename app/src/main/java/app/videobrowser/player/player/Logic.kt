@@ -584,6 +584,10 @@ object EditPlan {
     fun defaultName(video: VideoRef, taken: Collection<String>, kind: String = "edit"): String =
         uniqueName(video.name.substringBeforeLast('.').ifBlank { video.name }, taken, kind)
 
+    /** [base] itself when no edit has that name yet, else [uniqueName]. */
+    fun freeName(base: String, taken: Collection<String>, kind: String): String =
+        if (taken.none { it.equals(base, ignoreCase = true) }) base else uniqueName(base, taken, kind)
+
     fun uniqueName(base: String, taken: Collection<String>, kind: String): String {
         val names = taken.mapTo(HashSet()) { it.lowercase() }
         var n = 1

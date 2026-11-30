@@ -123,6 +123,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** Opened from the private area: private videos only, no screenshots, locks when you leave. */
     private val isPrivate by lazy { intent.getBooleanExtra(EXTRA_PRIVATE, false) }
+
+    /** For the clip tools: the private area's player (its timelines are the private ones). */
+    internal fun privatePlayer() = isPrivate
     private val guard = Privacy.Guard(this)
     private val export = app.videobrowser.player.edits.ExportStarter(this) { if (isPrivate) guard.expectReturn() }
 
@@ -849,6 +852,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         export.ask(e, unsaved = tile.editDraft)
     }
 
+    /** ⬇ A saved edit or timeline (🧩 Build in the clip tools) as a video file. */
+    internal fun saveEditAsVideo(e: Edit) { export.ask(e) }
+
+    /** 🧩 The Timeline tab, on [editId]. */
+    internal fun openTimeline(editId: String) =
+        startActivity(app.videobrowser.player.edits.TimelineActivity.intent(this, private = isPrivate, editId = editId))
+
     private fun takenEditNames() = (Store.edits(false) + Store.edits(true)).map { it.name }
 
     /**
@@ -915,7 +925,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val name = when {
             videos.distinctBy { it.key }.size > 1 -> EditPlan.uniqueName(first.name.substringBeforeLast('.') + " and more", takenEditNames(), "clips")
             // ✂ One clip: its name ("720p 01:23 Beach" if it has none of its own).
-            clips.size == 1 -> EditPlan.uniqueName(ClipNames.shown(clips[0].first, clips[0].second), takenEditNames(), "clip")
+            clips.size == 1 -> EditPlan.freeName(ClipNames.shown(clips[0].first, clips[0].second), takenEditNames(), "clip")
             else -> EditPlan.defaultName(first, takenEditNames(), "clips")
         }
         export.ask(Edit(Store.newEditId(), name, parts), unsaved = true)
