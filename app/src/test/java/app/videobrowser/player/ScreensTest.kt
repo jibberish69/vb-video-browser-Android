@@ -4040,6 +4040,24 @@ class ScreensTest {
         Exports.clearHistory()
     }
 
+    @Test fun thePrivateAreaSortsDownloadedVideosFromOnesMadeInVBPlayer() {
+        File(VideoFiles.privateDir(app).apply { mkdirs() }, "Combined cut.mp4").writeBytes(ByteArray(100))
+        File(VideoFiles.fromAppsDir(app).apply { deleteRecursively(); mkdirs() }, "Downloaded clip.mp4").writeBytes(ByteArray(100))
+        Privacy.setPin("2468")
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val t = treeText(priv.window.decorView)
+        assertTrue(t, t.contains("⬇ Downloaded (1)") && t.contains("🧩 Made in VB Player (1)"))
+        named(priv, "chip:source:DOWNLOADED")!!.performClick(); idle(10)
+        val down = treeText(priv.window.decorView)
+        assertTrue(down, down.contains("Downloaded clip.mp4") && !down.contains("Combined cut.mp4"))
+        named(priv, "chip:source:MADE")!!.performClick(); idle(10)
+        val made = treeText(priv.window.decorView)
+        assertTrue(made, made.contains("Combined cut.mp4") && !made.contains("Downloaded clip.mp4"))
+        shot(priv, "96b-private-sources")
+    }
+
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))

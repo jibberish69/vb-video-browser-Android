@@ -567,8 +567,16 @@ class LibraryPanel(
         val folders = visible().groupingBy { it.folder }.eachCount().filterKeys { it.isNotBlank() }
             .toList().sortedBy { it.first.lowercase() }
         val f = Prefs.libraryFilters
+        // 🔒 In the private area: where each came from (downloaded, made here, from the gallery, hidden in place).
+        val sources = if (privateMode) {
+            val places = app.videobrowser.player.data.VaultStorage.Places(context)
+            visible().groupingBy { places.sourceOf(it) }.eachCount()
+        } else emptyMap()
         val wanted = (if (f.any) listOf("filters" to "🔎 ${LibraryMath.summary(f)}   ✕") else emptyList()) + listOf(
             "all" to (if (privateMode) "All private (${visible().size})" else "All videos (${visible().size})"),
+        ) + app.videobrowser.player.data.VaultStorage.Source.entries.mapNotNull { s ->
+            sources[s]?.let { n -> "source:${s.name}" to "${s.glyph} ${s.label} ($n)" }
+        } + listOf(
             "fav" to "♥ Favorites",
         ) + (if (!pickMode && !privateMode && Prefs.showPrivateButton) listOf("private" to "🔒 Private") else emptyList()) + listOf(
             "recent" to "🕘 Recently watched",
@@ -627,6 +635,11 @@ class LibraryPanel(
             filter == "most" -> records.filter { it.views > 0 }.sortedByDescending { it.views }
                 .mapNotNull { saved(it) }
             filter.startsWith("folder:") -> all.filter { it.folder == filter.removePrefix("folder:") }
+            filter.startsWith("source:") -> {
+                val places = app.videobrowser.player.data.VaultStorage.Places(context)
+                val want = filter.removePrefix("source:")
+                visible().filter { places.sourceOf(it).name == want }
+            }
             // 📃 In the playlist's own order, as long as it's still this area's (one moved to the private area isn't).
             filter.startsWith("list:") -> currentList()?.videos?.mapNotNull { v -> byKey[v.key] ?: v.takeIf { it.isRemote || it.uri in readable } }.orEmpty()
             else -> all

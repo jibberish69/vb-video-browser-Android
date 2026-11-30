@@ -19,6 +19,33 @@ object VaultStorage {
         PICTURE("Pictures"),
     }
 
+    /** 🔒 Where a private video came from, for the private area's chips. */
+    enum class Source(val glyph: String, val label: String) {
+        DOWNLOADED("⬇", "Downloaded"),
+        MADE("🧩", "Made in VB Player"),
+        MOVED("📦", "From the gallery"),
+        HIDDEN("👁", "Hidden in place"),
+    }
+
+    /** Where VB Player's own private folders are, to tell a video's [Source] (worked out once per list). */
+    class Places(context: Context) {
+        private val vault = Vault.dir(context).canonicalPath + File.separator
+        private val fromApps = VideoFiles.fromAppsDir(context).canonicalPath + File.separator
+        private val made = VideoFiles.privateDir(context).canonicalPath + File.separator
+
+        fun sourceOf(ref: VideoRef): Source {
+            val u = Uri.parse(ref.uri)
+            val path = if (u.scheme == "file") u.path?.let { runCatching { File(it).canonicalPath }.getOrNull() } else null
+            return when {
+                path == null -> Source.HIDDEN
+                path.startsWith(fromApps) -> Source.DOWNLOADED
+                path.startsWith(vault) -> Source.MOVED
+                path.startsWith(made) -> Source.MADE
+                else -> Source.HIDDEN
+            }
+        }
+    }
+
     /** One file kept privately: a video ([ref]) or a picture. */
     class Item(val file: File, val bytes: Long, val kind: Kind, val ref: VideoRef?)
 
