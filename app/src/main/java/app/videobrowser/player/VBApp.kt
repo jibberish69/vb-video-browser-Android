@@ -21,7 +21,10 @@ class VBApp : Application() {
         app.videobrowser.player.ui.SideBySide.apply(this)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         // 🧩 A video hidden or deleted: the home-screen widget never goes on showing it.
-        app.videobrowser.player.data.Store.relocateHook = { from, to, private -> app.videobrowser.player.player.PlayQueue.relocate(from, to, private) }
+        app.videobrowser.player.data.Store.relocateHook = { from, to, private ->
+            app.videobrowser.player.player.PlayQueue.relocate(from, to, private)
+            app.videobrowser.player.edits.Exports.relocate(from, to, private)
+        }
         app.videobrowser.player.data.Store.privacyHook = {
             app.videobrowser.player.ui.ContinueWidget.update(this)
             app.videobrowser.player.ui.Shortcuts.update(this)

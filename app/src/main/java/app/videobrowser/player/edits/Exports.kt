@@ -113,6 +113,21 @@ object Exports {
     /** How many are being made or waiting. */
     fun active(): Int = waiting.size + (if (current != null) 1 else 0)
 
+    /**
+     * ✏ 🔒 A saved file renamed or moved (into the private area, or back to the gallery): its row in
+     * ⬇ Jobs follows it, under its new name and place.
+     */
+    fun relocate(from: VideoRef, to: VideoRef, nowPrivate: Boolean) {
+        var any = false
+        for (i in done.indices) {
+            val d = done[i]
+            if (d.video?.key != from.key && d.video?.uri != from.uri) continue
+            done[i] = d.copy(video = to, name = to.name.substringBeforeLast('.'), private = nowPrivate)
+            any = true
+        }
+        if (any) changed()
+    }
+
     /** ⬇ Jobs → Clear the finished list. */
     fun clearHistory() { done.clear(); changed() }
 

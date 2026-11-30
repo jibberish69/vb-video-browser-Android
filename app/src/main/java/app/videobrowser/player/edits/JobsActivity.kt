@@ -164,6 +164,25 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         }
     }
 
+    /** ✏ 🔒 🔓 🗑 What can be done with a saved file, rename first. */
+    internal fun fileMenu(d: Exports.Done, file: app.videobrowser.player.data.VideoRef, anchor: View) =
+        android.widget.PopupMenu(this, anchor).apply {
+            menu.add(0, 1, 0, "✏ Rename…")
+            if (VideoFiles.isPrivateFile(this@JobsActivity, file.uri)) menu.add(0, 2, 1, "🔓 Move to the phone's gallery (Movies)…")
+            else if (!d.private) menu.add(0, 3, 1, "🔒 Move into the private area…")
+            menu.add(0, 4, 2, "🗑 Delete…")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> actions.rename(file)
+                    2 -> actions.confirmPutBack(listOf(file))
+                    3 -> actions.confirmHide(listOf(file)) { paint() }
+                    4 -> actions.confirmDelete(listOf(file))
+                }
+                true
+            }
+            show()
+        }
+
     /** ✏ A new name for the file [j] saves (while it waits, or while it's being made). */
     internal fun rename(j: Exports.Job): AlertDialog {
         val field = android.widget.EditText(this).apply {
@@ -247,10 +266,17 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         }
         if (done.isNotEmpty()) {
             heading("DONE")
-            for (d in done) {
+            list.addView(text("Hold a saved video to rename it or move it.", 12f, R.color.muted), lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
+            for ((k, d) in done.withIndex()) {
                 list.addView(card().apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    // ✏ 🔒 Hold a saved file: rename it (first), move it, or delete it.
+                    val file = d.video
+                    if (file != null && !d.gif && (!d.private || isPrivate)) {
+                        setOnLongClickListener { v -> fileMenu(d, file, v); true }
+                        named("jobs:done$k")
+                    }
                     val (glyph, what) = when {
                         d.error == Exports.CANCELLED -> "⏹" to "Cancelled"
                         d.error != null -> "⚠" to "Didn't save: ${d.error}"

@@ -4020,6 +4020,26 @@ class ScreensTest {
         c.finish()
     }
 
+    @Test fun holdingASavedFileInJobsRenamesItFirstOrMovesIt() {
+        Privacy.unlock()
+        val file = File(app.filesDir, "private-videos/Night walk.mp4").apply { parentFile!!.mkdirs(); writeBytes(ByteArray(64)) }
+        val made = VideoRef(android.net.Uri.fromFile(file).toString(), "Night walk.mp4", 64, durationMs = 60_000)
+        Store.setPrivate(listOf(made), true)
+        Exports.last = Exports.Done("file-n", "Night walk", true, made, null)
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app, private = true)))
+        idle()
+        named(jobs, "jobs:done0")!!.performLongClick(); idle()
+        val menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu().menu
+        assertEquals("✏ Rename…", menu.getItem(0).title.toString())
+        assertTrue("a private file can go to the gallery", (0 until menu.size()).any { menu.getItem(it).title.toString().startsWith("🔓 Move to the phone's gallery") })
+        // ✏ Renamed (as VideoActions does once the file has its new name): the row follows it.
+        val renamed = made.copy(uri = made.uri.replace("Night%20walk", "Moonlight"), name = "Moonlight.mp4")
+        Store.relocate(made, renamed, private = true); idle()
+        assertEquals("Moonlight", Exports.history().first().name)
+        assertEquals(renamed.uri, Exports.history().first().video!!.uri)
+        Exports.clearHistory()
+    }
+
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))

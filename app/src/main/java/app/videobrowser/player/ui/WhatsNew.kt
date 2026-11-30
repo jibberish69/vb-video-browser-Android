@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("✏", "⬇ Jobs: hold a saved video to rename it, move it (into the private area, or from it to the phone's gallery) or delete it."),
         Line("✂", "The first time a video opens, drag A past the intro and B before the credits: ✓ Keep saves it as its “Main part” clip, and the clip tools close up on it for scenes and clips. Skip, or ⚙ Settings → Clips to turn it off."),
         Line("🙂", "The private area opens with your face first (a fingerprint works too); if that fails, the PIN box comes up by itself. ⚙ Settings → Private area turns it off."),
         Line("✂", "Clips without a name of your own are called by resolution, length and their video's first letters: “720p 01:23 Beach”. Each clip has ⬇ save and 🎬 edit buttons instead of stars (⚙ Settings → Clips brings ★ ratings back)."),
