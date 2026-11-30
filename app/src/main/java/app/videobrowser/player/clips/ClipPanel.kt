@@ -1,6 +1,7 @@
 package app.videobrowser.player.clips
 
 import app.videobrowser.player.player.ClipNames
+import app.videobrowser.player.player.NudgeMath
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.data.Prefs
 import android.annotation.SuppressLint
@@ -63,6 +64,44 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** ✂ Marking a new clip, and ▤ the saved clips (tabs). */
     private val markBox = LinearLayout(context)
     private val mainBox = LinearLayout(context)
+    private val nudgeButtons = ArrayList<TextView>()
+
+    /** Inside a clip (the strip closed up on part of the video): the finer steps. */
+    private fun fine() = trim.zoomed
+    private fun steps() = Prefs.nudgeSteps(fine())
+
+    private fun paintNudges() {
+        val s = steps()
+        nudgeButtons.forEachIndexed { i, b ->
+            b.text = NudgeMath.label(i, s[i])
+            b.contentDescription = "Move the mark ${NudgeMath.label(i, s[i])}. Hold to change the step"
+        }
+    }
+
+    /** Hold a nudge button: how far it moves the mark (in seconds), for whole videos or inside a clip. */
+    private fun askStep(slot: Int) {
+        val fine = fine()
+        val now = Prefs.nudgeSteps(fine)
+        val field = android.widget.EditText(context).apply {
+            setText(java.math.BigDecimal(now[slot]).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            selectAll()
+            named("clip:stepField")
+        }
+        AlertDialog.Builder(context)
+            .setTitle((if (slot < 2) "Back" else "On") + " by how many seconds?")
+            .setMessage(if (fine) "Inside a clip (the strip closed up on it)." else "On the whole video.")
+            .setView(android.widget.FrameLayout(context).apply { setPadding(dp(20), 0, dp(20), 0); addView(field) })
+            .setPositiveButton("Set") { _, _ ->
+                val v = NudgeMath.parse(field.text.toString())
+                if (v == null) { Toast.makeText(context, "Type seconds, like 0.25 or 3", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                Prefs.setNudgeSteps(fine, now.toMutableList().also { it[slot] = v })
+                paintNudges()
+            }
+            .setNeutralButton("Back to the usual") { _, _ -> Prefs.setNudgeSteps(fine, null); paintNudges() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
     private lateinit var buildTab: TextView
     private val buildBox = LinearLayout(context)
     private var building = false
@@ -186,8 +225,15 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(targetLabel, lp(0, WRAP, 1f))
-            for ((label, ms) in listOf("−1 s" to -1000L, "−0.1" to -100L, "+0.1" to 100L, "+1 s" to 1000L)) {
-                addView(context.barButton(label, "Move the mark $label") { nudge(ms) }.apply { textSize = 14f })
+            // Four steps back and on: hold one to change it; finer inside a clip (the strip closed up).
+            for (slot in 0..3) {
+                val b = context.barButton("", "Move the mark") { nudge(NudgeMath.signed(slot, steps()[slot])) }.apply {
+                    textSize = 14f
+                    setOnLongClickListener { askStep(slot); true }
+                    named("clip:nudge$slot")
+                }
+                nudgeButtons += b
+                addView(b)
             }
         }
         zoomButton = context.barButton("🔍", "Close up on the clip in the strip (again: the whole video)") { toggleZoom() }.apply { textSize = 14f; named("clip:zoom") }
@@ -459,6 +505,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         if (trim.zoomed) trim.zoomTo(null) else trim.zoomTo(app.videobrowser.player.player.TrimMath.zoomWindow(a, b, t.position(), t.duration()))
         zoomButton.setTextColor(if (trim.zoomed) context.color(R.color.gold) else Color.WHITE)
+        paintNudges()
     }
 
     /** The tile may have switched video (＋ replaces the last one). */
@@ -680,6 +727,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     /** A, B, which one moves, and the strip. */
     private fun paintMarks() {
+        paintNudges()
         val t = tile
         header.text = "✂ Clips · " + (t?.ref?.name ?: "")
         aLabel.text = "A " + (if (a >= 0) Format.precise(a) else "–")

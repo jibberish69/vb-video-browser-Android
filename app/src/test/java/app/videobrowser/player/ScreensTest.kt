@@ -4109,6 +4109,27 @@ class ScreensTest {
         assertTrue("back on", Store.clips(ref(0).key).single { it.id == first.id }.on)
     }
 
+    @Test fun nudgeStepsCanBeChangedAndAreFinerInsideAClip() {
+        Prefs.askMainPart = false
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        a.onClips(a.tiles.single()); idle()
+        fun label(i: Int) = (named(a, "clip:nudge$i") as android.widget.TextView).text.toString()
+        assertEquals("−1 s", label(0))
+        // Hold −1 s: 3 seconds from now on.
+        named(a, "clip:nudge0")!!.performLongClick(); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        (d.window!!.decorView.findNamed("clip:stepField") as android.widget.EditText).setText("3")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals("−3 s", label(0))
+        assertEquals(listOf(3_000L, 100L, 100L, 1_000L), Prefs.nudgeSteps(fine = false))
+        // 🔍 Closed up on part of the video: the finer steps.
+        named(a, "clip:zoom")!!.performClick(); idle()
+        assertEquals("−0.5", label(0))
+        assertEquals("+0.05", label(2))
+        a.finish()
+    }
+
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))

@@ -1463,3 +1463,34 @@ object ClipNames {
     /** The name it's shown by: the one given, or [auto]. */
     fun shown(video: app.videobrowser.player.data.VideoRef, clip: app.videobrowser.player.data.Clip): String = clip.name.ifBlank { auto(video, clip) }
 }
+
+/**
+ * ✂ The clip tools' four nudge buttons (back far, back a little, on a little, on far): how far each
+ * moves the mark, in milliseconds. Whole videos use [COARSE]; inside a clip (the strip closed up on
+ * it) the finer [FINE]. Each can be changed (hold the button).
+ */
+object NudgeMath {
+    val COARSE = listOf(1_000L, 100L, 100L, 1_000L)
+    val FINE = listOf(500L, 50L, 50L, 500L)
+    /** Buttons 0 and 1 move back, 2 and 3 on. */
+    fun signed(slot: Int, step: Long): Long = if (slot < 2) -step else step
+
+    /** "−1 s", "−0.1", "+0.05", "+2.5 s": seconds shown with the sign of the way it moves. */
+    fun label(slot: Int, step: Long): String {
+        val sign = if (slot < 2) "−" else "+"
+        val secs = java.math.BigDecimal(step).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString()
+        return if (step >= 1_000) "$sign$secs s" else "$sign$secs"
+    }
+
+    /** A step typed in seconds ("0.25", "3", "-1.5" or "+2": the sign is the button's): null if it isn't one. */
+    fun parse(text: String): Long? {
+        val t = text.trim().removePrefix("+").removePrefix("-").removePrefix("−").replace(',', '.').removeSuffix("s").trim()
+        val v = t.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 600 } ?: return null
+        return Math.round(v * 1000).coerceAtLeast(1)
+    }
+
+    fun decode(saved: String?, defaults: List<Long>): List<Long> =
+        saved?.split(',')?.mapNotNull { it.toLongOrNull()?.takeIf { v -> v > 0 } }?.takeIf { it.size == 4 } ?: defaults
+
+    fun encode(steps: List<Long>) = steps.joinToString(",")
+}

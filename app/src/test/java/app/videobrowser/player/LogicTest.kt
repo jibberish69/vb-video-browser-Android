@@ -10,6 +10,7 @@ import app.videobrowser.player.player.Box
 import app.videobrowser.player.player.FrameMath
 import app.videobrowser.player.player.LookMath
 import app.videobrowser.player.player.ClipNames
+import app.videobrowser.player.player.NudgeMath
 import app.videobrowser.player.player.ClipPlan
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.EditPlan.Mark
@@ -931,6 +932,19 @@ class LogicTest {
         assertTrue("would save less than a fifth", ExportPlan.shrinkChoices(1920, 1080, 80_000_000L, 300_000).isEmpty())
         assertTrue("720p has nothing smaller here", ExportPlan.shrinkChoices(1280, 720, 900_000_000L, 300_000).isEmpty())
         assertTrue("unknown sizes", ExportPlan.shrinkChoices(0, 0, 1L, 1L).isEmpty())
+    }
+
+    @Test fun nudgeStepsAreShownSignedAndTypedInSeconds() {
+        assertEquals(listOf("−1 s", "−0.1", "+0.1", "+1 s"), NudgeMath.COARSE.mapIndexed { i, s -> NudgeMath.label(i, s) })
+        assertEquals("finer inside a clip", listOf("−0.5", "−0.05", "+0.05", "+0.5"), NudgeMath.FINE.mapIndexed { i, s -> NudgeMath.label(i, s) })
+        assertEquals(-3_000L, NudgeMath.signed(0, 3_000))
+        assertEquals(250L, NudgeMath.parse("0.25"))
+        assertEquals("the button's sign, whatever is typed", 1_500L, NudgeMath.parse("-1.5"))
+        assertEquals(2_000L, NudgeMath.parse("2 s"))
+        assertEquals(null, NudgeMath.parse("0"))
+        assertEquals(null, NudgeMath.parse("soon"))
+        assertEquals(listOf(3_000L, 100L, 100L, 1_000L), NudgeMath.decode(NudgeMath.encode(listOf(3_000L, 100L, 100L, 1_000L)), NudgeMath.COARSE))
+        assertEquals("unreadable: the usual", NudgeMath.COARSE, NudgeMath.decode("1,2", NudgeMath.COARSE))
     }
 
     @Test fun aClipWithoutANameIsCalledByResolutionLengthAndItsVideosFirstLetters() {

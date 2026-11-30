@@ -110,6 +110,17 @@ object Prefs {
         if (now.add(key)) sp.edit().putStringSet("mainAsked", now).apply()
     }
 
+    /** ✂ The nudge buttons' steps (ms), for whole videos ([fine] false) or inside a clip. */
+    fun nudgeSteps(fine: Boolean): List<Long> = app.videobrowser.player.player.NudgeMath.decode(
+        sp.getString(if (fine) "nudgeFine" else "nudgeCoarse", null),
+        if (fine) app.videobrowser.player.player.NudgeMath.FINE else app.videobrowser.player.player.NudgeMath.COARSE,
+    )
+
+    fun setNudgeSteps(fine: Boolean, steps: List<Long>?) {
+        val key = if (fine) "nudgeFine" else "nudgeCoarse"
+        sp.edit().apply { if (steps == null) remove(key) else putString(key, app.videobrowser.player.player.NudgeMath.encode(steps)) }.apply()
+    }
+
     var clipMinStars: Int
         get() = sp.getInt("clipMinStars", 0)
         set(v) = sp.edit().putInt("clipMinStars", v).apply()
