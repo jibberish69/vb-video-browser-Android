@@ -250,7 +250,7 @@ internal class BlendSound(level: (Long) -> Float) : LevelSound(level)
 internal class FadeSound(index: Int, count: Int, lengthMs: Long, fadeMs: Long) :
     LevelSound({ ms -> EditPlan.fadeLevel(index, count, ms, lengthMs, fadeMs) })
 
-/** A part's sound at [level] (0–1, by ms into the part): 16-bit sound, counted in samples. */
+/** A part's sound at [level] (0 silent, 1 as it is, above 1 louder; by ms into the part): 16-bit sound, counted in samples. */
 @OptIn(UnstableApi::class)
 internal open class LevelSound(private val level: (Long) -> Float) : BaseAudioProcessor() {
     private var frames = 0L
@@ -268,7 +268,7 @@ internal open class LevelSound(private val level: (Long) -> Float) : BaseAudioPr
             val g = level(frames * 1000 / rate)
             for (c in 0 until channels) {
                 val v = inputBuffer.getShort()
-                out.putShort(if (g >= 1f) v else (v * g).toInt().toShort())
+                out.putShort(scaled(v, g))
             }
             frames++
         }
@@ -280,6 +280,12 @@ internal open class LevelSound(private val level: (Long) -> Float) : BaseAudioPr
     override fun onFlush() { frames = 0 }
 
     override fun onReset() { frames = 0 }
+
+    companion object {
+        /** One sample at gain [g]: louder ones are held at the loudest a sample can be, not wrapped round. */
+        fun scaled(v: Short, g: Float): Short =
+            if (g == 1f) v else (v * g).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+    }
 }
 
 /**

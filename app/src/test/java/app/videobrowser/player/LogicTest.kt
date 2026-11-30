@@ -970,6 +970,17 @@ class LogicTest {
         assertEquals(3, app.videobrowser.player.player.CategoryMath.parts(cats[0].second).size)
     }
 
+    @Test fun aPartsVolumeMakesItsSoundQuieterOrLouderWithoutWrappingRound() {
+        fun at(v: Int, g: Float) = app.videobrowser.player.edits.LevelSound.scaled(v.toShort(), g).toInt()
+        assertEquals(1_000, at(1_000, 1f))
+        assertEquals(500, at(1_000, 0.5f))
+        assertEquals(0, at(1_000, 0f))
+        assertEquals("150 %", 1_500, at(1_000, 1.5f))
+        assertEquals("200 %", -2_000, at(-1_000, 2f))
+        assertEquals("held at the loudest", 32_767, at(30_000, 2f))
+        assertEquals(-32_768, at(-30_000, 2f))
+    }
+
     @Test fun nudgeStepsAreShownSignedAndTypedInSeconds() {
         assertEquals(listOf("−1 s", "−0.1", "+0.1", "+1 s"), NudgeMath.COARSE.mapIndexed { i, s -> NudgeMath.label(i, s) })
         assertEquals("finer inside a clip", listOf("−0.5", "−0.05", "+0.05", "+0.5"), NudgeMath.FINE.mapIndexed { i, s -> NudgeMath.label(i, s) })

@@ -68,6 +68,8 @@ class LibraryPanel(
 
     interface Listener {
         fun onPlay(refs: List<VideoRef>)
+        /** ✂ Opens [ref] as a whole video, even if it's remembered as a loop of its clips. */
+        fun onPlayWhole(ref: VideoRef) = onPlay(listOf(ref))
         fun onPick(ref: VideoRef) {}
         fun onBack() {}
         fun onMenu(anchor: View) {}
@@ -946,7 +948,7 @@ class LibraryPanel(
             MENU_MAIN_BATCH -> {
                 val local = refs.filter { !it.isRemote }
                 selected.clear(); selectedRefs.clear(); paintSelection()
-                app.videobrowser.player.player.MainBatch.start(local, privateMode)?.let { listener.onPlay(listOf(it)) }
+                app.videobrowser.player.player.MainBatch.start(local, privateMode)?.let { listener.onPlayWhole(it) }
             }
             MENU_SERIES -> { val local = refs.filter { !it.isRemote }; selected.clear(); selectedRefs.clear(); paintSelection(); askSeriesTrim(local) }
             MENU_PLAY_NEXT, MENU_QUEUE -> if (refs.isNotEmpty()) {

@@ -129,6 +129,9 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
         startActivity(PlayerActivity.intent(this, refs).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
     }
 
+    override fun onPlayWhole(ref: VideoRef) =
+        startActivity(PlayerActivity.intent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_WHOLE, true).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+
     override fun onPlayList(refs: List<VideoRef>, name: String) {
         startActivity(PlayerActivity.listIntent(this, refs, name).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
     }
