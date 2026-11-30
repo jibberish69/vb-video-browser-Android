@@ -788,6 +788,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val r = tile.ref ?: return
         // ✂ Picked in the library to be gone through one after another: asked whatever the setting.
         if (MainBatch.active && MainBatch.private == isPrivate && !r.isRemote && !kidsLock.locked) {
+            MainBatch.owner = this
             if (editPanel.visibility == View.VISIBLE) hideEdit()
             onClips(tile)
             clipPanel.askMainPart()
@@ -877,6 +878,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** ⬇ A saved edit or timeline (🧩 Build in the clip tools) as a video file. */
     internal fun saveEditAsVideo(e: Edit) { export.ask(e) }
+
+    /** ▶ A timeline played as it will be saved (in a player of its own; Back returns here). */
+    internal fun playTimeline(editId: String) =
+        startActivity(editIntent(this, editId).apply { if (isPrivate) putExtra(EXTRA_PRIVATE, true) })
 
     /** 🧩 The Timeline tab, on [editId]. */
     internal fun openTimeline(editId: String) =
@@ -2038,7 +2043,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     override fun onDestroy() {
         // ✂ Left in the middle of a batch: the rest aren't asked about later, out of the blue.
-        if (isFinishing) MainBatch.stop()
+        // (Only its own: a player replaced beside the library closes after the next batch has started.)
+        if (isFinishing && MainBatch.owner === this) MainBatch.stop()
         PlayQueue.removeListener(queueChanged)
         Store.removeListener(privacyWatch)
         root.removeCallbacks(syncTick)

@@ -21,6 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("✋", "🧩 Build: hold a block and drag it onto another to move it there; ▶ plays the timeline with its cuts before you save."),
+        Line("↩", "Deleted a clip or removed a part by mistake? An ↩ Undo bar shows for five seconds."),
+        Line("🎞", "The A and B handles are bigger, and snap onto a scene change with a light buzz once scenes are found."),
         Line("💾", "⚙ Settings → Backup: save your clips, categories, timelines, playlists and history to a file, and restore it after a new phone or a reinstall. Restoring only adds; nothing is taken away."),
         Line("🗂", "Categories: pick 🗂 Category in the clip tools and every clip you save next gets it. Clips tab → 🗂 Combine by category gathers a category's clips from every video into one timeline (or one for each)."),
         Line("✨", "Where does it really start and end? now has ✨ Suggest: it finds the scene changes and places A after the intro and B before the credits."),

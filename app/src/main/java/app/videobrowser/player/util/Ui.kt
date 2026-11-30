@@ -128,3 +128,15 @@ fun View.buzz(strong: Boolean = false) {
     if (!app.videobrowser.player.data.Prefs.ready || !app.videobrowser.player.data.Prefs.haptics) return
     performHapticFeedback(if (strong) android.view.HapticFeedbackConstants.LONG_PRESS else android.view.HapticFeedbackConstants.KEYBOARD_TAP)
 }
+
+/**
+ * ↩ A bar along the bottom for five seconds after something was removed: [text], and Undo, which
+ * runs [onUndo]. Shown on [this] view's screen.
+ */
+fun android.view.View.undoBar(text: String, onUndo: () -> Unit) {
+    runCatching {
+        com.google.android.material.snackbar.Snackbar.make(this, text, 5_000)
+            .setAction("↩ Undo") { onUndo() }
+            .show()
+    }
+}

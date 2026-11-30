@@ -41,6 +41,7 @@ import app.videobrowser.player.ui.Rename
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
+import app.videobrowser.player.util.undoBar
 import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.flp
@@ -523,7 +524,10 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                     }
                     5 -> AlertDialog.Builder(this@ClipsActivity)
                         .setMessage("Delete this clip from ${c.video.name}?")
-                        .setPositiveButton("Delete") { _, _ -> Store.deleteClip(c.video.key, c.clip.id); refresh() }
+                        .setPositiveButton("Delete") { _, _ ->
+                            Store.deleteClip(c.video.key, c.clip.id); refresh()
+                            grid.undoBar("Clip deleted") { Store.putClip(c.video, c.clip); refresh() }
+                        }
                         .setNegativeButton("Keep", null)
                         .show()
                 }

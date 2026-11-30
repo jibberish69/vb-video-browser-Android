@@ -265,6 +265,16 @@ object Store {
         return c
     }
 
+    /** ↩ A clip put back as it was (a delete undone); nothing if the video has one with its id. */
+    fun putClip(ref: VideoRef, clip: Clip) {
+        synchronized(this) {
+            val list = touch(ref).clips
+            if (list.any { it.id == clip.id }) return
+            list += clip
+        }
+        changed()
+    }
+
     /* ---------- 📍 marks ---------- */
 
     @Synchronized

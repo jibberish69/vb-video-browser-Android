@@ -4086,6 +4086,10 @@ class ScreensTest {
         assertEquals(listOf(20_000L, 1_000L, 20_000L), starts())
         assertTrue(treeText(panel).contains("3 parts"))
         shot(a, "40c-clip-build")
+        // ✋ The last block dragged onto the first: it goes there, the rest shift.
+        findView(a.window.decorView, ClipPanel::class.java)!!.moveBuild(2, 0); idle()
+        assertEquals(listOf(20_000L, 20_000L, 1_000L), starts())
+        assertTrue("▶ plays it", named(a, "build:play") != null)
         // The same timeline in the 🧩 Timeline tab.
         named(a, "build:open")!!.performClick(); idle()
         assertEquals(TimelineActivity::class.java.name, shadowOf(a).nextStartedActivity.component?.className)

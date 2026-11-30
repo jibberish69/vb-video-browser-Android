@@ -1568,6 +1568,8 @@ object MainBatch {
         private set
     val left: Int get() = waiting.size
     val active: Boolean get() = total > 0
+    /** The player going through them (the one that asked about the first): only its closing ends the batch. */
+    var owner: Any? = null
 
     /** Starts with [refs]; the first is returned to open, the rest wait. */
     fun start(refs: List<app.videobrowser.player.data.VideoRef>, private: Boolean): app.videobrowser.player.data.VideoRef? {
@@ -1575,6 +1577,7 @@ object MainBatch {
         waiting.addAll(refs.drop(1))
         total = refs.size
         this.private = private
+        owner = null
         return refs.firstOrNull()
     }
 
@@ -1585,5 +1588,5 @@ object MainBatch {
         for (i in waiting.indices) if (waiting[i].key == from.key || waiting[i].uri == from.uri) waiting[i] = to
     }
 
-    fun stop() { waiting.clear(); total = 0 }
+    fun stop() { waiting.clear(); total = 0; owner = null }
 }

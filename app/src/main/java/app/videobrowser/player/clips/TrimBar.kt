@@ -16,6 +16,7 @@ import android.view.MotionEvent
 import android.view.View
 import app.videobrowser.player.R
 import app.videobrowser.player.player.TrimMath
+import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
 
@@ -76,7 +77,7 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
 
     private val stripH = dp(stripDp).toFloat()
     private val pad = dp(14).toFloat()
-    private val handleW = dp(14).toFloat()
+    private val handleW = dp(20).toFloat()
     private val reach = dp(26).toFloat()
     private val strip = RectF()
     private val src = Rect()
@@ -342,7 +343,21 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
 
     override fun performClick(): Boolean = super.performClick()
 
-    private fun move(ms: Long, done: Boolean) {
+    /** 🎬 The scene change a handle last snapped to (a buzz once on reaching it). */
+    private var snappedTo = -1L
+
+    /** A handle within a finger's wobble of a scene change goes right onto it, with a light buzz. */
+    private fun snap(ms: Long): Long {
+        if (scenes.isEmpty() || strip.width() <= 0) { snappedTo = -1; return ms }
+        val within = ((windowEnd - windowStart) * dp(9) / strip.width()).toLong()
+        val cut = scenes.minByOrNull { kotlin.math.abs(it - ms) }?.takeIf { kotlin.math.abs(it - ms) <= within }
+        if (cut == null) { snappedTo = -1; return ms }
+        if (cut != snappedTo) { snappedTo = cut; buzz() }
+        return cut
+    }
+
+    private fun move(msRaw: Long, done: Boolean) {
+        val ms = if (dragging == 'A' || dragging == 'B') snap(msRaw) else msRaw
         when (dragging) {
             'A' -> { a = TrimMath.clampA(ms, b, duration); listener.onMark('A', a, done) }
             'B' -> { b = TrimMath.clampB(ms, a, duration); listener.onMark('B', b, done) }

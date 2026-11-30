@@ -25,6 +25,7 @@ import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.Format
+import app.videobrowser.player.util.undoBar
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
@@ -452,6 +453,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             gravity = Gravity.CENTER_VERTICAL
             addView(c0.text(if (e == null) "🧩 A new timeline" else "🧩 ${e.name} · ${parts.size} part${if (parts.size == 1) "" else "s"} · ${Format.dur(EditPlan.totalMs(parts))}", 14f, R.color.text, bold = true).named("build:title"), lp(0, WRAP, 1f))
             if (parts.isNotEmpty()) {
+                addView(c0.barButton("▶", "Play the timeline, cuts and all") { e?.let { activity.playTimeline(it.id) } }.named("build:play"))
                 addView(c0.barButton("⬇", "Save the timeline as a video file") { e?.let { activity.saveEditAsVideo(it) } }.named("build:save"))
                 addView(c0.barButton("🧩", "Open it in the Timeline tab (clips of other videos too)") { e?.let { activity.openTimeline(it.id) } }.named("build:open"))
             }
@@ -465,8 +467,22 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 setBackgroundColor(c0.color(if (i % 2 == 0) R.color.surface else R.color.bg))
                 setOnClickListener { v -> blockMenu(v, i) }
-                contentDescription = "Part ${i + 1}: $name. Tap to duplicate, move or remove it"
+                contentDescription = "Part ${i + 1}: $name. Tap to duplicate, move or remove it; hold and drag to move it"
                 named("build:part$i")
+                // ✋ Hold and drag a block onto another to move it there.
+                setOnLongClickListener { v ->
+                    if (android.os.Build.VERSION.SDK_INT >= 24) v.startDragAndDrop(null, android.view.View.DragShadowBuilder(v), i, 0)
+                    else @Suppress("DEPRECATION") v.startDrag(null, android.view.View.DragShadowBuilder(v), i, 0)
+                    true
+                }
+                setOnDragListener { v, ev ->
+                    when (ev.action) {
+                        android.view.DragEvent.ACTION_DRAG_ENTERED -> v.alpha = 0.5f
+                        android.view.DragEvent.ACTION_DRAG_EXITED, android.view.DragEvent.ACTION_DRAG_ENDED -> v.alpha = 1f
+                        android.view.DragEvent.ACTION_DROP -> { v.alpha = 1f; (ev.localState as? Int)?.let { from -> moveBuild(from, i) } }
+                    }
+                    true
+                }
             }, lp(WRAP, WRAP).apply { marginEnd = dp(4) })
         }
         buildBox.addView(android.widget.HorizontalScrollView(c0).apply { isHorizontalScrollBarEnabled = false; addView(strip) }, lp(MATCH, WRAP))
@@ -490,6 +506,15 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         buildBox.addView(ScrollView(c0).apply { addView(rows) }, lp(MATCH, 0, 1f))
     }
 
+    /** ✋ The block at [from] dropped on the one at [to]: it takes that place, the rest shift. */
+    internal fun moveBuild(from: Int, to: Int) {
+        val parts = buildEdit()?.parts.orEmpty().toMutableList()
+        if (from == to || from !in parts.indices || to !in parts.indices) return
+        parts.add(to, parts.removeAt(from))
+        saveBuild(parts)
+        paintBuild()
+    }
+
     /** A block in the timeline: ⧉ again right after it, earlier, later, or out. */
     private fun blockMenu(anchor: View, i: Int) {
         android.widget.PopupMenu(context, anchor).apply {
@@ -504,7 +529,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                     1 -> parts.add(i + 1, parts[i])
                     2 -> if (i > 0) parts.add(i - 1, parts.removeAt(i))
                     3 -> if (i < parts.size - 1) parts.add(i + 1, parts.removeAt(i))
-                    4 -> parts.removeAt(i)
+                    4 -> {
+                        val gone = parts.removeAt(i)
+                        undoBar("Part ${i + 1} removed") {
+                            val now = buildEdit()?.parts.orEmpty().toMutableList()
+                            now.add(i.coerceAtMost(now.size), gone)
+                            saveBuild(now); paintBuild()
+                        }
+                    }
                 }
                 saveBuild(parts)
                 paintBuild()
@@ -950,7 +982,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                     3 -> tile?.let { t -> Store.updateClip(key, c.copy(zoom = t.currentZoom().takeIf { z -> z.isZoomed })); paintList() }
                     4 -> AlertDialog.Builder(context)
                         .setMessage("Delete the clip ${Format.clipTitle(c)}?")
-                        .setPositiveButton("Delete") { _, _ -> Store.deleteClip(key, c.id); paintList() }
+                        .setPositiveButton("Delete") { _, _ ->
+                            Store.deleteClip(key, c.id); paintList()
+                            tile?.ref?.let { r -> undoBar("Clip deleted") { Store.putClip(r, c); paintList() } }
+                        }
                         .setNegativeButton("Keep", null)
                         .show()
                 }
