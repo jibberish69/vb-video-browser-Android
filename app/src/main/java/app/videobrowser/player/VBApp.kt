@@ -24,6 +24,7 @@ class VBApp : Application() {
         Privacy.lockHook = { app.videobrowser.player.ui.LibraryPanel.forgetPrivate() }
         app.videobrowser.player.data.Store.relocateHook = { from, to, private ->
             app.videobrowser.player.player.PlayQueue.relocate(from, to, private)
+            app.videobrowser.player.player.MainBatch.relocate(from, to)
             app.videobrowser.player.edits.Exports.relocate(from, to, private)
         }
         app.videobrowser.player.data.Store.privacyHook = {

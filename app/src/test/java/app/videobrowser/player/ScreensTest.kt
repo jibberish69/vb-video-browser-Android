@@ -80,6 +80,7 @@ import app.videobrowser.player.player.PlayQueue
 import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.ui.ShrinkActivity
 import app.videobrowser.player.ui.VaultStorageActivity
 import app.videobrowser.player.ui.ContinueWidget
 import app.videobrowser.player.ui.LibraryMath
@@ -4232,6 +4233,24 @@ class ScreensTest {
         assertEquals("the hidden one is passed over", ref(1).key, t.ref!!.key)
         MainBatch.stop()
         a.finish()
+    }
+
+    @Test fun aVideoHiddenWhileShrinkIsOpenLeavesItsList() {
+        val shrink = open(Robolectric.buildActivity(ShrinkActivity::class.java))
+        idle()
+        val big = ref(7)
+        ShrinkActivity::class.java.getDeclaredField("videos").apply { isAccessible = true }.set(shrink, listOf(big, ref(6)))
+        Store.setPrivate(listOf(ref(6)), false); idle()
+        assertTrue(treeText(shrink.window.decorView).contains(big.name))
+        // Hidden in VB Player only, from another screen: gone from here at once, and after coming back.
+        Store.setPrivate(listOf(big), true); idle()
+        assertTrue(!treeText(shrink.window.decorView).contains(big.name))
+        MainBatch.stop()
+        MainBatch.start(listOf(ref(0), ref(1)), private = false)
+        val renamed = ref(1).copy(uri = ref(1).uri + "-r", name = "Renamed.mp4")
+        Store.relocate(ref(1), renamed, private = false); idle()
+        assertEquals("the batch follows a rename", "Renamed.mp4", MainBatch.next()!!.name)
+        MainBatch.stop()
     }
 
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {

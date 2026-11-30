@@ -45,7 +45,7 @@ class ShrinkActivity : VBActivity() {
         videos = videos?.filter { it.key !in keys }
         paint()
     }
-    private val changed = { paint() }
+    private val changed = { runOnUiThread { if (!isDestroyed) paint() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,10 +86,12 @@ class ShrinkActivity : VBActivity() {
         super.onResume()
         Secure.apply(this)
         Exports.addListener(changed)
+        Store.addListener(changed)
         paint()
     }
 
     override fun onPause() {
+        Store.removeListener(changed)
         Exports.removeListener(changed)
         super.onPause()
     }
@@ -103,7 +105,8 @@ class ShrinkActivity : VBActivity() {
         list.removeAllViews()
         list.addView(text("A smaller copy is made next to each video you pick (at Standard quality), with its clips, marks and history. Check it, then ↩ Replace the original: the big one waits 30 days in 🗑 Recently deleted.", 13f, R.color.muted),
             lp(MATCH, WRAP).apply { bottomMargin = dp(10) })
-        val vs = videos ?: run { list.addView(text("⏳ Looking for big videos…", 15f, R.color.text)); return }
+        // Hidden since the list was made: never shown here (checked each time it's drawn).
+        val vs = videos?.filter { !Store.isPrivateNow(it) } ?: run { list.addView(text("⏳ Looking for big videos…", 15f, R.color.text)); return }
         if (vs.isEmpty()) { list.addView(text("No videos big enough to be worth shrinking.", 15f, R.color.text).named("shrink:none")); return }
         list.addView(text("Together ${Format.size(vs.sumOf { it.size })}", 14f, R.color.text, bold = true), lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         vs.forEachIndexed { i, v ->

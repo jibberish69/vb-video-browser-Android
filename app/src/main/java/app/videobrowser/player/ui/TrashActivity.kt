@@ -121,6 +121,8 @@ class TrashActivity : VBActivity() {
     }
 
     private fun paint() {
+        // Hidden since the list was read: never shown here.
+        items = items.filter { !Store.isPrivate(it.ref.key) }
         list.removeAllViews()
         if (!Trash.supported()) {
             list.addView(text("Android 10 and older have no Recently deleted: videos deleted there go at once.", 14f, R.color.muted).named("trash:none"))

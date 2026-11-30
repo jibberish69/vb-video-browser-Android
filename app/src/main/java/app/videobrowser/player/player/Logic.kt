@@ -1580,5 +1580,10 @@ object MainBatch {
 
     fun next(): app.videobrowser.player.data.VideoRef? = waiting.removeFirstOrNull().also { if (it == null) total = 0 }
 
+    /** ✏ A waiting video renamed or moved: it's opened from where it is now. */
+    fun relocate(from: app.videobrowser.player.data.VideoRef, to: app.videobrowser.player.data.VideoRef) {
+        for (i in waiting.indices) if (waiting[i].key == from.key || waiting[i].uri == from.uri) waiting[i] = to
+    }
+
     fun stop() { waiting.clear(); total = 0 }
 }
