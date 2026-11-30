@@ -197,6 +197,9 @@ class ExportService : Service() {
         // Or hidden while it was being made: still saved privately, never published.
         job.private = Exports.stillPrivate(job, parts)
         val app = applicationContext
+        // ✏ Its name is fixed from here (Jobs stops offering to rename it).
+        job.named = true
+        main.post { Exports.changed() }
         Thread {
             // A copied file's result may not carry its size: read from the file then.
             val (w, h) = if (r.width > 0 && r.height > 0) r.width to r.height else Exporter.shownSize(app, android.net.Uri.fromFile(made).toString())

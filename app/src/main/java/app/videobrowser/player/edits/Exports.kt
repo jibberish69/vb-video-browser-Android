@@ -30,6 +30,9 @@ object Exports {
         /** ✏ The name its file gets: can be changed while it waits or is being made (read when it's saved). */
         @Volatile var name: String = name
             internal set
+        /** Set once its file is being put in place under [name]: no renaming from then on. */
+        @Volatile var named = false
+            internal set
         /** Saved privately. Once private, it stays so (see [stillPrivate]). */
         var private = private
             internal set
@@ -175,6 +178,8 @@ object Exports {
     fun rename(editId: String, name: String): Boolean {
         val n = name.trim().takeIf { it.isNotEmpty() } ?: return false
         val j = (waiting + listOfNotNull(current)).firstOrNull { it.editId == editId } ?: return false
+        // Its file is being copied in under the old name already: it keeps that.
+        if (j.named) return false
         j.name = n
         changed()
         return true

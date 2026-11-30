@@ -253,7 +253,7 @@ class SettingsActivity : VBActivity() {
             }, "open the private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
             toggle("Show 🔒 Private next to Favorites", "Off: no button, only your PIN typed in Search opens it", Prefs.showPrivateButton) { Prefs.showPrivateButton = it }
             if (Unlock.fingerprintReady(this)) {
-                toggle("Unlock with fingerprint", "Long-press the empty search box, then touch the sensor. The PIN still works.", Prefs.fingerprint) { on ->
+                toggle("Unlock with face or fingerprint", "On: your face first (or a fingerprint), the PIN only if that fails. Long-press the empty search box to unlock straight away.", Prefs.fingerprint) { on ->
                     if (on) { turnOnFingerprint(); build() } else Prefs.fingerprint = false
                 }
             }
@@ -332,10 +332,10 @@ class SettingsActivity : VBActivity() {
      */
     private fun turnOnFingerprint() {
         PinDialogs.confirmPin(
-            this, "Turn on fingerprint unlock",
-            "Enter the private area's PIN first. Then anyone whose fingerprint is set up on this phone can open the private area.",
+            this, "Turn on face or fingerprint unlock",
+            "Enter the private area's PIN first. Then anyone whose face or fingerprint is set up on this phone can open the private area.",
         ) {
-            Unlock.fingerprint(this, "Turn on fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
+            Unlock.fingerprint(this, "Turn on face or fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
         }
     }
 

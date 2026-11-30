@@ -128,9 +128,12 @@ object Prefs {
         get() = sp.getBoolean("showPrivateButton", true)
         set(v) = sp.edit().putBoolean("showPrivateButton", v).apply()
 
-    /** Private area: open with a fingerprint (the PIN still works). */
+    /**
+     * Private area: open with your face (or a fingerprint) first, the PIN only if that fails. On
+     * unless turned off in ⚙ Settings.
+     */
     var fingerprint: Boolean
-        get() = sp.getBoolean("fingerprint", false)
+        get() = sp.getBoolean("fingerprint", true)
         set(v) = sp.edit().putBoolean("fingerprint", v).apply()
 
     /** Private area: look through the whole phone for hidden videos (needs All files access). */

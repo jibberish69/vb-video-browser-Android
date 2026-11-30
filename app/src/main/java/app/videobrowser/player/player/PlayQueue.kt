@@ -28,6 +28,22 @@ object PlayQueue {
         changed()
     }
 
+    /**
+     * ✏ A queued video moved or renamed: the queue plays it from where it is now. Moved into the
+     * private area, it leaves the library's queue (it's never shown outside the private area).
+     */
+    fun relocate(from: VideoRef, to: VideoRef, nowPrivate: Boolean) {
+        var any = false
+        for ((private, q) in queues) {
+            for (i in q.indices.reversed()) {
+                if (q[i].key != from.key && q[i].uri != from.uri) continue
+                if (nowPrivate && !private) q.removeAt(i) else q[i] = to
+                any = true
+            }
+        }
+        if (any) changed()
+    }
+
     /** The next one to play, taken off the queue (null when it's empty). */
     fun take(private: Boolean): VideoRef? = queues.getValue(private).removeFirstOrNull()?.also { changed() }
 

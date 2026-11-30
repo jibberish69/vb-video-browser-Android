@@ -104,12 +104,16 @@ class TrashActivity : VBActivity() {
             val read = if (Build.VERSION.SDK_INT >= 30) Trash.listOrNull(this) else emptyList()
             val complete = read != null && Trash.fullAccess(this)
             val found = read ?: emptyList()
+            // Restored meanwhile from the phone's own gallery (not here): back in the library, so
+            // what was set aside for them comes back too, rather than being dropped below.
+            val returned = if (complete) runCatching { app.videobrowser.player.data.MediaRepo.load(this) }.getOrDefault(emptyList()).filter { Store.inBin(it.key) } else emptyList()
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 // Never a private video here, whoever sent it.
                 items = found.filter { !Store.isPrivate(it.ref.key) }
                 // What was set aside for videos no longer here (deleted for good, or their 30 days up)
                 // goes: only when Android answered and VB Player sees every video, so none is missing by mistake.
+                if (returned.isNotEmpty()) Store.fromBin(returned)
                 if (complete) Store.keepInBinOnly(found.mapTo(HashSet()) { it.ref.key })
                 paint()
             }

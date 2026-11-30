@@ -217,7 +217,7 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                 addView(LinearLayout(this@JobsActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     addView(pill("⏹ Cancel") { confirmCancel(now.editId, shown(now.name, now.private)) }.named("jobs:cancel0"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
-                    if (canSee(now)) addView(pill("✏ Rename") { rename(now) }.named("jobs:rename0"))
+                    if (canSee(now) && !now.named) addView(pill("✏ Rename") { rename(now) }.named("jobs:rename0"))
                 }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
             }, lp(MATCH, WRAP))
         }

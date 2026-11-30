@@ -1429,7 +1429,10 @@ class ScreensTest {
         idle()
         shot(a, "95-watch-stats")
         val t = treeText(a.window.decorView)
-        assertTrue(t, t.contains("Today: 55 min"))
+        // Play time is split at midnight: just after it, only the minutes since count as today.
+        val sinceMidnight = java.time.Duration.between(java.time.LocalDate.now().atStartOfDay(), java.time.LocalDateTime.now()).toMinutes()
+        val today = minOf(50L, sinceMidnight) + minOf(5L, sinceMidnight)
+        assertTrue(t, t.contains("Today: $today min") || t.contains("Today: ${today + 1} min") || t.contains("Today: ${today - 1} min"))
         assertTrue(t.contains("In all: 55 min"))
         assertTrue("most watched first", treeText(named(a, "stats:top0")!!).contains(ref(0).name))
         assertTrue(!t.contains(ref(2).name) && !t.contains("2 h"))
@@ -1818,6 +1821,8 @@ class ScreensTest {
     }
 
     @Test fun privateClipsShowInTheClipsTabOnceUnlocked() {
+        // The PIN box first (face or fingerprint unlock is turned off here).
+        Prefs.fingerprint = false
         Privacy.setPin("2468")
         Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
         Store.addClip(ref(2), 2_000, 6_000, 1, 0, null)
@@ -3945,6 +3950,42 @@ class ScreensTest {
         Exports.cancelAll(app)
     }
 
+    @Test fun aQueuedVideoFollowsARenameAndLeavesTheLibraryQueueWhenHidden() {
+        PlayQueue.resetForTest()
+        PlayQueue.add(listOf(ref(0), ref(1)), private = false, next = false)
+        val renamed = ref(0).copy(uri = ref(0).uri + "-renamed", name = "Renamed.mp4")
+        Store.relocate(ref(0), renamed, private = false); idle()
+        assertEquals(listOf("Renamed.mp4", ref(1).name), PlayQueue.list(false).map { it.name })
+        // Moved into the private area: not in the library's queue any more.
+        val vaulted = ref(1).copy(uri = "file:///vault/" + ref(1).name)
+        Store.relocate(ref(1), vaulted, private = true); idle()
+        assertEquals(listOf("Renamed.mp4"), PlayQueue.list(false).map { it.name })
+        PlayQueue.resetForTest()
+    }
+
+    @Test fun aSaveIsntRenamedOnceItsFileIsBeingPutInPlace() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Late", listOf(EditPart(ref(0), 0, 5_000))))
+        Exports.start(app, e)
+        Exports.current = Exports.next()
+        assertTrue(Exports.rename(e.id, "Still in time"))
+        Exports.current!!.named = true
+        assertTrue("too late now", !Exports.rename(e.id, "Too late"))
+        assertEquals("Still in time", Exports.current!!.name)
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        assertTrue("no ✏ once it's being put in place", named(jobs, "jobs:rename0") == null)
+        Exports.cancelAll(app)
+    }
+
+    @Test fun theFaceOrFingerprintPromptFallsBackToThePinUnlessYouBackOut() {
+        assertTrue("on unless turned off", Prefs.fingerprint)
+        assertTrue(Unlock.pinAfter(androidx.biometric.BiometricPrompt.ERROR_NEGATIVE_BUTTON))
+        assertTrue("locked out: the PIN", Unlock.pinAfter(androidx.biometric.BiometricPrompt.ERROR_LOCKOUT))
+        assertTrue("timed out: the PIN", Unlock.pinAfter(androidx.biometric.BiometricPrompt.ERROR_TIMEOUT))
+        assertTrue("no face set up any more: the PIN", Unlock.pinAfter(androidx.biometric.BiometricPrompt.ERROR_NO_BIOMETRICS))
+        assertTrue("backed out: nothing", !Unlock.pinAfter(androidx.biometric.BiometricPrompt.ERROR_USER_CANCELED))
+    }
+
     @Test fun theJobsTabShowsWhatsSavingWaitingAndDoneAndCancelsThem() {
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))
@@ -5070,6 +5111,8 @@ class ScreensTest {
     }
 
     @Test fun turningOnFingerprintUnlockNeedsThePin() {
+        // The PIN box first (face or fingerprint unlock is turned off here).
+        Prefs.fingerprint = false
         Privacy.setPin("2468")
         // A phone with a fingerprint set up (anyone's).
         org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowBiometricManager>(
@@ -5080,7 +5123,7 @@ class ScreensTest {
         }
         val a = open(Robolectric.buildActivity(SettingsActivity::class.java))
         idle()
-        fun row() = findAll(a.window.decorView).first { it is android.widget.TextView && it.text.toString() == "Unlock with fingerprint" }.parent.parent as View
+        fun row() = findAll(a.window.decorView).first { it is android.widget.TextView && it.text.toString() == "Unlock with face or fingerprint" }.parent.parent as View
         val before = ShadowDialog.getLatestDialog()
         row().performClick()
         idle()
@@ -5287,6 +5330,8 @@ class ScreensTest {
     }
 
     @Test fun privateButtonSitsNextToFavorites() {
+        // The PIN box first (face or fingerprint unlock is turned off here).
+        Prefs.fingerprint = false
         grant()
         Privacy.setPin("2468")
         val home = open(Robolectric.buildActivity(MainActivity::class.java))

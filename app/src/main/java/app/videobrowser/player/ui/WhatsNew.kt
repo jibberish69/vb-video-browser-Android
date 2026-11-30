@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🙂", "The private area opens with your face first (a fingerprint works too); if that fails, the PIN box comes up by itself. ⚙ Settings → Private area turns it off."),
         Line("✂", "Clips without a name of your own are called by resolution, length and their video's first letters: “720p 01:23 Beach”. Each clip has ⬇ save and 🎬 edit buttons instead of stars (⚙ Settings → Clips brings ★ ratings back)."),
         Line("⬇", "⬇ Jobs shows what each waiting save is made of (tap the strip for its parts), and ✏ renames the file before it's saved (or cancels it). A private one shows 🔓 outside the private area."),
         Line("📱", "On a tablet, or the phone held sideways, a video picked in the library plays on the right with the list on the left. Back gives the list the whole screen; ⚙ Settings turns it off."),

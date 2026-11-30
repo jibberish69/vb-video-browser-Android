@@ -57,6 +57,9 @@ object Store {
      * then. One, set by the app as it starts (set again, not added to, so nothing old is kept).
      */
     @Volatile var privacyHook: (() -> Unit)? = null
+
+    /** ⏭ A video moved or renamed ([relocate]): told on the main thread (the play queue follows it). */
+    @Volatile var relocateHook: ((from: VideoRef, to: VideoRef, private: Boolean) -> Unit)? = null
     private fun privacyChanged() = main.post { privacyHook?.let { runCatching { it() } } }
 
     fun addListener(l: () -> Unit) { listeners += l }
@@ -593,6 +596,7 @@ object Store {
                 playlists[id] = p.copy(videos = p.videos.map { v -> if (v.key == from.key) to else v }.distinctBy { it.key }, private = p.private || private)
             }
         }
+        relocateHook?.let { h -> main.post { runCatching { h(from, to, private) } } }
         changed()
         privacyChanged()
     }
