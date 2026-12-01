@@ -157,7 +157,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     /** ✏ A video's file was renamed or moved by any screen (a replacement taking its final name): tiles showing it follow. */
     private val relocated: (VideoRef, VideoRef) -> Unit = { old, now ->
         // (Not when nothing about the file changed: a video only hidden or shown again.)
-        if (::grid.isInitialized && !isDestroyed && (old.name != now.name || old.uri != now.uri)) renamed(old, now)
+        // Only a tile playing that very video on its own: a clips loop or an edit under way is left as it is
+        // (those follow through this screen's own rename, which knows where they are in their list).
+        if (::grid.isInitialized && !isDestroyed && (old.name != now.name || old.uri != now.uri)) {
+            grid.order.forEach { t -> if (t.mode == VideoTile.Mode.NORMAL && t.ref?.key == old.key) t.renamed(old, now) }
+        }
     }
 
     /** ✂ ⬇ What's being made of the videos showing: each tile says so (waiting, or how far along). */

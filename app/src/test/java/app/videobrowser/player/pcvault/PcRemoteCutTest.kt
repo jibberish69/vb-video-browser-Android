@@ -7,6 +7,9 @@ import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.edits.VideoFiles
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -77,6 +80,34 @@ class PcRemoteCutTest {
         assertTrue(runCatching { PcRemoteCut.importVideo(app, key, wire.inputStream()) }.isFailure)
         assertArrayEquals(existing, stored.readBytes())
         assertEquals(1, dir.listFiles()!!.size)
+    }
+
+    @Test fun concurrentPrivatePublisherKeepsItsFile() {
+        val context = app
+        val wire = container()
+        val dir = VideoFiles.fromAppsDir(context).apply { mkdirs() }
+        val id = VaultCrypto.hex(wire.copyOfRange(4, 20))
+        val target = File(dir, "Cut-$id.mp4")
+        val original = "another publisher's video".toByteArray()
+        val attempt = FutureTask<Throwable?> { runCatching { PcRemoteCut.importVideo(context, key, wire.inputStream()) }.exceptionOrNull() }
+        val worker = Thread(attempt).apply { isDaemon = true }
+        try {
+            // The trusted-app importer has selected this free name and still owns the private publication lock.
+            synchronized(VideoFiles) {
+                assertFalse(target.exists())
+                worker.start()
+                fun waitingForPublication() = worker.state == Thread.State.BLOCKED &&
+                    worker.stackTrace.any { it.className.endsWith(".PcRemoteCut") && it.methodName.contains("publishVerified") }
+                for (i in 0 until 1000) {
+                    if (attempt.isDone || waitingForPublication()) break
+                    Thread.sleep(10)
+                }
+                assertTrue("PC import must wait until the other publisher releases its selected name", waitingForPublication())
+                target.writeBytes(original)
+            }
+            assertTrue(attempt.get(10, TimeUnit.SECONDS) is IOException)
+            assertArrayEquals(original, target.readBytes())
+        } finally { target.delete() }
     }
 
     @Test fun resumesTheSameRequestBodyAfterRestart() {

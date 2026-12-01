@@ -158,17 +158,17 @@ internal object PcRemoteCut {
         } finally { part.delete() }
     }
 
-    // Both locations belong to this application's internal data volume. Serialize publishers so
-    // an identical retry reuses the existing result and a different file is never replaced.
-    @Synchronized
     private fun publishVerified(staged: File, destination: File) {
-        if (destination.exists()) {
-            if (!sameContents(destination, staged)) {
-                throw IOException("A different private file already has this result name.")
+        // Trusted-app imports and private renames use the same lock while choosing and publishing names.
+        synchronized(VideoFiles) {
+            if (destination.exists()) {
+                if (!sameContents(destination, staged)) {
+                    throw IOException("A different private file already has this result name.")
+                }
+                return
             }
-            return
+            Files.move(staged.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
         }
-        Files.move(staged.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
     private fun sameContents(a: File, b: File): Boolean {

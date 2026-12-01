@@ -23,6 +23,7 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.Trash
 import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.dp
 import app.videobrowser.player.util.text
@@ -420,11 +421,13 @@ class VideoActions(
             // 🔒 VB Player's own private videos.
             app.videobrowser.player.edits.VideoFiles.isPrivateFile(context, ref.uri) -> {
                 Vault.entryAt(context, ref.uri)?.let { return Vault.rename(context, it, name) }
-                val f = File(u.path!!)
-                val dir = f.parentFile ?: throw java.io.IOException("no folder")
-                val target = File(dir, app.videobrowser.player.player.ExportPlan.unique(name) { File(dir, it).exists() })
-                if (!f.renameTo(target)) throw java.io.IOException("the file couldn't be renamed")
-                ref.copy(uri = Uri.fromFile(target).toString(), name = target.name)
+                synchronized(VideoFiles) {
+                    val f = File(u.path!!)
+                    val dir = f.parentFile ?: throw java.io.IOException("no folder")
+                    val target = File(dir, app.videobrowser.player.player.ExportPlan.unique(name) { File(dir, it).exists() })
+                    if (!f.renameTo(target)) throw java.io.IOException("the file couldn't be renamed")
+                    ref.copy(uri = Uri.fromFile(target).toString(), name = target.name)
+                }
             }
             // A video in the phone's gallery.
             u.scheme == "content" && u.authority == MediaStore.AUTHORITY -> {
