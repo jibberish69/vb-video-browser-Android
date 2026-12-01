@@ -259,6 +259,7 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                         if (canSee(j)) addView(pill("✏") { rename(j) }.named("jobs:rename${i + 1}"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
                         addView(pill("✕ Cancel") { Exports.cancel(this@JobsActivity, j.editId) }.named("jobs:cancel${i + 1}"))
                     }, lp(MATCH, WRAP))
+                    if (i > 0 && canSee(j)) addView(pill("Save next") { Exports.saveNext(j.editId, isPrivate) }.named("jobs:next${i + 1}"))
                     timeline(this, j, i + 1)
                 }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
             }

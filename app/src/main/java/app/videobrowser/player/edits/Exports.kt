@@ -76,7 +76,7 @@ object Exports {
     )
 
     /** What a job makes: an edit's video, a grid, or a new file of one video (smaller, turned or trimmed). */
-    enum class Made { EDIT, GRID, SHRINK, TURN, TRIM, CUT }
+    enum class Made { EDIT, GRID, SHRINK, TURN, TRIM, CUT, SPLIT }
 
     /**
      * ✂ Jobs whose original is replaced as soon as the new file is saved (asked for when they were
@@ -200,6 +200,14 @@ object Exports {
 
     fun isWaiting(editId: String) = waiting.any { it.editId == editId }
 
+    fun saveNext(editId: String, privateScreen: Boolean) {
+        val job = waiting.firstOrNull { it.editId == editId } ?: return
+        if (job.private && (!privateScreen || !app.videobrowser.player.data.Privacy.unlocked || app.videobrowser.player.data.Privacy.decoy)) return
+        waiting.remove(job)
+        waiting.addFirst(job)
+        changed()
+    }
+
     internal fun next(): Job? = waiting.removeFirstOrNull()
 
     /**
@@ -237,7 +245,7 @@ object Exports {
 
     /** As above, from several [parts] of [original] one after another ([Made.CUT]: a stretch taken out). [replace]: the original goes once it's saved. */
     fun startFile(context: Context, made: Made, name: String, original: VideoRef, parts: List<EditPart>, options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0, replace: Boolean = false): Job {
-        val job = Job("file-" + Store.newEditId(), name, Store.isPrivateNow(original), options, made = made, source = parts, original = original, turn = turn)
+        val job = Job("file-" + Store.newEditId(), name, Store.isPrivateNow(original), options, made = made, source = parts, original = original.takeUnless { made == Made.SPLIT }, turn = turn)
         job.parts = parts
         if (replace) autoReplace += job.editId
         waiting.addLast(job)

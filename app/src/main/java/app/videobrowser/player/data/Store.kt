@@ -406,6 +406,7 @@ object Store {
             dst.playMs = maxOf(dst.playMs, src.playMs)
             km.map(kept, src.pos)?.let { dst.pos = it }
             dst.last = maxOf(dst.last, src.last)
+            if (isPrivate(to.key)) dst.vaultFolder = src.vaultFolder
             dst.sound = src.sound
             dst.speed = src.speed
             dst.tags = (dst.tags + src.tags).distinctBy { it.lowercase() }
@@ -643,13 +644,25 @@ object Store {
     @Synchronized
     fun isPrivateUri(uri: String): Boolean = records.values.any { it.ref.uri == uri && it.ref.key in privateKeys }
 
+    fun vaultFolders(): List<String> = synchronized(this) {
+        if (!Privacy.unlocked || Privacy.decoy) emptyList()
+        else privateKeys.mapNotNull { records[it]?.vaultFolder?.takeIf(String::isNotBlank) }.distinct().sortedBy { it.lowercase() }
+    }
+
+    fun fileInVaultFolder(refs: Collection<VideoRef>, folder: String) {
+        if (!Privacy.unlocked || Privacy.decoy) return
+        val name = folder.trim().take(80)
+        synchronized(this) { refs.filter { it.key in privateKeys }.forEach { touch(it).vaultFolder = name } }
+        changed()
+    }
+
     /** Moves videos into (or out of) the private area. */
     fun setPrivate(refs: Collection<VideoRef>, private: Boolean) {
         var any = false
         synchronized(this) {
             for (r in refs) {
                 any = if (private) privateKeys.add(r.key) or any else privateKeys.remove(r.key) or any
-                if (private) touch(r)
+                if (private) touch(r) else records[r.key]?.vaultFolder = ""
             }
         }
         if (any) { changed(); privacyChanged() }
@@ -672,7 +685,10 @@ object Store {
                 else -> records[to.key] = VideoRecord(to)
             }
             privateKeys.remove(from.key)
-            if (private) privateKeys.add(to.key) else privateKeys.remove(to.key)
+            if (private) privateKeys.add(to.key) else {
+                privateKeys.remove(to.key)
+                records[to.key]?.vaultFolder = ""
+            }
             for ((id, e) in edits.entries.toList()) {
                 if (e.parts.none { it.video.key == from.key }) continue
                 edits[id] = e.copy(parts = e.parts.map { p -> if (p.video.key == from.key) p.copy(video = to) else p })
@@ -707,6 +723,7 @@ object Store {
         if (into.look.isPlain) into.look = from.look
         if (into.sound == 0) into.sound = from.sound
         if (into.speed == 0f) into.speed = from.speed
+        if (into.vaultFolder.isEmpty()) into.vaultFolder = from.vaultFolder
         into.tags = (into.tags + from.tags).distinctBy { it.lowercase() }
         from.log.filter { it !in into.log }.let { into.log.addAll(it); into.log.sortBy { s -> s.substringBefore('|').toLongOrNull() ?: 0 } }
     }
@@ -761,6 +778,7 @@ object Store {
                 have.playMs = play
             }
             privateKeys.addAll(priv)
+            records.filterKeys { it !in privateKeys }.values.forEach { it.vaultFolder = "" }
             for (x in eds) if (x.id !in edits) { edits[x.id] = x; e++ }
             for (x in lists) if (x.id !in playlists) { playlists[x.id] = x; p++ }
             for ((d, ms) in dayMs) days[d] = maxOf(days[d] ?: 0L, ms)
@@ -854,6 +872,16 @@ object Store {
                 ed.put(
                     JSONObject().put("id", e.id).put("name", e.name).put("loop", e.loop)
                         .put("created", e.created).put("updated", e.updated).put("parts", parts)
+                        .apply {
+                            if (e.layers.active) put("layers", JSONObject().apply {
+                                put("title", e.layers.title)
+                                put("music", e.layers.music)
+                                put("volume", e.layers.musicVolume.toDouble())
+                                put("captions", JSONArray().apply {
+                                    e.layers.captions.forEach { c -> put(JSONArray().put(c.startMs).put(c.endMs).put(c.text)) }
+                                })
+                            }
+                        }
                         .apply { if (e.fadeMs > 0) put("fade", e.fadeMs); if (e.blend) put("blend", true) },
                 )
             }
@@ -896,6 +924,7 @@ object Store {
                 if (r.done > 0) o.put("done", r.done)
                 if (r.speed > 0f) o.put("speed", r.speed.toDouble())
                 if (r.tags.isNotEmpty()) o.put("tags", JSONArray(r.tags))
+                if (r.vaultFolder.isNotEmpty()) o.put("vaultFolder", r.vaultFolder)
                 if (r.log.isNotEmpty()) o.put("log", JSONArray(r.log))
                 if (r.loopClips) o.put("loopClips", true)
                 if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
@@ -964,6 +993,21 @@ object Store {
                     updated = o.optLong("updated"),
                     fadeMs = o.optLong("fade").coerceIn(0, EditPlan.MAX_FADE_MS),
                     blend = o.optBoolean("blend"),
+                    layers = o.optJSONObject("layers")?.let { layers ->
+                        val cues = layers.optJSONArray("captions") ?: JSONArray()
+                        TimelineLayers(
+                            title = layers.optString("title").take(120),
+                            captions = (0 until minOf(cues.length(), 200)).mapNotNull { j ->
+                                val cue = cues.optJSONArray(j) ?: return@mapNotNull null
+                                val a = cue.optLong(0, -1)
+                                val b = cue.optLong(1, -1)
+                                val text = cue.optString(2).trim().take(400)
+                                if (a >= 0 && a < b && text.isNotBlank()) TimedCaption(a, b, text) else null
+                            },
+                            music = layers.optString("music").takeIf { it.startsWith("content://") }.orEmpty(),
+                            musicVolume = layers.optDouble("volume", 0.3).toFloat().coerceIn(0f, 1f),
+                        )
+                    } ?: TimelineLayers(),
                 )
             }
             return out
@@ -1008,6 +1052,7 @@ object Store {
                     done = o.optLong("done"),
                     speed = o.optDouble("speed", 0.0).toFloat().takeIf { it in 0.1f..8f } ?: 0f,
                     tags = o.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
+                    vaultFolder = o.optString("vaultFolder").take(80),
                     log = o.optJSONArray("log")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toMutableList() } ?: mutableListOf(),
                     clips = clips,
                     loopClips = o.optBoolean("loopClips"),

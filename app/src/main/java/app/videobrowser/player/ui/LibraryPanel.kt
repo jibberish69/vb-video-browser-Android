@@ -707,6 +707,7 @@ class LibraryPanel(
             val places = app.videobrowser.player.data.VaultStorage.Places(context)
             visible().groupingBy { places.sourceOf(it) }.eachCount()
         } else emptyMap()
+        val vaultFolders = if (privateMode) Store.vaultFolders().map { "vaultfolder:$it" to "📂 $it" } else emptyList()
         val wanted = (if (f.any) listOf("filters" to "🔎 ${LibraryMath.summary(f)}   ✕") else emptyList()) + listOf(
             "all" to (if (privateMode) "All private (${visible().size})" else "All videos (${visible().size})"),
         ) + app.videobrowser.player.data.VaultStorage.Source.entries.mapNotNull { s ->
@@ -718,7 +719,7 @@ class LibraryPanel(
             "most" to "🔥 Most viewed",
         ) + smartChips() + Store.videoTags(privateMode).map { (t, n) -> "tag:$t" to "🏷 $t ($n)" } + Store.playlists(privateMode).map { "list:${it.id}" to "📃 ${it.name} (${it.videos.size})" } +
             (if (privateMode) listOf("clips" to "✂ Private clips") else emptyList()) +
-            folders.map { (f, n) -> "folder:$f" to "📁 $f ($n)" }
+            vaultFolders + folders.map { (f, n) -> "folder:$f" to "📁 $f ($n)" }
         if (wanted == chipsBuilt && chips.childCount == wanted.size) {
             // The same chips: only which one is on can have changed.
             if (chips.findViewWithTag<View>(filter) == null) filter = "all"
@@ -770,6 +771,7 @@ class LibraryPanel(
             filter == "most" -> records.filter { it.views > 0 }.sortedByDescending { it.views }
                 .mapNotNull { saved(it) }
             filter.startsWith("folder:") -> all.filter { it.folder == filter.removePrefix("folder:") }
+            filter.startsWith("vaultfolder:") && privateMode -> fromRecords { it.vaultFolder == filter.removePrefix("vaultfolder:") }
             filter.startsWith("smart:") -> { val now = System.currentTimeMillis(); all.filter { app.videobrowser.player.player.SmartLists.keep(filter.removePrefix("smart:"), it, known(it), now) } }
             filter.startsWith("tag:") -> { val want = filter.removePrefix("tag:").lowercase(); all.filter { v -> Store.tags(v.key).any { it.lowercase() == want } } }
             filter.startsWith("source:") -> {
@@ -977,6 +979,7 @@ class LibraryPanel(
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
             if (refs.size == 1 && !refs[0].isRemote) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
             if (!pickMode && refs.count { !it.isRemote } > 1) menu.add(0, MENU_RENAME_ALL, 3, "✏ Rename all (Name 1, Name 2…)…")
+            if (!pickMode && privateMode && Privacy.unlocked && !Privacy.decoy) menu.add(0, MENU_VAULT_FOLDER, 1, "📂 Move to private folder…")
             if (!pickMode) menu.add(0, MENU_TAGS, 1, "🏷 Tags…")
             if (!pickMode && privateMode && !Privacy.decoy && refs.any { !it.isRemote }) menu.add(0, MENU_SEND_PC, 3, "🖥 Send to the PC vault…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
@@ -1001,8 +1004,26 @@ class LibraryPanel(
                 TrustedApps.installed(context).forEachIndexed { i, (app, _) -> menu.add(0, MENU_OPEN_IN + i, 5 + i, VaultShare.label(app)) }
             }
             setOnMenuItemClickListener { onSelectionAction(it.itemId); true }
-            show()
+            showActionSheet(context, "Selected videos", menu)
         }
+    }
+
+    private fun chooseVaultFolder(refs: List<VideoRef>) {
+        if (!privateMode || !Privacy.unlocked || Privacy.decoy || refs.isEmpty()) return
+        val folders = Store.vaultFolders()
+        fun place(name: String) {
+            Store.fileInVaultFolder(refs, name)
+            clearSelection()
+            refresh(keepScroll = true)
+        }
+        val labels = listOf("Create a folder…", "Remove from folder") + folders
+        androidx.appcompat.app.AlertDialog.Builder(context).setTitle("Private folder").setItems(labels.toTypedArray()) { _, index ->
+            when (index) {
+                0 -> Rename.ask(context, "New private folder", "", "Folder name") { place(it) }
+                1 -> place("")
+                else -> place(folders[index - 2])
+            }
+        }.show()
     }
 
     fun onSelectionAction(id: Int) {
@@ -1014,6 +1035,7 @@ class LibraryPanel(
             MENU_RENAME -> refs.singleOrNull()?.let { listener.onRename(it) }
             MENU_RENAME_ALL -> { val local = refs.filter { !it.isRemote }; selected.clear(); selectedRefs.clear(); paintSelection(); listener.onRenameAll(local) }
             MENU_TAGS -> askTags(refs)
+            MENU_VAULT_FOLDER -> chooseVaultFolder(refs)
             MENU_SEND_PC -> { selected.clear(); selectedRefs.clear(); paintSelection(); listener.onSendToPc(refs) }
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
             MENU_PICK_CLIP -> refs.singleOrNull()?.let { r ->
@@ -1249,6 +1271,33 @@ class LibraryPanel(
         }
     }
 
+    private fun quickAction(ref: VideoRef, action: String, anchor: View) {
+        if (pickMode || picking() || !belongsHere(ref) || (privateMode && (!Privacy.unlocked || Privacy.decoy))) return
+        when (action) {
+            "menu" -> {
+                val actions = listOf(
+                    (if (Store.isFavorite(ref.key)) "Remove favorite" else "Add favorite") to "favorite",
+                    "Play next" to "next", "Add to queue" to "queue", "Video information" to "info",
+                )
+                val popup = PopupMenu(context, anchor)
+                actions.forEachIndexed { index, pair -> popup.menu.add(0, index + 1, index, pair.first) }
+                popup.setOnMenuItemClickListener { quickAction(ref, actions[it.itemId - 1].second, anchor); true }
+                showActionSheet(context, ref.name, popup.menu)
+            }
+            "info" -> listener.onInfo(ref)
+            "favorite" -> {
+                val favorite = !Store.isFavorite(ref.key)
+                Store.setFavorite(ref, favorite)
+                refresh(keepScroll = true)
+                android.widget.Toast.makeText(context, if (favorite) "Added to favorites" else "Removed from favorites", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            "queue", "next" -> {
+                app.videobrowser.player.player.PlayQueue.add(listOf(ref), privateMode, next = action == "next")
+                android.widget.Toast.makeText(context, if (action == "next") "Playing next" else "Added to queue", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     /** Long-press picks videos to play together (up to twelve); tapping then adds more. */
     @Suppress("UNUSED_PARAMETER")
     private fun onTileLongPress(ref: VideoRef, anchor: View) {
@@ -1304,6 +1353,10 @@ class LibraryPanel(
             // The first video is the one tips and walkthroughs point at.
             tile.named(if (shown.firstOrNull() === ref) "lib:first" else "lib:tile")
             tile.title.text = ref.name
+            tile.quick.visibility = if (pickMode) GONE else VISIBLE
+            tile.quick.contentDescription = "Quick actions for ${ref.name}"
+            tile.quick.setOnClickListener { quickAction(ref, "menu", tile.quick) }
+            tile.onNameSwipe = if (pickMode) null else { right -> quickAction(ref, Prefs.swipeAction(right), tile.quick) }
             tile.info.text = listOf(
                 Format.res(ref.width, ref.height),
                 Format.size(ref.size),
@@ -1355,6 +1408,9 @@ class LibraryPanel(
         val fav: TextView
         val check: TextView
         val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
+        val quick = context.iconButton(R.drawable.ic_more_vert, "Quick actions") {}
+        var onNameSwipe: ((Boolean) -> Unit)? = null
+        private var nameSwipe = false
         val title: TextView
         val info: TextView
         /** 👆 While a finger drags across the picture: the time it's at. */
@@ -1407,15 +1463,20 @@ class LibraryPanel(
 
             title = context.text("", if (list) 14f else 13f, R.color.text).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), dp(4), dp(2), 0) }
             info = context.text("", 11f, R.color.muted).apply { maxLines = if (list) 2 else 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(2), dp(1), dp(2), 0) }
+            val titleRow = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(title, lp(0, WRAP, 1f))
+                addView(quick, lp(dp(44), dp(44)))
+            }
             if (list) {
                 addView(LinearLayout(context).apply {
                     orientation = VERTICAL
                     setPadding(dp(10), 0, dp(4), 0)
-                    addView(title, lp(MATCH, WRAP))
+                    addView(titleRow, lp(MATCH, WRAP))
                     addView(info, lp(MATCH, WRAP))
                 }, lp(0, WRAP, 1f))
             } else {
-                addView(title, lp(MATCH, WRAP))
+                addView(titleRow, lp(MATCH, WRAP))
                 addView(info, lp(MATCH, WRAP))
             }
         }
@@ -1429,7 +1490,7 @@ class LibraryPanel(
             val ref = scrubRef
             when (e.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
-                    downX = e.x; downY = e.y; scrubbing = false
+                    downX = e.x; downY = e.y; scrubbing = false; nameSwipe = false
                     onPicture = e.x >= frame.left && e.x <= frame.right && e.y >= frame.top && e.y <= frame.bottom
                 }
                 android.view.MotionEvent.ACTION_MOVE -> if (!scrubbing && onPicture && ref != null && ref.durationMs > 0 && !ref.isRemote) {
@@ -1444,6 +1505,24 @@ class LibraryPanel(
                         DragFrames.begin()
                         scrubTime.visibility = VISIBLE
                     }
+                }
+            }
+            if (!onPicture && onNameSwipe != null && e.pointerCount == 1) {
+                val dx = e.x - downX
+                if (!nameSwipe && e.actionMasked == android.view.MotionEvent.ACTION_MOVE &&
+                    kotlin.math.abs(dx) > slop * 2 && kotlin.math.abs(dx) > 2 * kotlin.math.abs(e.y - downY) &&
+                    Prefs.swipeAction(dx > 0) != "off") {
+                    nameSwipe = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val cancel = android.view.MotionEvent.obtain(e)
+                    cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                }
+                if (nameSwipe) {
+                    if (e.actionMasked == android.view.MotionEvent.ACTION_UP && kotlin.math.abs(dx) >= dp(46)) onNameSwipe?.invoke(dx > 0)
+                    if (e.actionMasked == android.view.MotionEvent.ACTION_UP || e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) nameSwipe = false
+                    return true
                 }
             }
             if (!scrubbing) return super.dispatchTouchEvent(e)
@@ -1493,6 +1572,7 @@ class LibraryPanel(
         const val MENU_MAIN_BATCH = 18
         const val MENU_SERIES = 19
         const val MENU_TAGS = 30
+        const val MENU_VAULT_FOLDER = 33
         const val MENU_SEND_PC = 32
         const val MENU_RENAME_ALL = 31
         const val MENU_PLAY_NEXT = 16

@@ -128,7 +128,7 @@ class ExportService : Service() {
             // ⬇ Same as source: copied as it is if it can be (the files are read for that here, off the main thread).
             // ✂ Not a stretch cut out for good: joined copies start at keyframes, which would put some of what
             // was removed back (and the original is replaced). That one is made anew, exact to the cut.
-            val copy = if (job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE && job.made != Exports.Made.CUT) Copier.plan(app, e.parts, e.fadeMs) else null
+            val copy = if (!e.layers.active && job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE && job.made != Exports.Made.CUT) Copier.plan(app, e.parts, e.fadeMs) else null
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile
                 val out = madeFile(job)
@@ -150,6 +150,7 @@ class ExportService : Service() {
                             override fun onError(message: String) = finish(job, null, message)
                         })
                     }
+                    o.gif && e.layers.active -> finish(job, null, "Choose MP4 to include titles, captions and music")
                     o.gif -> {
                         val g = GifMaker(app)
                         exporter = g
@@ -232,7 +233,7 @@ class ExportService : Service() {
                     // A private one belongs to the private area, so it never shows anywhere else.
                     if (job.private) Store.setPrivate(listOf(ref), true)
                     // 🗜 🔄 ✂ Its clips, marks and history go with the new file (a trimmed one's moved to its new start).
-                    job.original?.let { o ->
+                    job.original?.takeUnless { job.made == Exports.Made.SPLIT }?.let { o ->
                         val part = parts.firstOrNull()
                         val f = Format
                         val what = when (job.made) {

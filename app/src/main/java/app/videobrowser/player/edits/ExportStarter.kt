@@ -118,7 +118,8 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         after = emptyList()
         if (more.isNotEmpty()) {
             (listOf(j) + more).forEach { Exports.startFile(activity, it.made ?: return, it.name, it.original ?: return, it.parts, it.options, it.turn, it.replace) }
-            Toast.makeText(activity, "✂ Trimming ${more.size + 1} videos, one after another. Each takes its original's place when it's done (⬇ Jobs shows how it's going).", Toast.LENGTH_LONG).show()
+            if (j.made == Exports.Made.SPLIT) Toast.makeText(activity, "Saving ${more.size + 1} separate files. See Jobs for progress.", Toast.LENGTH_LONG).show()
+            else Toast.makeText(activity, "✂ Trimming ${more.size + 1} videos, one after another. Each takes its original's place when it's done (⬇ Jobs shows how it's going).", Toast.LENGTH_LONG).show()
             return
         }
         if (j.grid) {
@@ -180,6 +181,14 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     fun saveFileParts(made: Exports.Made, name: String, original: app.videobrowser.player.data.VideoRef, parts: List<app.videobrowser.player.data.EditPart>, replace: Boolean) =
         queue(PendingJob(false, name, parts, 0, Store.isPrivateNow(original), made, original, replace = replace))
 
+    internal fun split(original: app.videobrowser.player.data.VideoRef, parts: List<app.videobrowser.player.data.EditPart>) {
+        val jobs = parts.mapIndexed { i, part ->
+            val label = original.name.substringBeforeLast('.') + " - " + (i + 1).toString().padStart(2, '0')
+            PendingJob(false, label, listOf(part), 0, Store.isPrivateNow(original), Exports.Made.SPLIT, original)
+        }
+        if (jobs.size >= 2) queue(jobs.first(), jobs.drop(1))
+    }
+
     /** ✂ Several videos at once, each a new file of its parts that replaces its original: one after another in ⬇ Jobs. */
     fun saveFilesParts(jobs: List<Triple<app.videobrowser.player.data.VideoRef, String, List<app.videobrowser.player.data.EditPart>>>, made: Exports.Made) {
         val all = jobs.map { (v, name, parts) -> PendingJob(false, name, parts, 0, Store.isPrivateNow(v), made, v, replace = true) }
@@ -213,7 +222,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     fun ask(e: Edit, unsaved: Boolean = false): AlertDialog {
         val private = Store.isPrivateEdit(e)
         val total = EditPlan.totalMs(e.parts)
-        val canGif = total <= ExportPlan.MAX_GIF_MS
+        val canGif = !e.layers.active && total <= ExportPlan.MAX_GIF_MS
         var o = ExportPlan.Options(Prefs.exportSize.takeIf { s -> ExportPlan.sizes.any { it.first == s } } ?: 1080, ExportPlan.SOURCE)
         // Whether it can be copied as it is: worked out from the files in the background.
         var copy: Copier.Plan? = null
@@ -226,6 +235,13 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         val sizeRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
         val qualityRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
         val kindRow = ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        val presets = listOf(
+            "Original" to ExportPlan.Options(0, ExportPlan.SOURCE),
+            "Share 480p" to ExportPlan.Options(480, ExportPlan.SMALL),
+            "Phone 720p" to ExportPlan.Options(720, ExportPlan.STANDARD),
+            "High 1080p" to ExportPlan.Options(1080, ExportPlan.HIGH),
+        )
+        val presetRow = ChipGroup(c)
         fun source() = !o.gif && o.quality == ExportPlan.SOURCE
         fun paint() {
             // Same as source keeps the videos' own size: nothing to choose.
@@ -236,6 +252,8 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                 if (chip.tag == ExportPlan.SOURCE) chip.isEnabled = !o.gif
                 chip.isChecked = chip.tag == o.quality
             }
+            for (i in 0 until sizeRow.childCount) (sizeRow.getChildAt(i) as Chip).isChecked = ExportPlan.sizes[i].first == o.size
+            for (i in 0 until kindRow.childCount) (kindRow.getChildAt(i) as Chip).isChecked = (i == 1) == o.gif
             val (w, h) = ExportPlan.outputSize(shown.first, shown.second, o)
             val bytes = if (source()) ExportPlan.copyBytes(e.parts).takeIf { it > 0 } ?: ExportPlan.estimateBytes(total, w, h, o)
             else ExportPlan.estimateBytes(total, w, h, o)
@@ -250,6 +268,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             val what = if (o.gif) "A GIF from $parts: a silent picture that loops (${ExportPlan.gifFrames(total, o.quality)} pictures). "
             else "A new MP4 video from $parts, with its sound. "
             val how = when {
+                e.layers.active -> "\n\nThe MP4 includes the timeline title, captions and music you selected."
                 !source() -> "\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; ⬇ Jobs and a notification show how it's going."
                 copy == null -> "\n\n⏳ Checking whether it can be copied as it is…"
                 copy?.ok != true -> "\n\nIt can't be copied as it is (${copy?.why}), so it's made anew at the videos' own size and quality. That takes longer: ⬇ Jobs and a notification show how it's going."
@@ -258,7 +277,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                     ExportPlan.shiftSaid(copy!!.shiftMs).let { if (it.isEmpty()) ": here, that's where you chose." else ": up to $it earlier here. Pick another quality for exact starts." }
             }
             about.text = what + where + (if (unsaved) " It's also kept in 🎬 Edits as “${e.name}”, to play or change." else "") +
-                (if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this is ${Format.dur(total)}." else "") + how
+                (if (e.layers.active) "" else if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this is ${Format.dur(total)}." else "") + how
         }
         fun chip(row: ChipGroup, label: String, name: String, on: Boolean, enabled: Boolean = true, key: Int? = null, pick: () -> Unit) =
             row.addView(Chip(c).apply {
@@ -279,10 +298,18 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         ExportPlan.qualities.forEach { (q, label) ->
             chip(qualityRow, if (q == ExportPlan.SOURCE) "⚡ $label" else label, "export:q$q", q == o.quality, key = q) { o = o.copy(quality = q) }
         }
+        presets.forEach { (label, options) ->
+            presetRow.addView(Chip(c).apply {
+                text = label
+                setOnClickListener { o = options; paint() }
+            })
+        }
         paint()
         val body = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(c.dp(22), c.dp(6), c.dp(22), 0)
+            addView(c.text("Export presets", 13f, R.color.muted, bold = true))
+            addView(presetRow, lp(MATCH, WRAP))
             addView(kindRow, lp(MATCH, WRAP))
             addView(c.text("Quality", 13f, R.color.muted, bold = true), lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
             addView(qualityRow, lp(MATCH, WRAP))
@@ -303,6 +330,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             .show()
         val app = activity.applicationContext
         Thread {
+            if (e.layers.active) return@Thread
             val plan = runCatching { Copier.plan(app, e.parts, e.fadeMs) }.getOrElse { Copier.Plan(emptyList(), false, 0, "a video in it can't be read") }
             activity.runOnUiThread {
                 copy = plan

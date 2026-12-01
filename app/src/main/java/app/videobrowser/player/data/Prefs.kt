@@ -232,6 +232,24 @@ object Prefs {
 
     /* ---------- gestures ---------- */
 
+    val libraryActions = listOf("favorite" to "Favorite", "queue" to "Add to queue", "next" to "Play next", "menu" to "Quick actions", "off" to "Off")
+
+    fun swipeAction(right: Boolean): String = if (right) sp.getString("librarySwipeRight", "favorite") ?: "favorite"
+        else sp.getString("librarySwipeLeft", "queue") ?: "queue"
+
+    fun setSwipeAction(right: Boolean, action: String) {
+        require(libraryActions.any { it.first == action })
+        sp.edit().putString(if (right) "librarySwipeRight" else "librarySwipeLeft", action).apply()
+    }
+
+    var panicTouch: Boolean
+        get() = sp.getBoolean("panicTouch", true)
+        set(v) = sp.edit().putBoolean("panicTouch", v).apply()
+
+    var compactClips: Boolean
+        get() = sp.getBoolean("compactClips", false)
+        set(v) = sp.edit().putBoolean("compactClips", v).apply()
+
     val jumpChoices = intArrayOf(0, 3, 5, 10, 15, 20, 30, 60, 90)
 
     /** Seconds a double-tap on the left jumps back (and the jump-back buttons); 0 = off. */
@@ -386,7 +404,7 @@ object Prefs {
 
     /** ⚙ Everything the Settings screen sets about gestures, playback, subtitles, the screen and clips. */
     private val settingKeys = listOf(
-        "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
+        "librarySwipeRight", "librarySwipeLeft", "compactClips", "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
         "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "wallTiles", "quickClipSecs", "wallRepeat",

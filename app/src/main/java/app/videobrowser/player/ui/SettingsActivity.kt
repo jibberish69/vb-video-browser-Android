@@ -10,6 +10,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.ScheduledBackup
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.util.MATCH
@@ -33,6 +34,22 @@ class SettingsActivity : VBActivity() {
     private lateinit var jumps: LinearLayout
     private lateinit var nothing: android.widget.TextView
     private var query = ""
+    private var backupInterval = 1
+    private val backupTree = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                ScheduledBackup.configure(this, uri, backupInterval)
+            }.getOrDefault(false)
+            android.widget.Toast.makeText(this, if (ok) "Backup scheduled" else "Could not schedule a backup in that folder", android.widget.Toast.LENGTH_LONG).show()
+            build()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("backupInterval", backupInterval)
+    }
 
     /** 💾 Writes the backup to the file picked (the private area's too only while it's unlocked). */
     private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -82,6 +99,7 @@ class SettingsActivity : VBActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        backupInterval = savedInstanceState?.getInt("backupInterval", 1) ?: 1
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)
@@ -163,6 +181,14 @@ class SettingsActivity : VBActivity() {
         fun speeds(a: FloatArray) = a.map { if (it == 0f) "Off" else app.videobrowser.player.util.Format.speed(it) }
 
         section("👆 Gestures")
+        for (right in listOf(true, false)) {
+            val choices = Prefs.libraryActions
+            choice("Swipe ${if (right) "right" else "left"} on a video name", choices.map { it.second },
+                choices.indexOfFirst { it.first == Prefs.swipeAction(right) }.coerceAtLeast(0)) {
+                Prefs.setSwipeAction(right, choices[it].first)
+            }
+        }
+        toggle("Three-finger panic lock", "Touch a private screen with three fingers to lock the vault immediately and go Home.", Prefs.panicTouch) { Prefs.panicTouch = it }
         toggle("Vibrate on taps", "A light buzz for double-tap jumps, A and B, marks, picking videos and pinching the library.", Prefs.haptics) { Prefs.haptics = it }
         choice("Double-tap the left side: jump back", Prefs.jumpChoices.map(::secs), Prefs.jumpChoices.indexOf(Prefs.skipBackSecs).coerceAtLeast(0)) {
             Prefs.skipBackSecs = Prefs.jumpChoices[it]
@@ -353,6 +379,15 @@ class SettingsActivity : VBActivity() {
         add(pill("❓ Help and tutorials") { Help.show(this) }, "help how to tutorials practice welcome", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         section("💾 Backup")
+        val interval = ScheduledBackup.days(this)
+        add(pill("Scheduled backup · " + when (interval) { 1 -> "Daily"; 7 -> "Weekly"; else -> "Off" }) {
+            AlertDialog.Builder(this).setTitle("Back up the public library")
+                .setItems(arrayOf("Daily · choose folder", "Weekly · choose folder", "Off")) { _, index ->
+                    if (index == 2) { ScheduledBackup.disable(this); build() }
+                    else { backupInterval = if (index == 0) 1 else 7; backupTree.launch(null) }
+                }.show()
+        }.named("settings:scheduledBackup"), "scheduled backup daily weekly folder")
+        note("Each dated JSON contains public clips, edits, playlists and watch history. Private records and video files are excluded. Android chooses the time within each interval. " + ScheduledBackup.last(this).orEmpty())
         val withPrivate = Privacy.unlocked && !Privacy.decoy
         val n = Store.backupCount(withPrivate)
         add(text("Your clips, marks, categories, timelines, edits, playlists, favorites and history, in one file you keep (Drive, the PC, anywhere). " +
@@ -456,7 +491,7 @@ class SettingsActivity : VBActivity() {
         add(row, label + " " + (hint ?: ""))
     }
 
-    private companion object {
+    internal companion object {
         /** A backup is text about the videos, not the videos: far below this. */
         const val MAX_BACKUP_BYTES = 32 * 1024 * 1024
     }

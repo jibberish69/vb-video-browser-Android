@@ -552,6 +552,39 @@ class DeviceTest {
         assertTrue("green after 3 s of the video: $seen", near(colourIn(out, 1_000), FFMPEG_GREEN))
     }
 
+    @Test fun exportedTitleAndTimedCaptionAppearAtTheirOwnTimesWithAMusicTrack() {
+        val red = video("red.mp4")
+        val layers = app.videobrowser.player.data.TimelineLayers(
+            title = "OPENING", captions = listOf(app.videobrowser.player.data.TimedCaption(3100, 4200, "CAPTION")),
+            music = video("green.mp4").uri, musicVolume = .5f,
+        )
+        val edit = Edit("layers", "Layers", listOf(EditPart(red, 0, 5000, volume = 0f)), layers = layers)
+        val (out, result) = exportNow(edit, 480 to 270)
+        assertTrue("the music was encoded", result.audioMimeType != null)
+        assertEquals(5000.0, result.durationMs.toDouble(), 300.0)
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(out.path)
+            fun whites(ms: Long, top: Boolean): Int {
+                val frame = requireNotNull(retriever.getFrameAtTime(ms * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST))
+                try {
+                    val start = if (top) 0 else frame.height / 2
+                    val end = if (top) frame.height / 2 else frame.height
+                    var count = 0
+                    for (y in start until end) for (x in 0 until frame.width) {
+                        val p = frame.getPixel(x, y)
+                        if (Color.red(p) > 175 && Color.green(p) > 175 && Color.blue(p) > 175) count++
+                    }
+                    return count
+                } finally { frame.recycle() }
+            }
+            assertTrue("opening title above the picture", whites(500, true) > 15)
+            assertTrue("caption after the title", whites(3500, false) > 15)
+            assertEquals("title ends", 0, whites(3500, true))
+            assertEquals("caption ends", 0, whites(4650, false))
+        } finally { retriever.release() }
+    }
+
     @Test fun theGridIsSavedAsOneVideoWithEachInItsPlace() {
         val vs = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4").map { video(it) }
         val parts = vs.map { EditPart(it, 1_000, 3_000) }

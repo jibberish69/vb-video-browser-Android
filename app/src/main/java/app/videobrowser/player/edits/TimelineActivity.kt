@@ -60,6 +60,23 @@ import app.videobrowser.player.util.text
 class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
+    private var musicFor: String? = null
+    private val pickMusic = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        val id = musicFor
+        musicFor = null
+        val e = id?.let { Store.edit(it) }
+        if (uri != null && e != null && mayEdit(e)) {
+            val readable = runCatching {
+                contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                contentResolver.openAssetFileDescriptor(uri, "r")?.use { } != null
+            }.getOrDefault(false)
+            if (readable) { Store.saveEdit(e.copy(layers = e.layers.copy(music = uri.toString()))); paint() }
+            else Toast.makeText(this, "Choose an audio document that allows lasting read access.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun mayEdit(e: Edit) = e.id == editId && Store.isPrivateEdit(e) == isPrivate && (!isPrivate || Privacy.unlocked && !Privacy.decoy)
+
     private val export = ExportStarter(this) { if (isPrivate) guard.expectReturn() }
 
     /** The timeline being built: an edit's id and name (it's saved once it has a clip). */
@@ -87,6 +104,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        musicFor = savedInstanceState?.getString("musicFor")
         Prefs.init(this)
         Store.init(this)
         if (isPrivate) guard.create() else app.videobrowser.player.ui.Secure.apply(this)
@@ -213,6 +231,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(EXTRA_EDIT, editId)
+        outState.putString("musicFor", musicFor)
     }
 
     override fun onStart() {
@@ -455,6 +474,28 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         export.ask(e)
     }
 
+    private fun musicOptions() {
+        val e = Store.edit(editId)?.takeIf(::mayEdit) ?: return
+        val options = if (e.layers.music.isEmpty()) listOf("Choose audio file…")
+            else listOf("Replace audio file…", "Music volume…", "Remove music")
+        AlertDialog.Builder(this).setTitle("Background music").setItems(options.toTypedArray()) { _, i ->
+            fun update(volume: Float = e.layers.musicVolume, uri: String = e.layers.music) {
+                val current = Store.edit(e.id)?.takeIf(::mayEdit) ?: return
+                Store.saveEdit(current.copy(layers = current.layers.copy(music = uri, musicVolume = volume)))
+                paint()
+            }
+            when (i) {
+                0 -> { musicFor = e.id; if (isPrivate) guard.expectReturn(); pickMusic.launch(arrayOf("audio/*")) }
+                1 -> {
+                    val levels = listOf(10, 20, 30, 50, 75, 100)
+                    AlertDialog.Builder(this).setTitle("Music volume").setSingleChoiceItems(levels.map { "$it%" }.toTypedArray(),
+                        levels.indexOf((100 * e.layers.musicVolume).toInt())) { d, n -> update(volume = levels[n] / 100f); d.dismiss() }.show()
+                }
+                2 -> update(uri = "")
+            }
+        }.show()
+    }
+
     private fun rename() {
         Rename.ask(this, "✏ Name this timeline", name, "Timeline") { n ->
             name = n
@@ -467,11 +508,19 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val others = timelines().filter { it.id != editId }
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 0, "➕ New timeline")
+            if (Store.edit(editId)?.let(::mayEdit) == true) {
+                menu.add(0, 3, 0, "Title and timed captions…")
+                menu.add(0, 4, 0, "Background music…")
+            }
             others.take(30).forEachIndexed { i, e -> menu.add(0, 100 + i, 1, "🧩 ${e.name}") }
             if (Store.edit(editId) != null) menu.add(0, 2, 2, "🗑 Delete this timeline")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> startNew()
+                    3 -> Store.edit(editId)?.takeIf(::mayEdit)?.let { e -> TimelineCaptionEditor.show(this@TimelineActivity, e) { layers ->
+                        Store.edit(e.id)?.takeIf(::mayEdit)?.let { Store.saveEdit(it.copy(layers = it.layers.copy(title = layers.title, captions = layers.captions))); paint() }
+                    } }
+                    4 -> musicOptions()
                     2 -> AlertDialog.Builder(this@TimelineActivity)
                         .setMessage("Delete “$name”? The clips themselves stay.")
                         .setPositiveButton("Delete") { _, _ -> Store.deleteEdit(editId); open("") }
@@ -481,7 +530,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
                 }
                 true
             }
-            show()
+            app.videobrowser.player.ui.showActionSheet(this@TimelineActivity, "Timeline", menu)
         }
     }
 

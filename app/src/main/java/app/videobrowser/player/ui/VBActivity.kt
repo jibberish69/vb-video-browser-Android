@@ -33,6 +33,13 @@ abstract class VBActivity : AppCompatActivity() {
         super.startActivity(intent, options)
     }
 
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 3 &&
+            app.videobrowser.player.data.Prefs.ready && app.videobrowser.player.data.Prefs.panicTouch &&
+            app.videobrowser.player.data.QuickLock.panic(this)) return true
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onStart() {
         super.onStart()
         if (madeWith != Looks.version) { madeWith = Looks.version; recreate() }

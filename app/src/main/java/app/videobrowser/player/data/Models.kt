@@ -78,6 +78,17 @@ data class EditPart(
     val length: Long get() = end - start
 }
 
+data class TimedCaption(val startMs: Long, val endMs: Long, val text: String)
+
+data class TimelineLayers(
+    val title: String = "",
+    val captions: List<TimedCaption> = emptyList(),
+    val music: String = "",
+    val musicVolume: Float = 0.3f,
+) {
+    val active: Boolean get() = title.isNotBlank() || captions.isNotEmpty() || music.isNotEmpty()
+}
+
 /**
  * 🎬 An edit: parts of one or more videos played one after another as one video, with the
  * boring stretches left out. Nothing is copied: it plays from the videos themselves, and it
@@ -95,6 +106,7 @@ data class Edit(
     val fadeMs: Long = 0,
     /** 🔀 Parts blend one into the next over [fadeMs] instead (in the saved video; a fade while playing). */
     val blend: Boolean = false,
+    val layers: TimelineLayers = TimelineLayers(),
 )
 
 /** Everything remembered about one video. */
@@ -130,6 +142,7 @@ class VideoRecord(
     var sound: Int = 0,
     /** 📍 Moments marked in it (ms), in time order. */
     val marks: MutableList<Long> = mutableListOf(),
+    var vaultFolder: String = "",
 ) {
     companion object {
         const val SUBS_OFF = "off"

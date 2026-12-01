@@ -282,7 +282,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                 }
                 true
             }
-            show()
+            showActionSheet(this@PrivateActivity, "Private library tools", menu)
         }
     }
 

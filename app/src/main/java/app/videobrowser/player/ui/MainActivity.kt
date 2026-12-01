@@ -241,7 +241,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
                 }
                 true
             }
-            show()
+            showActionSheet(this@MainActivity, "Library tools", menu)
         }
     }
 

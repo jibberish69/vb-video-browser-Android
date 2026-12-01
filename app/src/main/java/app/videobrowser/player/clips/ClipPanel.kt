@@ -159,6 +159,12 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** ✂ Asking for the video's main part (A and B start at its very start and end). */
     internal var askingMain = false
         private set
+    private lateinit var compactToggle: TextView
+    private lateinit var compactRow: LinearLayout
+    private lateinit var tabs: LinearLayout
+    private lateinit var compactA: TextView
+    private lateinit var compactB: TextView
+    private var compact = false
     private val savedBox = LinearLayout(context)
     private lateinit var markTab: TextView
     private lateinit var savedTab: TextView
@@ -203,22 +209,38 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(header, lp(0, WRAP, 1f))
+            compactToggle = context.pill("Compact") {
+                if (compact) showTab(false) else showCompact()
+                Prefs.compactClips = compact
+            }.named("clip:compact")
+            addView(compactToggle)
             addView(context.iconButton(R.drawable.ic_help, "What the buttons do") { activity.clipTips(force = true) }.named("clip:help"))
             addView(context.iconButton(R.drawable.ic_close, "Close the clip tools") { activity.hideClips() })
         }
         addView(top, lp(MATCH, WRAP))
+        compactRow = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            compactA = context.pill("A") { setMark('A') }.apply { contentDescription = "Set start at playhead" }
+            compactB = context.pill("B") { setMark('B') }.apply { contentDescription = "Set end at playhead" }
+            addView(compactA, lp(0, WRAP, 1f))
+            addView(compactB, lp(0, WRAP, 1f))
+            addView(context.iconButton(R.drawable.ic_repeat, "Preview marked range") { preview() })
+            addView(context.pill("Save") { save() })
+        }
+        addView(compactRow, lp(MATCH, WRAP))
 
         // Two tabs: ✂ marking a new clip, and ▤ the clips saved (each with its own short timeline).
         markTab = context.pill("✂ Mark") { showTab(false) }.apply { named("clips:tab:mark") }
         savedTab = context.pill("▤ Saved") { showTab(true) }.apply { named("clips:tab:saved") }
         buildTab = context.pill("🧩 Build") { showBuild() }.apply { named("clips:tab:build") }
-        addView(LinearLayout(context).apply {
+        tabs = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(markTab, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
             addView(savedTab, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
             addView(buildTab, lp(0, WRAP, 1f))
-        }, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
+        }
+        addView(tabs, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
 
         markBox.orientation = VERTICAL
         // ✂ The first time a video opens: where it really starts and ends.
@@ -359,7 +381,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         buildBox.orientation = VERTICAL
         buildBox.visibility = GONE
         addView(buildBox, lp(MATCH, 0, 1f))
-        showTab(false)
+        if (Prefs.compactClips) showCompact() else showTab(false)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -428,7 +450,24 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     /** ✂ Mark a clip, or ▤ the saved clips. */
+    private fun showCompact() {
+        compact = true
+        showingSaved = false
+        building = false
+        compactRow.visibility = VISIBLE
+        tabs.visibility = GONE
+        (markBox.parent as? View)?.visibility = GONE
+        savedBox.visibility = GONE
+        buildBox.visibility = GONE
+        compactToggle.text = "Full tools"
+        requestLayout()
+    }
+
     fun showTab(saved: Boolean) {
+        compact = false
+        compactRow.visibility = GONE
+        tabs.visibility = VISIBLE
+        compactToggle.text = "Compact"
         showingSaved = saved
         building = false
         (markBox.parent as? View)?.visibility = if (saved) GONE else VISIBLE
@@ -982,6 +1021,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         paintNudges()
         val t = tile
         header.text = "✂ Clips · " + (t?.ref?.name ?: "")
+        compactA.text = if (a >= 0) "A  ${Format.dur(a)}" else "Set A"
+        compactB.text = if (b >= 0) "B  ${Format.dur(b)}" else "Set B"
         aLabel.text = "A " + (if (a >= 0) Format.precise(a) else "–")
         bLabel.text = "B " + (if (b >= 0) Format.precise(b) else "–")
         val accent = context.color(R.color.accent)

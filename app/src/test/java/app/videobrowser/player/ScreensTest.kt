@@ -4992,9 +4992,10 @@ class ScreensTest {
         idle(20)
         assertEquals(e1.id, a.editIdForTest())
         named(a, "timeline:menu")!!.performClick(); idle()
-        val menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()
-        val item = (0 until menu.menu.size()).map { menu.menu.getItem(it) }.first { it.title.toString().contains("Second") }
-        shadowOf(menu).onMenuItemClickListener.onMenuItemClick(item); idle()
+        val sheet = ShadowDialog.getLatestDialog().window!!.decorView
+        val second = sheet.findNamed("sheet:100") as android.widget.TextView
+        assertTrue(second.text.toString().contains("Second"))
+        second.performClick(); idle()
         assertEquals(e2.id, a.editIdForTest())
         val saved = Bundle()
         c.saveInstanceState(saved).pause().stop().destroy()
@@ -5623,9 +5624,9 @@ class ScreensTest {
         val again = open(Robolectric.buildActivity(PrivateActivity::class.java))
         idle(20)
         again.onMenu(again.window.decorView)
-        val menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu()
-        assertTrue("no folders shown", menu.menu.findItem(3) == null)
-        shadowOf(menu).onMenuItemClickListener.onMenuItemClick(menu.menu.findItem(5)); idle()
+        val sheet = ShadowDialog.getLatestDialog().window!!.decorView
+        assertTrue("no folders shown", sheet.findNamed("sheet:3") == null)
+        sheet.findNamed("sheet:5")!!.performClick(); idle()
         val ask = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(said(ask), said(ask).contains("Change the PIN"))
         findAll(ask.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText("1357")

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.VBPlayer" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowAnimationStyle">@style/PlayerNavigation</item>
         <item name="colorPrimary">@color/accent</item>
         <item name="colorOnPrimary">#FFFFFFFF</item>
         <item name="colorSecondary">@color/accent</item>
@@ -32,6 +33,7 @@
 
     <!-- 🎨 Light: a white library, lists and settings (the player stays dark). -->
     <style name="Theme.VBPlayer.Light" parent="Theme.Material3.Light.NoActionBar">
+        <item name="android:windowAnimationStyle">@style/PlayerNavigation</item>
         <item name="colorPrimary">@color/accent</item>
         <item name="colorOnPrimary">#FFFFFFFF</item>
         <item name="colorSecondary">@color/accent</item>
@@ -63,4 +65,10 @@
     <!-- 🎨 From your wallpaper: Android's own colours on 12 and newer (values-v31); red before. -->
     <style name="Accent.Wallpaper" parent="Accent.Red" />
     <style name="Accent.Pink" parent=""><item name="colorPrimary">#FFEC4899</item><item name="colorSecondary">#FFEC4899</item><item name="colorSecondaryContainer">#55EC4899</item><item name="colorPrimaryContainer">#55EC4899</item></style>
+    <style name="PlayerNavigation" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/screen_enter</item>
+        <item name="android:activityOpenExitAnimation">@android:anim/fade_out</item>
+        <item name="android:activityCloseEnterAnimation">@android:anim/fade_in</item>
+        <item name="android:activityCloseExitAnimation">@anim/screen_exit</item>
+    </style>
 </resources>

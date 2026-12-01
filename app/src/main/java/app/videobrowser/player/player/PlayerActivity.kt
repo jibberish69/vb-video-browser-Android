@@ -62,6 +62,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private lateinit var editPanel: EditPanel
     /** 🧒 Over everything while the screen is locked for kids. */
     private lateinit var kidsLock: KidsLock
+    private lateinit var playerColumn: LinearLayout
+    private var miniControls: LinearLayout? = null
+    private var miniPlay: android.widget.ImageView? = null
     private lateinit var pickerBox: FrameLayout
     /** ⋯ Everything for a video, in groups. */
     private lateinit var morePanel: MorePanel
@@ -270,6 +273,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             addView(clipPanel, lp(MATCH, WRAP))
             addView(editPanel, lp(MATCH, WRAP))
         }
+        playerColumn = column
         root.addView(column, flp(MATCH, MATCH))
         struggleBar = buildStruggleBar()
         root.addView(struggleBar, flp(MATCH, WRAP, android.view.Gravity.TOP))
@@ -303,6 +307,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 when {
                     // Locked for kids: Back does nothing (but show how to unlock).
                     kidsLock.locked -> kidsLock.showHint()
+                    miniControls != null -> closeMini()
                     morePanel.showing -> morePanel.hide()
                     pickerBox.visibility == View.VISIBLE -> hidePicker()
                     clipPanel.visibility == View.VISIBLE -> hideClips()
@@ -331,6 +336,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             finish()
             return
         }
+        if (savedInstanceState?.getBoolean("miniLibrary") == true) openMini()
         if (intent.getBooleanExtra(EXTRA_PRACTICE, false) && !isPrivate) startPractice()
         else root.postDelayed({ firstTips() }, 900)
     }
@@ -374,6 +380,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("miniLibrary", miniControls != null)
         outState.putBoolean(STATE_KIDS_LOCK, ::kidsLock.isInitialized && kidsLock.locked)
         if (wall != null) return // a clip wall starts afresh
         val tiles = grid.order.mapNotNull { it.saveState() }
@@ -440,7 +447,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private fun privateRefused() = isPrivate && (!Privacy.unlocked || Privacy.decoy)
 
     private fun allowed(ref: VideoRef): Boolean {
-        if (isPrivate) return true
+        if (isPrivate) return Privacy.unlocked && !Privacy.decoy
         val u = Uri.parse(ref.uri)
         val shared = u.scheme == "content" && u.authority == "$packageName.files"
         // isPrivateNow follows a video moved or renamed since this reference was made (a queued one, say).
@@ -481,6 +488,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             val e = Store.edit(id) ?: return false
             // A private edit only plays from the private area.
             if (Store.isPrivateEdit(e) && !isPrivate) return false
+            if (e.layers.active) {
+                if (e.parts.any { !allowed(it.video) }) return false
+                startActivity(Intent(this, app.videobrowser.player.edits.LayerPreviewActivity::class.java)
+                    .putExtra(EXTRA_EDIT, e.id).putExtra(EXTRA_PRIVATE, isPrivate).putExtra(EXTRA_EDIT_AT, i.getLongExtra(EXTRA_EDIT_AT, 0L)))
+                finish()
+                return true
+            }
             addTile().openEdit(e, i.getLongExtra(EXTRA_EDIT_AT, 0L).coerceIn(0L, maxOf(0L, EditPlan.totalMs(e.parts) - 1)))
             paintAllSound()
             return true
@@ -657,6 +671,19 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                     addView(text("${i + 1}. ${v.name}", 15f, R.color.text).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) }.named("queue:item$i"), lp(0, WRAP, 1f))
                     // By the video shown, not its place when this was drawn (playback may have taken one meanwhile).
                     fun now() = PlayQueue.list(isPrivate).indexOfFirst { it.key == v.key }
+                    addView(iconButton(R.drawable.ic_play, "Play ${v.name} now") {
+                        val pos = now()
+                        val tile = audible ?: grid.order.firstOrNull()
+                        if (pos >= 0 && tile != null && allowed(v)) {
+                            PlayQueue.remove(isPrivate, pos)
+                            dialog.dismiss()
+                            playChosen(tile, v)
+                        }
+                    })
+                    if (i < q.lastIndex) addView(pill("⬇") {
+                        val index = now()
+                        if (index >= 0) PlayQueue.moveUp(isPrivate, index + 1)
+                    }.apply { contentDescription = "Move ${v.name} down" })
                     if (i > 0) addView(pill("⬆") { now().takeIf { it > 0 }?.let { PlayQueue.moveUp(isPrivate, it) }; paint() }.named("queue:up$i"))
                     addView(iconButton(R.drawable.ic_close, "Take ${v.name} out of the queue") { now().takeIf { it >= 0 }?.let { PlayQueue.remove(isPrivate, it) }; paint() }.named("queue:del$i"))
                 }, lp(MATCH, WRAP))
@@ -1213,6 +1240,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(39, "✏", "Rename…")
         if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(17, "🗑", "Delete from the phone…")
 
+        if (!isPrivate && !many && tile.mode == VideoTile.Mode.NORMAL) m.add(80, "▣", "Mini player and library")
+        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(81, "✂", "Split into separate files…")
         m.section("❓ Help")
         m.add(41, "💡", "What the buttons do")
         m.add(12, "❓", "Help and tutorials")
@@ -1242,6 +1271,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val back = tile.backSecs()
         val ahead = tile.fwdSecs()
         when (id) {
+            80 -> openMini()
+            81 -> splitVideo(tile)
             1 -> onClips(tile)
             2 -> tile.next()
             3 -> chooseSpeed(tile, anchor)
@@ -1911,6 +1942,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         leftPip = !isInPictureInPictureMode
         // In the small window: just the pictures.
         if (isInPictureInPictureMode) {
+            if (miniControls != null) closeMini()
             if (pickerBox.visibility == View.VISIBLE) hidePicker()
             if (clipPanel.visibility == View.VISIBLE) hideClips()
             if (editPanel.visibility == View.VISIBLE) hideEdit()
@@ -1925,12 +1957,84 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /* ---------- adding a video while others play ---------- */
 
+    private fun openMini() {
+        val tile = grid.order.singleOrNull() ?: return
+        if (miniControls != null || isPrivate || tile.mode != VideoTile.Mode.NORMAL || tile.ref?.let(::allowed) != true) return
+        if (clipPanel.visibility == View.VISIBLE) hideClips()
+        if (editPanel.visibility == View.VISIBLE) hideEdit()
+        if (morePanel.showing) morePanel.hide()
+        val barHeight = dp(104)
+        val controls = LinearLayout(this).apply {
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(color(R.color.surface))
+            miniPlay = iconButton(R.drawable.ic_pause, "Pause mini player") { tile.togglePlay(); refreshMini() }
+            addView(miniPlay)
+            addView(iconButton(R.drawable.ic_solo, "Expand mini player") { closeMini() })
+            addView(iconButton(R.drawable.ic_close, "Close player and return to library") { finish() })
+        }
+        miniControls = controls
+        showPicker()
+        picker?.pickLimit = 1
+        picker?.setPickHint("Browse videos · tap one to play")
+        pickerBox.layoutParams = flp(MATCH, MATCH).apply { bottomMargin = barHeight }
+        val side = dp(142)
+        playerColumn.layoutParams = flp(MATCH, barHeight, android.view.Gravity.BOTTOM).apply { rightMargin = side }
+        root.addView(controls, root.indexOfChild(kidsLock), flp(side, barHeight, android.view.Gravity.BOTTOM or android.view.Gravity.RIGHT))
+        setControls(false)
+        refreshMini()
+    }
+
+    private fun refreshMini() {
+        val playing = grid.order.firstOrNull()?.player?.playWhenReady == true
+        miniPlay?.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        miniPlay?.contentDescription = if (playing) "Pause mini player" else "Play mini player"
+    }
+
+    private fun closeMini() {
+        miniControls?.let { root.removeView(it) }
+        miniControls = null
+        miniPlay = null
+        pickerBox.layoutParams = flp(MATCH, MATCH)
+        playerColumn.layoutParams = flp(MATCH, MATCH)
+        hidePicker()
+        setControls(true)
+    }
+
+    private fun playChosen(tile: VideoTile, ref: VideoRef) {
+        if (!allowed(ref)) return
+        val play = intent(this, listOf(ref)).putExtra(EXTRA_PRIVATE, isPrivate)
+        val open: (Intent) -> Unit = { refreshed ->
+            val video = androidx.core.content.IntentCompat.getParcelableArrayListExtra(refreshed, EXTRA_REFS, VideoRef::class.java)?.firstOrNull()
+            if (!isFinishing && !isDestroyed && tile in grid.order && video != null && allowed(video)) openAdded(tile, video)
+        }
+        if (app.videobrowser.player.pc.PcLinks.needed(this, play)) app.videobrowser.player.pc.PcLinks.renewThen(this, play, open) else open(play)
+    }
+
+    private fun splitVideo(tile: VideoTile) {
+        val ref = tile.ref?.takeIf { !it.isRemote && allowed(it) } ?: return
+        val duration = tile.duration().takeIf { it > 0 } ?: ref.durationMs
+        val marks = Store.marks(ref.key).filter { it in 1 until duration }
+        val at = if (marks.isEmpty()) listOf(tile.position()) else marks
+        val parts = SplitFiles.parts(ref, duration, at)
+        if (parts.isEmpty()) {
+            Toast.makeText(this, "Move the playhead away from the ends, or add marks at the cuts.", Toast.LENGTH_LONG).show()
+            return
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Split into ${parts.size} MP4 files?")
+            .setMessage("Cut at ${if (marks.isEmpty()) "the playhead" else "the saved marks"}. Each section is saved separately. The original stays in place.")
+            .setPositiveButton("Save files") { _, _ -> if (allowed(ref)) export.split(ref, parts) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun showPicker() {
         app.videobrowser.player.util.CrashLog.note("player: picker opened")
         val p = picker ?: LibraryPanel(this, pickMode = true, privateMode = isPrivate, listener = object : LibraryPanel.Listener {
-            override fun onPlay(refs: List<VideoRef>) = pickedSeveral(refs)
+            override fun onPlay(refs: List<VideoRef>) {
+                if (miniControls != null) refs.firstOrNull()?.let { picked(it) } else pickedSeveral(refs)
+            }
             override fun onPick(ref: VideoRef) = picked(ref)
-            override fun onBack() = hidePicker()
+            override fun onBack() { if (miniControls != null) closeMini() else hidePicker() }
             override fun onRequestAccess() = askAccess.launch(MediaRepo.permissions())
         }).also {
             picker = it
@@ -1960,6 +2064,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     private fun picked(ref: VideoRef) {
+        if (miniControls != null) {
+            grid.order.singleOrNull()?.let { playChosen(it, ref) }
+            return
+        }
         app.videobrowser.player.util.CrashLog.note("player: picked a video (${Uri.parse(ref.uri).scheme}) with ${grid.order.size} showing")
         val queueOn = pickFor?.takeIf { it in grid.order }
         hidePicker()
@@ -2039,7 +2147,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     private fun scheduleHide() {
         root.removeCallbacks(hide)
-        val busy = pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE ||
+        val busy = miniControls != null || pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE ||
             morePanel.showing || practice != null || app.videobrowser.player.ui.Tips.showing(this) ||
             // A walkthrough points at the buttons: they stay up.
             (app.videobrowser.player.ui.Walkthroughs.active != null && !isPrivate)
@@ -2047,6 +2155,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     override fun onPlayingChanged() {
+        if (miniControls != null) refreshMini()
         val any = grid.order.any { it.isPlaying() }
         if (any) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

@@ -110,10 +110,7 @@ class Exporter(private val context: Context) : Maker {
         val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
             .addItems(items)
             .build()
-        return Composition.Builder(sequence)
-            // HDR videos (newer phones film in HDR) are turned into ordinary colour for H.264.
-            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-            .build()
+        return finishComposition(e, listOf(sequence)).build()
     }
 
     /**
@@ -150,10 +147,23 @@ class Exporter(private val context: Context) : Maker {
                 return androidx.media3.effect.StaticOverlaySettings.Builder().setAlphaScale(alpha).build()
             }
         }
-        return Composition.Builder(sequences)
-            .setVideoCompositorSettings(places)
-            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-            .build()
+        return finishComposition(e, sequences).setVideoCompositorSettings(places).build()
+    }
+
+    private fun finishComposition(e: Edit, video: List<EditedMediaItemSequence>): Composition.Builder {
+        val layers = e.layers
+        val sequences = video.toMutableList()
+        if (layers.music.isNotBlank()) {
+            val asset = EditedMediaItem.Builder(MediaItem.fromUri(layers.music)).setRemoveVideo(true)
+                .setEffects(Effects(listOf(BlendSound { layers.musicVolume }), emptyList())).build()
+            sequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                .addItem(asset).setIsLooping(true).build()
+        }
+        return Composition.Builder(sequences).setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL).apply {
+            if (layers.title.isNotBlank() || layers.captions.isNotEmpty()) {
+                setEffects(Effects(emptyList(), listOf(androidx.media3.effect.OverlayEffect(listOf(TimelineText(layers))))))
+            }
+        }
     }
 
     private fun item(p: EditPart, size: Pair<Int, Int>, index: Int = 0, count: Int = 1, fadeMs: Long = 0, sound: AudioProcessor? = null): EditedMediaItem {
