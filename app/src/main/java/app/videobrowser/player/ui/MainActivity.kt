@@ -167,17 +167,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     private fun play(refs: List<VideoRef>) {
-        // 🖥 A PC video played before, its link run out by now: a new link first (off the main thread), then the player.
-        val pc = app.videobrowser.player.pc.PcBrowser
-        if (refs.none { pc.stale(this, it) } || !pc.isSignedIn(this)) { startActivity(PlayerActivity.intent(this, refs)); return }
-        Thread {
-            val fresh = runCatching { refs.map { if (pc.stale(this, it)) pc.fresh(this, it) else it } }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                fresh.onFailure { Toast.makeText(this, it.message ?: "Couldn't reach the PC", Toast.LENGTH_LONG).show() }
-                startActivity(PlayerActivity.intent(this, fresh.getOrDefault(refs)))
-            }
-        }.start()
+        startActivity(PlayerActivity.intent(this, refs))
     }
 
     /** ▤ A video's clips: pick one to start its clips playlist at (or the whole video). */

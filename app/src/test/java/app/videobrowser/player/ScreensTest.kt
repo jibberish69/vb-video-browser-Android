@@ -82,6 +82,7 @@ import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.pc.PcActivity
 import app.videobrowser.player.pc.PcBrowser
+import app.videobrowser.player.pc.PcLinks
 import app.videobrowser.player.pcvault.PcVaultActivity
 import app.videobrowser.player.pcvault.PcVaultExport
 import app.videobrowser.player.pcvault.VaultCrypto
@@ -4466,12 +4467,30 @@ class ScreensTest {
             assertTrue("old enough to have run out", PcBrowser.stale(app, second, now = System.currentTimeMillis() + PcBrowser.LINK_MAX_AGE_MS + 1))
             val third = PcBrowser.fresh(app, second)
             assertTrue(third.uri.contains("/media/tok3/") && Store.get(first.key)!!.ref.uri == third.uri)
+            // ⏳ Hours later its link has run out: a clip of it, a loop of its clips and an edit of it all get a new link before the player opens.
+            val clip = Store.clips(third.key).single()
+            val edit = Store.saveEdit(Edit(Store.newEditId(), "PC cut", listOf(EditPart(third, 0, 30_000))))
+            assertTrue("fresh links are left alone", !PcLinks.needed(a, PlayerActivity.intent(app, listOf(third))))
+            PcBrowser.ageForTest(app, third, PcBrowser.LINK_MAX_AGE_MS + 60_000)
+            assertTrue(PcLinks.needed(a, PlayerActivity.clipIntent(app, ClipRef(third, clip), 1)))
+            assertTrue(PcLinks.needed(a, PlayerActivity.loopIntent(app, listOf(third))))
+            assertTrue(PcLinks.needed(a, PlayerActivity.editIntent(app, edit.id)))
+            assertTrue("other screens' launches are not touched", !PcLinks.needed(a, Intent(app, SettingsActivity::class.java)))
+            var launched: Intent? = null
+            PcLinks.renewThen(a, PlayerActivity.editIntent(app, edit.id)) { launched = it }
+            val wait = System.currentTimeMillis() + 10_000
+            while (launched == null && System.currentTimeMillis() < wait) idle(2)
+            val fourth = Store.get(third.key)!!.ref
+            assertTrue("a new link", launched != null && fourth.uri != third.uri && fourth.uri.contains("/media/tok4/"))
+            assertEquals("the edit plays the new link", fourth.uri, Store.edit(edit.id)!!.parts.single().video.uri)
+            assertTrue(!PcLinks.needed(a, PlayerActivity.editIntent(app, edit.id)))
+            Store.deleteEdit(edit.id)
             // 🔒 Hidden in VB Player: it has no row here any more (and comes back when unhidden).
             (named(a, "pc:search") as android.widget.EditText).setText(""); idle()
             assertTrue(treeText(a.window.decorView).contains("Holiday in Rome.mp4"))
-            Store.setPrivate(listOf(third), true); idle()
+            Store.setPrivate(listOf(Store.get(third.key)!!.ref), true); idle()
             assertTrue(!treeText(a.window.decorView).contains("Holiday in Rome.mp4") && treeText(a.window.decorView).contains("Wedding.mp4"))
-            Store.setPrivate(listOf(third), false); idle()
+            Store.setPrivate(listOf(Store.get(third.key)!!.ref), false); idle()
             assertTrue(treeText(a.window.decorView).contains("Holiday in Rome.mp4"))
             // The sign-in run out on the PC: asked for again.
             pc.signedIn = false

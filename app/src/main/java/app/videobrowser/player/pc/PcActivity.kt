@@ -250,8 +250,8 @@ class PcActivity : VBActivity() {
                 thumbs.put(item.path, bmp)
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
-                    if (image.tag == item.path) image.setImageBitmap(bmp)
-                    else listBox?.findViewWithTag<ImageView>(item.path)?.setImageBitmap(bmp)
+                    // To the row showing that video now (the list may have been drawn again since this was asked for).
+                    listBox?.findViewWithTag<ImageView>(item.path)?.setImageBitmap(bmp)
                 }
             } finally { thumbsAsked.remove(item.path) }
         }

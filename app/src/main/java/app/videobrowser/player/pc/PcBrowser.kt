@@ -239,4 +239,10 @@ object PcBrowser {
 
     /** For tests. */
     internal fun resetForTest(c: Context) = prefs(c).edit().clear().apply()
+    /** For tests: makes [ref]'s link look as if it was got [ms] ago. */
+    internal fun ageForTest(c: Context, ref: VideoRef, ms: Long) {
+        val all = paths(c)
+        all.optJSONObject(ref.key)?.put("at", System.currentTimeMillis() - ms)
+        prefs(c).edit().putString("paths", all.toString()).apply()
+    }
 }
