@@ -268,6 +268,11 @@ class VideoActions(
             // Close what shows them first: a closing player tile saves its place, which would bring
             // the saved record back (and, for a private video, outside the private area).
             onDeleted(done + trashed)
+            // ✂ A trimmed or cut file whose original this was: it takes the original's name now that the name is free.
+            for (g in done + trashed) app.videobrowser.player.edits.Exports.takeName.remove(g.key)?.let { (made, name) ->
+                val n = Rename.fileName(Rename.baseName(name), made.name)
+                if (n != null && n != made.name) renameNow(made, n, askAgain = false, quiet = true)
+            }
             app.videobrowser.player.player.PlayQueue.drop((done + trashed).mapTo(HashSet()) { it.key })
             if (done.isNotEmpty()) forget(done, copiesOf)
             // 🗑 Their saved data waits with them in the bin (extra copies' moves onto the copy kept).
@@ -351,7 +356,7 @@ class VideoActions(
         }
     }
 
-    internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean) {
+    internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Boolean = false) {
         val app = activity.applicationContext
         io.execute {
             val result = runCatching { renameFile(app, ref, name) }
@@ -361,8 +366,10 @@ class VideoActions(
                 if (activity.isDestroyed) return@post
                 result.onSuccess { to ->
                     onRenamed?.invoke(ref, to)
-                    Toast.makeText(activity, "✏ Renamed to “${to.name}”", Toast.LENGTH_SHORT).show()
+                    if (!quiet) Toast.makeText(activity, "✏ Renamed to “${to.name}”", Toast.LENGTH_SHORT).show()
                 }.onFailure { e ->
+                    // Quietly keeps the name it has.
+                    if (quiet) return@onFailure
                     val sender = if (askAgain && e is SecurityException) writeRequest(Uri.parse(ref.uri), e) else null
                     if (sender != null) {
                         renameWaiting = ref to name

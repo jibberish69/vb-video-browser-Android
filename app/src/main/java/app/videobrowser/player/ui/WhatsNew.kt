@@ -21,6 +21,10 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("✂", "✂ Remove now collects: mark several stretches (shaded red on the strip), then ✂ Apply takes them all out as one new file, made once. ↩ takes the last one back."),
+        Line("⏳", "A video being trimmed or cut says so on its picture, with how far along it is. When it's done, the new file takes the original's name."),
+        Line("📺", "Long-press videos → ⋯ → Same trim for all now has ✂ Really trim the files: a whole series loses its intro and credits for good, one file after another."),
+        Line("🧮", "⋮ → Free up space shows how much trimming and cutting have freed so far."),
         Line("✂", "Where does it really start and end? now really trims the video: ✂ Trim the video makes a file of just that part and it takes the original's place by itself (the full video waits 30 days in Recently deleted). ✓ Clip only keeps the file as it is."),
         Line("✂", "Clip tools: next to ✓ Save clip, ✂ Remove takes A–B out of the video instead, from the file for good (made anew, exact to the cut) or only skipped when playing (an edit)."),
         Line("🧽", "⋮ → Free up space: the videos you've watched to the end from now on, haven't opened in three months, or that are simply the biggest. Tick the ones to go and delete them together."),

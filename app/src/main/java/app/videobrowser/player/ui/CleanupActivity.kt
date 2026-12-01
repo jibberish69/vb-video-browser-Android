@@ -123,6 +123,7 @@ class CleanupActivity : VBActivity() {
         val all = videos?.filter { !Store.isPrivateNow(it) } ?: run { list.addView(text("⏳ Looking through your videos…", 15f, R.color.text)); return }
         list.addView(text("Your library: ${all.size} videos · ${Format.size(CleanupMath.total(all))}", 14f, R.color.text, bold = true).named("cleanup:total"),
             lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+        if (Prefs.savedBytes > 0) list.addView(text("🧮 Freed so far by trimming and cutting: ${Format.size(Prefs.savedBytes)}", 13f, R.color.muted).named("cleanup:saved"), lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
         val now = System.currentTimeMillis()
         list.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

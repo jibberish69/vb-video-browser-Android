@@ -16,8 +16,6 @@ class AutoReplace(
     private val actions: VideoActions,
     /** Whether this screen is the private area's (private jobs are only finished off there). */
     private val private: () -> Boolean = { false },
-    /** Just before the original goes: what shows it can move to the new file. */
-    private val onSwap: (old: VideoRef, new: VideoRef, done: Exports.Done) -> Unit = { _, _, _ -> },
 ) : DefaultLifecycleObserver {
     private val changed = { activity.runOnUiThread { check() } }
 
@@ -36,7 +34,12 @@ class AutoReplace(
             val original = d.original ?: continue
             if (!VideoFiles.stillThere(activity, made.uri)) continue
             Exports.replaced += d.editId
-            onSwap(original, made, d)
+            // Players move to the new file first (also one beside this screen), so none is left on the original.
+            Exports.announceSwap(original, made, d)
+            // 🧮 What that freed; and the new file takes the original's name once it's gone.
+            if (app.videobrowser.player.data.Prefs.ready && original.size > made.size && made.size > 0)
+                app.videobrowser.player.data.Prefs.savedBytes += original.size - made.size
+            Exports.takeName[original.key] = made to original.name
             actions.deleteNow(listOf(original))
         }
     }

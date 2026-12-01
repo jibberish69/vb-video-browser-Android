@@ -136,14 +136,38 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     /** ✂ A trimmed or cut file takes its original's place: tiles playing the original go on in the new file, at the same moment. */
-    private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions, { isPrivate }) { old, new, done ->
+    @Suppress("unused") private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions, { isPrivate })
+    private val swapped: (VideoRef, VideoRef, app.videobrowser.player.edits.Exports.Done) -> Unit = { old, new, done ->
         val kept = done.source?.map { it.start..it.end }
-        if (::grid.isInitialized) grid.order.toList().forEach { t ->
+        var here = false
+        if (::grid.isInitialized && !isDestroyed && (isPrivate || !done.private)) grid.order.toList().forEach { t ->
             if (t.mode == VideoTile.Mode.NORMAL && t.ref?.key == old.key) {
                 val at = kept?.let { app.videobrowser.player.player.KeptMath.map(it, t.position()) } ?: 0L
                 if (clipPanel.tile === t) hideClips()
                 t.open(new, startMs = at)
+                here = true
             }
+        }
+        if (here) {
+            val inBin = app.videobrowser.player.data.Trash.supported() && old.uri.startsWith("content://media/") && !done.private
+            Toast.makeText(this, "✂ The new video took its place." + if (inBin) " The full one waits 30 days in 🗑 Recently deleted (⋮ in the library)." else "", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** ✂ ⬇ What's being made of the videos showing: each tile says so (waiting, or how far along). */
+    private val jobsChanged = { runOnUiThread { paintJobNotes() } }
+    private fun paintJobNotes() {
+        if (!::grid.isInitialized || isDestroyed) return
+        val ex = app.videobrowser.player.edits.Exports
+        grid.order.forEach { t ->
+            val key = t.ref?.key
+            val cur = ex.current?.takeIf { key != null && it.original?.key == key && it.editId in ex.autoReplace }
+            val waits = ex.waitingJobs().any { key != null && it.original?.key == key && it.editId in ex.autoReplace }
+            t.setJobNote(when {
+                cur != null -> "✂ " + (if (cur.made == app.videobrowser.player.edits.Exports.Made.CUT) "Cutting" else "Trimming") + (if (cur.progress in 0..100) " ${cur.progress}%" else "…")
+                waits -> "✂ Waiting its turn"
+                else -> null
+            })
         }
     }
 
@@ -152,8 +176,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         export.saveFileParts(app.videobrowser.player.edits.Exports.Made.TRIM, app.videobrowser.player.ui.Rename.baseName(video.name) + " (trimmed)", video, listOf(EditPart(video, start, end)), replace = true)
 
     /** ✂ Really takes [a]..[b] out of [video]: a new file of what's before and after, in the original's place when it's done. False: nothing would be left. */
-    fun cutAndReplace(video: VideoRef, a: Long, b: Long, durationMs: Long): Boolean {
-        val kept = app.videobrowser.player.player.KeptMath.without(a, b, durationMs)
+    fun cutAndReplace(video: VideoRef, a: Long, b: Long, durationMs: Long): Boolean = cutAndReplace(video, listOf(a..b), durationMs)
+
+    /** As above, for several stretches at once: one new file, made once. */
+    fun cutAndReplace(video: VideoRef, gone: List<LongRange>, durationMs: Long): Boolean {
+        val kept = app.videobrowser.player.player.KeptMath.withoutAll(gone, durationMs)
         if (kept.isEmpty()) return false
         export.saveFileParts(app.videobrowser.player.edits.Exports.Made.CUT, app.videobrowser.player.ui.Rename.baseName(video.name) + " (cut)", video, kept.map { EditPart(video, it.first, it.last) }, replace = true)
         return true
@@ -163,9 +190,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     internal fun setClipMarksForTest(a: Long, b: Long) = clipPanel.setMarksForTest(a, b)
 
     /** 🎬 [a]..[b] left out when playing, nothing changed in the file: the video becomes an edit of itself without it. */
-    fun cutAsEdit(tile: VideoTile, a: Long, b: Long): Boolean {
+    fun cutAsEdit(tile: VideoTile, a: Long, b: Long): Boolean = cutAsEdit(tile, listOf(a..b))
+
+    fun cutAsEdit(tile: VideoTile, gone: List<LongRange>): Boolean {
         val r = tile.ref ?: return false
-        val kept = app.videobrowser.player.player.KeptMath.without(a, b, tile.duration().takeIf { it > 1_000 } ?: r.durationMs)
+        val kept = app.videobrowser.player.player.KeptMath.withoutAll(gone, tile.duration().takeIf { it > 1_000 } ?: r.durationMs)
         if (kept.isEmpty()) return false
         if (clipPanel.tile === tile) hideClips()
         val e = Edit(Store.newEditId(), EditPlan.defaultName(r, takenEditNames()), kept.map { EditPart(r, it.first, it.last) })
@@ -273,6 +302,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         })
 
         PlayQueue.addListener(queueChanged)
+        app.videobrowser.player.edits.Exports.addSwapListener(swapped)
+        app.videobrowser.player.edits.Exports.addListener(jobsChanged)
         if (privateRefused()) {
             // The private area is locked, or open with the 🎭 decoy PIN: open nothing (not even for the
             // moment before the lock closes this), whatever asked for it or was on screen before.
@@ -629,7 +660,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // The list follows the queue while it's open (a video ending takes the next one).
         val follow = { runOnUiThread { if (dialog.isShowing) paint() } }
         PlayQueue.addListener(follow)
-        dialog.setOnDismissListener { PlayQueue.removeListener(follow) }
+        // And what's hidden meanwhile (from the library beside it) leaves the list at once.
+        val hidden: () -> Unit = { follow() }
+        Store.addListener(hidden)
+        dialog.setOnDismissListener { PlayQueue.removeListener(follow); Store.removeListener(hidden) }
         return dialog
     }
     override fun isFirst(tile: VideoTile) = grid.order.firstOrNull() === tile
@@ -2092,6 +2126,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // (Only its own: a player replaced beside the library closes after the next batch has started.)
         if (isFinishing && MainBatch.owner === this) MainBatch.stop()
         PlayQueue.removeListener(queueChanged)
+        app.videobrowser.player.edits.Exports.removeSwapListener(swapped)
+        app.videobrowser.player.edits.Exports.removeListener(jobsChanged)
         Store.removeListener(privacyWatch)
         root.removeCallbacks(syncTick)
         root.removeCallbacks(watchDecoders)

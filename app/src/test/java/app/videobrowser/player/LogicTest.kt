@@ -1055,6 +1055,9 @@ class LogicTest {
         assertEquals(listOf(0L..20_000L), km.without(20_000, 100_000, 100_000))
         assertTrue(km.without(0, 100_000, 100_000).isEmpty())
         assertTrue(km.whole(200, 99_800, 100_000) && !km.whole(5_000, 100_000, 100_000))
+        // Several at once: any order, overlapping ones as one.
+        assertEquals(listOf(0L..10_000L, 30_000L..60_000L, 70_000L..100_000L), km.withoutAll(listOf(60_000L..70_000L, 10_000L..25_000L, 20_000L..30_000L), 100_000))
+        assertEquals(30_000L, km.removedMs(listOf(60_000L..70_000L, 10_000L..25_000L, 20_000L..30_000L), 100_000))
     }
 
     @Test fun freeUpSpacePicksFinishedStaleAndBigVideos() {

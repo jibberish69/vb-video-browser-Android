@@ -4230,6 +4230,38 @@ class ScreensTest {
         assertEquals(45_000L to 160_000L, Store.clips(ref(1).key).single().let { it.start to it.end })
     }
 
+    @Test fun aSeriesCanBeReallyTrimmedEachFileReplacingItsOriginal() {
+        grant()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val d = panel.askSeriesTrim(listOf(ref(0), ref(1)))!!
+        (d.window!!.decorView.findNamed("series:start") as android.widget.EditText).setText("45")
+        (d.window!!.decorView.findNamed("series:forgood") as android.widget.CheckBox).isChecked = true
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val jobs = Exports.waitingJobs() + listOfNotNull(Exports.current)
+        assertEquals(listOf(45_000L to 180_000L, 45_000L to 240_000L), jobs.map { it.source!!.single().let { p -> p.start to p.end } })
+        assertTrue(jobs.all { it.made == Exports.Made.TRIM && it.editId in Exports.autoReplace })
+        assertTrue("no clips made instead", Store.clips(ref(0).key).isEmpty())
+        jobs.forEach { Exports.cancel(home, it.editId) }
+        Exports.autoReplace.clear()
+        home.finish()
+    }
+
+    @Test fun aVideoBeingTrimmedSaysSoOnItsTile() {
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val j = Exports.startFile(app, Exports.Made.TRIM, "T", ref(0), listOf(EditPart(ref(0), 5_000, 60_000)), replace = true)
+        idle()
+        val note = named(a, "tile:job") as android.widget.TextView
+        assertTrue(note.text.toString(), note.visibility == View.VISIBLE && note.text.startsWith("✂"))
+        Exports.cancel(a, j.editId); Exports.changed(); idle()
+        assertTrue(note.visibility != View.VISIBLE)
+        Exports.autoReplace.clear()
+        a.finish()
+    }
+
     @Test fun aBatchVideoHiddenMeanwhileIsNeverOpenedInThePublicPlayer() {
         MainBatch.stop()
         val first = MainBatch.start(listOf(ref(0), ref(2), ref(1)), private = false)!!
@@ -4268,13 +4300,23 @@ class ScreensTest {
         // ✂ Remove: A–B out of the file (what's before and after it stays), or only skipped, as an edit.
         a.setClipMarksForTest(60_000, 90_000); idle()
         named(a, "clip:remove")!!.performClick(); idle()
+        // Several stretches, taken out together as one new file; ↩ takes the last one back.
+        a.setClipMarksForTest(120_000, 130_000); idle()
+        named(a, "clip:remove")!!.performClick(); idle()
+        a.setClipMarksForTest(150_000, 160_000); idle()
+        named(a, "clip:remove")!!.performClick(); idle()
+        named(a, "clip:removeUndo")!!.performClick(); idle()
+        assertTrue(treeText(a.window.decorView).contains("2 parts to remove"))
+        named(a, "clip:removeApply")!!.performClick(); idle()
         dialog().getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
         val cut = jobs().single { it.made == Exports.Made.CUT }
-        assertEquals(listOf(0L to 60_000L, 90_000L to 180_000L), cut.source!!.map { it.start to it.end })
+        assertEquals(listOf(0L to 60_000L, 90_000L to 120_000L, 130_000L to 180_000L), cut.source!!.map { it.start to it.end })
+        assertTrue("nothing left marked", named(a, "clip:removeApply")?.isShown != true)
         assertTrue(cut.editId in Exports.autoReplace)
         jobs().forEach { Exports.cancel(a, it.editId) }
         a.setClipMarksForTest(60_000, 90_000); idle()
         named(a, "clip:remove")!!.performClick(); idle()
+        named(a, "clip:removeApply")!!.performClick(); idle()
         dialog().getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle()
         assertEquals(VideoTile.Mode.EDIT, t.mode)
         assertEquals(listOf(0L to 60_000L, 90_000L to 180_000L), t.edit!!.parts.map { it.start to it.end })
@@ -4298,8 +4340,10 @@ class ScreensTest {
         Exports.autoReplace += "file-ok"
         Exports.last = Exports.Done("file-ok", "Trimmed", false, made, null, original = ref(0), made = Exports.Made.TRIM, source = listOf(EditPart(ref(0), 20_000, 180_000)))
         Exports.changed(); idle()
-        assertEquals("the tile plays the new file", made.key, t.ref!!.key)
+        assertTrue("the tile plays the new file", t.ref!!.uri.startsWith("file:") && t.ref!!.size == 64L)
+        assertEquals("which takes the original's name once it's gone", ref(0).name, t.ref!!.name)
         assertTrue("done once", "file-ok" in Exports.replaced && "file-ok" !in Exports.autoReplace)
+        File(android.net.Uri.parse(t.ref!!.uri).path!!).delete()
         a.finish()
         madeFile.delete()
     }

@@ -75,6 +75,8 @@ class LibraryPanel(
         fun onMenu(anchor: View) {}
         fun onRequestAccess() {}
         fun onClips() {}
+        /** ✂ Really trims each video to its stretch (new files that replace the originals). */
+        fun onTrimFiles(trims: List<Triple<VideoRef, Long, Long>>) {}
         /** The 🔒 Private button next to Favorites: ask for the fingerprint or PIN, then open it. */
         fun onPrivateButton() {}
         /** The PIN was typed into the search box. */
@@ -544,6 +546,12 @@ class LibraryPanel(
             addView(context.text("Each of the ${refs.size} videos gets a “Main part” clip without that much at its start and end. Seconds, or m:ss.", 13f, R.color.muted))
             addView(start); addView(end)
         }
+        // ✂ For good: the files themselves are trimmed, and take their originals' places.
+        val forGood = android.widget.CheckBox(context).apply {
+            text = "✂ Really trim the files (each replaces its original" + (if (privateMode) ", which is deleted for good)" else "; the full videos wait 30 days in 🗑 Recently deleted)")
+            named("series:forgood")
+        }
+        box.addView(forGood)
         return AlertDialog.Builder(context)
             .setTitle("✂ Same trim for ${refs.size} video${if (refs.size == 1) "" else "s"}")
             .setView(box)
@@ -552,6 +560,16 @@ class LibraryPanel(
                 val z = if (end.text.isBlank()) 0L else app.videobrowser.player.util.Format.parseTime(end.text.toString())
                 if (a == null || z == null) { android.widget.Toast.makeText(context, "Type times like 45 or 1:20", android.widget.Toast.LENGTH_SHORT).show(); return@setPositiveButton }
                 var done = 0
+                if (forGood.isChecked) {
+                    val trims = refs.mapNotNull { r ->
+                        val range = app.videobrowser.player.player.MainPartMath.series(r.durationMs, a, z) ?: return@mapNotNull null
+                        if (app.videobrowser.player.player.KeptMath.whole(range.first, range.last, r.durationMs)) null else Triple(r, range.first, range.last)
+                    }
+                    trims.forEach { Prefs.setMainPartAsked(it.first.key) }
+                    if (trims.isEmpty()) android.widget.Toast.makeText(context, "Nothing to trim (too short, or their length isn't known)", android.widget.Toast.LENGTH_LONG).show()
+                    else listener.onTrimFiles(trims)
+                    return@setPositiveButton
+                }
                 for (r in refs) {
                     val range = app.videobrowser.player.player.MainPartMath.series(r.durationMs, a, z) ?: continue
                     Store.clips(r.key).filter { it.name == app.videobrowser.player.player.ClipNames.MAIN }.forEach { Store.deleteClip(r.key, it.id) }

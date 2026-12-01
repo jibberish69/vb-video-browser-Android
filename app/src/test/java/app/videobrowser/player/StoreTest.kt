@@ -227,6 +227,17 @@ class StoreTest {
         assertEquals("the original keeps its own", 2, Store.get(v.key)!!.clips.size)
     }
 
+    @Test fun aBackupFromAnotherPhoneFindsItsVideosHereByNameAndSize() {
+        val there = VideoRef("content://media/external/video/media/900", "Holiday.mp4", 77_000, durationMs = 60_000)
+        Store.addClip(there, 1_000, 5_000, 1, 0, null)
+        val backup = Store.backupText(withPrivate = false)
+        Store.resetForTest()
+        val here = there.copy(uri = "content://media/external/video/media/12", mediaId = 12)
+        Store.syncWithLibrary(listOf(here))
+        Store.restore(backup)
+        assertEquals("the clip plays this phone's file", here.uri, Store.get(here.key)!!.ref.uri)
+    }
+
     @Test fun aVideoWithAStretchCutOutKeepsItsClipsAndMarksWhereTheyAreNow() {
         val v = VideoRef("content://media/external/video/media/70", "Film.mp4", 70_000, durationMs = 100_000)
         Store.addClip(v, 5_000, 10_000, 1, 0, null)

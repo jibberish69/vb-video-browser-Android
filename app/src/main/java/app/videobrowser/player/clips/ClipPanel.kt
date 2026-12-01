@@ -69,6 +69,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** ✂ Going through several videos: which one this is. */
     private val mainCount = context.text("", 12f, R.color.muted)
     private lateinit var mainTrim: View
+    /** ✂ Stretches marked to remove from this video, until ✂ Apply (or another video). */
+    private var removals: List<LongRange> = emptyList()
+    private val removeBox = LinearLayout(context)
+    private val removeLabel = context.text("", 13f, R.color.text, bold = true)
     /** ✨ Scenes are being found to place A and B by. */
     private var suggesting = false
 
@@ -302,6 +306,16 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(context.pill("✂ Remove") { removePart() }.named("clip:remove"), lp(WRAP, WRAP))
         }
         markBox.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        // ✂ What's marked to go: applied together, as one new file.
+        removeBox.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = GONE
+            addView(removeLabel, lp(0, WRAP, 1f))
+            addView(context.pill("↩") { removals = removals.dropLast(1); paint() }.apply { contentDescription = "Take back the last part marked to remove" }.named("clip:removeUndo"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(context.pill("✂ Apply…", primary = true) { applyRemovals() }.named("clip:removeApply"))
+        }
+        markBox.addView(removeBox, lp(MATCH, WRAP).apply { topMargin = dp(2) })
         // 🗂 The category (tags) the next clips saved get, so scenes are sorted as they're marked.
         categoryButton = context.pill("🗂 Category: none") { chooseCategory() }.named("clip:category")
         markBox.addView(categoryButton, lp(WRAP, WRAP).apply { topMargin = dp(4) })
@@ -382,6 +396,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         tile = t
         videoKey = t.ref?.key
         if (other) {
+            removals = emptyList()
             scenes = emptyList(); sceneChips.removeAllViews(); sceneStrip.visibility = GONE; saveScenes.visibility = GONE
             sceneLabel.text = ""; sceneButton.text = "🎬 Find scenes"; trim.setScenes(emptyList())
             t.ref?.let { r -> SceneFinder.known(r.uri, t.duration())?.let { showScenes(it, t.duration()) } }
@@ -743,28 +758,40 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** The player's length for a video (the library's while the player doesn't know it yet). */
     private fun lengthOf(t: VideoTile) = t.duration().takeIf { it > 1_000 } ?: t.ref?.durationMs ?: 0L
 
-    /** ✂ A–B is the part that goes: out of the file for good (the default), or only left out when playing (an edit). */
+    /** ✂ A–B is a part that goes: added to the stretches to remove (shaded on the strip); ✂ Apply then takes them all out in one go. */
     private fun removePart() {
         val t = tile ?: return
-        val ref = t.ref ?: return
         if (!ready()) return
         val d = lengthOf(t)
-        val (x, y) = a to b
-        if (app.videobrowser.player.player.KeptMath.without(x, y, d).isEmpty()) {
+        val next = removals + listOf(a..b)
+        if (app.videobrowser.player.player.KeptMath.withoutAll(next, d).isEmpty()) {
             Toast.makeText(context, "That would remove everything", Toast.LENGTH_SHORT).show()
             return
         }
+        removals = next
+        a = -1; b = -1; target = 'A'
+        paint()
+    }
+
+    /** ✂ The stretches marked go: out of the file for good (the default), or only left out when playing (an edit). */
+    private fun applyRemovals() {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        val gone = removals
+        if (gone.isEmpty()) return
+        val d = lengthOf(t)
+        val total = app.videobrowser.player.player.KeptMath.removedMs(gone, d)
         val recoverable = app.videobrowser.player.data.Trash.supported() && ref.uri.startsWith("content://media/") && !Store.isPrivate(ref.key)
         val b2 = AlertDialog.Builder(context)
-            .setTitle("✂ Remove ${Format.dur(x)}–${Format.dur(y)}?")
-            .setNeutralButton("🎬 Only skip it") { _, _ -> a = -1; b = -1; target = 'A'; activity.cutAsEdit(t, x, y) }
+            .setTitle(if (gone.size == 1) "✂ Remove ${Format.dur(gone[0].first)}–${Format.dur(gone[0].last)}?" else "✂ Remove ${gone.size} parts (${Format.dur(total)})?")
+            .setNeutralButton("🎬 Only skip") { _, _ -> if (activity.cutAsEdit(t, gone)) removals = emptyList() }
             .setNegativeButton("Cancel", null)
-        if (ref.isRemote) b2.setMessage("🎬 Only skip it: the video plays on without that stretch, as an edit. (A video on the PC can't be changed from here.)")
-        else b2.setMessage("✂ From the file: a new file without that stretch, made anew at the video's own size and quality so the cut is exact (slower than a trim), takes the original's place" +
+        if (ref.isRemote) b2.setMessage("🎬 Only skip: the video plays on without ${if (gone.size == 1) "that stretch" else "those stretches"}, as an edit. (A video on the PC can't be changed from here.)")
+        else b2.setMessage("✂ From the file: one new file without ${if (gone.size == 1) "that stretch" else "those stretches"}, made anew at the video's own size and quality so the cuts are exact (slower than a trim), takes the original's place" +
                 (if (recoverable) " (the full video waits 30 days in 🗑 Recently deleted)" else " (the full video is then deleted for good)") +
-                ". Clips and marks outside it go with it.\n\n🎬 Only skip it: the file stays as it is, and the video plays on without that stretch, as an edit.")
+                ". Clips and marks outside ${if (gone.size == 1) "it" else "them"} go with it.\n\n🎬 Only skip: the file stays as it is, and the video plays on without ${if (gone.size == 1) "it" else "them"}, as an edit.")
             .setPositiveButton("✂ From the file") { _, _ ->
-                if (activity.cutAndReplace(ref, x, y, d)) { a = -1; b = -1; target = 'A'; paint() }
+                if (activity.cutAndReplace(ref, gone, d)) { removals = emptyList(); paint() }
             }
         b2.show()
     }
@@ -926,6 +953,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         bLabel.setTextColor(if (target == 'B') accent else context.color(R.color.text))
         targetLabel.text = "Move $target" + if (a >= 0 && b > a) String.format(java.util.Locale.US, " · %.1f s long", (b - a) / 1000.0) else ""
         repeatButton.text = "${repeat}×"
+        trim.setRemoved(removals)
+        removeBox.visibility = if (removals.isEmpty()) GONE else VISIBLE
+        if (removals.isNotEmpty()) removeLabel.text = "✂ ${removals.size} part${if (removals.size == 1) "" else "s"} to remove · " +
+            Format.dur(app.videobrowser.player.player.KeptMath.removedMs(removals, tile?.let { lengthOf(it) } ?: 0L)) + ". Mark more, or apply."
         trim.setMarks(a, b, videoKey?.let { k -> Store.clips(k).filter { it.on }.map { it.start to it.end } } ?: emptyList())
     }
 

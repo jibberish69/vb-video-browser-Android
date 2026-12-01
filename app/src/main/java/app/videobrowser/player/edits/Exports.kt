@@ -84,6 +84,15 @@ object Exports {
      */
     val autoReplace = HashSet<String>()
 
+    /** ✂ A new file is taking its original's place: every player hears (whichever screen sends the original off). */
+    private val swapListeners = java.util.concurrent.CopyOnWriteArrayList<(VideoRef, VideoRef, Done) -> Unit>()
+    fun addSwapListener(l: (VideoRef, VideoRef, Done) -> Unit) { swapListeners += l }
+    fun removeSwapListener(l: (VideoRef, VideoRef, Done) -> Unit) { swapListeners -= l }
+    internal fun announceSwap(old: VideoRef, new: VideoRef, done: Done) = swapListeners.forEach { it(old, new, done) }
+
+    /** ✂ Once an original is gone, the file that replaced it takes its name: by the original's key, the new file and the name. */
+    val takeName = HashMap<String, Pair<VideoRef, String>>()
+
     /** ⬇ Jobs: finished files whose originals were replaced (their button goes). */
     val replaced = HashSet<String>()
 
@@ -270,6 +279,8 @@ object Exports {
         last = null
         done.clear()
         autoReplace.clear()
+        takeName.clear()
+        swapListeners.clear()
         listeners.clear()
     }
 }

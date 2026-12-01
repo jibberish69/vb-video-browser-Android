@@ -115,6 +115,11 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
     /** 🎬 The scene changes found, shown as ticks across the top of the strip. */
     fun setScenes(cuts: List<Long>) { scenes = cuts; invalidate() }
 
+    /** ✂ Stretches marked to be removed: shaded red on the strip. */
+    private var removed: List<LongRange> = emptyList()
+    private val removedPaint = Paint().apply { color = 0x99D32F2F.toInt() }
+    fun setRemoved(r: List<LongRange>) { removed = r; invalidate() }
+
     /** 🔍 Close up on [range] (or, with null, the whole video again). */
     fun zoomTo(range: LongRange?) {
         zoomed = range != null && range.last > range.first
@@ -262,6 +267,10 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
             if (l > strip.left) c.drawRect(strip.left, strip.top, l, strip.bottom, dim)
             if (rr < strip.right) c.drawRect(rr, strip.top, strip.right, strip.bottom, dim)
             if (xa != null && xb != null && rr > l) c.drawRect(l, strip.top + 1, rr, strip.bottom - 1, border)
+        }
+        for (g in removed) {
+            val l = x(g.first).coerceIn(strip.left, strip.right); val rr = x(g.last).coerceIn(strip.left, strip.right)
+            if (rr > l) c.drawRect(l, strip.top, rr, strip.bottom, removedPaint)
         }
         // 🎬 Scene changes: a tick down from the top of the strip.
         for (t in scenes) {

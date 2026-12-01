@@ -722,6 +722,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
      * point of the first video (the clip playing there, or the next one).
      */
     fun openClips(videos: List<VideoRef>, fromMs: Long = -1, list: String? = null) {
+        // An edit part's own volume (quieter, muted) doesn't follow the tile into clips.
+        partVolume = 1f
         if (videos.isEmpty()) return
         opens++
         saveProgress()
@@ -852,6 +854,21 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** 🔊 An edit's part playing: how loud it is set (louder than as it is only shows in the saved file). */
     private var partVolume = 1f
+
+    /** ✂ What's being made of this video (trimming, how far along), or null: a small note over the picture. */
+    private var jobNote: android.widget.TextView? = null
+    fun setJobNote(text: String?) {
+        if (text == null) { jobNote?.visibility = GONE; return }
+        val n = jobNote ?: context.text("", 12f, R.color.text, bold = true).apply {
+            setBackgroundResource(R.drawable.bubble_bg)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            named("tile:job")
+            this@VideoTile.addView(this, flp(WRAP, WRAP, Gravity.TOP or Gravity.END).apply { topMargin = dp(52); marginEnd = dp(8) })
+            jobNote = this
+        }
+        n.text = text
+        n.visibility = VISIBLE
+    }
 
     /** 📉 Pictures its decoder has dropped so far (it couldn't keep up). */
     var droppedTotal = 0L

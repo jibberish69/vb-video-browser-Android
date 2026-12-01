@@ -103,8 +103,18 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         return pendingJob
     }
 
+    /** ✂ Jobs that start right after the one waiting for a permission answer. */
+    private var after: List<PendingJob> = emptyList()
+
     private fun start(j: PendingJob) {
         pendingJob = null
+        val more = after
+        after = emptyList()
+        if (more.isNotEmpty()) {
+            (listOf(j) + more).forEach { Exports.startFile(activity, it.made ?: return, it.name, it.original ?: return, it.parts, it.options, it.turn, it.replace) }
+            Toast.makeText(activity, "✂ Trimming ${more.size + 1} videos, one after another. Each takes its original's place when it's done (⬇ Jobs shows how it's going).", Toast.LENGTH_LONG).show()
+            return
+        }
         if (j.grid) {
             Exports.startGrid(activity, j.name, j.parts, j.sound, j.private)
             Toast.makeText(activity, "Saving “${j.name}”: ${j.parts.size} videos side by side. ⬇ Jobs (and the notification) shows how it's going.", Toast.LENGTH_LONG).show()
@@ -164,10 +174,19 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     fun saveFileParts(made: Exports.Made, name: String, original: app.videobrowser.player.data.VideoRef, parts: List<app.videobrowser.player.data.EditPart>, replace: Boolean) =
         queue(PendingJob(false, name, parts, 0, Store.isPrivateNow(original), made, original, replace = replace))
 
-    /** Starts [job] once storage (Android 8 and 9) and notifications (13+, asked once) are sorted. */
-    private fun queue(job: PendingJob) {
+    /** ✂ Several videos at once, each a new file of its parts that replaces its original: one after another in ⬇ Jobs. */
+    fun saveFilesParts(jobs: List<Triple<app.videobrowser.player.data.VideoRef, String, List<app.videobrowser.player.data.EditPart>>>, made: Exports.Made) {
+        val all = jobs.map { (v, name, parts) -> PendingJob(false, name, parts, 0, Store.isPrivateNow(v), made, v, replace = true) }
+        if (all.isEmpty()) return
+        // The first goes through any permission question; the rest follow it.
+        queue(all.first(), all.drop(1))
+    }
+
+    /** Starts [job] once storage (Android 8 and 9) and notifications (13+, asked once) are sorted; then [more] (not kept across a recreated screen). */
+    private fun queue(job: PendingJob, more: List<PendingJob> = emptyList()) {
         pendingJob = job
         restoredJob = true
+        after = more
         val private = job.private
         val begin = { start(job) }
         val needsStorage = !private && Build.VERSION.SDK_INT <= 28 &&

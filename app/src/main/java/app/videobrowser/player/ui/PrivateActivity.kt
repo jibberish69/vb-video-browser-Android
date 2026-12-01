@@ -142,6 +142,9 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     /** ▤ A private video's clips: pick one to start its clips playlist at (or the whole video). */
+    override fun onTrimFiles(trims: List<Triple<VideoRef, Long, Long>>) =
+        export.saveFilesParts(trims.map { (v, s, e) -> Triple(v, Rename.baseName(v.name) + " (trimmed)", listOf(app.videobrowser.player.data.EditPart(v, s, e))) }, app.videobrowser.player.edits.Exports.Made.TRIM)
+
     override fun onTurnFile(ref: VideoRef) { app.videobrowser.player.edits.FileTools.askTurn(this, export, ref) }
 
     override fun onClipsOf(ref: VideoRef) {

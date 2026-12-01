@@ -1629,6 +1629,22 @@ object KeptMath {
     fun without(a: Long, b: Long, durationMs: Long, min: Long = EditPlan.MIN_PART_MS): List<LongRange> =
         listOf(0L..minOf(a, b).coerceAtLeast(0), maxOf(a, b).coerceAtMost(durationMs)..durationMs).filter { it.last - it.first >= min }
 
+    /** The parts kept when every one of [gone] is taken out (they may touch or overlap, in any order). */
+    fun withoutAll(gone: List<LongRange>, durationMs: Long, min: Long = EditPlan.MIN_PART_MS): List<LongRange> {
+        val out = ArrayList<LongRange>()
+        var at = 0L
+        for (g in gone.map { minOf(it.first, it.last).coerceIn(0, durationMs)..maxOf(it.first, it.last).coerceIn(0, durationMs) }.sortedBy { it.first }) {
+            if (g.first > at) out += at..g.first
+            at = maxOf(at, g.last)
+        }
+        if (at < durationMs) out += at..durationMs
+        return out.filter { it.last - it.first >= min }
+    }
+
+    /** How much of the video [gone] takes out, overlaps counted once. */
+    fun removedMs(gone: List<LongRange>, durationMs: Long): Long =
+        durationMs - withoutAll(gone, durationMs, min = 0).sumOf { it.last - it.first }
+
     /** [ms] of the video in the new file, or null when it was left out. */
     fun map(kept: List<LongRange>, ms: Long): Long? {
         var before = 0L

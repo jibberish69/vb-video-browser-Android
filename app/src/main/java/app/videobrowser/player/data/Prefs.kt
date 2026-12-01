@@ -94,6 +94,11 @@ object Prefs {
         get() = sp.getBoolean("trimExplained", false)
         set(v) = sp.edit().putBoolean("trimExplained", v).apply()
 
+    /** 🧮 Bytes freed so far by trims and cuts that replaced their originals. */
+    var savedBytes: Long
+        get() = sp.getLong("savedBytes", 0)
+        set(v) = sp.edit().putLong("savedBytes", v).apply()
+
     /** 🖐 One-hand mode: the library's search and tools, and the player's Back and ♥, sit at the bottom in thumb's reach. */
     var oneHand: Boolean
         get() = sp.getBoolean("oneHand", false)

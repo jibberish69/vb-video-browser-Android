@@ -116,6 +116,7 @@ object Store {
      * the clip wall and the lists still play it.
      */
     fun syncWithLibrary(videos: List<VideoRef>) {
+        lastLibrary = videos
         var any = false
         synchronized(this) {
             val byKey = videos.associateBy { it.key }
@@ -150,6 +151,9 @@ object Store {
         }
         if (any) changed()
     }
+
+    /** The library as last read: what a restored backup's videos are matched against (by name and size). */
+    @Volatile private var lastLibrary: List<VideoRef>? = null
 
     fun position(key: String): Long = get(key)?.pos ?: 0
 
@@ -691,6 +695,8 @@ object Store {
             for (x in lists) if (x.id !in playlists) { playlists[x.id] = x; p++ }
             for ((d, ms) in dayMs) days[d] = maxOf(days[d] ?: 0L, ms)
         }
+        // From another phone or install: the same videos have other addresses here.
+        lastLibrary?.let { syncWithLibrary(it) }
         changed()
         privacyChanged()
         return BackupCount(recs.size, e, p)
