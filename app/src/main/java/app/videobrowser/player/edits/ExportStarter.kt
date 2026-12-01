@@ -62,10 +62,12 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         val grid: Boolean, val name: String, val parts: List<app.videobrowser.player.data.EditPart>, val sound: Int, val private: Boolean,
         val made: Exports.Made? = null, val original: app.videobrowser.player.data.VideoRef? = null,
         val options: ExportPlan.Options = ExportPlan.Options(), val turn: Int = 0,
+        /** ✂ The original is replaced as soon as the new file is saved. */
+        val replace: Boolean = false,
     ) {
         fun toBundle() = android.os.Bundle().apply {
             putBoolean("grid", grid); putString("name", name); putInt("sound", sound); putBoolean("private", private)
-            putString("made", made?.name); putInt("turn", turn)
+            putString("made", made?.name); putInt("turn", turn); putBoolean("replace", replace)
             putInt("size", options.size); putInt("quality", options.quality); putBoolean("gif", options.gif)
             // The parts (and the original, as one more part) in the saved-data format.
             val all = parts + listOfNotNull(original?.let { app.videobrowser.player.data.EditPart(it, 0, 1) })
@@ -81,7 +83,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                     b.getBoolean("grid"), b.getString("name") ?: return null,
                     if (hasOriginal) all.dropLast(1) else all, b.getInt("sound"), b.getBoolean("private"),
                     b.getString("made")?.let { Exports.Made.valueOf(it) }, if (hasOriginal) all.last().video else null,
-                    ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.SOURCE), b.getBoolean("gif")), b.getInt("turn"),
+                    ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.SOURCE), b.getBoolean("gif")), b.getInt("turn"), b.getBoolean("replace"),
                 )
             }.getOrNull()
         }
@@ -107,8 +109,9 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             Exports.startGrid(activity, j.name, j.parts, j.sound, j.private)
             Toast.makeText(activity, "Saving “${j.name}”: ${j.parts.size} videos side by side. ⬇ Jobs (and the notification) shows how it's going.", Toast.LENGTH_LONG).show()
         } else {
-            Exports.startFile(activity, j.made ?: return, j.name, j.original ?: return, j.parts.single(), j.options, j.turn)
-            Toast.makeText(activity, "Making “${j.name}”. ⬇ Jobs shows how it's going, then ↩ Replace the original if you like.", Toast.LENGTH_LONG).show()
+            Exports.startFile(activity, j.made ?: return, j.name, j.original ?: return, j.parts, j.options, j.turn, j.replace)
+            Toast.makeText(activity, if (j.replace) "✂ Making “${j.name}”. It takes the original's place when it's done (⬇ Jobs shows how it's going)."
+                else "Making “${j.name}”. ⬇ Jobs shows how it's going, then ↩ Replace the original if you like.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -156,6 +159,10 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     fun saveFile(made: Exports.Made, name: String, original: app.videobrowser.player.data.VideoRef, part: app.videobrowser.player.data.EditPart,
                  options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0) =
         queue(PendingJob(false, name, listOf(part), 0, Store.isPrivateNow(original), made, original, options, turn))
+
+    /** ✂ A new file of [parts] of one video, one after another. [replace]: it takes the original's place once saved. */
+    fun saveFileParts(made: Exports.Made, name: String, original: app.videobrowser.player.data.VideoRef, parts: List<app.videobrowser.player.data.EditPart>, replace: Boolean) =
+        queue(PendingJob(false, name, parts, 0, Store.isPrivateNow(original), made, original, replace = replace))
 
     /** Starts [job] once storage (Android 8 and 9) and notifications (13+, asked once) are sorted. */
     private fun queue(job: PendingJob) {

@@ -4244,6 +4244,66 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun trimmingTheStartAndEndReallyTrimsTheFileAndReplacesTheOriginal() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        fun jobs() = Exports.waitingJobs() + listOfNotNull(Exports.current)
+        fun dialog() = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val t = a.tiles.single()
+        a.onVideoReady(t); idle()
+        // A and B still the whole video: nothing to trim.
+        named(a, "clip:mainTrim")!!.performClick(); idle()
+        assertTrue(jobs().isEmpty())
+        a.setClipMarksForTest(20_000, 180_000); idle()
+        // Explained the first time; then the file is trimmed, to take the original's place.
+        named(a, "clip:mainTrim")!!.performClick(); idle()
+        dialog().getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val trim = jobs().single { it.made == Exports.Made.TRIM }
+        assertEquals(listOf(20_000L to 180_000L), trim.source!!.map { it.start to it.end })
+        assertTrue("replaces the original by itself", trim.editId in Exports.autoReplace)
+        assertEquals(ref(0).key, trim.original!!.key)
+        assertTrue("not asked again", named(a, "clip:main") == null)
+        jobs().forEach { Exports.cancel(a, it.editId) }
+        // ✂ Remove: A–B out of the file (what's before and after it stays), or only skipped, as an edit.
+        a.setClipMarksForTest(60_000, 90_000); idle()
+        named(a, "clip:remove")!!.performClick(); idle()
+        dialog().getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        val cut = jobs().single { it.made == Exports.Made.CUT }
+        assertEquals(listOf(0L to 60_000L, 90_000L to 180_000L), cut.source!!.map { it.start to it.end })
+        assertTrue(cut.editId in Exports.autoReplace)
+        jobs().forEach { Exports.cancel(a, it.editId) }
+        a.setClipMarksForTest(60_000, 90_000); idle()
+        named(a, "clip:remove")!!.performClick(); idle()
+        dialog().getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle()
+        assertEquals(VideoTile.Mode.EDIT, t.mode)
+        assertEquals(listOf(0L to 60_000L, 90_000L to 180_000L), t.edit!!.parts.map { it.start to it.end })
+        assertTrue("the file is left alone", jobs().isEmpty())
+        a.finish()
+        Exports.autoReplace.clear()
+    }
+
+    @Test fun aTrimmedFileTakesItsOriginalsPlaceInThePlayerWhenItsSaved() {
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val t = a.tiles.single()
+        val madeFile = File(app.filesDir, "Trimmed.mp4").apply { writeBytes(ByteArray(64)) }
+        val made = VideoRef(android.net.Uri.fromFile(madeFile).toString(), "Trimmed.mp4", 64, durationMs = 160_000)
+        // A failed one leaves everything as it is.
+        Exports.autoReplace += "file-bad"
+        Exports.last = Exports.Done("file-bad", "Trimmed", false, null, "no room", original = ref(0), made = Exports.Made.TRIM)
+        Exports.changed(); idle()
+        assertEquals(ref(0).key, t.ref!!.key)
+        assertTrue("file-bad" !in Exports.autoReplace && "file-bad" !in Exports.replaced)
+        Exports.autoReplace += "file-ok"
+        Exports.last = Exports.Done("file-ok", "Trimmed", false, made, null, original = ref(0), made = Exports.Made.TRIM, source = listOf(EditPart(ref(0), 20_000, 180_000)))
+        Exports.changed(); idle()
+        assertEquals("the tile plays the new file", made.key, t.ref!!.key)
+        assertTrue("done once", "file-ok" in Exports.replaced && "file-ok" !in Exports.autoReplace)
+        a.finish()
+        madeFile.delete()
+    }
+
     @Test fun freeUpSpaceListsWatchedVideosToTickAndDelete() {
         Store.addView(ref(2)); Store.savePosition(ref(2), ref(2).durationMs - 1_000, ref(2).durationMs)
         // Seen only as a clip loop: a view, no resume point, never finished.

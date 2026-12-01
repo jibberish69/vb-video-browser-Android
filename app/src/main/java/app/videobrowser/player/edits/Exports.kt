@@ -71,10 +71,18 @@ object Exports {
         val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?, val at: Long = System.currentTimeMillis(), val gif: Boolean = false,
         /** 🗜 🔄 ✂ Made from this video: it can be replaced by the new one. */
         val original: VideoRef? = null, val made: Made = Made.EDIT,
+        /** ✂ The parts of [original] the new file is made of. */
+        val source: List<EditPart>? = null,
     )
 
     /** What a job makes: an edit's video, a grid, or a new file of one video (smaller, turned or trimmed). */
-    enum class Made { EDIT, GRID, SHRINK, TURN, TRIM }
+    enum class Made { EDIT, GRID, SHRINK, TURN, TRIM, CUT }
+
+    /**
+     * ✂ Jobs whose original is replaced as soon as the new file is saved (asked for when they were
+     * started): the first screen to see one done sends the original to 🗑 Recently deleted.
+     */
+    val autoReplace = HashSet<String>()
 
     /** ⬇ Jobs: finished files whose originals were replaced (their button goes). */
     val replaced = HashSet<String>()
@@ -215,9 +223,14 @@ object Exports {
      * 🗜 🔄 ✂ Makes a new file of [original]: from [part] of it, smaller ([Made.SHRINK], at [options]),
      * turned [turn] degrees ([Made.TURN], copied as it is) or trimmed ([Made.TRIM], copied as it is).
      */
-    fun startFile(context: Context, made: Made, name: String, original: VideoRef, part: EditPart, options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0): Job {
-        val job = Job("file-" + Store.newEditId(), name, Store.isPrivateNow(original), options, made = made, source = listOf(part), original = original, turn = turn)
-        job.parts = listOf(part)
+    fun startFile(context: Context, made: Made, name: String, original: VideoRef, part: EditPart, options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0): Job =
+        startFile(context, made, name, original, listOf(part), options, turn)
+
+    /** As above, from several [parts] of [original] one after another ([Made.CUT]: a stretch taken out). [replace]: the original goes once it's saved. */
+    fun startFile(context: Context, made: Made, name: String, original: VideoRef, parts: List<EditPart>, options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0, replace: Boolean = false): Job {
+        val job = Job("file-" + Store.newEditId(), name, Store.isPrivateNow(original), options, made = made, source = parts, original = original, turn = turn)
+        job.parts = parts
+        if (replace) autoReplace += job.editId
         waiting.addLast(job)
         changed()
         ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
@@ -256,6 +269,7 @@ object Exports {
         current = null
         last = null
         done.clear()
+        autoReplace.clear()
         listeners.clear()
     }
 }

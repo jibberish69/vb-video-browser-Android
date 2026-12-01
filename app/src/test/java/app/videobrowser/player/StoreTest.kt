@@ -227,6 +227,21 @@ class StoreTest {
         assertEquals("the original keeps its own", 2, Store.get(v.key)!!.clips.size)
     }
 
+    @Test fun aVideoWithAStretchCutOutKeepsItsClipsAndMarksWhereTheyAreNow() {
+        val v = VideoRef("content://media/external/video/media/70", "Film.mp4", 70_000, durationMs = 100_000)
+        Store.addClip(v, 5_000, 10_000, 1, 0, null)
+        Store.addClip(v, 60_000, 70_000, 1, 0, null)
+        Store.addClip(v, 25_000, 30_000, 1, 0, null)
+        Store.addMark(v, 30_000); Store.addMark(v, 80_000)
+        Store.savePosition(v, 55_000, 100_000)
+        val cut = VideoRef("content://media/external/video/media/71", "Film (cut).mp4", 50_000, durationMs = 70_000)
+        Store.carryOverKept(v, cut, listOf(0L..20_000L, 50_000L..100_000L))
+        val r = Store.get(cut.key)!!
+        assertEquals(listOf(5_000L to 10_000L, 30_000L to 40_000L), r.clips.map { it.start to it.end }.sortedBy { it.first })
+        assertEquals(listOf(50_000L), r.marks)
+        assertEquals(25_000L, r.pos)
+    }
+
     @Test fun aVideoIsWatchedToTheEndOnlyWhenReallyPlayedThere() {
         val short = VideoRef("content://media/external/video/media/60", "Short.mp4", 1_000, durationMs = 8_000)
         Store.savePosition(short, 0, 8_000)

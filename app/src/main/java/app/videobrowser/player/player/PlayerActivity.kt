@@ -135,6 +135,45 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         onVideosDeleted(gone)
     }
 
+    /** ✂ A trimmed or cut file takes its original's place: tiles playing the original go on in the new file, at the same moment. */
+    private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions, { isPrivate }) { old, new, done ->
+        val kept = done.source?.map { it.start..it.end }
+        if (::grid.isInitialized) grid.order.toList().forEach { t ->
+            if (t.mode == VideoTile.Mode.NORMAL && t.ref?.key == old.key) {
+                val at = kept?.let { app.videobrowser.player.player.KeptMath.map(it, t.position()) } ?: 0L
+                if (clipPanel.tile === t) hideClips()
+                t.open(new, startMs = at)
+            }
+        }
+    }
+
+    /** ✂ Really trims [video] to [start]..[end]: a new file, copied as it is, that takes the original's place when it's done. */
+    fun trimAndReplace(video: VideoRef, start: Long, end: Long) =
+        export.saveFileParts(app.videobrowser.player.edits.Exports.Made.TRIM, app.videobrowser.player.ui.Rename.baseName(video.name) + " (trimmed)", video, listOf(EditPart(video, start, end)), replace = true)
+
+    /** ✂ Really takes [a]..[b] out of [video]: a new file of what's before and after, in the original's place when it's done. False: nothing would be left. */
+    fun cutAndReplace(video: VideoRef, a: Long, b: Long, durationMs: Long): Boolean {
+        val kept = app.videobrowser.player.player.KeptMath.without(a, b, durationMs)
+        if (kept.isEmpty()) return false
+        export.saveFileParts(app.videobrowser.player.edits.Exports.Made.CUT, app.videobrowser.player.ui.Rename.baseName(video.name) + " (cut)", video, kept.map { EditPart(video, it.first, it.last) }, replace = true)
+        return true
+    }
+
+    /** For tests: A and B in the clip tools, as if dragged there. */
+    internal fun setClipMarksForTest(a: Long, b: Long) = clipPanel.setMarksForTest(a, b)
+
+    /** 🎬 [a]..[b] left out when playing, nothing changed in the file: the video becomes an edit of itself without it. */
+    fun cutAsEdit(tile: VideoTile, a: Long, b: Long): Boolean {
+        val r = tile.ref ?: return false
+        val kept = app.videobrowser.player.player.KeptMath.without(a, b, tile.duration().takeIf { it > 1_000 } ?: r.durationMs)
+        if (kept.isEmpty()) return false
+        if (clipPanel.tile === tile) hideClips()
+        val e = Edit(Store.newEditId(), EditPlan.defaultName(r, takenEditNames()), kept.map { EditPart(r, it.first, it.last) })
+        tile.openEdit(e, atMs = (kept.first().last - kept.first().first - 2_000).coerceAtLeast(0).takeIf { kept.size > 1 } ?: 0, draft = true)
+        onEdit(tile)
+        return true
+    }
+
     /** ✏ A video was renamed: the tiles showing it carry its new name. */
     private fun renamed(old: VideoRef, now: VideoRef) {
         grid.order.forEach { it.renamed(old, now) }
@@ -573,8 +612,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                     orientation = LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.CENTER_VERTICAL
                     addView(text("${i + 1}. ${v.name}", 15f, R.color.text).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) }.named("queue:item$i"), lp(0, WRAP, 1f))
-                    if (i > 0) addView(pill("⬆") { PlayQueue.moveUp(isPrivate, i); paint() }.named("queue:up$i"))
-                    addView(iconButton(R.drawable.ic_close, "Take ${v.name} out of the queue") { PlayQueue.remove(isPrivate, i); paint() }.named("queue:del$i"))
+                    // By the video shown, not its place when this was drawn (playback may have taken one meanwhile).
+                    fun now() = PlayQueue.list(isPrivate).indexOfFirst { it.key == v.key }
+                    if (i > 0) addView(pill("⬆") { now().takeIf { it > 0 }?.let { PlayQueue.moveUp(isPrivate, it) }; paint() }.named("queue:up$i"))
+                    addView(iconButton(R.drawable.ic_close, "Take ${v.name} out of the queue") { now().takeIf { it >= 0 }?.let { PlayQueue.remove(isPrivate, it) }; paint() }.named("queue:del$i"))
                 }, lp(MATCH, WRAP))
             }
             if (q.isNotEmpty()) list.addView(pill("Clear the queue") { PlayQueue.clear(isPrivate); paint() }.named("queue:clear"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
@@ -585,6 +626,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             .setView(android.widget.ScrollView(this).apply { addView(list) })
             .setNegativeButton("Close", null)
             .show()
+        // The list follows the queue while it's open (a video ending takes the next one).
+        val follow = { runOnUiThread { if (dialog.isShowing) paint() } }
+        PlayQueue.addListener(follow)
+        dialog.setOnDismissListener { PlayQueue.removeListener(follow) }
         return dialog
     }
     override fun isFirst(tile: VideoTile) = grid.order.firstOrNull() === tile

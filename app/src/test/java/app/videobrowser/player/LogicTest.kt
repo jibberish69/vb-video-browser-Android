@@ -1041,6 +1041,22 @@ class LogicTest {
         assertEquals(250f / 300f, EditPlan.fadeLevel(1, 3, 250, 600, 1_000), 0.01f)
     }
 
+    @Test fun aStretchCutOutOfAVideoMovesWhatComesAfterIt() {
+        val km = app.videobrowser.player.player.KeptMath
+        val kept = km.without(20_000, 50_000, 100_000)
+        assertEquals(listOf(0L..20_000L, 50_000L..100_000L), kept)
+        assertEquals(5_000L, km.map(kept, 5_000))
+        assertEquals("left out", null, km.map(kept, 30_000))
+        assertEquals("30 s earlier", 40_000L, km.map(kept, 70_000))
+        assertEquals(30_000L to 45_000L, km.mapSpan(kept, 60_000, 75_000))
+        assertEquals("a clip across the cut doesn't survive it", null, km.mapSpan(kept, 10_000, 60_000))
+        // Cut from the very start, or to the very end: one part left; everything: none.
+        assertEquals(listOf(50_000L..100_000L), km.without(0, 50_000, 100_000))
+        assertEquals(listOf(0L..20_000L), km.without(20_000, 100_000, 100_000))
+        assertTrue(km.without(0, 100_000, 100_000).isEmpty())
+        assertTrue(km.whole(200, 99_800, 100_000) && !km.whole(5_000, 100_000, 100_000))
+    }
+
     @Test fun freeUpSpacePicksFinishedStaleAndBigVideos() {
         val day = 24L * 60 * 60 * 1000
         val now = 1_000 * day

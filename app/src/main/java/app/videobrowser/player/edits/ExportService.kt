@@ -1,5 +1,6 @@
 package app.videobrowser.player.edits
 
+import app.videobrowser.player.player.ClipNames
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -232,8 +233,12 @@ class ExportService : Service() {
                         val part = parts.firstOrNull()
                         // Made anew (not copied): the shape, turn and mirror VB Player showed are in the picture now.
                         val baked = r.videoConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSCODED
-                        if (job.made == Exports.Made.TRIM && part != null) Store.carryOver(o, ref, part.start, part.end, baked = baked)
-                        else Store.carryOver(o, ref, turned = job.made == Exports.Made.TURN, baked = baked && job.made != Exports.Made.TURN)
+                        if ((job.made == Exports.Made.TRIM || job.made == Exports.Made.CUT) && part != null) {
+                            Store.carryOverKept(o, ref, parts.map { it.start..it.end }, baked = baked)
+                            // ✂ It is its own main part now: no "Main part" clip, and never asked where it starts and ends.
+                            Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
+                            if (Prefs.ready) Prefs.setMainPartAsked(ref.key)
+                        } else Store.carryOver(o, ref, turned = job.made == Exports.Made.TURN, baked = baked && job.made != Exports.Made.TURN)
                     }
                     finish(job, ref, null)
                 }.onFailure {
@@ -253,6 +258,9 @@ class ExportService : Service() {
         exporter = null
         job.private = Exports.stillPrivate(job, parts)
         val app = applicationContext
+        // ✏ Its name is fixed from here, as a video's is (Jobs stops offering to rename it).
+        job.named = true
+        main.post { Exports.changed() }
         Thread {
             val name = ExportPlan.fileName(job.name).removeSuffix(".mp4") + ".gif"
             val saved: Result<Any> = runCatching {
@@ -287,7 +295,7 @@ class ExportService : Service() {
         exporter = null
         working = false
         if (Exports.current === job) Exports.current = null
-        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif, original = job.original, made = job.made)
+        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif, original = job.original, made = job.made, source = job.source)
         Exports.changed()
         post(NOTE_DONE, doneNote(job, video, error, gif))
         startNext()

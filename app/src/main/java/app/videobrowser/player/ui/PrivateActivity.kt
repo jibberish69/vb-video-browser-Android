@@ -44,6 +44,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     private val actions = VideoActions(this, beforeSystemPrompt = { guard.expectReturn() }, onVaultChanged = { library.reload() }) { library.removeDeleted(it) }
     /** 🔄 Saving a turned copy, kept private. */
     private val export = app.videobrowser.player.edits.ExportStarter(this) { guard.expectReturn() }
+    @Suppress("unused") private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions, { true })
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) {

@@ -68,6 +68,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val mainBox = LinearLayout(context)
     /** ✂ Going through several videos: which one this is. */
     private val mainCount = context.text("", 12f, R.color.muted)
+    private lateinit var mainTrim: View
     /** ✨ Scenes are being found to place A and B by. */
     private var suggesting = false
 
@@ -221,13 +222,18 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setBackgroundColor(context.color(R.color.surface))
             addView(context.text("✂ Where does it really start and end?", 15f, R.color.text, bold = true))
-            addView(context.text("Drag A past the intro and B to before the credits. ✓ Keep saves that as the clip “${ClipNames.MAIN}”; scenes and clips come from inside it after.", 13f, R.color.muted))
+            addView(context.text("Drag A past the intro and B to before the credits. ✂ Trim really cuts the video file down to that and replaces the original; ✓ Clip only keeps the file and saves the clip “${ClipNames.MAIN}”.", 13f, R.color.muted))
+            mainTrim = context.pill("✂ Trim the video", primary = true) { trimMainPart() }.named("clip:mainTrim")
             addView(LinearLayout(context).apply {
                 orientation = HORIZONTAL
-                addView(context.pill("✓ Keep this part", primary = true) { keepMainPart() }.named("clip:mainKeep"), lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+                addView(mainTrim, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+                addView(context.pill("✓ Clip only") { keepMainPart() }.named("clip:mainKeep"), lp(0, WRAP, 1f))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
                 addView(context.pill("✨ Suggest") { suggestMainPart() }.named("clip:mainSuggest"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
                 addView(context.pill("Skip") { skipMainPart() }.named("clip:mainSkip"), lp(WRAP, WRAP))
-            }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            }, lp(MATCH, WRAP).apply { topMargin = dp(2) })
             addView(mainCount, lp(MATCH, WRAP))
             named("clip:main")
         }
@@ -291,7 +297,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
-            addView(context.pill(if (Prefs.clipStars) "★ Save clip" else "✓ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f))
+            addView(context.pill(if (Prefs.clipStars) "★ Save clip" else "✓ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+            // ✂ Or the opposite: A–B is the part that goes.
+            addView(context.pill("✂ Remove") { removePart() }.named("clip:remove"), lp(WRAP, WRAP))
         }
         markBox.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
         // 🗂 The category (tags) the next clips saved get, so scenes are sorted as they're marked.
@@ -691,6 +699,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         mainCount.text = if (MainBatch.active) "Video ${MainBatch.total - MainBatch.left} of ${MainBatch.total}" else ""
         mainCount.visibility = if (MainBatch.active) VISIBLE else GONE
         mainBox.visibility = VISIBLE
+        // A video on the PC can only be clipped, not changed.
+        mainTrim.visibility = if (t.ref?.isRemote == true) GONE else VISIBLE
         // ✨ Its scenes are known already: A and B start at the likely intro's end and credits' start.
         t.ref?.let { r -> SceneFinder.known(r.uri, d) }?.let { cuts ->
             val (sa, sb) = app.videobrowser.player.player.MainPartMath.suggest(cuts, d)
@@ -705,11 +715,66 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         mainBox.visibility = GONE
     }
 
-    /** ✓ Kept as the "Main part" clip; the strip closes up on it, for the scenes and clips inside it. */
-    private fun keepMainPart() {
+    /**
+     * ✂ The video file itself is cut down to A–B and takes the original's place (which waits in 🗑
+     * Recently deleted where Android has one). Asked about once; always for a video that would be gone for good.
+     */
+    private fun trimMainPart() {
         val t = tile ?: return
         val ref = t.ref ?: return
         if (!ready()) return
+        if (app.videobrowser.player.player.KeptMath.whole(a, b, lengthOf(t))) {
+            Toast.makeText(context, "A and B are the whole video: nothing to trim. Drag them in first, or Skip.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val recoverable = app.videobrowser.player.data.Trash.supported() && ref.uri.startsWith("content://media/") && !Store.isPrivate(ref.key)
+        if (Prefs.trimExplained && recoverable) { keepMainPart(file = true); return }
+        AlertDialog.Builder(context)
+            .setTitle("✂ Trim the video to ${Format.dur(a)}–${Format.dur(b)}?")
+            .setMessage("A new file of just that part is made (copied as it is: quick, and exactly as good), and it takes the original's place. Clips and marks inside it go with it. " +
+                if (recoverable) "The full video waits 30 days in 🗑 Recently deleted (⋮ in the library) in case you want it back. You won't be asked again."
+                else "The full video is then deleted for good: it can't be brought back.")
+            .setPositiveButton("✂ Trim") { _, _ -> if (recoverable) Prefs.trimExplained = true; keepMainPart(file = true) }
+            .setNeutralButton("✓ Clip only") { _, _ -> keepMainPart() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** The player's length for a video (the library's while the player doesn't know it yet). */
+    private fun lengthOf(t: VideoTile) = t.duration().takeIf { it > 1_000 } ?: t.ref?.durationMs ?: 0L
+
+    /** ✂ A–B is the part that goes: out of the file for good (the default), or only left out when playing (an edit). */
+    private fun removePart() {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        if (!ready()) return
+        val d = lengthOf(t)
+        val (x, y) = a to b
+        if (app.videobrowser.player.player.KeptMath.without(x, y, d).isEmpty()) {
+            Toast.makeText(context, "That would remove everything", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val recoverable = app.videobrowser.player.data.Trash.supported() && ref.uri.startsWith("content://media/") && !Store.isPrivate(ref.key)
+        val b2 = AlertDialog.Builder(context)
+            .setTitle("✂ Remove ${Format.dur(x)}–${Format.dur(y)}?")
+            .setNeutralButton("🎬 Only skip it") { _, _ -> a = -1; b = -1; target = 'A'; activity.cutAsEdit(t, x, y) }
+            .setNegativeButton("Cancel", null)
+        if (ref.isRemote) b2.setMessage("🎬 Only skip it: the video plays on without that stretch, as an edit. (A video on the PC can't be changed from here.)")
+        else b2.setMessage("✂ From the file: a new file without that stretch takes the original's place" +
+                (if (recoverable) " (the full video waits 30 days in 🗑 Recently deleted)" else " (the full video is then deleted for good)") +
+                ". Clips and marks outside it go with it.\n\n🎬 Only skip it: the file stays as it is, and the video plays on without that stretch, as an edit.")
+            .setPositiveButton("✂ From the file") { _, _ ->
+                if (activity.cutAndReplace(ref, x, y, d)) { a = -1; b = -1; target = 'A'; paint() }
+            }
+        b2.show()
+    }
+
+    /** ✓ Kept as the "Main part" clip; the strip closes up on it, for the scenes and clips inside it. [file]: and the file is really cut down to it. */
+    private fun keepMainPart(file: Boolean = false) {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        if (!ready()) return
+        if (file) activity.trimAndReplace(ref, a, b)
         // One Main part per video: a new one takes the old one's place.
         Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
         val c = Store.addClip(ref, a, b, 1, 0, null)
@@ -717,7 +782,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         Prefs.setMainPartAsked(ref.key)
         endMainPart()
         if (MainBatch.active) { a = -1; b = -1; target = 'A'; activity.nextInMainBatch(t); return }
-        Toast.makeText(context, "✓ ${ClipNames.MAIN}: ${Format.dur(c.start)}–${Format.dur(c.end)}. Now mark clips inside it, or 🎬 Find scenes.", Toast.LENGTH_LONG).show()
+        if (!file) Toast.makeText(context, "✓ ${ClipNames.MAIN}: ${Format.dur(c.start)}–${Format.dur(c.end)}. Now mark clips inside it, or 🎬 Find scenes.", Toast.LENGTH_LONG).show()
         trim.zoomTo(c.start..c.end)
         a = -1; b = -1; target = 'A'
         t.player.seekTo(c.start)
@@ -816,6 +881,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     /** For tests: the scenes showing. */
     internal fun scenesForTest() = scenes
+
+    /** For tests: A and B as if dragged there. */
+    internal fun setMarksForTest(a: Long, b: Long) { this.a = a; this.b = b; paint() }
 
     private fun cycleRepeat() {
         val opts = intArrayOf(1, 2, 3, 5, 10)

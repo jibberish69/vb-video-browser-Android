@@ -89,6 +89,11 @@ object Prefs {
         }
         set(v) = sp.edit().putString("libraryFilters", listOf(v.length, v.shape, v.quality, v.watched).joinToString("|")).apply()
 
+    /** ✂ Trimming a video for good was explained and agreed to once (not asked again where the original can be brought back). */
+    var trimExplained: Boolean
+        get() = sp.getBoolean("trimExplained", false)
+        set(v) = sp.edit().putBoolean("trimExplained", v).apply()
+
     /** 🖐 One-hand mode: the library's search and tools, and the player's Back and ♥, sit at the bottom in thumb's reach. */
     var oneHand: Boolean
         get() = sp.getBoolean("oneHand", false)

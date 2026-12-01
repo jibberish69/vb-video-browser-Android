@@ -1622,3 +1622,33 @@ object CleanupMath {
     /** "3 videos · 1.2 GB" worth of bytes. */
     fun total(videos: Collection<VideoRef>): Long = videos.sumOf { it.size.coerceAtLeast(0) }
 }
+
+/** ✂ A new file made of parts of a video: where a time in the video lands in the new file. */
+object KeptMath {
+    /** The parts kept when [a]..[b] is taken out of a video [durationMs] long (parts too short to play are dropped). */
+    fun without(a: Long, b: Long, durationMs: Long, min: Long = EditPlan.MIN_PART_MS): List<LongRange> =
+        listOf(0L..minOf(a, b).coerceAtLeast(0), maxOf(a, b).coerceAtMost(durationMs)..durationMs).filter { it.last - it.first >= min }
+
+    /** [ms] of the video in the new file, or null when it was left out. */
+    fun map(kept: List<LongRange>, ms: Long): Long? {
+        var before = 0L
+        for (r in kept) {
+            if (ms in r) return before + (ms - r.first)
+            before += r.last - r.first
+        }
+        return null
+    }
+
+    /** A stretch [start]..[end] in the new file: only when all of it is in one kept part. */
+    fun mapSpan(kept: List<LongRange>, start: Long, end: Long): Pair<Long, Long>? {
+        var before = 0L
+        for (r in kept) {
+            if (start in r && end in r) return (before + start - r.first) to (before + end - r.first)
+            before += r.last - r.first
+        }
+        return null
+    }
+
+    /** Nothing worth trimming: A and B are (all but) the whole video. */
+    fun whole(a: Long, b: Long, durationMs: Long, slack: Long = 500) = a <= slack && b >= durationMs - slack
+}

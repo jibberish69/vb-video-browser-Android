@@ -342,19 +342,23 @@ object Store {
      * (never an opposite one added); [baked]: the picture was made anew as VB Player shows it
      * (shape, turn and mirror are in the file), so none of them applies again.
      */
-    fun carryOver(from: VideoRef, to: VideoRef, offsetMs: Long = 0, endMs: Long = Long.MAX_VALUE, turned: Boolean = false, baked: Boolean = false) {
+    fun carryOver(from: VideoRef, to: VideoRef, offsetMs: Long = 0, endMs: Long = Long.MAX_VALUE, turned: Boolean = false, baked: Boolean = false) =
+        carryOverKept(from, to, listOf(offsetMs..endMs), turned, baked)
+
+    /** As [carryOver], for a file made of several [kept] parts of the video (a stretch cut out): times move to where they are now. */
+    fun carryOverKept(from: VideoRef, to: VideoRef, kept: List<LongRange>, turned: Boolean = false, baked: Boolean = false) {
+        val km = app.videobrowser.player.player.KeptMath
         synchronized(this) {
             val src = records[from.key] ?: return
             val dst = touch(to)
-            fun inside(ms: Long) = ms in offsetMs..endMs
-            for (c in src.clips) if (c.start >= offsetMs && c.end <= endMs) {
-                dst.clips += c.copy(id = UUID.randomUUID().toString().substring(0, 8), start = c.start - offsetMs, end = c.end - offsetMs)
+            for (c in src.clips) km.mapSpan(kept, c.start, c.end)?.let { (s, e) ->
+                dst.clips += c.copy(id = UUID.randomUUID().toString().substring(0, 8), start = s, end = e)
             }
-            for (m in src.marks) if (inside(m)) MarkMath.add(dst.marks, m - offsetMs)?.let { dst.marks.clear(); dst.marks.addAll(it) }
+            for (m in src.marks) km.map(kept, m)?.let { at -> MarkMath.add(dst.marks, at)?.let { dst.marks.clear(); dst.marks.addAll(it) } }
             dst.fav = dst.fav || src.fav
             dst.views = maxOf(dst.views, src.views)
             dst.playMs = maxOf(dst.playMs, src.playMs)
-            if (inside(src.pos)) dst.pos = src.pos - offsetMs
+            km.map(kept, src.pos)?.let { dst.pos = it }
             dst.last = maxOf(dst.last, src.last)
             dst.sound = src.sound
             dst.look = when {

@@ -44,6 +44,7 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         Exports.history().filter { it.original?.key in keys }.forEach { Exports.replaced += it.editId }
         paint()
     }
+    @Suppress("unused") private val autoReplace = AutoReplace(this, actions, { isPrivate })
     private lateinit var list: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private val changed = { paint() }
