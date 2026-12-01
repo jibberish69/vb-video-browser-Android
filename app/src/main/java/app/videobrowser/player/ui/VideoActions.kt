@@ -356,13 +356,30 @@ class VideoActions(
         }
     }
 
-    internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Boolean = false) {
+    /** ✏ One name for several videos, numbered in the order given: "Name 1", "Name 2"… */
+    fun renameAll(refs: List<VideoRef>) {
+        val local = refs.filter { !it.isRemote && !it.uri.startsWith("android.resource") }
+        if (local.isEmpty()) return
+        Rename.ask(activity, "✏ Rename ${local.size} videos", "", "Name (each gets a number after it)") { typed ->
+            val names = app.videobrowser.player.player.RenameMath.numbered(typed, local.size)
+            local.forEachIndexed { i, r ->
+                val name = Rename.fileName(names[i], r.name) ?: return@forEachIndexed
+                if (name != r.name) renameNow(r, name, askAgain = false, quiet = true, log = true)
+            }
+            Toast.makeText(activity, "✏ Renaming ${local.size} videos: “${names.first()}” to “${names.last()}”", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Boolean = false, log: Boolean = false) {
         val app = activity.applicationContext
         io.execute {
             val result = runCatching { renameFile(app, ref, name) }
             main.post {
                 // The file has its new name: its clips, edits and history follow it, whatever became of this screen.
-                result.onSuccess { to -> Store.relocate(ref, to, private = Store.isPrivate(ref.key)) }
+                result.onSuccess { to ->
+                    Store.relocate(ref, to, private = Store.isPrivate(ref.key))
+                    if (!quiet || log) Store.addLog(to, "✏ Renamed from “${ref.name}”")
+                }
                 if (activity.isDestroyed) return@post
                 result.onSuccess { to ->
                     onRenamed?.invoke(ref, to)
@@ -744,6 +761,10 @@ class VideoActions(
             if (rec.playMs > 60_000) rows += "Time watched" to Format.dur(rec.playMs)
             if (rec.pos > 0) rows += "Stopped at" to Format.dur(rec.pos)
             if (rec.clips.isNotEmpty()) rows += "Clips" to rec.clips.size.toString()
+            if (rec.tags.isNotEmpty()) rows += "Tags" to rec.tags.joinToString(", ")
+            if (rec.speed != 1f) rows += "Opens at" to Format.speed(rec.speed)
+            // 🧾 What was done to the file, newest first.
+            Store.log(ref.key).asReversed().forEachIndexed { i, (at, what) -> rows += (if (i == 0) "History" else "") to "${Format.date(at)}: $what" }
         }
         if (Store.isPrivate(ref.key)) rows += "Private" to "yes: only shown in the private area"
         return rows

@@ -4230,6 +4230,52 @@ class ScreensTest {
         assertEquals(45_000L to 160_000L, Store.clips(ref(1).key).single().let { it.start to it.end })
     }
 
+    @Test fun videosCanBeTaggedFoundByTagClipNameAndSmartLists() {
+        grant()
+        val c = Store.addClip(ref(2), 1_000, 5_000, 1, 0, null)
+        Store.updateClip(ref(2).key, c.copy(name = "Winning goal"))
+        Store.addLog(ref(3), "✂ Trimmed to 0:10–2:00")
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        // 🏷 Two videos tagged together: a chip for the tag, showing just those.
+        val d = panel.askTags(listOf(ref(0), ref(1)))!!
+        (findAll(d.window!!.decorView).filterIsInstance<android.widget.EditText>().first()).setText("Holiday")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(listOf("holiday"), Store.tags(ref(1).key))
+        panel.chooseForTest("tag:holiday"); idle()
+        assertEquals(setOf(ref(0).key, ref(1).key), panel.shownForTest().map { it.key }.toSet())
+        // 🧠 The library's own lists.
+        panel.chooseForTest("smart:clips"); idle()
+        assertEquals(listOf(ref(2).key), panel.shownForTest().map { it.key })
+        panel.chooseForTest("smart:changed"); idle()
+        assertEquals(listOf(ref(3).key), panel.shownForTest().map { it.key })
+        // 🔎 Search finds a video by a clip's name, or by its tag.
+        panel.chooseForTest("all"); idle()
+        panel.searchForTest("winning"); idle()
+        assertEquals(listOf(ref(2).key), panel.shownForTest().map { it.key })
+        panel.searchForTest("holiday"); idle()
+        assertEquals(2, panel.shownForTest().size)
+        home.finish()
+    }
+
+    @Test fun aVideoOpensAtItsOwnSpeedAndOffersToSkipItsIntro() {
+        Store.setSpeed(ref(0), 1.5f)
+        val c = Store.addClip(ref(0), 30_000, 170_000, 1, 0, null)
+        Store.updateClip(ref(0).key, c.copy(name = ClipNames.MAIN))
+        Prefs.setMainPartAsked(ref(0).key)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val t = a.tiles.single()
+        a.onVideoReady(t); idle()
+        assertEquals(1.5f, t.player.playbackParameters.speed)
+        val offer = named(a, "tile:offer") as android.widget.TextView
+        assertTrue(offer.text.toString().contains("Skip intro"))
+        offer.performClick(); idle()
+        assertTrue("taken: gone", offer.visibility != View.VISIBLE)
+        a.finish()
+    }
+
     @Test fun aSeriesCanBeReallyTrimmedEachFileReplacingItsOriginal() {
         grant()
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)

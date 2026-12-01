@@ -249,6 +249,7 @@ class SettingsActivity : VBActivity() {
             // Open screens are laid out again.
             app.videobrowser.player.util.Looks.layoutChanged()
         }
+        toggle("⏱ Remember each video's speed", "A video opens at the speed you last played it at", Prefs.rememberSpeed) { Prefs.rememberSpeed = it }
         toggle("Show the time left", "Instead of the length (or tap the time in the player)", Prefs.showRemaining) { Prefs.showRemaining = it }
         toggle("Kids' lock also pins the screen", "⋯ → 🧒 Lock the screen in the player. With this on, Android's screen pinning keeps Home and Recents closed too (Android asks the first time, and shows how to unpin)", Prefs.kidsPin) { Prefs.kidsPin = it }
         toggle("Videos grow when the controls drop away", "Fills the tiles, cropping a little off the edges; they shrink back when you touch", Prefs.enlargeIdle) { Prefs.enlargeIdle = it }

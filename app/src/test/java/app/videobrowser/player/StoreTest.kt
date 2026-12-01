@@ -227,6 +227,28 @@ class StoreTest {
         assertEquals("the original keeps its own", 2, Store.get(v.key)!!.clips.size)
     }
 
+    @Test fun aVideosSpeedTagsAndHistoryAreKeptAndGoWithATrimmedFile() {
+        val v = VideoRef("content://media/external/video/media/80", "Lecture.mp4", 80_000, durationMs = 600_000)
+        Store.setSpeed(v, 1.5f)
+        Store.setTags(v, listOf("School", " maths ", "school"))
+        Store.addLog(v, "✏ Renamed from “Old.mp4”", at = 1_000)
+        assertEquals(1.5f, Store.speed(v.key))
+        assertEquals(listOf("School", "maths"), Store.tags(v.key))
+        assertEquals(listOf("maths" to 1, "School" to 1), Store.videoTags(private = false))
+        // Saved and read back.
+        val text = Store.backupText(withPrivate = false)
+        Store.resetForTest()
+        Store.restore(text)
+        assertEquals(1.5f, Store.speed(v.key))
+        assertEquals(listOf(1_000L to "✏ Renamed from “Old.mp4”"), Store.log(v.key))
+        // ✂ A trimmed file carries them on.
+        val cut = VideoRef("content://media/external/video/media/81", "Lecture (trimmed).mp4", 60_000, durationMs = 500_000)
+        Store.carryOver(v, cut, 50_000, 550_000)
+        assertEquals(listOf("School", "maths"), Store.tags(cut.key))
+        assertEquals(1.5f, Store.speed(cut.key))
+        assertEquals(1, Store.log(cut.key).size)
+    }
+
     @Test fun aBackupFromAnotherPhoneFindsItsVideosHereByNameAndSize() {
         val there = VideoRef("content://media/external/video/media/900", "Holiday.mp4", 77_000, durationMs = 60_000)
         Store.addClip(there, 1_000, 5_000, 1, 0, null)

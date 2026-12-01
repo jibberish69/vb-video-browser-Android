@@ -203,6 +203,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
     override fun onRename(ref: VideoRef) = actions.rename(ref)
+    override fun onRenameAll(refs: List<VideoRef>) = actions.renameAll(refs)
 
     override fun onLoopClips(refs: List<VideoRef>) {
         startActivity(PlayerActivity.loopIntent(this, refs))

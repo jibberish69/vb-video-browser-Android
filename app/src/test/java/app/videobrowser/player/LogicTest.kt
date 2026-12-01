@@ -1,5 +1,6 @@
 package app.videobrowser.player
 
+import app.videobrowser.player.player.SmartLists as SL
 import app.videobrowser.player.player.CleanupMath as CM
 import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.EditPart
@@ -1039,6 +1040,26 @@ class LogicTest {
         assertEquals("one part: nothing to fade between", 1f, EditPlan.fadeLevel(0, 1, 3_999, 4_000, 1_000))
         // A short part: each fade takes at most half of it.
         assertEquals(250f / 300f, EditPlan.fadeLevel(1, 3, 250, 600, 1_000), 0.01f)
+    }
+
+    @Test fun smartListsSearchAndNumberedNames() {
+        val sl = SL
+        val day = 24L * 60 * 60 * 1000
+        val now = 100 * day
+        val short = VideoRef("content://media/external/video/media/1", "Trip.mp4", 10, durationMs = 5 * 60_000)
+        val long = short.copy(name = "Film.mp4", durationMs = 2 * 60 * 60_000L)
+        assertTrue(sl.keep("long", long, SL.Known(), now) && !sl.keep("long", short, SL.Known(), now))
+        assertTrue(sl.keep("never", short, SL.Known(views = 0), now) && !sl.keep("never", short, SL.Known(views = 2), now))
+        assertTrue(sl.keep("clips", short, SL.Known(clips = 1), now) && !sl.keep("clips", short, SL.Known(), now))
+        assertTrue(sl.keep("changed", short, SL.Known(lastChange = now - 3 * day), now))
+        assertTrue("a month ago isn't recent", !sl.keep("changed", short, SL.Known(lastChange = now - 30 * day), now))
+        // 🔎 Every word somewhere: the name, a tag, a clip's name or category.
+        assertTrue(sl.matches(listOf("trip", "goal"), "Trip.mp4", emptyList(), listOf("The goal", "funny")))
+        assertTrue(sl.matches(listOf("beach"), "Trip.mp4", listOf("Beach"), emptyList()))
+        assertTrue(!sl.matches(listOf("trip", "snow"), "Trip.mp4", listOf("Beach"), listOf("goal")))
+        val rm = app.videobrowser.player.player.RenameMath
+        assertEquals(listOf("Show 1", "Show 2", "Show 3"), rm.numbered(" Show ", 3))
+        assertEquals("padded so they sort", listOf("Show 01", "Show 12"), rm.numbered("Show", 12).let { listOf(it.first(), it.last()) })
     }
 
     @Test fun aStretchCutOutOfAVideoMovesWhatComesAfterIt() {

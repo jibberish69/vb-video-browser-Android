@@ -94,6 +94,11 @@ object Prefs {
         get() = sp.getBoolean("trimExplained", false)
         set(v) = sp.edit().putBoolean("trimExplained", v).apply()
 
+    /** ⏱ Each video opens at the speed it was last played at. */
+    var rememberSpeed: Boolean
+        get() = sp.getBoolean("rememberSpeed", true)
+        set(v) = sp.edit().putBoolean("rememberSpeed", v).apply()
+
     /** 🧮 Bytes freed so far by trims and cuts that replaced their originals. */
     var savedBytes: Long
         get() = sp.getLong("savedBytes", 0)

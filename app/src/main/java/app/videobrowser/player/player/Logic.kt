@@ -1668,3 +1668,38 @@ object KeptMath {
     /** Nothing worth trimming: A and B are (all but) the whole video. */
     fun whole(a: Long, b: Long, durationMs: Long, slack: Long = 500) = a <= slack && b >= durationMs - slack
 }
+
+/** ✏ Names for several videos renamed together. */
+object RenameMath {
+    /** "[base] 1" … "[base] n", the numbers padded so they sort in order (01…12 for ten or more). */
+    fun numbered(base: String, n: Int): List<String> {
+        val width = n.toString().length
+        val b = base.trim()
+        return (1..n).map { i -> (if (b.isEmpty()) "" else "$b ") + i.toString().padStart(width, '0') }
+    }
+}
+
+/** 🧠 The library's own lists, worked out from what's known about each video. */
+object SmartLists {
+    const val LONG_MS = 60L * 60 * 1000
+    const val RECENT_MS = 14L * 24 * 60 * 60 * 1000
+
+    /** What a list needs to know about a video. */
+    data class Known(val views: Int = 0, val clips: Int = 0, val lastChange: Long = 0, val tags: List<String> = emptyList())
+
+    val all = listOf("clips" to "✂ Has clips", "never" to "🆕 Never opened", "long" to "⏳ Over an hour", "changed" to "✂ Recently trimmed")
+
+    fun keep(id: String, v: VideoRef, k: Known, now: Long): Boolean = when (id) {
+        "clips" -> k.clips > 0
+        "never" -> k.views == 0
+        "long" -> v.durationMs >= LONG_MS
+        "changed" -> k.lastChange > 0 && now - k.lastChange <= RECENT_MS
+        else -> true
+    }
+
+    /** 🔎 Whether every one of [words] is in the video's name, its tags, or a clip's name or tags. */
+    fun matches(words: List<String>, name: String, tags: List<String>, clipTexts: List<String>): Boolean {
+        val hay = (listOf(name) + tags + clipTexts).map { it.lowercase() }
+        return words.all { w -> hay.any { w in it } }
+    }
+}

@@ -855,6 +855,24 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** 🔊 An edit's part playing: how loud it is set (louder than as it is only shows in the saved file). */
     private var partVolume = 1f
 
+    /** ⏭ A one-tap offer over the picture (skip the intro), gone by itself after a few seconds or once taken. */
+    private var offerChip: android.widget.TextView? = null
+    private val dropOffer = Runnable { offerChip?.visibility = GONE }
+    fun offer(text: String, onTap: () -> Unit) {
+        val c = offerChip ?: context.text("", 14f, R.color.text, bold = true).apply {
+            setBackgroundResource(R.drawable.bubble_bg)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            named("tile:offer")
+            this@VideoTile.addView(this, flp(WRAP, WRAP, Gravity.BOTTOM or Gravity.END).apply { bottomMargin = dp(120); marginEnd = dp(12) })
+            offerChip = this
+        }
+        c.text = text
+        c.visibility = VISIBLE
+        c.setOnClickListener { removeCallbacks(dropOffer); c.visibility = GONE; onTap() }
+        removeCallbacks(dropOffer)
+        postDelayed(dropOffer, 10_000)
+    }
+
     /** ✂ What's being made of this video (trimming, how far along), or null: a small note over the picture. */
     private var jobNote: android.widget.TextView? = null
     fun setJobNote(text: String?) {

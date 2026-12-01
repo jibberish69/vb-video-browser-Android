@@ -154,6 +154,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }
     }
 
+    /** ✏ A video's file was renamed or moved by any screen (a replacement taking its final name): tiles showing it follow. */
+    private val relocated: (VideoRef, VideoRef) -> Unit = { old, now ->
+        // (Not when nothing about the file changed: a video only hidden or shown again.)
+        if (::grid.isInitialized && !isDestroyed && (old.name != now.name || old.uri != now.uri)) renamed(old, now)
+    }
+
     /** ✂ ⬇ What's being made of the videos showing: each tile says so (waiting, or how far along). */
     private val jobsChanged = { runOnUiThread { paintJobNotes() } }
     private fun paintJobNotes() {
@@ -303,6 +309,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
         PlayQueue.addListener(queueChanged)
         app.videobrowser.player.edits.Exports.addSwapListener(swapped)
+        Store.addRelocateListener(relocated)
         app.videobrowser.player.edits.Exports.addListener(jobsChanged)
         if (privateRefused()) {
             // The private area is locked, or open with the 🎭 decoy PIN: open nothing (not even for the
@@ -864,6 +871,15 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
      * ends (past the intro, before the credits), kept as its "Main part" clip.
      */
     override fun onVideoReady(tile: VideoTile) {
+        if (tile.mode == VideoTile.Mode.NORMAL) tile.ref?.let { r ->
+            // ⏱ At the speed it was last played at.
+            if (Prefs.rememberSpeed) Store.speed(r.key).takeIf { it != 1f && it != tile.player.playbackParameters.speed }?.let { tile.setSpeed(it) }
+            // ⏭ Its Main part is known (kept as a clip, the file untouched): the intro can be skipped in one tap.
+            val main = Store.clips(r.key).firstOrNull { it.name == app.videobrowser.player.player.ClipNames.MAIN }
+            if (main != null && main.start >= 3_000 && tile.loop == null && tile.position() < main.start - 1_000) {
+                tile.offer("⏭ Skip intro") { tile.player.seekTo(main.start) }
+            }
+        }
         if (grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
         val r = tile.ref ?: return
         // ✂ Picked in the library to be gone through one after another: asked whatever the setting.
@@ -1658,7 +1674,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             speeds.forEachIndexed { i, s -> menu.add(0, i, i, (if (s == now) "✓ " else "") + app.videobrowser.player.util.Format.speed(s)) }
             setOnMenuItemClickListener {
                 // In an edit, the speed belongs to the part playing (and is kept in the edit).
-                if (tile.mode == VideoTile.Mode.EDIT) tile.setPartSpeed(speeds[it.itemId]) else tile.setSpeed(speeds[it.itemId])
+                if (tile.mode == VideoTile.Mode.EDIT) tile.setPartSpeed(speeds[it.itemId]) else {
+                    tile.setSpeed(speeds[it.itemId])
+                    // ⏱ Remembered for this video (not for a loop of clips, which is many videos').
+                    if (Prefs.rememberSpeed && tile.mode == VideoTile.Mode.NORMAL) tile.ref?.let { r -> Store.setSpeed(r, speeds[it.itemId]) }
+                }
                 true
             }
             show()
@@ -2127,6 +2147,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (isFinishing && MainBatch.owner === this) MainBatch.stop()
         PlayQueue.removeListener(queueChanged)
         app.videobrowser.player.edits.Exports.removeSwapListener(swapped)
+        Store.removeRelocateListener(relocated)
         app.videobrowser.player.edits.Exports.removeListener(jobsChanged)
         Store.removeListener(privacyWatch)
         root.removeCallbacks(syncTick)

@@ -1,5 +1,6 @@
 package app.videobrowser.player.edits
 
+import app.videobrowser.player.util.Format
 import app.videobrowser.player.player.ClipNames
 import android.app.Notification
 import android.app.NotificationChannel
@@ -233,6 +234,14 @@ class ExportService : Service() {
                     // 🗜 🔄 ✂ Its clips, marks and history go with the new file (a trimmed one's moved to its new start).
                     job.original?.let { o ->
                         val part = parts.firstOrNull()
+                        val f = Format
+                        val what = when (job.made) {
+                            Exports.Made.TRIM -> part?.let { "✂ Trimmed to ${f.dur(it.start)}–${f.dur(it.end)} of “${o.name}”" }
+                            Exports.Made.CUT -> "✂ Cut down from ${f.dur(o.durationMs)} to ${f.dur(parts.sumOf { it.end - it.start })} (${parts.size} part${if (parts.size == 1) "" else "s"} kept)"
+                            Exports.Made.TURN -> "🔄 Turned ${job.turn}°"
+                            Exports.Made.SHRINK -> "🗜 Made smaller: ${f.size(o.size)} → ${f.size(ref.size)}"
+                            else -> null
+                        }
                         // Made anew (not copied): the shape, turn and mirror VB Player showed are in the picture now.
                         val baked = r.videoConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSCODED
                         if ((job.made == Exports.Made.TRIM || job.made == Exports.Made.CUT) && part != null) {
@@ -241,6 +250,7 @@ class ExportService : Service() {
                             Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
                             if (Prefs.ready) Prefs.setMainPartAsked(ref.key)
                         } else Store.carryOver(o, ref, turned = job.made == Exports.Made.TURN, baked = baked && job.made != Exports.Made.TURN)
+                        what?.let { Store.addLog(ref, it) }
                     }
                     finish(job, ref, null)
                 }.onFailure {

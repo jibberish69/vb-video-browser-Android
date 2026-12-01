@@ -108,6 +108,8 @@ class LibraryPanel(
         fun onMoveIntoVault(refs: List<VideoRef>) {}
         /** ✏ Selection ⋯ → Rename (one video). */
         fun onRename(ref: VideoRef) {}
+        /** ✏ One name for all of [refs], numbered. */
+        fun onRenameAll(refs: List<VideoRef>) {}
         /** 📃 A playlist's ▶ Play or 🔀 Shuffle: its videos, whole, one after another in one tile. */
         fun onPlayList(refs: List<VideoRef>, name: String) {}
     }
@@ -530,6 +532,22 @@ class LibraryPanel(
      * ✂ The same Main part for a series: so much off the start (the intro) and off the end (the
      * credits) of each video picked. Each gets its "Main part" clip (in place of one it had).
      */
+    /** 🏷 Tags for the picked videos: the ones ticked are what they all carry after. */
+    internal fun askTags(refs: List<VideoRef>): AlertDialog? {
+        if (refs.isEmpty()) return null
+        val known = Store.videoTags(privateMode).map { it.first }
+        val common = refs.map { Store.tags(it.key).toSet() }.reduce { a, b -> a intersect b }
+        return TagDialog.show(context, if (refs.size == 1) "🏷 Tags for this video" else "🏷 Tags for ${refs.size} videos", known, common) { chosen ->
+            refs.forEach { r ->
+                // Tags only some of them had stay on those; the ticked ones go on all.
+                val own = Store.tags(r.key).filter { t -> t !in common }
+                Store.setTags(r, chosen + own)
+            }
+            selected.clear(); selectedRefs.clear(); paintSelection()
+            refresh(keepScroll = true)
+        }
+    }
+
     internal fun askSeriesTrim(refs: List<VideoRef>): AlertDialog? {
         if (refs.isEmpty()) return null
         fun field(hint: String, name: String) = android.widget.EditText(context).apply {
@@ -548,7 +566,8 @@ class LibraryPanel(
         }
         // ✂ For good: the files themselves are trimmed, and take their originals' places.
         val forGood = android.widget.CheckBox(context).apply {
-            text = "✂ Really trim the files (each replaces its original" + (if (privateMode) ", which is deleted for good)" else "; the full videos wait 30 days in 🗑 Recently deleted)")
+            val recoverable = !privateMode && app.videobrowser.player.data.Trash.supported() && refs.all { it.uri.startsWith("content://media/") }
+            text = "✂ Really trim the files (each replaces its original" + (if (recoverable) "; the full videos wait 30 days in 🗑 Recently deleted)" else ", which is deleted for good: it can't be brought back)")
             named("series:forgood")
         }
         box.addView(forGood)
@@ -652,6 +671,23 @@ class LibraryPanel(
             all.filterNot { Store.isPrivate(it.key) || (it.folder.isNotEmpty() && it.folder in hidden) }
         }
 
+    private fun known(v: VideoRef): app.videobrowser.player.player.SmartLists.Known {
+        val r = Store.get(v.key) ?: return app.videobrowser.player.player.SmartLists.Known()
+        return app.videobrowser.player.player.SmartLists.Known(r.views, r.clips.size, r.log.lastOrNull()?.substringBefore('|')?.toLongOrNull() ?: 0, r.tags)
+    }
+
+    /** 🧠 The library's own lists that have something in them. */
+    private fun smartChips(): List<Pair<String, String>> {
+        if (pickMode) return emptyList()
+        val now = System.currentTimeMillis()
+        val vs = visible().map { it to known(it) }
+        return app.videobrowser.player.player.SmartLists.all.mapNotNull { (id, label) ->
+            val n = vs.count { (v, k) -> app.videobrowser.player.player.SmartLists.keep(id, v, k, now) }
+            // "Never opened" of everything says nothing; an empty list isn't offered.
+            if (n == 0 || (id == "never" && n == vs.size)) null else "smart:$id" to "$label ($n)"
+        }
+    }
+
     private fun buildChips() {
         val folders = visible().groupingBy { it.folder }.eachCount().filterKeys { it.isNotBlank() }
             .toList().sortedBy { it.first.lowercase() }
@@ -670,7 +706,7 @@ class LibraryPanel(
         ) + (if (!pickMode && !privateMode && Prefs.showPrivateButton) listOf("private" to "🔒 Private") else emptyList()) + listOf(
             "recent" to "🕘 Recently watched",
             "most" to "🔥 Most viewed",
-        ) + Store.playlists(privateMode).map { "list:${it.id}" to "📃 ${it.name} (${it.videos.size})" } +
+        ) + smartChips() + Store.videoTags(privateMode).map { (t, n) -> "tag:$t" to "🏷 $t ($n)" } + Store.playlists(privateMode).map { "list:${it.id}" to "📃 ${it.name} (${it.videos.size})" } +
             (if (privateMode) listOf("clips" to "✂ Private clips") else emptyList()) +
             folders.map { (f, n) -> "folder:$f" to "📁 $f ($n)" }
         if (wanted == chipsBuilt && chips.childCount == wanted.size) {
@@ -724,6 +760,8 @@ class LibraryPanel(
             filter == "most" -> records.filter { it.views > 0 }.sortedByDescending { it.views }
                 .mapNotNull { saved(it) }
             filter.startsWith("folder:") -> all.filter { it.folder == filter.removePrefix("folder:") }
+            filter.startsWith("smart:") -> { val now = System.currentTimeMillis(); all.filter { app.videobrowser.player.player.SmartLists.keep(filter.removePrefix("smart:"), it, known(it), now) } }
+            filter.startsWith("tag:") -> { val want = filter.removePrefix("tag:").lowercase(); all.filter { v -> Store.tags(v.key).any { it.lowercase() == want } } }
             filter.startsWith("source:") -> {
                 val places = app.videobrowser.player.data.VaultStorage.Places(context)
                 val want = filter.removePrefix("source:")
@@ -740,7 +778,11 @@ class LibraryPanel(
         }
         if (query.isNotEmpty()) {
             val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            list = list.filter { v -> val n = v.name.lowercase(); words.all { it in n } }
+            // 🔎 Also by a video's tags, and its clips' names and categories.
+            list = list.filter { v ->
+                val r = Store.get(v.key)
+                app.videobrowser.player.player.SmartLists.matches(words, v.name, r?.tags.orEmpty(), r?.clips?.flatMap { c -> listOf(c.name) + c.tags }.orEmpty())
+            }
         }
         val ownOrder = filter == "recent" || filter == "most" || filter.startsWith("list:")
         if (!ownOrder) list = sorted(list)
@@ -839,6 +881,9 @@ class LibraryPanel(
 
     /** For tests: what the grid shows, headers and videos. */
     internal fun rowsForTest() = rows
+    /** For tests: the videos shown, in order. */
+    internal fun shownForTest() = shown
+    internal fun searchForTest(q: String) { search.setText(q) }
 
     private fun paintMessage() {
         val access = MediaRepo.access(context)
@@ -919,6 +964,8 @@ class LibraryPanel(
             menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Unhide (back to the gallery and library)" else "🔒 Hide (into the vault)")
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
             if (refs.size == 1 && !refs[0].isRemote) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
+            if (!pickMode && refs.count { !it.isRemote } > 1) menu.add(0, MENU_RENAME_ALL, 3, "✏ Rename all (Name 1, Name 2…)…")
+            if (!pickMode) menu.add(0, MENU_TAGS, 1, "🏷 Tags…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             if (!pickMode) menu.add(0, MENU_ADD_LIST, 1, "📃 Add to a playlist…")
             if (!pickMode && refs.any { !it.isRemote }) {
@@ -952,6 +999,8 @@ class LibraryPanel(
             MENU_PRIVATE -> privateSelected(!privateMode)
             MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
             MENU_RENAME -> refs.singleOrNull()?.let { listener.onRename(it) }
+            MENU_RENAME_ALL -> { val local = refs.filter { !it.isRemote }; selected.clear(); selectedRefs.clear(); paintSelection(); listener.onRenameAll(local) }
+            MENU_TAGS -> askTags(refs)
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
             MENU_PICK_CLIP -> refs.singleOrNull()?.let { r ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
@@ -1429,6 +1478,8 @@ class LibraryPanel(
         const val MENU_TURN = 15
         const val MENU_MAIN_BATCH = 18
         const val MENU_SERIES = 19
+        const val MENU_TAGS = 30
+        const val MENU_RENAME_ALL = 31
         const val MENU_PLAY_NEXT = 16
         const val MENU_QUEUE = 17
         private const val NO_MATCH = "No videos match the 🔎 filters.\n\nTap ✕ on the 🔎 chip above to show them all."

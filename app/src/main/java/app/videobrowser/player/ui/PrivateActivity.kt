@@ -163,6 +163,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
     override fun onRename(ref: VideoRef) = actions.rename(ref)
+    override fun onRenameAll(refs: List<VideoRef>) = actions.renameAll(refs)
 
     /** 💡 What's where in the private area: when ? is tapped ([force]), or once if tips are on. */
     private fun privateTips(force: Boolean = false) {

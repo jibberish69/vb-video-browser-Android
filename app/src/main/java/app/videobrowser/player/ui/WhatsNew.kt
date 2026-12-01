@@ -21,6 +21,11 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🏷", "Long-press videos → ⋯ → 🏷 Tags: tag whole videos, then tap a tag's chip to see just those. Search also finds a video by its tags and by its clips' names and categories."),
+        Line("🧠", "New chips above the library: ✂ Has clips, 🆕 Never opened, ⏳ Over an hour, ✂ Recently trimmed."),
+        Line("⏱", "Each video opens at the speed you last played it at (⚙ Settings → Screen to turn off). 🐢 in the clip tools loops A–B in slow motion."),
+        Line("⏭", "A video whose Main part you kept as a clip offers ⏭ Skip intro when it opens."),
+        Line("✏", "Long-press several videos → ⋯ → ✏ Rename all: one name, numbered. ℹ️ Info lists what was done to a file: trimmed, cut, turned, made smaller, renamed."),
         Line("✂", "✂ Remove now collects: mark several stretches (shaded red on the strip), then ✂ Apply takes them all out as one new file, made once. ↩ takes the last one back."),
         Line("⏳", "A video being trimmed or cut says so on its picture, with how far along it is. When it's done, the new file takes the original's name."),
         Line("📺", "Long-press videos → ⋯ → Same trim for all now has ✂ Really trim the files: a whole series loses its intro and credits for good, one file after another."),

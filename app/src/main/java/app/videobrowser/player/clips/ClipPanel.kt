@@ -69,6 +69,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** ✂ Going through several videos: which one this is. */
     private val mainCount = context.text("", 12f, R.color.muted)
     private lateinit var mainTrim: View
+    private lateinit var slowButton: com.google.android.material.button.MaterialButton
+    private var slow = 1f
     /** ✂ Stretches marked to remove from this video, until ✂ Apply (or another video). */
     private var removals: List<LongRange> = emptyList()
     private val removeBox = LinearLayout(context)
@@ -300,7 +302,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val actions = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+            addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            // 🐢 The loop in slow motion: tap through ½×, ¼× and back to normal.
+            slowButton = context.pill("🐢 1×") { cycleSlow() }.apply { contentDescription = "Slow motion for the loop" }.named("clip:slow")
+            addView(slowButton, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(context.pill(if (Prefs.clipStars) "★ Save clip" else "✓ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
             // ✂ Or the opposite: A–B is the part that goes.
             addView(context.pill("✂ Remove") { removePart() }.named("clip:remove"), lp(WRAP, WRAP))
@@ -409,6 +414,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     fun unbind() {
+        // 🐢 Slow motion was for marking: the video plays on at its usual speed.
+        if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: 1f) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
         // Closed without an answer: asked again next time this video opens.
         if (askingMain) endMainPart()
         tile = null
@@ -701,6 +708,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         if (!ready()) return
         t.startLoop(a, b, -1, "A–B")
+        if (slow != 1f) t.setSpeed(slow)
+    }
+
+    /** 🐢 1× → ½× → ¼× → 1×, on the video at once (and on the next loop started). */
+    private fun cycleSlow() {
+        slow = when (slow) { 1f -> 0.5f; 0.5f -> 0.25f; else -> 1f }
+        slowButton.text = "🐢 " + when (slow) { 0.5f -> "½×"; 0.25f -> "¼×"; else -> "1×" }
+        tile?.setSpeed(slow)
     }
 
     /** ✂ A at the very start, B at the very end, and the question above them. */

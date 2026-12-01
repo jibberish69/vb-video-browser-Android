@@ -203,6 +203,45 @@ object Store {
 
     fun isFavorite(key: String) = get(key)?.fav == true
 
+    /** ⏱ The speed [ref] plays at next time it opens. */
+    fun setSpeed(ref: VideoRef, speed: Float) {
+        if (!keepHistory() || builtIn(ref)) return
+        val r = touch(ref)
+        if (r.speed == speed) return
+        r.speed = speed
+        changed()
+    }
+    fun speed(key: String): Float = get(key)?.speed ?: 1f
+
+    /** 🏷 A video's own tags, and every tag videos carry (most used first), for this area. */
+    fun tags(key: String): List<String> = get(key)?.tags ?: emptyList()
+    fun setTags(ref: VideoRef, tags: Collection<String>) {
+        touch(ref).tags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        changed()
+    }
+    fun videoTags(private: Boolean): List<Pair<String, Int>> = synchronized(this) {
+        records.values.filter { (it.ref.key in privateKeys) == private }.flatMap { it.tags }
+            .groupingBy { it }.eachCount().toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase() })
+    }
+
+    /** 🧾 Notes what was done to [ref]'s file (kept short: the last twenty). */
+    fun addLog(ref: VideoRef, what: String, at: Long = System.currentTimeMillis()) {
+        synchronized(this) {
+            val l = touch(ref).log
+            l += "$at|$what"
+            while (l.size > 20) l.removeAt(0)
+        }
+        changed()
+    }
+    fun log(key: String): List<Pair<Long, String>> = synchronized(this) {
+        records[key]?.log?.mapNotNull { s -> val i = s.indexOf('|'); if (i <= 0) null else (s.substring(0, i).toLongOrNull() ?: return@mapNotNull null) to s.substring(i + 1) } ?: emptyList()
+    }
+
+    /** ✏ A video's file was renamed or moved: screens showing it follow (besides [relocateHook]). */
+    private val relocateListeners = java.util.concurrent.CopyOnWriteArrayList<(VideoRef, VideoRef) -> Unit>()
+    fun addRelocateListener(l: (VideoRef, VideoRef) -> Unit) { relocateListeners += l }
+    fun removeRelocateListener(l: (VideoRef, VideoRef) -> Unit) { relocateListeners -= l }
+
     fun setFavorite(ref: VideoRef, fav: Boolean) {
         touch(ref).fav = fav
         changed()
@@ -365,6 +404,9 @@ object Store {
             km.map(kept, src.pos)?.let { dst.pos = it }
             dst.last = maxOf(dst.last, src.last)
             dst.sound = src.sound
+            dst.speed = src.speed
+            dst.tags = (dst.tags + src.tags).distinctBy { it.lowercase() }
+            src.log.filter { it !in dst.log }.let { dst.log.addAll(it) }
             dst.look = when {
                 baked -> Look()
                 turned -> src.look.copy(turn = 0)
@@ -618,6 +660,7 @@ object Store {
             }
         }
         relocateHook?.let { h -> main.post { runCatching { h(from, to, private) } } }
+        main.post { relocateListeners.forEach { l -> runCatching { l(from, to) } } }
         changed()
         privacyChanged()
     }
@@ -639,6 +682,9 @@ object Store {
         if (into.subs.isEmpty() && from.subs.isNotEmpty()) { into.subs = from.subs; into.subsShiftMs = from.subsShiftMs }
         if (into.look.isPlain) into.look = from.look
         if (into.sound == 0) into.sound = from.sound
+        if (into.speed == 1f) into.speed = from.speed
+        into.tags = (into.tags + from.tags).distinctBy { it.lowercase() }
+        from.log.filter { it !in into.log }.let { into.log.addAll(it); into.log.sortBy { s -> s.substringBefore('|').toLongOrNull() ?: 0 } }
     }
 
     /* ---------- 💾 backup ---------- */
@@ -811,6 +857,9 @@ object Store {
                 o.put("fav", r.fav)
                 o.put("playMs", r.playMs)
                 if (r.done > 0) o.put("done", r.done)
+                if (r.speed != 1f) o.put("speed", r.speed.toDouble())
+                if (r.tags.isNotEmpty()) o.put("tags", JSONArray(r.tags))
+                if (r.log.isNotEmpty()) o.put("log", JSONArray(r.log))
                 if (r.loopClips) o.put("loopClips", true)
                 if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
                 if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
@@ -935,6 +984,9 @@ object Store {
                     fav = o.optBoolean("fav"),
                     playMs = o.optLong("playMs"),
                     done = o.optLong("done"),
+                    speed = o.optDouble("speed", 1.0).toFloat().takeIf { it in 0.1f..8f } ?: 1f,
+                    tags = o.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
+                    log = o.optJSONArray("log")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toMutableList() } ?: mutableListOf(),
                     clips = clips,
                     loopClips = o.optBoolean("loopClips"),
                     subs = o.optString("subs"),
