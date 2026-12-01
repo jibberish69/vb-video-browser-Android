@@ -3503,9 +3503,11 @@ class ScreensTest {
     @Test fun aVideosClipsCanBePickedToPlayFromTheLibrary() {
         grant()
         val v = ref(0)
+        // A missing source triggers the player's skip-on-error behavior during this selection test.
+        FakeMedia.dataOf[v.mediaId] = app.resources.openRawResource(R.raw.practice).use { it.readBytes() }
         Store.addClip(v, 10_000, 15_000, 1, 0, null)
         Store.addClip(v, 30_000, 36_000, 1, 3, null)
-        Store.addClip(v, 50_000, 55_000, 1, 0, null)
+        Store.addClip(v, 38_000, 44_000, 1, 0, null)
         val home = open(Robolectric.buildActivity(MainActivity::class.java))
         idle(40)
         val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
