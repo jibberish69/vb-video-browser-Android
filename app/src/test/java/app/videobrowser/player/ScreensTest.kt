@@ -4466,6 +4466,13 @@ class ScreensTest {
             assertTrue("old enough to have run out", PcBrowser.stale(app, second, now = System.currentTimeMillis() + PcBrowser.LINK_MAX_AGE_MS + 1))
             val third = PcBrowser.fresh(app, second)
             assertTrue(third.uri.contains("/media/tok3/") && Store.get(first.key)!!.ref.uri == third.uri)
+            // 🔒 Hidden in VB Player: it has no row here any more (and comes back when unhidden).
+            (named(a, "pc:search") as android.widget.EditText).setText(""); idle()
+            assertTrue(treeText(a.window.decorView).contains("Holiday in Rome.mp4"))
+            Store.setPrivate(listOf(third), true); idle()
+            assertTrue(!treeText(a.window.decorView).contains("Holiday in Rome.mp4") && treeText(a.window.decorView).contains("Wedding.mp4"))
+            Store.setPrivate(listOf(third), false); idle()
+            assertTrue(treeText(a.window.decorView).contains("Holiday in Rome.mp4"))
             // The sign-in run out on the PC: asked for again.
             pc.signedIn = false
             assertTrue(runCatching { PcBrowser.libraries(app) }.exceptionOrNull() is PcBrowser.SignInNeeded)

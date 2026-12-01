@@ -47,7 +47,13 @@ import java.util.concurrent.Executors
  */
 class PcActivity : VBActivity() {
     private lateinit var body: LinearLayout
-    private val io = Executors.newFixedThreadPool(3)
+    /** Sign-in, lists and play links: never kept waiting behind thumbnails. */
+    private val io = Executors.newSingleThreadExecutor()
+    /** 🖼 Thumbnails, on their own threads; each asked for once at a time. */
+    private val thumbIo = Executors.newFixedThreadPool(2)
+    private val thumbsAsked = java.util.Collections.synchronizedSet(HashSet<String>())
+    /** 🔒 A video hidden meanwhile leaves the list at once. */
+    private val privacyChanged = { runOnUiThread { if (!isDestroyed) paintList() } }
     private var libraries: List<PcBrowser.Library>? = null
     private var library: PcBrowser.Library? = null
     private var items: List<PcBrowser.Item>? = null
@@ -92,9 +98,11 @@ class PcActivity : VBActivity() {
         library?.let { outState.putString("library", it.query); outState.putString("libraryName", it.name) }
     }
 
-    override fun onResume() { super.onResume(); Secure.apply(this) }
+    override fun onResume() { super.onResume(); Secure.apply(this); Store.addListener(privacyChanged); paintList() }
 
-    override fun onDestroy() { super.onDestroy(); io.shutdownNow() }
+    override fun onPause() { Store.removeListener(privacyChanged); super.onPause() }
+
+    override fun onDestroy() { super.onDestroy(); io.shutdownNow(); thumbIo.shutdownNow() }
 
     /** Runs [work] off the main thread, then [done] with what it gave (or says what went wrong). */
     private fun <T> run(what: String?, work: () -> T, done: (T) -> Unit) {
@@ -146,7 +154,7 @@ class PcActivity : VBActivity() {
         busy?.let { body.addView(text("⏳ $it", 15f, R.color.text).named("pc:busy")); return }
         val all = items ?: run { body.addView(text("Pick a library above.", 14f, R.color.muted)); return }
         body.addView(EditText(this).apply {
-            hint = "🔎 Search ${all.size} videos"
+            hint = "🔎 Search ${visibleItems().size} videos"
             setText(query)
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT
@@ -164,8 +172,14 @@ class PcActivity : VBActivity() {
         paintList()
     }
 
+    /** 🔒 The PC's videos that aren't hidden in VB Player: a hidden one has no row, no thumbnail and can't be opened from here. */
+    private fun visibleItems(): List<PcBrowser.Item> {
+        val hidden = Store.privateNames()
+        return items.orEmpty().filter { it.name.lowercase() !in hidden }
+    }
+
     private fun shown(): List<PcBrowser.Item> {
-        val all = items ?: return emptyList()
+        val all = visibleItems()
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         return (if (words.isEmpty()) all else all.filter { i -> val n = (i.name + " " + i.folder).lowercase(); words.all { it in n } }).take(MAX_ROWS)
     }
@@ -174,12 +188,12 @@ class PcActivity : VBActivity() {
         val box = listBox ?: return
         box.removeAllViews()
         val list = shown()
-        val total = items?.size ?: 0
+        val total = visibleItems().size
         if (picked.isNotEmpty()) box.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(text("${picked.size} picked", 14f, R.color.text, bold = true), lp(0, WRAP, 1f))
-            addView(pill("▦ Play together", primary = true) { play(items.orEmpty().filter { it.path in picked }) }.named("pc:playpicked"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(pill("▦ Play together", primary = true) { play(visibleItems().filter { it.path in picked }) }.named("pc:playpicked"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(pill("✕") { picked.clear(); paintList() })
         }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         if (list.isEmpty()) { box.addView(text(if (total == 0) "This library is empty." else "No videos match “$query”.", 14f, R.color.muted).named("pc:none")); return }
@@ -227,16 +241,26 @@ class PcActivity : VBActivity() {
     private fun loadThumb(image: ImageView, item: PcBrowser.Item) {
         thumbs.get(item.path)?.let { image.setImageBitmap(it); return }
         image.tag = item.path
-        io.execute {
-            // A tenth of the way in: past a black first frame.
-            val bmp = runCatching { PcBrowser.frame(this, item.path, (item.durationMs / 10_000.0).coerceIn(1.0, 60.0)) }.getOrNull() ?: return@execute
-            thumbs.put(item.path, bmp)
-            runOnUiThread { if (!isDestroyed && image.tag == item.path) image.setImageBitmap(bmp) }
+        // Being fetched already (the list was redrawn meanwhile): the picture arrives with the next redraw.
+        if (!thumbsAsked.add(item.path)) return
+        thumbIo.execute {
+            try {
+                // A tenth of the way in: past a black first frame.
+                val bmp = runCatching { PcBrowser.frame(this, item.path, (item.durationMs / 10_000.0).coerceIn(1.0, 60.0)) }.getOrNull() ?: return@execute
+                thumbs.put(item.path, bmp)
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    if (image.tag == item.path) image.setImageBitmap(bmp)
+                    else listBox?.findViewWithTag<ImageView>(item.path)?.setImageBitmap(bmp)
+                }
+            } finally { thumbsAsked.remove(item.path) }
         }
     }
 
     /** Fresh links for [list], then the player. */
-    internal fun play(list: List<PcBrowser.Item>) {
+    internal fun play(all: List<PcBrowser.Item>) {
+        val hidden = Store.privateNames()
+        val list = all.filter { it.name.lowercase() !in hidden }
         if (list.isEmpty()) return
         run(if (list.size == 1) "Opening ${list[0].name}…" else "Opening ${list.size} videos…", { list.map { PcBrowser.toRef(this, it) } }) { refs ->
             picked.clear()

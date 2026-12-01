@@ -595,6 +595,13 @@ object Store {
     @Synchronized
     fun isPrivate(key: String) = key in privateKeys
 
+    /**
+     * The names (lower case) of every hidden video, whatever its size: for lists that know videos
+     * only by name (the PC's), so a hidden one is never shown there. The same under the decoy PIN.
+     */
+    @Synchronized
+    fun privateNames(): Set<String> = privateKeys.mapTo(HashSet()) { it.substringBeforeLast('|') }
+
     /** ✏ Renamed or moved videos, since VB Player started: old key to new key, old address to new address. */
     private val movedKeys = HashMap<String, String>()
     private val movedUris = HashMap<String, String>()
