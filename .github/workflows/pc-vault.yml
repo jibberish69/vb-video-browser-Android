@@ -34,15 +34,30 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: desktop
         run: python -c "import tkinter as tk; from vault_gui import VaultWindow; r=tk.Tk(); w=VaultWindow(r); r.update(); assert w.key_label.get()=='Locked'; r.destroy()"
-      - name: Package the Windows companion
+      - name: Build portable desktop window
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          python -m pip install "pyinstaller>=6.16,<7"
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name VB-PC-Vault --add-data "words.txt:." vault_gui.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item README.md dist/VB-PC-Vault/
+          $process = Start-Process -FilePath ./dist/VB-PC-Vault/VB-PC-Vault.exe -PassThru
+          try {
+            $limit = (Get-Date).AddSeconds(45)
+            do {
+              Start-Sleep -Milliseconds 250
+              $process.Refresh()
+            } while (!$process.HasExited -and $process.MainWindowTitle -ne "VB PC Vault" -and (Get-Date) -lt $limit)
+            if ($process.HasExited -or $process.MainWindowTitle -ne "VB PC Vault") { throw "Packaged vault window did not open" }
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id }
+          }
+      - name: Upload Windows companion
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: VB-PC-Vault-Windows
-          path: |
-            desktop/README.md
-            desktop/requirements.txt
-            desktop/words.txt
-            desktop/pcvault_*.py
-            desktop/vb_vault.py
-            desktop/vault_gui.py
+          path: desktop/dist/VB-PC-Vault/
+          if-no-files-found: error

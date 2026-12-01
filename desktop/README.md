@@ -4,7 +4,9 @@ Use your PC to receive encrypted Android videos, cut one range from an original 
 
 ## Start on Windows
 
-Install Python 3.12 with Tcl/Tk and an FFmpeg build with ffprobe and libx264. Put ffmpeg.exe and ffprobe.exe on PATH. From this desktop directory in PowerShell, run
+The Windows CI artifact, **VB-PC-Vault-Windows**, contains an unsigned desktop application. Extract the whole ZIP to a folder and open **VB-PC-Vault.exe** with its accompanying files. Receiving and importing vault videos works without Python installed. For cutting, install an FFmpeg build with ffprobe and libx264, put ffmpeg.exe and ffprobe.exe on PATH, and reopen the companion.
+
+To run from source instead, install Python 3.12 with Tcl/Tk. From this desktop directory in PowerShell, run
 
 ```powershell
 py -3.12 -m venv .venv

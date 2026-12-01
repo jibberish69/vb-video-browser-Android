@@ -14,7 +14,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from pcvault_crypto import net_key
-from pcvault_render import private_workspace, render_cut
+from pcvault_render import RenderError, private_workspace, render_cut
 
 
 class Busy(Exception):
@@ -203,6 +203,9 @@ class CutJobs:
             return
         except (FileNotFoundError, KeyError):
             handler.send_error(404, "Source or required PC program unavailable")
+            return
+        except RenderError:
+            handler.send_error(422, "PC could not render this source or range")
             return
         except (ValueError, TypeError, UnicodeError):
             handler.send_error(400, "Invalid cut or unsupported source")

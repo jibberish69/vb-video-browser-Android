@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -50,24 +51,46 @@ def _try_lock(f):
         raise
 
 
+@contextmanager
+def _lease_registry(root):
+    # On Windows a second open handle can prevent deletion even after the lease
+    # lock is released. Serialize lease registration and removal, never the job.
+    with (root / ".leases").open("a+b") as guard:
+        while not _try_lock(guard):
+            time.sleep(0.025)
+        yield
+
+
+def _discard_marker(marker):
+    try:
+        marker.unlink(missing_ok=True)
+    except PermissionError as error:
+        if getattr(error, "winerror", None) not in (32, 33):
+            raise
+        # An external reader can delay deletion on Windows. The exclusive
+        # registry lets the next sweep dispose of even a marker with no job.
+
+
 def reap_workspaces(root):
     """Remove abandoned work inside a dedicated, application-owned private directory."""
     root = Path(root)
-    # A job's lease exists and is locked before its directory becomes visible.
-    # A killed worker loses its lock, allowing the next render to clean the directory.
-    for job in root.glob("job-*"):
-        if job.is_symlink() or not job.is_dir():
-            continue
-        marker = root / ("lease-" + job.name[4:])
-        try:
-            with marker.open("r+b") as lease:
-                if not _try_lock(lease):
-                    continue
-                shutil.rmtree(job)
-            marker.unlink(missing_ok=True)
-        except (FileNotFoundError, PermissionError):
-            # Another cleanup won, or a terminating Windows encoder still has an open file.
-            continue
+    with _lease_registry(root):
+        for marker in root.glob("lease-*"):
+            if marker.is_symlink() or not marker.is_file():
+                continue
+            job = root / ("job-" + marker.name[6:])
+            try:
+                with marker.open("r+b") as lease:
+                    if not _try_lock(lease):
+                        continue
+                    if job.is_symlink():
+                        continue
+                    if job.is_dir():
+                        shutil.rmtree(job)
+                _discard_marker(marker)
+            except (FileNotFoundError, PermissionError):
+                # A terminating Windows encoder can briefly keep a staging file open.
+                continue
 
 
 @contextmanager
@@ -79,18 +102,26 @@ def private_workspace(root=None):
     job = uuid.uuid4().hex
     marker = root / ("lease-" + job)
     work = root / ("job-" + job)
-    try:
-        with marker.open("x+b") as lease:
+    with _lease_registry(root):
+        lease = marker.open("x+b")
+        try:
             if not _try_lock(lease):
                 raise RenderError("Could not reserve a private render workspace.")
             work.mkdir(mode=0o700)
-            try:
-                yield work
-            finally:
-                shutil.rmtree(work)
+        except BaseException:
+            lease.close()
+            _discard_marker(marker)
+            raise
+    try:
+        yield work
     finally:
-        if not work.exists():
-            marker.unlink(missing_ok=True)
+        with _lease_registry(root):
+            try:
+                shutil.rmtree(work)
+            finally:
+                lease.close()
+                if not work.exists():
+                    _discard_marker(marker)
 
 
 def _run(args):
@@ -107,7 +138,7 @@ def _run(args):
 
 def _probe(source):
     raw = _run(["ffprobe", "-v", "error", *_INPUT_OPTIONS,
-                "-show_entries", "format=duration:stream=index,codec_type,width,height,color_transfer,duration:stream_disposition=attached_pic",
+                "-show_entries", "format=duration:stream=index,codec_type,width,height,color_transfer,time_base,duration:stream_disposition=attached_pic",
                 "-of", "json", str(source)])
     data = json.loads(raw)
     streams = data.get("streams", [])
@@ -131,6 +162,14 @@ def _encode(source, start_ms, end_ms, outputs, android_height):
         raise RenderError("The cut must be within the source duration.")
     if video.get("color_transfer") in ("smpte2084", "arib-std-b67"):
         raise RenderError("This export currently supports SDR video. HDR needs tone mapping.")
+    # Recent FFmpeg rejects the old -1 encoder-time-base alias. An explicit
+    # positive stream time base keeps irregular source timestamps on all versions.
+    try:
+        time_base = Fraction(video["time_base"])
+    except (KeyError, ValueError, ZeroDivisionError) as error:
+        raise RenderError("Could not read the video time base.") from error
+    if time_base <= 0:
+        raise RenderError("Could not read the video time base.")
     # FFmpeg's accurate input seek decodes from a prior keyframe. Keeping a brief
     # preroll and trimming by timestamp also handles starts between actual frames.
     seek = max(0, start_ms - 2000)
@@ -156,7 +195,7 @@ def _encode(source, start_ms, end_ms, outputs, android_height):
         cmd += ["-map", f"0:{video['index']}", "-vf", vf,
                 "-c:v", "libx264", "-crf", "23" if mobile else "17", "-preset", "fast",
                 "-pix_fmt", "yuv420p", "-bf", "0", "-fps_mode:v", "passthrough",
-                "-enc_time_base:v", "-1",
+                "-enc_time_base:v", f"{time_base.numerator}:{time_base.denominator}",
                 # With B frames disabled the next packet is the next presentation.
                 # Describe each sample's true duration and end the last sample at Out.
                 "-bsf:v", f"setts=duration='if(eq(NEXT_PTS,NOPTS),round({duration_s}/TB)-PTS,NEXT_PTS-PTS)'"]

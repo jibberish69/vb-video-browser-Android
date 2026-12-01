@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -64,9 +65,18 @@ class RenderTests(unittest.TestCase):
     def test_private_precise_vfr_cut_on_both_devices(self):
         digest = hashlib.sha256(self.private.read_bytes()).digest()
         master, phone = self.dir / "master.vbv", self.dir / "phone.vbv"
-        renderer.render_cut(self.private, 3100, 4620, master, android_copy=phone, key=self.key)
+        # This fixture and its metadata are generated above. Report an encoder
+        # diagnostic on CI without ever exposing a real vault owner's media logs.
+        original_run = subprocess.run
+        def diagnostic(*args, **kwargs):
+            result = original_run(*args, **kwargs)
+            if result.returncode and result.stderr:
+                print(result.stderr.decode("utf-8", errors="replace")[-4000:], file=sys.stderr)
+            return result
+        with mock.patch.object(renderer.subprocess, "run", side_effect=diagnostic):
+            renderer.render_cut(self.private, 3100, 4620, master, android_copy=phone, key=self.key)
         self.assertEqual(digest, hashlib.sha256(self.private.read_bytes()).digest())
-        self.assertFalse(list(self.work.iterdir()))
+        self.assertEqual({p.name for p in self.work.iterdir()}, {".leases"})
         expected = [n for n in range(93, 139) if n % 5 < 3]
         for file, dimensions in [(master, (810, 1440)), (phone, (720, 1280))]:
             movie = file.with_suffix(".mp4")
@@ -126,7 +136,7 @@ class RenderTests(unittest.TestCase):
         for start, end in [(300, 100), (1000, 60000)]:
             with self.assertRaises(renderer.RenderError):
                 renderer.render_cut(self.source, start, end, self.dir / "out.mp4")
-        self.assertFalse(list(self.work.iterdir()))
+        self.assertEqual({p.name for p in self.work.iterdir()}, {".leases"})
         self.assertEqual({p.name for p in self.dir.iterdir()}, {"reserved.mp4", self.work.name})
 
     def test_conflicting_second_output_rolls_back_only_this_job(self):
@@ -150,11 +160,13 @@ class RenderTests(unittest.TestCase):
         stale.mkdir()
         (stale / "input.media").write_bytes(b"private")
         (self.work / "lease-stale").touch()
+        (self.work / "lease-orphaned").touch()
         with renderer.private_workspace() as active:
             self.assertFalse(stale.exists())
+            self.assertFalse((self.work / "lease-orphaned").exists())
             with renderer.private_workspace():
                 self.assertTrue(active.exists())
-        self.assertFalse(list(self.work.iterdir()))
+        self.assertEqual({p.name for p in self.work.iterdir()}, {".leases"})
 
 
 if __name__ == "__main__":
