@@ -71,6 +71,12 @@ class PcRemoteCutTest {
         rejected(wire, length = wire.size.toLong() + 1)
         rejected(container(sizeInMeta = video.size + 1L))
         rejected(wire.copyOf().apply { this[lastIndex] = (last() + 1).toByte() })
+
+        val existing = "already present".toByteArray()
+        stored.writeBytes(existing)
+        assertTrue(runCatching { PcRemoteCut.importVideo(app, key, wire.inputStream()) }.isFailure)
+        assertArrayEquals(existing, stored.readBytes())
+        assertEquals(1, dir.listFiles()!!.size)
     }
 
     @Test fun resumesTheSameRequestBodyAfterRestart() {

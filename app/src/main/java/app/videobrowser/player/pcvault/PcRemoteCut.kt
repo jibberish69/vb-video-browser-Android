@@ -12,8 +12,8 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
-import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import org.json.JSONObject
 
@@ -151,18 +151,24 @@ internal object PcRemoteCut {
             val shown = VideoFiles.safeName(meta.optString("name", "PC cut"), "video/mp4")
             val stem = shown.substringBeforeLast('.').take(36)
             val file = File(dir, "$stem-${VaultCrypto.hex(id)}.${shown.substringAfterLast('.')}")
-            try {
-                // Same filesystem. Atomic create-if-absent keeps concurrent imports from overwriting a private video.
-                Files.createLink(file.toPath(), part.toPath())
-            } catch (existing: FileAlreadyExistsException) {
-                if (!sameContents(file, part)) throw IOException("A different private file already has this result name.")
-            } catch (unsupported: UnsupportedOperationException) {
-                throw IOException("This device cannot publish the private copy atomically.", unsupported)
-            }
+            publishVerified(part, file)
             return VideoRef(uri = Uri.fromFile(file).toString(), name = file.name, size = size,
                 durationMs = meta.optLong("durationMs").coerceAtLeast(0), width = meta.optInt("width").coerceAtLeast(0),
                 height = meta.optInt("height").coerceAtLeast(0), folder = "Saved from other apps", modified = file.lastModified())
         } finally { part.delete() }
+    }
+
+    // Both locations belong to this application's internal data volume. Serialize publishers so
+    // an identical retry reuses the existing result and a different file is never replaced.
+    @Synchronized
+    private fun publishVerified(staged: File, destination: File) {
+        if (destination.exists()) {
+            if (!sameContents(destination, staged)) {
+                throw IOException("A different private file already has this result name.")
+            }
+            return
+        }
+        Files.move(staged.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
     private fun sameContents(a: File, b: File): Boolean {
