@@ -26,6 +26,8 @@ class AutoReplace(
 
     fun check() {
         if (activity.isDestroyed || Exports.autoReplace.isEmpty()) return
+        // Every finished one together: one request to Android (one approval, where it asks) covers all the originals.
+        val gone = ArrayList<VideoRef>()
         for (d in Exports.history()) {
             if (d.editId !in Exports.autoReplace) continue
             if (d.private && !private()) continue
@@ -43,7 +45,8 @@ class AutoReplace(
             if (app.videobrowser.player.data.Prefs.ready && original.size > made.size && made.size > 0)
                 app.videobrowser.player.data.Prefs.savedBytes += original.size - made.size
             Exports.takeName[original.key] = made to original.name
-            actions.deleteNow(listOf(original))
+            gone += original
         }
+        if (gone.isNotEmpty()) actions.deleteNow(gone.distinctBy { it.key })
     }
 }

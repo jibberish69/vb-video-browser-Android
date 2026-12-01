@@ -24,6 +24,15 @@ abstract class VBActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
     }
 
+    /** 🖥 Opening the player on a PC video whose link has run out: a new link first ([PcLinks]). */
+    override fun startActivity(intent: android.content.Intent?, options: android.os.Bundle?) {
+        if (intent != null && app.videobrowser.player.pc.PcLinks.needed(this, intent)) {
+            app.videobrowser.player.pc.PcLinks.renewThen(this, intent) { super.startActivity(it, options) }
+            return
+        }
+        super.startActivity(intent, options)
+    }
+
     override fun onStart() {
         super.onStart()
         if (madeWith != Looks.version) { madeWith = Looks.version; recreate() }

@@ -171,9 +171,16 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
             menu.add(0, 1, 0, "✏ Rename…")
             if (VideoFiles.isPrivateFile(this@JobsActivity, file.uri)) menu.add(0, 2, 1, "🔓 Move to the phone's gallery (Movies)…")
             else if (!d.private) menu.add(0, 3, 1, "🔒 Move into the private area…")
+            // ↗ Only a video in the phone's gallery, never a private one.
+            val shareable = !d.private && !isPrivate && file.uri.startsWith("content://media/") && !app.videobrowser.player.data.Store.isPrivateNow(file)
+            if (shareable) menu.add(0, 5, 1, "↗ Share…")
             menu.add(0, 4, 2, "🗑 Delete…")
             setOnMenuItemClickListener {
                 when (it.itemId) {
+                    5 -> runCatching {
+                        startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("video/*")
+                            .putExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri.parse(file.uri)).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share “${file.name}”"))
+                    }
                     1 -> actions.rename(file)
                     2 -> actions.confirmPutBack(listOf(file))
                     3 -> actions.confirmHide(listOf(file)) { paint() }

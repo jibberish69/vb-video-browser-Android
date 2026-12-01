@@ -237,6 +237,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
             addView(LinearLayout(context).apply {
                 orientation = HORIZONTAL
+                addView(context.pill("▶ Preview") { previewCut() }.apply { contentDescription = "Play the first and last seconds of what stays" }.named("clip:mainPreview"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
                 addView(context.pill("✨ Suggest") { suggestMainPart() }.named("clip:mainSuggest"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
                 addView(context.pill("Skip") { skipMainPart() }.named("clip:mainSkip"), lp(WRAP, WRAP))
             }, lp(MATCH, WRAP).apply { topMargin = dp(2) })
@@ -414,6 +415,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     fun unbind() {
+        removeCallbacks(previewJump); removeCallbacks(previewEnd)
         // 🐢 Slow motion was for marking: the video plays on at its usual speed.
         if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: Prefs.defaultSpeed) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
         // Closed without an answer: asked again next time this video opens.
@@ -768,6 +770,25 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             .setNeutralButton("✓ Clip only") { _, _ -> keepMainPart() }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** ▶ What the cut will look like: the first seconds from A, then the last seconds up to B, and it stops there. */
+    private val previewEnd = Runnable { tile?.player?.pause() }
+    private val previewJump = Runnable {
+        val t = tile ?: return@Runnable
+        if (b <= a) return@Runnable
+        t.player.seekTo((b - PREVIEW_MS).coerceAtLeast(a))
+        t.player.play()
+        postDelayed(previewEnd, minOf(PREVIEW_MS, b - a))
+    }
+    private fun previewCut() {
+        val t = tile ?: return
+        if (!ready()) return
+        removeCallbacks(previewJump); removeCallbacks(previewEnd)
+        t.player.seekTo(a)
+        t.player.play()
+        Toast.makeText(context, "▶ The start of what stays, then its end", Toast.LENGTH_SHORT).show()
+        postDelayed(previewJump, minOf(PREVIEW_MS, (b - a) / 2))
     }
 
     /** The player's length for a video (the library's while the player doesn't know it yet). */
@@ -1134,6 +1155,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     private companion object {
+        const val PREVIEW_MS = 3_000L
         val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
         val VOLUMES = listOf(0f, 0.25f, 0.5f, 0.75f, 1f, 1.5f, 2f)
     }
