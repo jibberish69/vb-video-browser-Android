@@ -22,7 +22,7 @@ object WhatsNew {
     /** What this version adds. */
     val lines = listOf(
         Line("✂", "Where does it really start and end? now really trims the video: ✂ Trim the video makes a file of just that part and it takes the original's place by itself (the full video waits 30 days in Recently deleted). ✓ Clip only keeps the file as it is."),
-        Line("✂", "Clip tools: next to ✓ Save clip, ✂ Remove takes A–B out of the video instead, from the file for good or only skipped when playing (an edit)."),
+        Line("✂", "Clip tools: next to ✓ Save clip, ✂ Remove takes A–B out of the video instead, from the file for good (made anew, exact to the cut) or only skipped when playing (an edit)."),
         Line("🧽", "⋮ → Free up space: the videos you've watched to the end from now on, haven't opened in three months, or that are simply the biggest. Tick the ones to go and delete them together."),
         Line("🖐", "⚙ Settings → Screen → One-hand mode: the library's search and tools move to the bottom, and the player's bottom row gains ← Back and ♥."),
         Line("✨", "A smoother look: rounded thumbnails that fade in, tiles that give a little under your finger, and the clip and edit tools sliding up."),

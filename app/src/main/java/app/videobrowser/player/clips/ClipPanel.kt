@@ -760,7 +760,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             .setNeutralButton("🎬 Only skip it") { _, _ -> a = -1; b = -1; target = 'A'; activity.cutAsEdit(t, x, y) }
             .setNegativeButton("Cancel", null)
         if (ref.isRemote) b2.setMessage("🎬 Only skip it: the video plays on without that stretch, as an edit. (A video on the PC can't be changed from here.)")
-        else b2.setMessage("✂ From the file: a new file without that stretch takes the original's place" +
+        else b2.setMessage("✂ From the file: a new file without that stretch, made anew at the video's own size and quality so the cut is exact (slower than a trim), takes the original's place" +
                 (if (recoverable) " (the full video waits 30 days in 🗑 Recently deleted)" else " (the full video is then deleted for good)") +
                 ". Clips and marks outside it go with it.\n\n🎬 Only skip it: the file stays as it is, and the video plays on without that stretch, as an edit.")
             .setPositiveButton("✂ From the file") { _, _ ->

@@ -125,7 +125,9 @@ class ExportService : Service() {
             val o = job.options
             val size = ExportPlan.outputSize(shown.first, shown.second, o)
             // ⬇ Same as source: copied as it is if it can be (the files are read for that here, off the main thread).
-            val copy = if (job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE) Copier.plan(app, e.parts, e.fadeMs) else null
+            // ✂ Not a stretch cut out for good: joined copies start at keyframes, which would put some of what
+            // was removed back (and the original is replaced). That one is made anew, exact to the cut.
+            val copy = if (job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE && job.made != Exports.Made.CUT) Copier.plan(app, e.parts, e.fadeMs) else null
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile
                 val out = madeFile(job)
