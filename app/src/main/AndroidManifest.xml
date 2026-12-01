@@ -125,6 +125,10 @@
         <activity
             android:name=".ui.CleanupActivity"
             android:exported="false" />
+        <!-- 🖥 The PC vault: its key, and sending private videos to the PC encrypted. -->
+        <activity
+            android:name=".pcvault.PcVaultActivity"
+            android:exported="false" />
         <!-- 🧩 The Continue watching widget for the home screen. -->
         <receiver
             android:name=".ui.ContinueWidget"

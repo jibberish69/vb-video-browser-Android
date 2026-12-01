@@ -221,6 +221,8 @@ object Store {
         changed()
     }
     fun videoTags(private: Boolean): List<Pair<String, Int>> = synchronized(this) {
+        // 🎭 Under the decoy PIN the private area looks empty: no tags of its videos, no counts.
+        if (private && Privacy.decoy) return emptyList()
         records.values.filter { (it.ref.key in privateKeys) == private }.flatMap { it.tags }
             .groupingBy { it }.eachCount().toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase() })
     }

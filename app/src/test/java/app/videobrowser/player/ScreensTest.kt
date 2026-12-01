@@ -80,6 +80,10 @@ import app.videobrowser.player.player.PlayQueue
 import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.pcvault.PcVaultActivity
+import app.videobrowser.player.pcvault.PcVaultExport
+import app.videobrowser.player.pcvault.VaultCrypto
+import app.videobrowser.player.pcvault.VaultKey
 import app.videobrowser.player.ui.CleanupActivity
 import app.videobrowser.player.ui.ShrinkActivity
 import app.videobrowser.player.ui.VaultStorageActivity
@@ -4228,6 +4232,139 @@ class ScreensTest {
         assertEquals(ClipNames.MAIN, m0.name)
         assertEquals(45_000L to 100_000L, m0.start to m0.end) // 3:00 long, less 1:20
         assertEquals(45_000L to 160_000L, Store.clips(ref(1).key).single().let { it.start to it.end })
+    }
+
+    /** A stand-in for the PC vault program: the same protocol, holding [key]. What it stored, decrypted, by item tag. */
+    private class FakePcVault(val key: ByteArray) {
+        val stored = java.util.concurrent.ConcurrentHashMap<String, Pair<String, ByteArray>>()
+        private val net = VaultCrypto.netKey(key)
+        private val socket = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
+        val base get() = "http://127.0.0.1:${socket.localPort}"
+        fun stop() = socket.close()
+
+        init {
+            Thread {
+                while (!socket.isClosed) {
+                    val c = try { socket.accept() } catch (_: Exception) { break }
+                    Thread { runCatching { c.use { serve(it) } } }.start()
+                }
+            }.start()
+        }
+
+        private fun line(i: java.io.InputStream): String {
+            val b = java.io.ByteArrayOutputStream()
+            while (true) { val x = i.read(); if (x < 0 || x == '\n'.code) break; if (x != '\r'.code) b.write(x) }
+            return b.toString("ISO-8859-1")
+        }
+
+        private fun serve(c: java.net.Socket) {
+            val i = java.io.BufferedInputStream(c.getInputStream())
+            val (method, target) = line(i).split(' ').let { it[0] to it[1] }
+            val headers = HashMap<String, String>()
+            while (true) { val l = line(i); if (l.isEmpty()) break; headers[l.substringBefore(':').trim().lowercase()] = l.substringAfter(':').trim() }
+            fun reply(code: Int, body: String = "") {
+                val b = body.toByteArray()
+                c.getOutputStream().apply { write("HTTP/1.1 $code X\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n".toByteArray()); if (method != "HEAD") write(b); flush() }
+            }
+            val path = target.substringBefore('?')
+            when {
+                path == "/vbv/1/hello" -> {
+                    val nonce = VaultCrypto.unhex(target.substringAfter("nonce="))!!
+                    reply(200, """{"name":"Test PC","proof":"${VaultCrypto.hex(VaultCrypto.hmac(net, "server".toByteArray(), nonce))}"}""")
+                }
+                path.startsWith("/vbv/1/item/") -> reply(if (stored.containsKey(path.substringAfterLast('/'))) 200 else 404)
+                path.startsWith("/vbv/1/file/") && method == "PUT" -> {
+                    val id = VaultCrypto.unhex(path.substringAfterLast('/'))!!
+                    val item = headers["x-vbv-item"]!!; val time = headers["x-vbv-time"]!!
+                    val want = VaultCrypto.hex(VaultCrypto.hmac(net, "put".toByteArray(), id, item.toByteArray(), time.toByteArray()))
+                    val body = ByteArray(headers["content-length"]!!.toInt())
+                    var n = 0
+                    while (n < body.size) { val r = i.read(body, n, body.size - n); if (r < 0) break; n += r }
+                    val plain = java.io.ByteArrayOutputStream()
+                    val ok = want == headers["x-vbv-auth"] && n == body.size && runCatching {
+                        val o = VaultCrypto.open(key, java.io.ByteArrayInputStream(body), plain)
+                        stored[item] = String(o.meta) to plain.toByteArray()
+                    }.isSuccess
+                    if (ok) reply(201, """{"proof":"${VaultCrypto.hex(VaultCrypto.hmac(net, "stored".toByteArray(), id))}"}""") else reply(403, "{}")
+                }
+                else -> reply(404)
+            }
+        }
+    }
+
+    private fun privateFile(name: String, bytes: ByteArray): VideoRef {
+        val f = File(app.filesDir, name).apply { writeBytes(bytes) }
+        val v = VideoRef(android.net.Uri.fromFile(f).toString(), name, bytes.size.toLong(), durationMs = 60_000)
+        Store.setPrivate(listOf(v), true)
+        return v
+    }
+
+    @Test fun privateVideosAreSentEncryptedToThePcVaultOverTheNetwork() {
+        val key = VaultCrypto.newKey()
+        val pc = FakePcVault(key)
+        try {
+            val a = privateFile("Secret one.mp4", kotlin.random.Random(1).nextBytes(300_000))
+            val b = privateFile("Secret two.mp4", kotlin.random.Random(2).nextBytes(VaultCrypto.CHUNK + 77))
+            val public = VideoRef(a.uri, "Not private.mp4", 5, durationMs = 1_000)
+            Store.setTags(a, listOf("keep"))
+            assertEquals("Test PC", PcVaultExport.hello(pc.base, key))
+            // A PC vault with another key is told apart before anything is sent.
+            assertTrue(runCatching { PcVaultExport.hello(pc.base, VaultCrypto.newKey()) }.exceptionOrNull() is PcVaultExport.Refused)
+            val job = PcVaultExport.start(app, listOf(a, public, b), key, base = pc.base)!!
+            val until = System.currentTimeMillis() + 20_000
+            while (!job.finished && System.currentTimeMillis() < until) idle(2)
+            assertTrue("done: ${job.failed}", job.finished && job.failed.isEmpty())
+            assertEquals(2, job.sent)
+            assertEquals("one that isn't private never leaves this way", 1, job.skipped)
+            val gotA = pc.stored[PcVaultExport.itemTag(VaultCrypto.netKey(key), a)]!!
+            assertTrue(gotA.first.contains("Secret one.mp4") && gotA.first.contains("keep"))
+            assertTrue(gotA.second.contentEquals(File(android.net.Uri.parse(a.uri).path!!).readBytes()))
+            assertEquals(VaultCrypto.CHUNK + 77, pc.stored[PcVaultExport.itemTag(VaultCrypto.netKey(key), b)]!!.second.size)
+            // Sent again: the PC vault has them, so nothing travels twice.
+            PcVaultExport.resetForTest()
+            val again = PcVaultExport.start(app, listOf(a, b), key, base = pc.base)!!
+            while (!again.finished && System.currentTimeMillis() < until) idle(2)
+            assertEquals(0 to 2, again.sent to again.skipped)
+        } finally {
+            pc.stop()
+            PcVaultExport.resetForTest()
+        }
+        assertEquals("http://192.168.1.20:8788", PcVaultExport.base(" 192.168.1.20 "))
+        assertEquals("http://pc.local:9000", PcVaultExport.base("http://pc.local:9000/"))
+        assertEquals(null, PcVaultExport.base("not an address"))
+    }
+
+    @Test fun thePcVaultKeyIsMadeBackedUpAsWordsAndRestored() {
+        // The computer's tests have no Android Keystore: the key is kept as it is here.
+        VaultKey.wrap = object : VaultKey.Wrap {
+            override fun wrap(plain: ByteArray) = plain.copyOf()
+            override fun unwrap(wrapped: ByteArray) = wrapped.copyOf()
+        }
+        VaultKey.forget(app)
+        Privacy.setPin("2468"); Privacy.open("2468")
+        val v = privateFile("Vault.mp4", ByteArray(1000))
+        val a = open(Robolectric.buildActivity(PcVaultActivity::class.java, PcVaultActivity.intent(app, listOf(v))))
+        idle()
+        assertTrue("no key yet", named(a, "pcv:make") != null && named(a, "pcv:wifi") == null)
+        assertTrue(VaultKey.set(app, VaultCrypto.newKey()))
+        val key = VaultKey.get(app)!!
+        a.finish()
+        val b = open(Robolectric.buildActivity(PcVaultActivity::class.java, PcVaultActivity.intent(app, listOf(v))))
+        idle()
+        assertTrue(treeText(b.window.decorView).contains("Key ${VaultCrypto.fingerprint(key)}") && treeText(b.window.decorView).contains("not backed up"))
+        assertTrue("the picked video can be sent", named(b, "pcv:wifi") != null && named(b, "pcv:folder") != null)
+        named(b, "pcv:words")!!.performClick(); idle()
+        val words = VaultCrypto.toWords(key)
+        val shown = (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog)
+        assertTrue(treeText(shown.window!!.decorView).contains("1. ${words[0]}"))
+        assertTrue("showing the words counts as a backup", VaultKey.backedUp(app))
+        // Another phone: the words bring the same key back.
+        VaultKey.forget(app)
+        assertTrue(key.contentEquals(VaultCrypto.fromWords(words.joinToString(" "))!!))
+        b.finish()
+        VaultKey.forget(app)
+        VaultKey.wrap = VaultKey.Keystore
+        Privacy.lock()
     }
 
     @Test fun videosCanBeTaggedFoundByTagClipNameAndSmartLists() {

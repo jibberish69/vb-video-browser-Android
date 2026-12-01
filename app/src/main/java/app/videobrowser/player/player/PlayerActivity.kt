@@ -877,8 +877,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             // ⏭ Its Main part is known (kept as a clip, the file untouched): the intro can be skipped in one tap.
             val main = Store.clips(r.key).firstOrNull { it.name == app.videobrowser.player.player.ClipNames.MAIN }
             if (main != null && main.start >= 3_000 && tile.loop == null && tile.position() < main.start - 1_000) {
-                tile.offer("⏭ Skip intro") { tile.player.seekTo(main.start) }
-            }
+                // Only while the tile still shows this video (it may be given another meanwhile).
+                tile.offer("⏭ Skip intro") { if (tile.ref?.key == r.key && tile.mode == VideoTile.Mode.NORMAL) tile.player.seekTo(main.start) }
+            } else tile.dropOfferNow()
         }
         if (grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
         val r = tile.ref ?: return

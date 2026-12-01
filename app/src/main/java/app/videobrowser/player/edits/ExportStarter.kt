@@ -50,6 +50,8 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                     putBoolean("gif", pendingOptions.gif)
                 }
                 pendingJob?.let { putBundle("job", it.toBundle()) }
+                // ✂ The rest of a series being trimmed: they follow the first, also after the screen is made again.
+                if (after.isNotEmpty()) putParcelableArrayList("after", ArrayList(after.map { it.toBundle() }))
             }
         }
     }
@@ -99,6 +101,10 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             pendingJob = runCatching {
                 restoredState()?.getBundle("job")?.let { PendingJob.from(it) }
             }.getOrNull()
+            @Suppress("DEPRECATION")
+            if (pendingJob != null && after.isEmpty()) after = runCatching {
+                restoredState()?.getParcelableArrayList<android.os.Bundle>("after")?.mapNotNull { PendingJob.from(it) }
+            }.getOrNull().orEmpty()
         }
         return pendingJob
     }

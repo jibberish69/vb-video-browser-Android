@@ -162,6 +162,11 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     override fun onMoveIntoVault(refs: List<VideoRef>) = actions.moveIntoVault(refs)
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
+    override fun onSendToPc(refs: List<VideoRef>) {
+        // Many videos: too much for the screen's own saved state, so only what was asked for goes along (at most a few hundred).
+        startActivity(app.videobrowser.player.pcvault.PcVaultActivity.intent(this, refs.filter { !it.isRemote }.take(400)))
+    }
+
     override fun onRename(ref: VideoRef) = actions.rename(ref)
     override fun onRenameAll(refs: List<VideoRef>) = actions.renameAll(refs)
 
@@ -210,6 +215,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 9, 4, "📷 Pictures (${app.videobrowser.player.data.Privacy.shown(app.videobrowser.player.data.PrivatePictures.list(this@PrivateActivity)).size})")
             menu.add(0, 10, 4, "⬇ Private jobs (saving videos)")
             menu.add(0, 11, 4, "💾 Storage: space used, duplicates")
+            // 🎭 Not in a decoy session: there is nothing to send, and no key to show.
+            if (!Privacy.decoy) menu.add(0, 12, 4, "🖥 PC vault: key, send videos")
             menu.add(0, 5, 5, "Change the PIN")
             menu.add(0, 6, 6, "🔒 Lock now")
             menu.add(0, 8, 8, "❓ Help")
@@ -222,6 +229,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                     7 -> startActivity(app.videobrowser.player.edits.EditsActivity.intent(this@PrivateActivity, private = true))
                     9 -> startActivity(PicturesActivity.intent(this@PrivateActivity))
                     11 -> startActivity(VaultStorageActivity.intent(this@PrivateActivity))
+                    12 -> onSendToPc(library.shownVideos())
                     10 -> startActivity(app.videobrowser.player.edits.JobsActivity.intent(this@PrivateActivity, private = true))
                     // The current PIN first, even in here: open with the 🎭 decoy PIN, nobody may set a real one.
                     5 -> PinDialogs.changePin(this@PrivateActivity)

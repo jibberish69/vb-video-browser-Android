@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🖥", "Private area → ⋮ → 🖥 PC vault: make a key (backed up as a passphrase-locked file and as recovery words), then send private videos to the PC encrypted: over Wi-Fi to the PC vault program, or as files into a folder. The PC vault program itself comes next."),
         Line("🏷", "Long-press videos → ⋯ → 🏷 Tags: tag whole videos, then tap a tag's chip to see just those. Search also finds a video by its tags and by its clips' names and categories."),
         Line("🧠", "New chips above the library: ✂ Has clips, 🆕 Never opened, ⏳ Over an hour, ✂ Recently trimmed."),
         Line("⏱", "Each video opens at the speed you last played it at (⚙ Settings → Screen to turn off). 🐢 in the clip tools loops A–B in slow motion."),

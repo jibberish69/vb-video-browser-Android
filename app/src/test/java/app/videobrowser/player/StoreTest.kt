@@ -240,6 +240,14 @@ class StoreTest {
         assertEquals(1.5f, Store.speed(v.key))
         assertEquals(listOf("School", "maths"), Store.tags(v.key))
         assertEquals(listOf("maths" to 1, "School" to 1), Store.videoTags(private = false))
+        // 🎭 A private video's tags never show under the decoy PIN.
+        Store.setPrivate(listOf(v), true)
+        assertEquals(2, Store.videoTags(private = true).size)
+        app.videobrowser.player.data.Privacy.unlock(decoy = true)
+        assertTrue(Store.videoTags(private = true).isEmpty())
+        app.videobrowser.player.data.Privacy.unlock()
+        app.videobrowser.player.data.Privacy.lock()
+        Store.setPrivate(listOf(v), false)
         // Saved and read back.
         val text = Store.backupText(withPrivate = false)
         Store.resetForTest()

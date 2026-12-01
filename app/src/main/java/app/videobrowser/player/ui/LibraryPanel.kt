@@ -108,6 +108,8 @@ class LibraryPanel(
         fun onMoveIntoVault(refs: List<VideoRef>) {}
         /** ✏ Selection ⋯ → Rename (one video). */
         fun onRename(ref: VideoRef) {}
+        /** 🖥 Private videos to send to the PC vault, encrypted. */
+        fun onSendToPc(refs: List<VideoRef>) {}
         /** ✏ One name for all of [refs], numbered. */
         fun onRenameAll(refs: List<VideoRef>) {}
         /** 📃 A playlist's ▶ Play or 🔀 Shuffle: its videos, whole, one after another in one tile. */
@@ -883,6 +885,8 @@ class LibraryPanel(
     internal fun rowsForTest() = rows
     /** For tests: the videos shown, in order. */
     internal fun shownForTest() = shown
+    /** The videos on show now (after the chip, filters and search). */
+    fun shownVideos(): List<VideoRef> = shown
     internal fun searchForTest(q: String) { search.setText(q) }
 
     private fun paintMessage() {
@@ -966,6 +970,7 @@ class LibraryPanel(
             if (refs.size == 1 && !refs[0].isRemote) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
             if (!pickMode && refs.count { !it.isRemote } > 1) menu.add(0, MENU_RENAME_ALL, 3, "✏ Rename all (Name 1, Name 2…)…")
             if (!pickMode) menu.add(0, MENU_TAGS, 1, "🏷 Tags…")
+            if (!pickMode && privateMode && !Privacy.decoy && refs.any { !it.isRemote }) menu.add(0, MENU_SEND_PC, 3, "🖥 Send to the PC vault…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             if (!pickMode) menu.add(0, MENU_ADD_LIST, 1, "📃 Add to a playlist…")
             if (!pickMode && refs.any { !it.isRemote }) {
@@ -1001,6 +1006,7 @@ class LibraryPanel(
             MENU_RENAME -> refs.singleOrNull()?.let { listener.onRename(it) }
             MENU_RENAME_ALL -> { val local = refs.filter { !it.isRemote }; selected.clear(); selectedRefs.clear(); paintSelection(); listener.onRenameAll(local) }
             MENU_TAGS -> askTags(refs)
+            MENU_SEND_PC -> { selected.clear(); selectedRefs.clear(); paintSelection(); listener.onSendToPc(refs) }
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
             MENU_PICK_CLIP -> refs.singleOrNull()?.let { r ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
@@ -1479,6 +1485,7 @@ class LibraryPanel(
         const val MENU_MAIN_BATCH = 18
         const val MENU_SERIES = 19
         const val MENU_TAGS = 30
+        const val MENU_SEND_PC = 32
         const val MENU_RENAME_ALL = 31
         const val MENU_PLAY_NEXT = 16
         const val MENU_QUEUE = 17

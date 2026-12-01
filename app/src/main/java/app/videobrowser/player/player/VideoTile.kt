@@ -487,6 +487,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun open(ref: VideoRef, startMs: Long = -1, loopSpec: Loop? = null) {
         opens++
+        // ⏭ An offer made for the video before (skip its intro) doesn't carry over.
+        dropOfferNow()
         readyTold = false
         saveProgress()
         // The old video's watch time goes to the old video, before the tile switches.
@@ -858,6 +860,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** ⏭ A one-tap offer over the picture (skip the intro), gone by itself after a few seconds or once taken. */
     private var offerChip: android.widget.TextView? = null
     private val dropOffer = Runnable { offerChip?.visibility = GONE }
+    /** Takes the offer away (the tile shows another video now). */
+    fun dropOfferNow() { removeCallbacks(dropOffer); offerChip?.visibility = GONE }
+
     fun offer(text: String, onTap: () -> Unit) {
         val c = offerChip ?: context.text("", 14f, R.color.text, bold = true).apply {
             setBackgroundResource(R.drawable.bubble_bg)
