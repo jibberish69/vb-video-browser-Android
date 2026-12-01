@@ -80,6 +80,7 @@ import app.videobrowser.player.player.PlayQueue
 import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.pcvault.PcVaultSelection
 import app.videobrowser.player.pcvault.PcVaultActivity
 import app.videobrowser.player.pcvault.PcVaultExport
 import app.videobrowser.player.pcvault.VaultCrypto
@@ -114,6 +115,7 @@ import app.videobrowser.player.ui.SettingsActivity
 import app.videobrowser.player.ui.SideBySide
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -3503,9 +3505,11 @@ class ScreensTest {
     @Test fun aVideosClipsCanBePickedToPlayFromTheLibrary() {
         grant()
         val v = ref(0)
+        // A missing source triggers the player's skip-on-error behavior during this selection test.
+        FakeMedia.dataOf[v.mediaId] = app.resources.openRawResource(R.raw.practice).use { it.readBytes() }
         Store.addClip(v, 10_000, 15_000, 1, 0, null)
         Store.addClip(v, 30_000, 36_000, 1, 3, null)
-        Store.addClip(v, 50_000, 55_000, 1, 0, null)
+        Store.addClip(v, 38_000, 44_000, 1, 0, null)
         val home = open(Robolectric.buildActivity(MainActivity::class.java))
         idle(40)
         val grid = findView(home.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
@@ -4236,6 +4240,7 @@ class ScreensTest {
 
     /** A stand-in for the PC vault program: the same protocol, holding [key]. What it stored, decrypted, by item tag. */
     private class FakePcVault(val key: ByteArray) {
+        val versions = java.util.concurrent.ConcurrentHashMap<String, Pair<String, ByteArray>>()
         val stored = java.util.concurrent.ConcurrentHashMap<String, Pair<String, ByteArray>>()
         private val net = VaultCrypto.netKey(key)
         private val socket = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
@@ -4283,7 +4288,9 @@ class ScreensTest {
                     val plain = java.io.ByteArrayOutputStream()
                     val ok = want == headers["x-vbv-auth"] && n == body.size && runCatching {
                         val o = VaultCrypto.open(key, java.io.ByteArrayInputStream(body), plain)
-                        stored[item] = String(o.meta) to plain.toByteArray()
+                        val version = String(o.meta) to plain.toByteArray()
+                        versions[path.substringAfterLast('/')] = version
+                        stored[item] = version
                     }.isSuccess
                     if (ok) reply(201, """{"proof":"${VaultCrypto.hex(VaultCrypto.hmac(net, "stored".toByteArray(), id))}"}""") else reply(403, "{}")
                 }
@@ -4320,11 +4327,41 @@ class ScreensTest {
             assertTrue(gotA.first.contains("Secret one.mp4") && gotA.first.contains("keep"))
             assertTrue(gotA.second.contentEquals(File(android.net.Uri.parse(a.uri).path!!).readBytes()))
             assertEquals(VaultCrypto.CHUNK + 77, pc.stored[PcVaultExport.itemTag(VaultCrypto.netKey(key), b)]!!.second.size)
-            // Sent again: the PC vault has them, so nothing travels twice.
+            val firstReceipt = app.getSharedPreferences("pcvault", android.content.Context.MODE_PRIVATE)
+                .getString("lastSent_" + VaultCrypto.fingerprint(key), null)!!
+            Privacy.unlock()
+            assertEquals(b, PcVaultExport.lastSource(app, key, pc.base, firstReceipt))
+            assertEquals(null, PcVaultExport.lastSource(app, key, "http://other:8788", firstReceipt))
+            Privacy.unlock(decoy = true)
+            assertEquals(null, PcVaultExport.lastSource(app, key, pc.base, firstReceipt))
+            Privacy.unlock()
+            // The v1 name/size tag stays the same for revised metadata or changed bytes.
+            // Both have to reach the receiver before it can report verified storage.
+            Store.setTags(a, listOf("revised"))
+            val newClip = Store.addClip(a, 500, 800, 2, 4, null)
+            val changedBytes = kotlin.random.Random(3).nextBytes(a.size.toInt())
+            val otherPath = File(app.cacheDir, a.name).apply { writeBytes(changedBytes) }
+            val sameNameAndSize = a.copy(uri = android.net.Uri.fromFile(otherPath).toString())
             PcVaultExport.resetForTest()
-            val again = PcVaultExport.start(app, listOf(a, b), key, base = pc.base)!!
-            while (!again.finished && System.currentTimeMillis() < until) idle(2)
-            assertEquals(0 to 2, again.sent to again.skipped)
+            val again = PcVaultExport.start(app, listOf(a, sameNameAndSize), key, base = pc.base)!!
+            val secondDeadline = System.currentTimeMillis() + 20_000
+            while (!again.finished && System.currentTimeMillis() < secondDeadline) idle(2)
+            assertTrue("second upload finished", again.finished)
+            assertEquals(2 to 0, again.sent to again.skipped)
+            assertEquals(0, again.remaining)
+            val sentId = app.getSharedPreferences("pcvault", android.content.Context.MODE_PRIVATE)
+                .getString("lastSent_" + VaultCrypto.fingerprint(key), null)!!
+            val other = pc.versions[sentId]!!
+            assertTrue(other.second.contentEquals(changedBytes))
+            assertFalse("no annotations inherited from a different URI", other.first.contains("revised"))
+            val updated = pc.versions.values.single { it.first.contains("revised") && it.second.contentEquals(gotA.second) }
+            val clip = org.json.JSONObject(updated.first).getJSONArray("clips").getJSONObject(0)
+            assertEquals(newClip.id, clip.getString("id"))
+            assertEquals(2, clip.getInt("repeat"))
+            assertEquals(4, clip.getInt("rating"))
+            Privacy.unlock()
+            assertEquals("an ambiguous same-name Store record cannot supply another video's clips", null,
+                PcVaultExport.lastSource(app, key, pc.base, sentId))
         } finally {
             pc.stop()
             PcVaultExport.resetForTest()
@@ -4332,6 +4369,28 @@ class ScreensTest {
         assertEquals("http://192.168.1.20:8788", PcVaultExport.base(" 192.168.1.20 "))
         assertEquals("http://pc.local:9000", PcVaultExport.base("http://pc.local:9000/"))
         assertEquals(null, PcVaultExport.base("not an address"))
+    }
+
+    @Test fun pcVaultSelectionSurvivesRecreationWithoutPuttingPrivateItemsInTheIntent() {
+        val refs = (0..420).map { n -> VideoRef("file:///private/$n.mp4", "$n.mp4", n.toLong()) }
+        val intent = PcVaultActivity.intent(app, refs)
+        assertEquals(setOf(PcVaultActivity.EXTRA_SELECTION), intent.extras!!.keySet())
+        val id = intent.getStringExtra(PcVaultActivity.EXTRA_SELECTION)!!
+        val selections = PcVaultSelection
+        try {
+            assertEquals(refs, selections.read(app, id))
+            assertEquals(refs, selections.read(app, id))
+            val second = selections.write(app, refs.takeLast(2))
+            try {
+                assertEquals(refs.takeLast(2), selections.read(app, second))
+                assertEquals(refs.size, selections.read(app, id).size)
+            } finally {
+                selections.discard(app, second)
+            }
+        } finally {
+            selections.discard(app, id)
+        }
+        assertTrue(runCatching { selections.read(app, id) }.isFailure)
     }
 
     @Test fun thePcVaultKeyIsMadeBackedUpAsWordsAndRestored() {
@@ -4357,7 +4416,7 @@ class ScreensTest {
         val words = VaultCrypto.toWords(key)
         val shown = (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog)
         assertTrue(treeText(shown.window!!.decorView).contains("1. ${words[0]}"))
-        assertTrue("showing the words counts as a backup", VaultKey.backedUp(app))
+        assertFalse("viewing the words does not verify recovery", VaultKey.backedUp(app))
         // Another phone: the words bring the same key back.
         VaultKey.forget(app)
         assertTrue(key.contentEquals(VaultCrypto.fromWords(words.joinToString(" "))!!))

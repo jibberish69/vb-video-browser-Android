@@ -1,10 +1,6 @@
-# PC vault: what the phone sends, and what the PC side must do
+# PC vault transfer and remote cut protocol
 
-VB Player (Android) can send private videos to a "PC vault". The phone side is built
-(`app/src/main/java/app/videobrowser/player/pcvault/`). This document is the contract for the PC
-program, which is not written yet. Everything here is implemented and tested on the phone; the
-test `privateVideosAreSentEncryptedToThePcVaultOverTheNetwork` contains a small stand-in server
-that follows it.
+VB Player and the [desktop companion](../desktop/README.md) exchange encrypted video files over Wi-Fi or through a folder. Existing version 1 exports and key backups are supported.
 
 All numbers are big-endian. `·` means bytes joined together. Hex is lowercase.
 
@@ -67,7 +63,7 @@ chunk 0, 1, 2 …   each AES-256-GCM of up to chunkSize plain bytes, + 16-byte t
 
 A reader must reject the file if any tag fails, if the stream ends before a chunk marked last, or
 if data follows the last chunk. Read one chunk ahead to know which one is last. Reject `chunkSize`
-outside 1 to 64 MiB and `metaLen` outside 16 bytes to 4 MiB.
+outside 1 byte to 64 MiB and `metaLen` outside 16 bytes to 4 MiB.
 
 `meta` decrypts to UTF-8 JSON:
 
@@ -101,7 +97,7 @@ The phone refuses to send anything if the proof is wrong (the PC holds a differe
 
 ### `HEAD /vbv/1/item/<itemTag>`
 
-`200` if the PC vault already stores this video, `404` if not.
+Legacy lookup. The desktop receiver returns `404` so older clients upload the file for verification. The current sender always uploads. Filename and size alone cannot identify file contents or a new edit revision.
 `itemTag = HMAC(N, "item" · name (UTF-8) · "|" · size in decimal)`.
 
 ### `PUT /vbv/1/file/<fileId hex>`
@@ -119,25 +115,23 @@ The PC vault must:
 1. check `X-VBV-Auth` in constant time, and reject a time more than a few minutes off its own
    clock (replay);
 2. stream the body to a temporary file, verifying every chunk with the file key as it goes;
-3. only when the final chunk has verified, move the file into the vault and record the item tag;
+3. only when the final chunk has verified, publish the verified file and index its incoming file ID. The receiver deduplicates after checking both full contents and edit metadata;
 4. reply `201` with `{"proof":"<HMAC(N, \"stored\" · fileId bytes)>"}`.
 
-Any failure: delete the temporary file and reply `4xx` without a proof. The phone counts a video
+On failure, discard the incomplete upload and return an error without a proof. The phone counts a video
 as sent only after it has verified the proof.
 
-## 4. What the PC vault still needs to decide
+## 4. Remote cut and private return
 
-- how it stores files at rest (keeping the `.vbv` as received is the simplest: it is already
-  encrypted and seekable by chunk);
-- how it lets the user enter the key (backup file plus passphrase, or the 34 words) and where it
-  keeps it between runs;
-- playback (decrypting chunks on demand) and sending videos back to the phone, which the phone
-  side does not implement yet.
+`POST /vbv/1/cut` accepts UTF-8 JSON containing exactly `source` and `jobId` (32 lowercase hex characters each), and integer `startMs` and `endMs` specifying one half-open interval. A source is an uploaded or imported vault file ID, or the opaque ID of a video registered on the PC. The PC reads the registered file locally and verifies its content revision before rendering.
+
+Send `X-VBV-Time` as a 13-digit Unix timestamp in milliseconds and `X-VBV-Auth` as hex HMAC-SHA256 with N over ASCII `cut`, ASCII timestamp and the exact request body, in order. The PC accepts a maximum five-minute clock difference. On success it returns a complete encrypted phone copy with HTTP 200, Content-Length and `X-VBV-Result`. That header is hex HMAC-SHA256 with N over ASCII `cut-result`, the 16 job ID bytes and the 16 result file ID bytes. Android checks the proof, the authenticated final chunk and the decoded size before publishing its private copy. It also accepts the same encrypted format through the folder picker.
+
+The PC publishes a master and mobile result together. Retrying a completed job with the same parameters returns the stored result. Changed parameters for that ID or a changed registered source return 409. A busy PC returns 503 and a missing source returns 404. A completed master can be opened from the desktop companion. The Android return imports the video file. Full project or cross-device timeline restoration is outside this version.
 
 ## 5. Security notes
 
 - The phone's own vault is not encrypted at rest: it relies on Android's app-private storage and
   the PIN. Only what is sent to the PC is encrypted.
 - Anyone who holds `K` (the backup file with its passphrase, or the words) can open every file.
-- Plain HTTP reveals to others on the same network that a transfer is happening and how large it
-  is, not its contents or names.
+- The default HTTP transport exposes traffic sizes, timing, opaque identifiers and the requested cut times. Video bytes and exported names are encrypted. Use a trusted home LAN. The CLI also accepts an Android-trusted TLS certificate and key.

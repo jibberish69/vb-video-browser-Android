@@ -16,6 +16,7 @@ class VBApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        app.videobrowser.player.pcvault.PcRemoteCut.discardInterruptedImports(this)
         // 📱 Side by side on a wide screen: the library on the left, the player on the right.
         app.videobrowser.player.data.Prefs.init(this)
         app.videobrowser.player.ui.SideBySide.apply(this)

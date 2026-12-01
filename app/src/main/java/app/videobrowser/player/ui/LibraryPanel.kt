@@ -471,9 +471,13 @@ class LibraryPanel(
     }
 
     /** The private area: hidden files found on the phone, plus phone videos hidden in VB Player. */
+    private var privateReload = 0L
+
     private fun reloadPrivate() {
+        val reload = ++privateReload
         // 🎭 A decoy session: an empty private area (the phone isn't searched, nothing is changed).
-        if (Privacy.decoy) {
+        if (!Privacy.unlocked || Privacy.decoy) {
+            spinner.visibility = GONE
             stillInGallery = emptyList()
             all = emptyList()
             loaded = true
@@ -502,6 +506,8 @@ class LibraryPanel(
             val copied = runCatching { Vault.copiedFrom(app) }.getOrDefault(emptySet())
             val phone = runCatching { if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList() }.getOrDefault(emptyList())
             main.post {
+                // The scan can finish after locking, switching PINs or requesting a newer list.
+                if (reload != privateReload || !Privacy.unlocked || Privacy.decoy) return@post
                 spinner.visibility = GONE
                 // Hidden files belong to the private area, so they never show up anywhere else.
                 Store.setPrivate(hidden.videos, true)
@@ -667,7 +673,9 @@ class LibraryPanel(
      * without searching the phone again.
      */
     private fun visible(): List<VideoRef> =
-        if (privateMode) all.filter { Store.isPrivate(it.key) } else {
+        if (privateMode) {
+            if (Privacy.unlocked && !Privacy.decoy) all.filter { Store.isPrivate(it.key) } else emptyList()
+        } else {
             // 🙈 Folders left out (⚙ Settings → Library shows them again).
             val hidden = Prefs.hiddenFolders
             all.filterNot { Store.isPrivate(it.key) || (it.folder.isNotEmpty() && it.folder in hidden) }

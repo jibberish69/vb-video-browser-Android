@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -54,20 +55,45 @@ object VaultKey {
         wrap.unwrap(w).takeIf { it.size == VaultCrypto.KEY_BYTES }
     }.getOrNull()
 
-    /** Saves [key] as this phone's PC vault key. False: the phone's Keystore refused. */
+    /** Changes whenever a key is installed; a picker result must still belong to this key. */
+    fun generation(context: Context): String? = sp(context).getString("key", null)
+
+    private fun digest(key: ByteArray) =
+        Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(key), Base64.NO_WRAP)
+
+    /** A verifier also works after Keystore invalidation, when the wrapped key cannot be opened. */
+    fun matchesInstalled(context: Context, candidate: ByteArray): Boolean? {
+        val expected = sp(context).getString("keyDigest", null)
+        if (expected != null) return digest(candidate) == expected
+        // Older installations have no verifier. Compare the key directly if still readable.
+        return get(context)?.let { MessageDigest.isEqual(it, candidate) }
+    }
+
     fun set(context: Context, key: ByteArray): Boolean = runCatching {
         require(key.size == VaultCrypto.KEY_BYTES)
-        sp(context).edit().putString("key", Base64.encodeToString(wrap.wrap(key), Base64.NO_WRAP)).putBoolean("backedUp", false).apply()
-        true
+        sp(context).edit().putString("key", Base64.encodeToString(wrap.wrap(key), Base64.NO_WRAP))
+            .putString("keyDigest", digest(key)).remove("backedUp").remove("backupVerified")
+            .remove("backupFileSaved").remove("wordsShown").commit()
     }.getOrDefault(false)
 
-    /** Whether the key was saved to a file or its words shown since it was made: until then, losing the phone loses it. */
-    fun backedUp(context: Context) = sp(context).getBoolean("backedUp", false)
-    fun setBackedUp(context: Context) = sp(context).edit().putBoolean("backedUp", true).apply()
+    // The old backedUp flag could mean the user merely viewed the words. Never treat it as verified.
+    fun backedUp(context: Context) = sp(context).getBoolean("backupVerified", false)
+    fun status(context: Context): String = when {
+        backedUp(context) -> "recovery checked on this phone"
+        sp(context).getBoolean("backupFileSaved", false) -> "backup file saved · recovery unchecked"
+        sp(context).getBoolean("wordsShown", false) -> "recovery words shown · recovery unchecked"
+        sp(context).getBoolean("backedUp", false) -> "earlier backup · recovery unchecked"
+        else -> "not backed up yet"
+    }
+
+    fun recordFileSaved(context: Context) = sp(context).edit().putBoolean("backupFileSaved", true).apply()
+    fun recordWordsShown(context: Context) = sp(context).edit().putBoolean("wordsShown", true).apply()
+    fun recordVerified(context: Context) = sp(context).edit().putBoolean("backupVerified", true).apply()
 
     /** The PC vault's address on the home network, as last typed ("192.168.1.20:8788"). */
     fun address(context: Context): String = sp(context).getString("address", "") ?: ""
     fun setAddress(context: Context, a: String) = sp(context).edit().putString("address", a.trim()).apply()
 
-    fun forget(context: Context) = sp(context).edit().remove("key").remove("backedUp").apply()
+    fun forget(context: Context) = sp(context).edit().remove("key").remove("backedUp").remove("keyDigest")
+        .remove("wordsShown").remove("backupFileSaved").remove("backupVerified").apply()
 }

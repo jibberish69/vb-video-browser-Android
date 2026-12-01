@@ -784,7 +784,7 @@ object Store {
 
     /** JSON in and out, kept apart so it can be tested on its own. */
     object Codec {
-        private fun putRef(o: JSONObject, ref: VideoRef): JSONObject {
+        internal fun putRef(o: JSONObject, ref: VideoRef): JSONObject {
             o.put("uri", ref.uri)
             o.put("name", ref.name)
             o.put("size", ref.size)
@@ -797,7 +797,7 @@ object Store {
             return o
         }
 
-        private fun refOf(o: JSONObject) = VideoRef(
+        internal fun refOf(o: JSONObject) = VideoRef(
             uri = o.optString("uri"),
             name = o.optString("name"),
             size = o.optLong("size", -1),
@@ -850,6 +850,18 @@ object Store {
                 .apply { if (bin.isNotEmpty()) put("bin", videosJson(bin)) }.toString()
         }
 
+        internal fun clipsJson(clips: List<Clip>, includeEmptyLabels: Boolean = false): JSONArray =
+            JSONArray().apply {
+                for (clip in clips) {
+                    val item = JSONObject().put("id", clip.id).put("start", clip.start).put("end", clip.end)
+                        .put("repeat", clip.repeat).put("rating", clip.rating).put("on", clip.on).put("created", clip.created)
+                    if (includeEmptyLabels || clip.name.isNotEmpty()) item.put("name", clip.name)
+                    if (includeEmptyLabels || clip.tags.isNotEmpty()) item.put("tags", JSONArray(clip.tags))
+                    clip.zoom?.let { item.put("zoom", zoomJson(it)) }
+                    put(item)
+                }
+            }
+
         /** Each video's saved record, by key. */
         private fun videosJson(records: Map<String, VideoRecord>): JSONObject {
             val vids = JSONObject()
@@ -869,22 +881,7 @@ object Store {
                 if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
                 if (r.sound > 0) o.put("sound", r.sound)
                 if (r.marks.isNotEmpty()) o.put("marks", JSONArray(r.marks))
-                val clips = JSONArray()
-                for (c in r.clips) {
-                    val co = JSONObject()
-                    co.put("id", c.id)
-                    co.put("start", c.start)
-                    co.put("end", c.end)
-                    co.put("repeat", c.repeat)
-                    co.put("rating", c.rating)
-                    co.put("on", c.on)
-                    co.put("created", c.created)
-                    if (c.name.isNotEmpty()) co.put("name", c.name)
-                    if (c.tags.isNotEmpty()) co.put("tags", JSONArray(c.tags))
-                    c.zoom?.let { z -> co.put("zoom", zoomJson(z)) }
-                    clips.put(co)
-                }
-                o.put("clips", clips)
+                o.put("clips", clipsJson(r.clips))
                 vids.put(key, o)
             }
             return vids

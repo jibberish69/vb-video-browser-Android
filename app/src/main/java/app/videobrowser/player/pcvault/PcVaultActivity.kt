@@ -6,6 +6,10 @@ import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import androidx.lifecycle.Lifecycle
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -41,33 +45,101 @@ class PcVaultActivity : VBActivity() {
     private val guard = Privacy.Guard(this)
     private lateinit var list: LinearLayout
     private var refs: List<VideoRef> = emptyList()
-    private val changed = { if (!isDestroyed) paint() }
-    /** The key's backup text, waiting for the place to save it. */
+    private var loadingSelection = false
+    private val changed = { if (canOperate() && ::list.isInitialized) paint() }
+    private var sensitiveDialog: AlertDialog? = null
     private var pendingBackup: String? = null
+    private var backupGeneration: String? = null
+    private var readGeneration: String? = null
+    private var folderGeneration: String? = null
+    private var pendingFolder: Uri? = null
+
+    private fun realSession() = Privacy.unlocked && !Privacy.decoy && !isFinishing && !isDestroyed
+
+    private fun canOperate() = realSession() && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    private fun message(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    private fun protectedDialog(builder: AlertDialog.Builder): AlertDialog {
+        sensitiveDialog?.dismiss()
+        return builder.create().also {
+            sensitiveDialog = it
+            it.setOnDismissListener { closed -> if (sensitiveDialog === closed) sensitiveDialog = null }
+            it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            it.show()
+        }
+    }
+
+    private fun compatibleResult(generation: String?): Boolean =
+        canOperate() && VaultKey.generation(this) == generation
 
     private val saveKey = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val text = pendingBackup
+        val generation = backupGeneration
         pendingBackup = null
-        if (uri == null || text == null) return@registerForActivityResult
-        val ok = runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray()) } }.isSuccess
-        if (ok) VaultKey.setBackedUp(this)
-        Toast.makeText(this, if (ok) "🔑 Key backup saved. Keep it and its passphrase somewhere safe: the PC vault needs both." else "Couldn't save the backup there", Toast.LENGTH_LONG).show()
-        paint()
+        backupGeneration = null
+        if (uri == null || text == null || generation == null || !compatibleResult(generation)) return@registerForActivityResult
+        val app = applicationContext
+        Thread {
+            val saved = runCatching {
+                app.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            }.isSuccess
+            runOnUiThread {
+                if (saved && VaultKey.generation(app) == generation) VaultKey.recordFileSaved(app)
+                if (!compatibleResult(generation)) return@runOnUiThread
+                message(if (saved) "Backup file saved. Check recovery with the saved file and passphrase." else "Couldn’t save the backup file.")
+                paint()
+            }
+        }.start()
     }
+
     private val openKey = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@registerForActivityResult
-        val text = runCatching { contentResolver.openInputStream(uri)!!.use { it.readBytes().take(8192).toByteArray().toString(Charsets.UTF_8) } }.getOrNull()
-        if (text == null) { Toast.makeText(this, "Couldn't read that file", Toast.LENGTH_LONG).show(); return@registerForActivityResult }
-        askPassphrase("🔑 The backup's passphrase", confirm = false) { pass ->
-            val key = VaultCrypto.unlockKey(text, pass)
-            if (key == null) Toast.makeText(this, "That isn't a key backup, or the passphrase is wrong", Toast.LENGTH_LONG).show()
-            else restored(key)
-        }
+        val generation = readGeneration
+        if (uri == null || !compatibleResult(generation)) return@registerForActivityResult
+        Thread {
+            val text = runCatching {
+                contentResolver.openInputStream(uri)!!.use(VaultBackupInput::read)
+            }.getOrNull()
+            runOnUiThread {
+                if (!compatibleResult(generation)) return@runOnUiThread
+                if (text == null) {
+                    message("Choose a readable .vbkey backup of 8 KiB or less.")
+                } else {
+                    askPassphrase("🔑 Backup passphrase", confirm = false) { pass ->
+                        Thread {
+                            val key = try { VaultCrypto.unlockKey(text, pass) } finally { pass.fill('\u0000') }
+                            runOnUiThread recovered@{
+                                if (!compatibleResult(generation)) return@recovered
+                                if (key == null) message("The file or passphrase could not unlock a backup key.")
+                                else acceptRecovery(key, generation)
+                            }
+                        }.start()
+                    }
+                }
+            }
+        }.start()
     }
+
+    private fun chooseBackupFile() {
+        if (!canOperate()) return
+        readGeneration = VaultKey.generation(this)
+        guard.expectReturn()
+        openKey.launch(arrayOf("*/*"))
+    }
+
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        val key = VaultKey.get(this)
-        if (tree == null || key == null) return@registerForActivityResult
-        PcVaultExport.start(this, refs, key, tree = tree)
+        if (tree == null || !realSession()) return@registerForActivityResult
+        pendingFolder = tree
+        startFolderWhenReady()
+    }
+
+    private fun startFolderWhenReady() {
+        val tree = pendingFolder ?: return
+        if (loadingSelection || !canOperate()) return
+        pendingFolder = null
+        if (!compatibleResult(folderGeneration)) return
+        val key = VaultKey.get(this) ?: return
+        if (refs.isNotEmpty()) PcVaultExport.start(this, refs, key, tree = tree)
         paint()
     }
 
@@ -76,11 +148,36 @@ class PcVaultActivity : VBActivity() {
         Prefs.init(this)
         Store.init(this)
         guard.create()
-        // 🎭 Under the decoy PIN there is nothing to send and no key to show.
-        if (Privacy.decoy) { finish(); return }
-        @Suppress("DEPRECATION")
-        refs = (intent.getParcelableArrayListExtra<VideoRef>(EXTRA_REFS) ?: arrayListOf()).filter { Store.isPrivate(it.key) && !it.isRemote }
-        savedInstanceState?.getString("pendingBackup")?.let { pendingBackup = it }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (!realSession()) { finish(); return }
+        pendingBackup = savedInstanceState?.getString("pendingBackup")
+        backupGeneration = savedInstanceState?.getString("backupGeneration")
+        readGeneration = savedInstanceState?.getString("readGeneration")
+        folderGeneration = savedInstanceState?.getString("folderGeneration")
+        pendingFolder = savedInstanceState?.getString("pendingFolder")?.let(Uri::parse)
+        val selection = intent.getStringExtra(EXTRA_SELECTION)
+        if (selection != null) {
+            loadingSelection = true
+            Thread {
+                val selected = runCatching { PcVaultSelection.read(this, selection) }.getOrNull()
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    if (!realSession()) { finish(); return@runOnUiThread }
+                    loadingSelection = false
+                    if (selected == null) {
+                        message("The saved selection could not be opened. Select the videos again.")
+                        finish()
+                    } else {
+                        refs = selected.filter { Store.isPrivate(it.key) && !it.isRemote }
+                        paint()
+                        startFolderWhenReady()
+                    }
+                }
+            }.start()
+        } else {
+            @Suppress("DEPRECATION")
+            refs = (intent.getParcelableArrayListExtra<VideoRef>(EXTRA_REFS) ?: arrayListOf()).filter { Store.isPrivate(it.key) && !it.isRemote }
+        }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -107,25 +204,46 @@ class PcVaultActivity : VBActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         pendingBackup?.let { outState.putString("pendingBackup", it) }
+        backupGeneration?.let { outState.putString("backupGeneration", it) }
+        folderGeneration?.let { outState.putString("folderGeneration", it) }
+        pendingFolder?.let { outState.putString("pendingFolder", it.toString()) }
+        readGeneration?.let { outState.putString("readGeneration", it) }
     }
 
     override fun onStart() {
         super.onStart()
+        if (!realSession()) { finish(); return }
         if (!guard.start()) return
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         PcVaultExport.addListener(changed)
         if (::list.isInitialized) paint()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (realSession()) startFolderWhenReady()
+    }
+
     override fun onStop() {
         super.onStop()
+        sensitiveDialog?.dismiss()
+        sensitiveDialog = null
         PcVaultExport.removeListener(changed)
         guard.stop()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            PcVaultSelection.discard(this, intent.getStringExtra(EXTRA_SELECTION))
+        }
+        super.onDestroy()
     }
 
     private fun head(s: String) = list.addView(text(s, 15f, R.color.text, bold = true).apply { setPadding(0, dp(14), 0, dp(4)) })
     private fun note(s: String) = list.addView(text(s, 13f, R.color.muted), lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
 
     private fun paint() {
+        if (!realSession()) { finish(); return }
         list.removeAllViews()
         val has = VaultKey.has(this)
         val key = if (has) VaultKey.get(this) else null
@@ -135,23 +253,28 @@ class PcVaultActivity : VBActivity() {
                 note("Videos sent to the PC are locked with one key, made on this phone. The PC vault needs the same key to open them, so it is backed up two ways: a small file locked with a passphrase, and a list of words to write down.")
                 list.addView(pill("🔑 Make the key", primary = true) { makeKey() }.named("pcv:make"), lp(WRAP, WRAP))
                 note("\nHave a key already (another phone, or a reinstall)?")
-                list.addView(pill("📂 Restore from a backup file…") { guard.expectReturn(); openKey.launch(arrayOf("*/*")) }.named("pcv:restoreFile"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
+                list.addView(pill("📂 Restore from a backup file…") { chooseBackupFile() }.named("pcv:restoreFile"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
                 list.addView(pill("🔤 Restore from the words…") { askWords() }.named("pcv:restoreWords"), lp(WRAP, WRAP))
                 return
             }
             key == null -> {
                 note("This phone can't unlock its saved key any more (that happens after the phone's screen lock is reset, or the app's data is moved to another phone). Restore it from your backup; the videos already on the PC are not affected.")
-                list.addView(pill("📂 Restore from a backup file…", primary = true) { guard.expectReturn(); openKey.launch(arrayOf("*/*")) }.named("pcv:restoreFile"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
+                list.addView(pill("📂 Restore from a backup file…", primary = true) { chooseBackupFile() }.named("pcv:restoreFile"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
                 list.addView(pill("🔤 Restore from the words…") { askWords() }.named("pcv:restoreWords"), lp(WRAP, WRAP))
                 return
             }
         }
         key!!
-        list.addView(text("Key ${VaultCrypto.fingerprint(key)}" + if (VaultKey.backedUp(this)) " · backed up ✓" else " · ⚠ not backed up yet", 14f, R.color.text, bold = true).named("pcv:key"))
-        note(if (VaultKey.backedUp(this)) "The PC vault shows the same eight characters when it has this key."
-            else "Back it up now: without a backup, losing or resetting this phone means videos already on the PC can never be opened.")
+        list.addView(text("Key ${VaultCrypto.fingerprint(key)} · ${VaultKey.status(this)}", 14f, R.color.text, bold = true).named("pcv:key"))
+        note("Keep the passphrase or recovery words somewhere safe. Check either backup here by entering it again.")
         list.addView(pill("💾 Back up to a file…", primary = !VaultKey.backedUp(this)) { backupToFile(key) }.named("pcv:backupFile"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
         list.addView(pill("🔤 Show the recovery words") { showWords(key) }.named("pcv:words"), lp(WRAP, WRAP))
+        list.addView(pill("Check a saved backup file…") { chooseBackupFile() }.named("pcv:checkFile"), lp(WRAP, WRAP))
+        list.addView(pill("Check my written words…") { askWords() }.named("pcv:checkWords"), lp(WRAP, WRAP))
+
+        list.addView(pill("✂ Edit a video on the PC…") {
+            if (canOperate()) startActivity(Intent(this, PcRemoteCutActivity::class.java))
+        }.named("pcv:remoteEdit"), lp(WRAP, WRAP))
 
         head("📤 Send to the PC vault")
         val job = PcVaultExport.current
@@ -164,12 +287,17 @@ class PcVaultActivity : VBActivity() {
         }
         if (job != null) {
             val parts = listOfNotNull(
-                "✓ ${job.sent} sent to ${job.where}",
-                if (job.skipped > 0) "${job.skipped} passed over (there already, or no longer private)" else null,
+                "${job.sent} of ${job.refs.size} sent to ${job.where}",
+                if (job.remaining > 0) "${job.remaining} pending" else null,
+                if (job.skipped > 0) "${job.skipped} no longer eligible" else null,
                 if (job.cancelled) "stopped" else null,
                 if (job.failed.isNotEmpty()) "⚠ ${job.failed.size} failed: " + job.failed.take(3).joinToString("; ") { "${it.first.name} (${it.second})" } else null,
             )
             list.addView(text(parts.joinToString(" · "), 14f, R.color.text).named("pcv:result"), lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+        }
+        if (loadingSelection) {
+            note("Loading the selected videos…")
+            return
         }
         if (refs.isEmpty()) {
             note("No videos picked. In the private area, long-press the videos to send, then ⋯ → 🖥 Send to the PC vault (or ⋮ → 🖥 PC vault to send them all).")
@@ -186,6 +314,7 @@ class PcVaultActivity : VBActivity() {
         }
         list.addView(address, lp(MATCH, WRAP))
         list.addView(pill("📶 Send over Wi-Fi", primary = true) {
+            if (!canOperate()) return@pill
             val base = PcVaultExport.base(address.text.toString())
             if (base == null) { Toast.makeText(this, "Type the address the PC vault shows, like 192.168.1.20:${PcVaultExport.DEFAULT_PORT}", Toast.LENGTH_LONG).show(); return@pill }
             VaultKey.setAddress(this, address.text.toString())
@@ -193,11 +322,18 @@ class PcVaultActivity : VBActivity() {
             paint()
         }.named("pcv:wifi"), lp(WRAP, WRAP).apply { topMargin = dp(4); bottomMargin = dp(6) })
         note("The phone and the PC must be on the same Wi-Fi, with the PC vault program open and holding this key.")
-        list.addView(pill("📁 Save encrypted files to a folder…") { guard.expectReturn(); pickFolder.launch(null) }.named("pcv:folder"), lp(WRAP, WRAP))
+        list.addView(pill("📁 Save encrypted files to a folder…") {
+            if (canOperate()) {
+                folderGeneration = VaultKey.generation(this)
+                guard.expectReturn()
+                pickFolder.launch(null)
+            }
+        }.named("pcv:folder"), lp(WRAP, WRAP))
         note("For a USB drive, an SD card or a cloud folder: files named with random letters and ending .vbv, which only the PC vault with this key can open.")
     }
 
     private fun makeKey() {
+        if (!canOperate() || VaultKey.has(this)) return
         if (!VaultKey.set(this, VaultCrypto.newKey())) {
             Toast.makeText(this, "This phone's secure storage refused to keep a key", Toast.LENGTH_LONG).show()
             return
@@ -206,24 +342,58 @@ class PcVaultActivity : VBActivity() {
         VaultKey.get(this)?.let { backupToFile(it) }
     }
 
-    private fun restored(key: ByteArray) {
-        if (!VaultKey.set(this, key)) { Toast.makeText(this, "This phone's secure storage refused to keep the key", Toast.LENGTH_LONG).show(); return }
-        VaultKey.setBackedUp(this)
-        Toast.makeText(this, "🔑 Key ${VaultCrypto.fingerprint(key)} restored", Toast.LENGTH_LONG).show()
-        paint()
+    private fun acceptRecovery(key: ByteArray, generation: String?) {
+        if (!compatibleResult(generation)) return
+        val matches = VaultKey.matchesInstalled(this, key)
+        if (matches == false) {
+            message("This backup belongs to a different vault key.")
+            return
+        }
+        val installed = VaultKey.get(this)
+        if (installed != null) {
+            if (!java.security.MessageDigest.isEqual(installed, key)) {
+                message("This backup belongs to a different vault key.")
+                return
+            }
+            VaultKey.recordVerified(this)
+            message("Recovery checked. The backup opens the current vault key.")
+            paint()
+            return
+        }
+        fun install() {
+            if (!compatibleResult(generation)) return
+            if (!VaultKey.set(this, key)) { message("This phone could not store the recovered key."); return }
+            VaultKey.recordVerified(this)
+            message("Key ${VaultCrypto.fingerprint(key)} recovered. Compare it with the key on your PC.")
+            paint()
+        }
+        // An old, unreadable wrapped key has no digest to compare against.
+        if (generation != null && matches == null) {
+            protectedDialog(AlertDialog.Builder(this)
+                .setTitle("Use recovered key ${VaultCrypto.fingerprint(key)}?")
+                .setMessage("Compare this fingerprint with the key on your PC before replacing the unreadable key on this phone.")
+                .setPositiveButton("Use recovered key") { _, _ -> install() }
+                .setNegativeButton("Cancel", null))
+        } else install()
     }
 
-    private fun backupToFile(key: ByteArray) = askPassphrase("💾 A passphrase for the key backup", confirm = true) { pass ->
-        // Stretching the passphrase takes a moment: off the main thread.
-        Thread {
-            val text = VaultCrypto.lockKey(key, pass)
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                pendingBackup = text
-                guard.expectReturn()
-                saveKey.launch("vb-pc-vault-${VaultCrypto.fingerprint(key)}.vbkey")
-            }
-        }.start()
+    private fun backupToFile(key: ByteArray) {
+        if (!canOperate()) return
+        val generation = VaultKey.generation(this) ?: return
+        askPassphrase("💾 A passphrase for the key backup", confirm = true) { pass ->
+            Thread {
+                val text = try { runCatching { VaultCrypto.lockKey(key, pass) }.getOrNull() }
+                    finally { pass.fill('\u0000') }
+                runOnUiThread {
+                    if (!compatibleResult(generation)) return@runOnUiThread
+                    if (text == null) { message("Could not create the key backup."); return@runOnUiThread }
+                    pendingBackup = text
+                    backupGeneration = generation
+                    guard.expectReturn()
+                    saveKey.launch("vb-pc-vault-${VaultCrypto.fingerprint(key)}.vbkey")
+                }
+            }.start()
+        }
     }
 
     internal fun askPassphrase(title: String, confirm: Boolean, then: (CharArray) -> Unit): AlertDialog {
@@ -231,6 +401,7 @@ class PcVaultActivity : VBActivity() {
             this.hint = hint
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine()
+            protectInput(this)
             named(name)
         }
         val a = field("Passphrase", "pcv:pass")
@@ -242,9 +413,10 @@ class PcVaultActivity : VBActivity() {
             addView(a)
             if (confirm) addView(b)
         }
-        val d = AlertDialog.Builder(this).setTitle(title).setView(box)
-            .setPositiveButton("OK", null).setNegativeButton("Cancel", null).show()
+        val d = protectedDialog(AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setPositiveButton("OK", null).setNegativeButton("Cancel", null))
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (!canOperate()) { d.dismiss(); return@setOnClickListener }
             val p = a.text.toString()
             when {
                 confirm && p.length < MIN_PASS -> Toast.makeText(this, "At least $MIN_PASS characters", Toast.LENGTH_SHORT).show()
@@ -256,38 +428,50 @@ class PcVaultActivity : VBActivity() {
         return d
     }
 
-    private fun showWords(key: ByteArray): AlertDialog {
+    private fun showWords(key: ByteArray) {
+        if (!canOperate()) return
         val words = VaultCrypto.toWords(key)
         val shown = words.chunked(4).mapIndexed { i, row -> row.mapIndexed { j, w -> "${i * 4 + j + 1}. $w" }.joinToString("   ") }.joinToString("\n")
-        VaultKey.setBackedUp(this)
-        return AlertDialog.Builder(this)
+        VaultKey.recordWordsShown(this)
+        protectedDialog(AlertDialog.Builder(this)
             .setTitle("🔤 Recovery words for key ${VaultCrypto.fingerprint(key)}")
             .setMessage("Write these ${words.size} words down in order, on paper, and keep it somewhere safe. Anyone who has them can open the videos sent to the PC.\n\n$shown")
-            .setPositiveButton("I've written them down") { _, _ -> paint() }
-            .show()
+            .setPositiveButton("Done") { _, _ -> if (canOperate()) paint() })
     }
 
-    private fun askWords(): AlertDialog {
+    private fun protectInput(input: EditText) {
+        input.isSaveEnabled = false
+        input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        input.imeOptions = input.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    }
+
+    private fun askWords() {
+        if (!canOperate()) return
+        val generation = VaultKey.generation(this)
+        val check = VaultKey.get(this) != null
         val typed = EditText(this).apply {
             hint = "The ${VaultCrypto.KEY_BYTES + 2} words, in order"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            protectInput(this)
             minLines = 4
             named("pcv:wordsIn")
         }
-        val d = AlertDialog.Builder(this).setTitle("🔤 Restore the key from its words")
+        val d = protectedDialog(AlertDialog.Builder(this).setTitle(if (check) "Check recovery words" else "🔤 Restore the key from its words")
             .setView(LinearLayout(this).apply { setPadding(dp(20), dp(4), dp(20), 0); addView(typed, lp(MATCH, WRAP)) })
-            .setPositiveButton("Restore", null).setNegativeButton("Cancel", null).show()
+            .setPositiveButton(if (check) "Check" else "Restore", null).setNegativeButton("Cancel", null))
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (!compatibleResult(generation)) { d.dismiss(); return@setOnClickListener }
             val key = VaultCrypto.fromWords(typed.text.toString())
             if (key == null) Toast.makeText(this, "Those words don't make a key: check the spelling and the order", Toast.LENGTH_LONG).show()
-            else { d.dismiss(); restored(key) }
+            else { d.dismiss(); acceptRecovery(key, generation) }
         }
-        return d
     }
 
     companion object {
+        const val EXTRA_SELECTION = "pcVaultSelection"
         const val EXTRA_REFS = "refs"
         const val MIN_PASS = 10
-        fun intent(context: Context, refs: List<VideoRef>) = Intent(context, PcVaultActivity::class.java).putParcelableArrayListExtra(EXTRA_REFS, ArrayList(refs))
+        fun intent(context: Context, refs: List<VideoRef>): Intent = Intent(context, PcVaultActivity::class.java)
+            .putExtra(EXTRA_SELECTION, PcVaultSelection.write(context, refs))
     }
 }

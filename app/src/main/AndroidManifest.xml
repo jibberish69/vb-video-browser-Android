@@ -129,6 +129,9 @@
         <activity
             android:name=".pcvault.PcVaultActivity"
             android:exported="false" />
+        <activity
+            android:name=".pcvault.PcRemoteCutActivity"
+            android:exported="false" />
         <!-- 🧩 The Continue watching widget for the home screen. -->
         <receiver
             android:name=".ui.ContinueWidget"

@@ -1,6 +1,10 @@
 package app.videobrowser.player.ui
 
 import android.content.Intent
+import androidx.lifecycle.Lifecycle
+import app.videobrowser.player.pcvault.PcRemoteCutJobs
+import app.videobrowser.player.pcvault.PcVaultActivity
+import app.videobrowser.player.pcvault.PcVaultSelection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -39,6 +43,15 @@ import app.videobrowser.player.util.text
 class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     private val guard = Privacy.Guard(this)
     private lateinit var library: LibraryPanel
+    private var seenImports = PcRemoteCutJobs.importGeneration
+    private val importsChanged = {
+        val now = PcRemoteCutJobs.importGeneration
+        if (now != seenImports && Privacy.unlocked && !Privacy.decoy && !isFinishing) {
+            seenImports = now
+            library.reload()
+        }
+    }
+    private var preparingPcSelection = false
     private var waitingForFilesAccess = false
     private var reportNextScan = false
     private val actions = VideoActions(this, beforeSystemPrompt = { guard.expectReturn() }, onVaultChanged = { library.reload() }) { library.removeDeleted(it) }
@@ -93,7 +106,9 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onStart() {
         super.onStart()
-        guard.start()
+        if (!guard.start()) return
+        PcRemoteCutJobs.observe(importsChanged)
+        importsChanged()
     }
 
     override fun onPause() {
@@ -114,6 +129,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     override fun onStop() {
+        PcRemoteCutJobs.remove(importsChanged)
         super.onStop()
         Store.flush()
         guard.stop()
@@ -163,8 +179,24 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
     override fun onSendToPc(refs: List<VideoRef>) {
-        // Many videos: too much for the screen's own saved state, so only what was asked for goes along (at most a few hundred).
-        startActivity(app.videobrowser.player.pcvault.PcVaultActivity.intent(this, refs.filter { !it.isRemote }.take(400)))
+        if (preparingPcSelection || Privacy.decoy || !Privacy.unlocked) return
+        preparingPcSelection = true
+        val selected = refs.filterNot { it.isRemote }
+        Thread({
+            val result = runCatching { PcVaultActivity.intent(applicationContext, selected) }
+            runOnUiThread {
+                preparingPcSelection = false
+                val next = result.getOrNull()
+                if (isFinishing || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                    !Privacy.unlocked || Privacy.decoy) {
+                    PcVaultSelection.discard(this, next?.getStringExtra(PcVaultActivity.EXTRA_SELECTION))
+                } else if (next != null) {
+                    startActivity(next)
+                } else {
+                    Toast.makeText(this, "Couldn't prepare the selected videos. Check the phone's free space and try again.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }, "pcvault-selection").start()
     }
 
     override fun onRename(ref: VideoRef) = actions.rename(ref)
