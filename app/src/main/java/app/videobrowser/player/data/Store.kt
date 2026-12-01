@@ -211,7 +211,8 @@ object Store {
         r.speed = speed
         changed()
     }
-    fun speed(key: String): Float = get(key)?.speed ?: 1f
+    /** The speed chosen for the video, or null when none was (it starts at the usual speed). */
+    fun speed(key: String): Float? = get(key)?.speed?.takeIf { it > 0f }
 
     /** 🏷 A video's own tags, and every tag videos carry (most used first), for this area. */
     fun tags(key: String): List<String> = get(key)?.tags ?: emptyList()
@@ -682,7 +683,7 @@ object Store {
         if (into.subs.isEmpty() && from.subs.isNotEmpty()) { into.subs = from.subs; into.subsShiftMs = from.subsShiftMs }
         if (into.look.isPlain) into.look = from.look
         if (into.sound == 0) into.sound = from.sound
-        if (into.speed == 1f) into.speed = from.speed
+        if (into.speed == 0f) into.speed = from.speed
         into.tags = (into.tags + from.tags).distinctBy { it.lowercase() }
         from.log.filter { it !in into.log }.let { into.log.addAll(it); into.log.sortBy { s -> s.substringBefore('|').toLongOrNull() ?: 0 } }
     }
@@ -756,7 +757,8 @@ object Store {
             while (it.hasNext()) {
                 val r = it.next()
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0
-                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.ref.key !in privateKeys) it.remove()
+                // 🏷 ⏱ Tags, a chosen speed and the file's history aren't watch history: their records stay.
+                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.tags.isEmpty() && r.speed == 0f && r.log.isEmpty() && r.ref.key !in privateKeys) it.remove()
             }
             // 🗑 And the videos waiting in Recently deleted: restoring one doesn't bring its history back.
             for (r in bin.values) { r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0 }
@@ -857,7 +859,7 @@ object Store {
                 o.put("fav", r.fav)
                 o.put("playMs", r.playMs)
                 if (r.done > 0) o.put("done", r.done)
-                if (r.speed != 1f) o.put("speed", r.speed.toDouble())
+                if (r.speed > 0f) o.put("speed", r.speed.toDouble())
                 if (r.tags.isNotEmpty()) o.put("tags", JSONArray(r.tags))
                 if (r.log.isNotEmpty()) o.put("log", JSONArray(r.log))
                 if (r.loopClips) o.put("loopClips", true)
@@ -984,7 +986,7 @@ object Store {
                     fav = o.optBoolean("fav"),
                     playMs = o.optLong("playMs"),
                     done = o.optLong("done"),
-                    speed = o.optDouble("speed", 1.0).toFloat().takeIf { it in 0.1f..8f } ?: 1f,
+                    speed = o.optDouble("speed", 0.0).toFloat().takeIf { it in 0.1f..8f } ?: 0f,
                     tags = o.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
                     log = o.optJSONArray("log")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toMutableList() } ?: mutableListOf(),
                     clips = clips,

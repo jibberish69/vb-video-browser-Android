@@ -107,8 +107,8 @@ class VideoRecord(
     var playMs: Long = 0,
     /** When the video itself (not a clip loop or an edit of it) was last played to its end; 0: never. */
     var done: Long = 0,
-    /** ⏱ The speed it was last played at (1: normal), to open at again. */
-    var speed: Float = 1f,
+    /** ⏱ The speed chosen for it (1: normal), to open at again; 0: none chosen, so the usual starting speed. */
+    var speed: Float = 0f,
     /** 🏷 The video's own tags (its clips have theirs). */
     var tags: List<String> = emptyList(),
     /** 🧾 What was done to the file, newest last: "when|what" (trimmed, cut, turned, shrunk, renamed). */

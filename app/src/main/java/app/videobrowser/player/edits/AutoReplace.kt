@@ -29,6 +29,9 @@ class AutoReplace(
         for (d in Exports.history()) {
             if (d.editId !in Exports.autoReplace) continue
             if (d.private && !private()) continue
+            // 🎭 Under the decoy PIN the private area looks empty: a private original is neither asked about
+            // nor deleted there. It waits for a real session.
+            if (d.private && app.videobrowser.player.data.Privacy.decoy) continue
             Exports.autoReplace -= d.editId
             val made = d.video ?: continue
             val original = d.original ?: continue

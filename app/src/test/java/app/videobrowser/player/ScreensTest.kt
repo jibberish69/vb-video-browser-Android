@@ -4383,6 +4383,12 @@ class ScreensTest {
         Exports.changed(); idle()
         assertEquals(ref(0).key, t.ref!!.key)
         assertTrue("file-bad" !in Exports.autoReplace && "file-bad" !in Exports.replaced)
+        // 🎭 A private one, under the decoy PIN: left for a real session.
+        Exports.autoReplace += "file-priv"
+        Exports.last = Exports.Done("file-priv", "Trimmed", true, made, null, original = ref(0), made = Exports.Made.TRIM)
+        Exports.changed(); idle()
+        assertTrue("a public player leaves private ones alone", "file-priv" in Exports.autoReplace)
+        Exports.autoReplace -= "file-priv"
         Exports.autoReplace += "file-ok"
         Exports.last = Exports.Done("file-ok", "Trimmed", false, made, null, original = ref(0), made = Exports.Made.TRIM, source = listOf(EditPart(ref(0), 20_000, 180_000)))
         Exports.changed(); idle()

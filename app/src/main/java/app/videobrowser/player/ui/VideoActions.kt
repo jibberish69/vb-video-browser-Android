@@ -385,7 +385,9 @@ class VideoActions(
                     onRenamed?.invoke(ref, to)
                     if (!quiet) Toast.makeText(activity, "✏ Renamed to “${to.name}”", Toast.LENGTH_SHORT).show()
                 }.onFailure { e ->
-                    // Quietly keeps the name it has.
+                    // ✏ Rename all: one Android won't let be renamed without asking says so (renamed on its own, it asks).
+                    if (quiet && log) Toast.makeText(activity, "Couldn't rename “${ref.name}”: another app made it. Rename it on its own and Android will ask for your OK.", Toast.LENGTH_LONG).show()
+                    // Otherwise it quietly keeps the name it has.
                     if (quiet) return@onFailure
                     val sender = if (askAgain && e is SecurityException) writeRequest(Uri.parse(ref.uri), e) else null
                     if (sender != null) {
@@ -762,7 +764,7 @@ class VideoActions(
             if (rec.pos > 0) rows += "Stopped at" to Format.dur(rec.pos)
             if (rec.clips.isNotEmpty()) rows += "Clips" to rec.clips.size.toString()
             if (rec.tags.isNotEmpty()) rows += "Tags" to rec.tags.joinToString(", ")
-            if (rec.speed != 1f) rows += "Opens at" to Format.speed(rec.speed)
+            if (rec.speed > 0f && rec.speed != 1f) rows += "Opens at" to Format.speed(rec.speed)
             // 🧾 What was done to the file, newest first.
             Store.log(ref.key).asReversed().forEachIndexed { i, (at, what) -> rows += (if (i == 0) "History" else "") to "${Format.date(at)}: $what" }
         }

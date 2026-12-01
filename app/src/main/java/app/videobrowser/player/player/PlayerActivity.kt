@@ -873,7 +873,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     override fun onVideoReady(tile: VideoTile) {
         if (tile.mode == VideoTile.Mode.NORMAL) tile.ref?.let { r ->
             // ⏱ At the speed it was last played at.
-            if (Prefs.rememberSpeed) Store.speed(r.key).takeIf { it != 1f && it != tile.player.playbackParameters.speed }?.let { tile.setSpeed(it) }
+            if (Prefs.rememberSpeed) Store.speed(r.key)?.takeIf { it != tile.player.playbackParameters.speed }?.let { tile.setSpeed(it) }
             // ⏭ Its Main part is known (kept as a clip, the file untouched): the intro can be skipped in one tap.
             val main = Store.clips(r.key).firstOrNull { it.name == app.videobrowser.player.player.ClipNames.MAIN }
             if (main != null && main.start >= 3_000 && tile.loop == null && tile.position() < main.start - 1_000) {

@@ -415,7 +415,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     fun unbind() {
         // 🐢 Slow motion was for marking: the video plays on at its usual speed.
-        if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: 1f) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
+        if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: Prefs.defaultSpeed) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
         // Closed without an answer: asked again next time this video opens.
         if (askingMain) endMainPart()
         tile = null

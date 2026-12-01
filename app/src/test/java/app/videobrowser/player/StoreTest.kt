@@ -233,6 +233,11 @@ class StoreTest {
         Store.setTags(v, listOf("School", " maths ", "school"))
         Store.addLog(v, "✏ Renamed from “Old.mp4”", at = 1_000)
         assertEquals(1.5f, Store.speed(v.key))
+        assertEquals("none chosen: the usual starting speed", null, Store.speed("nothing|1"))
+        assertEquals(listOf("School", "maths"), Store.tags(v.key))
+        // 🕘 Clearing watch history leaves tags, the chosen speed and the file's history.
+        Store.clearHistory()
+        assertEquals(1.5f, Store.speed(v.key))
         assertEquals(listOf("School", "maths"), Store.tags(v.key))
         assertEquals(listOf("maths" to 1, "School" to 1), Store.videoTags(private = false))
         // Saved and read back.
