@@ -21,6 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("▶", "Where does it really start and end? has ▶ Preview: it plays the first seconds from A, then the last seconds up to B, before you trim."),
+        Line("🚨", "A wrong PIN typed at the private area's lock is noted: you're told how many times, and when, the next time it really opens."),
+        Line("↗", "⬇ Jobs: long-press a finished video → ↗ Share."),
         Line("🖥", "⋮ → Videos on your PC: sign in to Video Browser running on the PC, pick a library, search, and tap to play over Wi-Fi. Long-press picks several to play together. Clips, marks and edits work on them and stay with the video when its link is renewed."),
         Line("🖥", "Private area → ⋮ → 🖥 PC vault: make a key (backed up as a passphrase-locked file and as recovery words), then send private videos to the PC encrypted: over Wi-Fi to the PC vault program, or as files into a folder. The PC vault program itself comes next."),
         Line("🏷", "Long-press videos → ⋯ → 🏷 Tags: tag whole videos, then tap a tag's chip to see just those. Search also finds a video by its tags and by its clips' names and categories."),

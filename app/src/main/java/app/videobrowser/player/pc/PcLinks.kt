@@ -23,7 +23,12 @@ object PcLinks {
         val wanted = ArrayList<VideoRef>(refs(i))
         i.getStringExtra(PlayerActivity.EXTRA_EDIT)?.let { id -> Store.edit(id)?.parts?.forEach { wanted += it.video } }
         // ▦ The clip wall plays clips of any video: every PC video that has clips.
-        if (i.getStringExtra(PlayerActivity.EXTRA_MODE) == PlayerActivity.MODE_WALL) Store.all(private = false).forEach { if (it.ref.isRemote && it.clips.isNotEmpty()) wanted += it.ref }
+        // (The private area's wall plays its own clips; from the Clips tab with private clips showing, both.)
+        if (i.getStringExtra(PlayerActivity.EXTRA_MODE) == PlayerActivity.MODE_WALL) {
+            val private = i.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false)
+            val areas = if (private && i.getBooleanExtra(PlayerActivity.EXTRA_ALL_CLIPS, false)) listOf(false, true) else listOf(private)
+            areas.forEach { p -> Store.all(private = p).forEach { if (it.ref.isRemote && it.clips.isNotEmpty()) wanted += it.ref } }
+        }
         return wanted.filter { it.isRemote }.distinctBy { it.key }.filter { PcBrowser.stale(a, it) }
     }
 

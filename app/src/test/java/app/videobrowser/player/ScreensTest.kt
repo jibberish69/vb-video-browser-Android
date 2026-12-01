@@ -88,6 +88,7 @@ import app.videobrowser.player.pcvault.PcVaultExport
 import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.pcvault.VaultKey
 import app.videobrowser.player.ui.CleanupActivity
+import app.videobrowser.player.ui.PinDialogs
 import app.videobrowser.player.ui.ShrinkActivity
 import app.videobrowser.player.ui.VaultStorageActivity
 import app.videobrowser.player.ui.ContinueWidget
@@ -4501,6 +4502,27 @@ class ScreensTest {
             pc.stop()
             PcBrowser.resetForTest(app)
         }
+    }
+
+    @Test fun wrongPinsAreNotedAndShownWhenThePrivateAreaReallyOpens() {
+        Privacy.setPin("2468")
+        Prefs.wrongPinTimes = emptyList(); Prefs.wrongPinSeen = 0
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle()
+        PinDialogs.askPin(home) {}; idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        findAll(d.window!!.decorView).filterIsInstance<android.widget.EditText>().first().setText("1111")
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(1, Prefs.wrongPinTimes.size)
+        // The owner is told the next time it really opens; once.
+        Privacy.open("2468")
+        val p = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle()
+        assertTrue(treeText((ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).window!!.decorView).contains("Wrong PIN tried 1 time"))
+        assertTrue(Prefs.wrongPinSeen > 0 && Prefs.wrongPinTimes.none { it > Prefs.wrongPinSeen })
+        p.finish(); home.finish()
+        Privacy.lock()
+        Prefs.wrongPinTimes = emptyList(); Prefs.wrongPinSeen = 0
     }
 
     @Test fun videosCanBeTaggedFoundByTagClipNameAndSmartLists() {

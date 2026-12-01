@@ -103,6 +103,18 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onResume() {
         super.onResume()
+        // 🚨 Wrong PINs typed since the private area last really opened (never told under the decoy PIN).
+        if (!Privacy.decoy) {
+            val fresh = Prefs.wrongPinTimes.filter { it > Prefs.wrongPinSeen }
+            if (fresh.isNotEmpty()) {
+                Prefs.wrongPinSeen = System.currentTimeMillis()
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("🚨 Wrong PIN tried ${fresh.size} time${if (fresh.size == 1) "" else "s"}")
+                    .setMessage("Someone typed a wrong PIN at the private area's lock since you were last here:\n\n" + fresh.takeLast(8).joinToString("\n") { "• " + app.videobrowser.player.util.Format.date(it) + " " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it)) })
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
         Walkthroughs.attach(this)
         library.postDelayed({ privateTips() }, 900)
         // Back from Android's "All files access" screen.

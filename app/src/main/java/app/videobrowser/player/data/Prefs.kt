@@ -99,6 +99,16 @@ object Prefs {
         get() = sp.getBoolean("rememberSpeed", true)
         set(v) = sp.edit().putBoolean("rememberSpeed", v).apply()
 
+    /** 🚨 When a wrong PIN was typed at the private area's lock (the last twenty, newest last). */
+    var wrongPinTimes: List<Long>
+        get() = (sp.getString("wrongPinTimes", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }
+        set(v) = sp.edit().putString("wrongPinTimes", v.takeLast(20).joinToString(",")).apply()
+
+    /** 🚨 Wrong PINs up to this moment have been shown to the owner. */
+    var wrongPinSeen: Long
+        get() = sp.getLong("wrongPinSeen", 0)
+        set(v) = sp.edit().putLong("wrongPinSeen", v).apply()
+
     /** 🧮 Bytes freed so far by trims and cuts that replaced their originals. */
     var savedBytes: Long
         get() = sp.getLong("savedBytes", 0)
