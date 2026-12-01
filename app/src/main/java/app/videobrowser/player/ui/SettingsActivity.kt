@@ -44,8 +44,22 @@ class SettingsActivity : VBActivity() {
 
     private val openBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        val text = runCatching { contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
-        restoreFrom(text)
+        // Off the main thread, and no more than a backup can sensibly be (a video picked by mistake is refused, not read whole).
+        Thread {
+            val text = runCatching {
+                contentResolver.openInputStream(uri)!!.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > MAX_BACKUP_BYTES) return@use null
+                    }
+                    out.toString("UTF-8")
+                }
+            }.getOrNull()
+            runOnUiThread { if (!isDestroyed) restoreFrom(text) }
+        }.start()
     }
 
     /** 📂 Adds a backup's contents to what's here (nothing is taken away). */
@@ -363,7 +377,13 @@ class SettingsActivity : VBActivity() {
             AlertDialog.Builder(this)
                 .setTitle("Reset settings to defaults?")
                 .setMessage("Gestures, playback, subtitles, screen and clip settings go back to how VB Player came. Your videos, clips, edits, favorites and history stay, and so do the private area, its PIN and the privacy settings.")
-                .setPositiveButton("Reset") { _, _ -> Prefs.resetSettings(); build() }
+                .setPositiveButton("Reset") { _, _ ->
+                    Prefs.resetSettings()
+                    // What those settings switch on outside this screen follows at once.
+                    SideBySide.apply(this)
+                    app.videobrowser.player.util.Looks.layoutChanged()
+                    build()
+                }
                 .setNegativeButton("Cancel", null)
                 .show()
         }, "reset settings to defaults", lp(WRAP, WRAP).apply { topMargin = dp(8) })
@@ -434,5 +454,10 @@ class SettingsActivity : VBActivity() {
             setOnClickListener { sw.toggle() }
         }
         add(row, label + " " + (hint ?: ""))
+    }
+
+    private companion object {
+        /** A backup is text about the videos, not the videos: far below this. */
+        const val MAX_BACKUP_BYTES = 32 * 1024 * 1024
     }
 }

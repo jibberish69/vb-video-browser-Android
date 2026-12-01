@@ -380,6 +380,7 @@ object Prefs {
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
         "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "wallTiles", "quickClipSecs", "wallRepeat",
+        "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse",
     )
 
     /**

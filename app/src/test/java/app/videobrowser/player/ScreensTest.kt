@@ -80,6 +80,8 @@ import app.videobrowser.player.player.PlayQueue
 import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.ui.MainActivity
+import app.videobrowser.player.pc.PcActivity
+import app.videobrowser.player.pc.PcBrowser
 import app.videobrowser.player.pcvault.PcVaultActivity
 import app.videobrowser.player.pcvault.PcVaultExport
 import app.videobrowser.player.pcvault.VaultCrypto
@@ -4367,6 +4369,112 @@ class ScreensTest {
         VaultKey.forget(app)
         VaultKey.wrap = VaultKey.Keystore
         Privacy.lock()
+    }
+
+    /** A stand-in for Video Browser on the PC: sign-in, one library, play links with a new token each time. */
+    private class FakeVideoBrowser(val files: Map<String, ByteArray>) {
+        private val socket = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
+        val address get() = "127.0.0.1:${socket.localPort}"
+        @Volatile var links = 0
+        @Volatile var signedIn = true
+        fun stop() = socket.close()
+
+        init {
+            Thread {
+                while (!socket.isClosed) {
+                    val c = try { socket.accept() } catch (_: Exception) { break }
+                    Thread { runCatching { c.use { serve(it) } } }.start()
+                }
+            }.start()
+        }
+
+        private fun line(i: java.io.InputStream): String {
+            val b = java.io.ByteArrayOutputStream()
+            while (true) { val x = i.read(); if (x < 0 || x == '\n'.code) break; if (x != '\r'.code) b.write(x) }
+            return b.toString("UTF-8")
+        }
+
+        private fun serve(c: java.net.Socket) {
+            val i = java.io.BufferedInputStream(c.getInputStream())
+            val (method, target) = line(i).split(' ').let { it[0] to it[1] }
+            val h = HashMap<String, String>()
+            while (true) { val l = line(i); if (l.isEmpty()) break; h[l.substringBefore(':').trim().lowercase()] = l.substringAfter(':').trim() }
+            val body = ByteArray(h["content-length"]?.toIntOrNull() ?: 0).also { var n = 0; while (n < it.size) { val r = i.read(it, n, it.size - n); if (r < 0) break; n += r } }
+            fun reply(code: Int, type: String, bytes: ByteArray, extra: String = "") {
+                c.getOutputStream().apply { write("HTTP/1.1 $code X\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n${extra}Connection: close\r\n\r\n".toByteArray()); write(bytes); flush() }
+            }
+            fun json(code: Int, o: org.json.JSONObject, extra: String = "") = reply(code, "application/json", o.toString().toByteArray(), extra)
+            val path = java.net.URLDecoder.decode(target.substringBefore('?'), "UTF-8")
+            val ok = signedIn && h["cookie"]?.contains("vb_session=abc") == true
+            when {
+                method == "POST" && path == "/api/login" -> {
+                    val o = org.json.JSONObject(String(body))
+                    if (o.optString("user") == "robert" && o.optString("password") == "pw") { signedIn = true; json(200, org.json.JSONObject().put("ok", true), "Set-Cookie: vb_session=abc; Path=/; HttpOnly\r\n") }
+                    else json(401, org.json.JSONObject().put("error", "Wrong name or password"))
+                }
+                path.startsWith("/api/") && !ok -> json(401, org.json.JSONObject().put("error", "Sign in"))
+                path == "/api/config" -> json(200, org.json.JSONObject().put("libraries", org.json.JSONArray().put(org.json.JSONObject().put("id", "lib1").put("name", "Films"))))
+                path == "/api/list" -> json(200, org.json.JSONObject().put("items", org.json.JSONArray().apply {
+                    if (target.contains("lib=lib1")) files.keys.forEach { p -> put(org.json.JSONObject().put("name", p.substringAfterLast('\\')).put("path", p).put("folder", "Videos").put("duration", 120.0).put("height", 720)) }
+                }))
+                method == "POST" && path == "/api/playlink" -> {
+                    links++
+                    json(200, org.json.JSONObject().put("path", "/media/tok$links/" + org.json.JSONObject(String(body)).getString("path").substringAfterLast('\\')))
+                }
+                path.startsWith("/media/") -> {
+                    val bytes = files.entries.firstOrNull { it.key.endsWith("\\" + path.substringAfterLast('/')) }?.value
+                    if (bytes == null) reply(404, "text/plain", ByteArray(0))
+                    else if (h["range"] != null) reply(206, "video/mp4", bytes.copyOfRange(0, 1), "Content-Range: bytes 0-0/${bytes.size}\r\n")
+                    else reply(200, "video/mp4", bytes)
+                }
+                else -> reply(404, "text/plain", ByteArray(0))
+            }
+        }
+    }
+
+    @Test fun thePcsVideosAreBrowsedPlayedAndKeepTheirClipsAcrossNewLinks() {
+        val pc = FakeVideoBrowser(mapOf("D:\\Films\\Holiday in Rome.mp4" to ByteArray(5_000), "D:\\Films\\Wedding.mp4" to ByteArray(7_000)))
+        try {
+            PcBrowser.resetForTest(app)
+            assertEquals("http://192.168.1.10:8787", PcBrowser.normalizeServer(" 192.168.1.10/ "))
+            assertEquals("http://pc:9000", PcBrowser.normalizeServer("pc:9000"))
+            // A wrong password is refused, with the PC's own words.
+            val refused = runCatching { PcBrowser.signIn(app, pc.address, "robert", "nope") }.exceptionOrNull()
+            assertTrue("$refused", refused?.message?.contains("Wrong name") == true)
+            assertTrue(!PcBrowser.isSignedIn(app))
+            PcBrowser.signIn(app, pc.address, "robert", "pw")
+            val a = open(Robolectric.buildActivity(PcActivity::class.java))
+            val until = System.currentTimeMillis() + 15_000
+            while ((a.itemsForTest() == null || a.busyForTest() != null) && System.currentTimeMillis() < until) idle(2)
+            assertEquals(listOf("Holiday in Rome.mp4", "Wedding.mp4"), a.itemsForTest()!!.map { it.name }.sorted())
+            assertTrue(treeText(a.window.decorView).contains("Films") && treeText(a.window.decorView).contains("Wedding.mp4"))
+            // 🔎 Search narrows the list.
+            (named(a, "pc:search") as android.widget.EditText).setText("rome"); idle()
+            assertTrue(treeText(a.window.decorView).contains("Holiday in Rome.mp4") && !treeText(a.window.decorView).contains("Wedding.mp4"))
+            // A PC video as VB Player plays it: a link, its real size, its length.
+            val item = a.itemsForTest()!!.first { it.name.startsWith("Holiday") }
+            val first = PcBrowser.toRef(app, item)
+            assertTrue("$first", first.isRemote && first.uri.contains("/media/tok1/") && first.size == 5_000L && first.durationMs == 120_000L)
+            // ✂ A clip saved for it follows a new link to the same video.
+            Store.addClip(first, 10_000, 20_000, 1, 0, null)
+            val second = PcBrowser.toRef(app, item)
+            assertTrue(second.uri != first.uri && second.key == first.key)
+            assertEquals(second.uri, Store.get(first.key)!!.ref.uri)
+            assertEquals(1, Store.clips(second.key).size)
+            // Played again later from the library: a fresh link is asked for by its remembered path.
+            assertTrue(PcBrowser.knows(app, second) && !PcBrowser.stale(app, second))
+            assertTrue("old enough to have run out", PcBrowser.stale(app, second, now = System.currentTimeMillis() + PcBrowser.LINK_MAX_AGE_MS + 1))
+            val third = PcBrowser.fresh(app, second)
+            assertTrue(third.uri.contains("/media/tok3/") && Store.get(first.key)!!.ref.uri == third.uri)
+            // The sign-in run out on the PC: asked for again.
+            pc.signedIn = false
+            assertTrue(runCatching { PcBrowser.libraries(app) }.exceptionOrNull() is PcBrowser.SignInNeeded)
+            assertTrue(!PcBrowser.isSignedIn(app))
+            a.finish()
+        } finally {
+            pc.stop()
+            PcBrowser.resetForTest(app)
+        }
     }
 
     @Test fun videosCanBeTaggedFoundByTagClipNameAndSmartLists() {

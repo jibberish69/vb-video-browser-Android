@@ -125,6 +125,11 @@
         <activity
             android:name=".ui.CleanupActivity"
             android:exported="false" />
+        <!-- 🖥 The videos on the PC (Video Browser running there), browsed and played from here. -->
+        <activity
+            android:name=".pc.PcActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <!-- 🖥 The PC vault: its key, and sending private videos to the PC encrypted. -->
         <activity
             android:name=".pcvault.PcVaultActivity"

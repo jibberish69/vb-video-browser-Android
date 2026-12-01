@@ -1,6 +1,5 @@
 package app.videobrowser.player.ui
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -168,7 +167,17 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     private fun play(refs: List<VideoRef>) {
-        startActivity(PlayerActivity.intent(this, refs))
+        // 🖥 A PC video played before, its link run out by now: a new link first (off the main thread), then the player.
+        val pc = app.videobrowser.player.pc.PcBrowser
+        if (refs.none { pc.stale(this, it) } || !pc.isSignedIn(this)) { startActivity(PlayerActivity.intent(this, refs)); return }
+        Thread {
+            val fresh = runCatching { refs.map { if (pc.stale(this, it)) pc.fresh(this, it) else it } }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                fresh.onFailure { Toast.makeText(this, it.message ?: "Couldn't reach the PC", Toast.LENGTH_LONG).show() }
+                startActivity(PlayerActivity.intent(this, fresh.getOrDefault(refs)))
+            }
+        }.start()
     }
 
     /** ▤ A video's clips: pick one to start its clips playlist at (or the whole video). */
@@ -217,7 +226,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
         PopupMenu(this, anchor).apply {
             menu.add(0, 2, 2, "📂 Open a file…")
             menu.add(0, 3, 3, "🔗 Open a link…")
-            menu.add(0, 4, 4, "🖥 Video Browser on your PC")
+            menu.add(0, 4, 4, "🖥 Videos on your PC")
             menu.add(0, 8, 4, "🧹 Find videos kept twice")
             menu.add(0, 9, 4, "📊 Watch stats")
             if (app.videobrowser.player.data.Trash.supported()) menu.add(0, 10, 4, "🗑 Recently deleted")
@@ -231,7 +240,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
                     7 -> startActivity(app.videobrowser.player.edits.EditsActivity.intent(this@MainActivity))
                     2 -> openFile.launch(arrayOf("video/*"))
                     3 -> askLink()
-                    4 -> openVideoBrowser()
+                    4 -> startActivity(app.videobrowser.player.pc.PcActivity.intent(this@MainActivity))
                     5 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
                     8 -> startActivity(DuplicatesActivity.intent(this@MainActivity))
                     9 -> startActivity(StatsActivity.intent(this@MainActivity))
@@ -267,27 +276,10 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     /** Opens the Video Browser app (the PC's library on the home Wi-Fi), if it is installed. */
-    private fun openVideoBrowser() {
-        val launch = packageManager.getLaunchIntentForPackage(VIDEO_BROWSER_PACKAGE)
-        if (launch == null) {
-            AlertDialog.Builder(this)
-                .setTitle("Video Browser isn't installed")
-                .setMessage("Install the Video Browser app (from your Google Drive “Video Browser apps” folder) to reach the videos on your PC. In it, “↗ Play in another app” can send a video here.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-        try { startActivity(launch) } catch (_: ActivityNotFoundException) { }
-    }
-
     override fun onStop() {
         super.onStop()
         Store.flush()
         ContinueWidget.update(this)
         Shortcuts.update(this)
-    }
-
-    companion object {
-        const val VIDEO_BROWSER_PACKAGE = "app.videobrowser.home"
     }
 }
