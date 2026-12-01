@@ -1,8 +1,10 @@
 """A local desktop companion for VB Player. Run with --help for examples of supported commands."""
 import argparse
+from contextlib import contextmanager
 import getpass
 import os
 from pathlib import Path
+import shutil
 import socket
 import ssl
 import tempfile
@@ -13,16 +15,16 @@ from pcvault_render import render_cut
 from pcvault_storage import VaultStore, make_server
 
 
-def extract_mp4(store, asset_id, destination):
-    """Explicitly publish a verified plaintext file to a new user-chosen path."""
+@contextmanager
+def _new_output(destination):
+    """Publish a completed staging file without replacing an existing destination."""
     destination = Path(destination)
-    if destination.exists():
+    if os.path.lexists(destination):
         raise FileExistsError("Choose a new output filename")
-    source = store.path_for(asset_id)
     fd, staging = tempfile.mkstemp(dir=destination.parent, prefix=".vb-export-")
     try:
-        with os.fdopen(fd, "wb") as output, source.open("rb") as encrypted:
-            open_container(store.key, encrypted, output)
+        with os.fdopen(fd, "w+b") as output:
+            yield output
             output.flush()
             os.fsync(output.fileno())
         if os.name == "nt":
@@ -31,6 +33,24 @@ def extract_mp4(store, asset_id, destination):
             os.link(staging, destination)
     finally:
         Path(staging).unlink(missing_ok=True)
+
+
+def extract_mp4(store, asset_id, destination):
+    """Explicitly publish a verified plaintext file to a new user-chosen path."""
+    with store.path_for(asset_id).open("rb") as encrypted, _new_output(destination) as output:
+        open_container(store.key, encrypted, output)
+
+
+def export_phone_copy(jobs, master_id, destination):
+    """Copy the finished phone envelope to removable storage, verifying the actual copy."""
+    for record in jobs.results.glob("*/master-id"):
+        if record.read_text(encoding="ascii").strip() == master_id:
+            with (record.parent / "android.vbv").open("rb") as source, _new_output(destination) as output:
+                shutil.copyfileobj(source, output, length=1024 * 1024)
+                output.seek(0)
+                open_container(jobs.key, output)
+            return
+    raise FileNotFoundError("The phone copy for this master is unavailable.")
 
 
 def parser():

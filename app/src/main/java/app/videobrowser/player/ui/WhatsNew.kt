@@ -21,11 +21,13 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🎬", "Open a video’s Clips and edits menu to find saved edits that use it. In an edit, select a later part to preview the join from the preceding part."),
+        Line("🖥", "Under PC vault, check an encrypted .vbv file on the phone. When cutting on the PC, enter seconds or a timecode and see the cut length before rendering."),
         Line("▶", "Where does it really start and end? has ▶ Preview: it plays the first seconds from A, then the last seconds up to B, before you trim."),
         Line("🚨", "A wrong PIN typed at the private area's lock is noted: you're told how many times, and when, the next time it really opens."),
         Line("↗", "⬇ Jobs: long-press a finished video → ↗ Share."),
         Line("🖥", "⋮ → Videos on your PC: sign in to Video Browser running on the PC, pick a library, search, and tap to play over Wi-Fi. Long-press picks several to play together. Clips, marks and edits work on them and stay with the video when its link is renewed."),
-        Line("🖥", "Private area → ⋮ → 🖥 PC vault: make a key (backed up as a passphrase-locked file and as recovery words), then send private videos to the PC encrypted: over Wi-Fi to the PC vault program, or as files into a folder. The PC vault program itself comes next."),
+        Line("🖥", "Private area → ⋮ → 🖥 PC vault: make a key (backed up as a passphrase-locked file and as recovery words), then send private videos to the PC encrypted: over Wi-Fi to the PC vault program, or as files into a folder. The Windows companion can return a private copy of your cut to the phone."),
         Line("🏷", "Long-press videos → ⋯ → 🏷 Tags: tag whole videos, then tap a tag's chip to see just those. Search also finds a video by its tags and by its clips' names and categories."),
         Line("🧠", "New chips above the library: ✂ Has clips, 🆕 Never opened, ⏳ Over an hour, ✂ Recently trimmed."),
         Line("⏱", "Each video opens at the speed you last played it at (⚙ Settings → Screen to turn off). 🐢 in the clip tools loops A–B in slow motion."),

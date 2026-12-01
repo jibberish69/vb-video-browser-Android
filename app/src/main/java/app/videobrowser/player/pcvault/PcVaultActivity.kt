@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -34,6 +36,9 @@ import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.named
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.text
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 🖥 PC vault: the key that locks videos sent to the PC (made here, backed up as a
@@ -51,6 +56,7 @@ class PcVaultActivity : VBActivity() {
     private var pendingBackup: String? = null
     private var backupGeneration: String? = null
     private var readGeneration: String? = null
+    private var archiveGeneration: String? = null
     private var folderGeneration: String? = null
     private var pendingFolder: Uri? = null
 
@@ -60,11 +66,14 @@ class PcVaultActivity : VBActivity() {
 
     private fun message(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
-    private fun protectedDialog(builder: AlertDialog.Builder): AlertDialog {
+    private fun protectedDialog(builder: AlertDialog.Builder, onClosed: () -> Unit = {}): AlertDialog {
         sensitiveDialog?.dismiss()
         return builder.create().also {
             sensitiveDialog = it
-            it.setOnDismissListener { closed -> if (sensitiveDialog === closed) sensitiveDialog = null }
+            it.setOnDismissListener { closed ->
+                if (sensitiveDialog === closed) sensitiveDialog = null
+                onClosed()
+            }
             it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             it.show()
         }
@@ -127,6 +136,83 @@ class PcVaultActivity : VBActivity() {
         openKey.launch(arrayOf("*/*"))
     }
 
+    private val openArchive = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val generation = archiveGeneration
+        archiveGeneration = null
+        if (uri == null || generation == null || !compatibleResult(generation)) return@registerForActivityResult
+        val key = VaultKey.get(this) ?: return@registerForActivityResult
+        checkArchive(uri, key, generation)
+    }
+
+    private fun chooseArchive() {
+        if (!canOperate()) return
+        archiveGeneration = VaultKey.generation(this) ?: return
+        guard.expectReturn()
+        openArchive.launch(arrayOf("*/*"))
+    }
+
+    private fun checkArchive(uri: Uri, key: ByteArray, generation: String) {
+        val stopped = AtomicBoolean(false)
+        val signal = CancellationSignal()
+        val dialog = protectedDialog(AlertDialog.Builder(this)
+            .setTitle("Checking encrypted video")
+            .setMessage("Reading the file…")
+            .setNegativeButton("Stop", null)) {
+            stopped.set(true)
+            Thread { signal.cancel() }.start()
+        }
+        // Progress and results live only in this secure dialog. Leaving the screen cancels it.
+        Thread {
+            var lastUpdate = 0L
+            val result = try {
+                val descriptor = contentResolver.openAssetFileDescriptor(uri, "r", signal)
+                    ?: throw IOException()
+                val checked = descriptor.use {
+                    it.createInputStream().use { input ->
+                        VaultArchiveCheck.verify(key, input, stopped::get) { count ->
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastUpdate >= 250L) {
+                                lastUpdate = now
+                                runOnUiThread {
+                                    if (dialog.isShowing && compatibleResult(generation)) {
+                                        dialog.setMessage("${Format.size(count)} of video checked")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val metadata = runCatching { JSONObject(String(checked.metadata, Charsets.UTF_8)) }.getOrNull()
+                val name = metadata?.optString("name").orEmpty().filterNot { it.isISOControl() }.take(200)
+                val size = metadata?.optLong("size", -1L) ?: -1L
+                "File verified" to buildString {
+                    if (name.isNotBlank()) append(name).append("\n\n")
+                    append("The vault key authenticated the entire file. Video data: ${java.text.NumberFormat.getIntegerInstance().format(checked.mediaBytes)} bytes.")
+                    if (size >= 0 && size != checked.mediaBytes) {
+                        append("\n\nThe stored description lists a different size. Compare this export with your original.")
+                    }
+                }
+            } catch (_: VaultCrypto.Cancelled) {
+                return@Thread
+            } catch (_: VaultCrypto.UnsupportedChunkSize) {
+                "Check this file on the PC" to "The file uses larger chunks than the phone checker supports."
+            } catch (_: VaultCrypto.Damaged) {
+                "File could not be verified" to "Choose a complete .vbv file exported with this vault key."
+            } catch (_: Exception) {
+                "File could not be read" to "Check that the file is available, then choose it again."
+            } finally {
+                key.fill(0)
+            }
+            runOnUiThread {
+                if (stopped.get() || !dialog.isShowing || !compatibleResult(generation)) return@runOnUiThread
+                protectedDialog(AlertDialog.Builder(this)
+                    .setTitle(result.first)
+                    .setMessage(result.second)
+                    .setPositiveButton("Done", null))
+            }
+        }.start()
+    }
+
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree == null || !realSession()) return@registerForActivityResult
         pendingFolder = tree
@@ -153,6 +239,7 @@ class PcVaultActivity : VBActivity() {
         pendingBackup = savedInstanceState?.getString("pendingBackup")
         backupGeneration = savedInstanceState?.getString("backupGeneration")
         readGeneration = savedInstanceState?.getString("readGeneration")
+        archiveGeneration = savedInstanceState?.getString("archiveGeneration")
         folderGeneration = savedInstanceState?.getString("folderGeneration")
         pendingFolder = savedInstanceState?.getString("pendingFolder")?.let(Uri::parse)
         val selection = intent.getStringExtra(EXTRA_SELECTION)
@@ -208,6 +295,7 @@ class PcVaultActivity : VBActivity() {
         folderGeneration?.let { outState.putString("folderGeneration", it) }
         pendingFolder?.let { outState.putString("pendingFolder", it.toString()) }
         readGeneration?.let { outState.putString("readGeneration", it) }
+        archiveGeneration?.let { outState.putString("archiveGeneration", it) }
     }
 
     override fun onStart() {
@@ -275,6 +363,9 @@ class PcVaultActivity : VBActivity() {
         list.addView(pill("✂ Edit a video on the PC…") {
             if (canOperate()) startActivity(Intent(this, PcRemoteCutActivity::class.java))
         }.named("pcv:remoteEdit"), lp(WRAP, WRAP))
+
+        list.addView(pill("Check an encrypted video file…") { chooseArchive() }.named("pcv:checkArchive"), lp(WRAP, WRAP))
+        note("Choose an exported .vbv file to verify its contents without saving a decrypted copy.")
 
         head("📤 Send to the PC vault")
         val job = PcVaultExport.current

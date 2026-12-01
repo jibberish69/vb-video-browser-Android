@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.edits.VideoFiles
+import app.videobrowser.player.util.Format
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.File
@@ -30,10 +31,11 @@ internal data class PcCutRequest(
 
     companion object {
         private val id = Regex("[0-9a-f]{32}")
-        private val seconds = Regex("[0-9]{1,9}([.,][0-9]{1,3})?")
+        private val timecode = Regex("[0-9]{1,9}(:[0-9]{1,2}){0,2}([.,][0-9]{1,3})?")
         fun milliseconds(value: String): Long? {
             val digits = value.trim()
-            return if (seconds.matches(digits)) digits.replace(',', '.').toBigDecimal().movePointRight(3).longValueExact() else null
+            if (!timecode.matches(digits)) return null
+            return Format.parseTime(digits)?.takeIf { it <= 999_999_999_999L }
         }
 
         fun fromJson(o: JSONObject) = PcCutRequest(o.getString("server"), o.getString("source"),

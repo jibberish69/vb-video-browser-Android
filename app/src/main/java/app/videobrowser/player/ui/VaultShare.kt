@@ -8,6 +8,7 @@ import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import app.videobrowser.player.BuildConfig
 import app.videobrowser.player.data.TrustedApps
 import app.videobrowser.player.data.VaultLinks
 import app.videobrowser.player.data.VideoRef
@@ -23,7 +24,7 @@ object VaultShare {
     /** When the link stops working (milliseconds since 1970). */
     const val EXTRA_EXPIRES = "app.videobrowser.player.extra.EXPIRES"
     /** A trusted app hands a video back into the private area with this. */
-    const val ACTION_SAVE = "app.videobrowser.player.action.SAVE_TO_VAULT"
+    val ACTION_SAVE = BuildConfig.APPLICATION_ID + ".action.SAVE_TO_VAULT"
 
     /** Only videos on the phone (a link to the PC is not shared). */
     fun canOpen(ref: VideoRef?) = ref != null && !ref.isRemote && (ref.uri.startsWith("file://") || ref.uri.startsWith("content://"))

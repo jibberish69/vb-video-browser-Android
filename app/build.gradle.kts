@@ -18,13 +18,14 @@ val signingProps = Properties().apply {
 android {
     namespace = "app.videobrowser.player"
     compileSdk = 35
+    buildFeatures.buildConfig = true
 
     defaultConfig {
         applicationId = "app.videobrowser.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = "4.4"
+        versionCode = 55
+        versionName = "4.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -40,6 +41,13 @@ android {
     }
 
     buildTypes {
+        create("preview") {
+            applicationIdSuffix = ".preview"
+            // Can coexist with a signed release. Each package has its own vault, UID, and key.
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += "release"
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")

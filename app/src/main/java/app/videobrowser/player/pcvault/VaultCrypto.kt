@@ -119,18 +119,20 @@ object VaultCrypto {
 
     class Cancelled : Exception("cancelled")
     class Damaged(why: String) : Exception(why)
+    class UnsupportedChunkSize : Exception()
 
     /** What [open] found at the start of a file: its id and description. */
     class Opened(val fileId: ByteArray, val meta: ByteArray)
 
     /** Decrypts a .vbv from [input] to [out] (the video). Throws [Damaged] for a wrong key, or a changed, cut-short or lengthened file. */
-    fun open(vaultKey: ByteArray, input: InputStream, out: OutputStream): Opened {
+    fun open(vaultKey: ByteArray, input: InputStream, out: OutputStream, maxChunkBytes: Int = 64 shl 20): Opened {
         val head = ByteArray(4 + 16 + 8)
         if (readFully(input, head) != head.size || !head.copyOfRange(0, 4).contentEquals(MAGIC)) throw Damaged("not a VB vault file")
         val fileId = head.copyOfRange(4, 20)
         val bb = ByteBuffer.wrap(head, 20, 8)
         val chunk = bb.int; val metaLen = bb.int
         if (chunk <= 0 || chunk > (64 shl 20) || metaLen < TAG_BYTES || metaLen > MAX_META) throw Damaged("not a VB vault file")
+        if (chunk > maxChunkBytes) throw UnsupportedChunkSize()
         val key = fileKey(vaultKey, fileId)
         val mc = ByteArray(metaLen)
         if (readFully(input, mc) != metaLen) throw Damaged("cut short")

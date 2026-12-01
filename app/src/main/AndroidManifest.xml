@@ -192,7 +192,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:theme="@style/Theme.VBPlayer.Dialog">
             <intent-filter>
-                <action android:name="app.videobrowser.player.action.SAVE_TO_VAULT" />
+                <action android:name="${applicationId}.action.SAVE_TO_VAULT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="video/*" />
             </intent-filter>

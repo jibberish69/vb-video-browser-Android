@@ -75,7 +75,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        if (MediaRepo.access(this) == MediaRepo.Access.NONE && savedInstanceState == null) {
+        if (app.videobrowser.player.BuildConfig.BUILD_TYPE != "preview" && MediaRepo.access(this) == MediaRepo.Access.NONE && savedInstanceState == null) {
             askAccess.launch(MediaRepo.permissions())
         } else {
             library.reload()

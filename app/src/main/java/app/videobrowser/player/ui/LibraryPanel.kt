@@ -918,7 +918,7 @@ class LibraryPanel(
         }
         when {
             access == MediaRepo.Access.NONE && (filter == "all" || filter.startsWith("folder:")) -> {
-                message.text = "To show the videos on this phone, VB Player needs permission to see them." +
+                message.text = context.getString(R.string.gallery_access_explanation) +
                     if (pickMode) "" else "\n\nYou can still open a single video with ⋮ → Open a file."
                 messageButton.text = "Allow access"
                 messageButton.visibility = VISIBLE

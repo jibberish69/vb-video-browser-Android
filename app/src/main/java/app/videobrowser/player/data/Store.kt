@@ -546,8 +546,22 @@ object Store {
 
     /** Edits of normal videos, or (private = true) the ones with a private video; last changed first. */
     @Synchronized
-    fun edits(private: Boolean = false): List<Edit> = if (private && Privacy.decoy) emptyList() else
-        edits.values.filter { isPrivateEdit(it) == private }.sortedWith(compareByDescending<Edit> { it.updated }.thenByDescending { it.created })
+    fun edits(private: Boolean = false, sourceUri: String? = null): List<Edit> {
+        if (private && Privacy.decoy) return emptyList()
+        val visible = edits.values.filter { isPrivateEdit(it) == private }
+        var result = visible
+        if (sourceUri != null) {
+            // If playback renewed a PC link, the edit has followed it to its new address.
+            var uri: String = sourceUri
+            val visited = mutableSetOf(uri)
+            do {
+                result = visible.filter { edit -> edit.parts.any { it.video.uri == uri } }
+                if (result.isNotEmpty()) break
+                uri = movedUris[uri] ?: break
+            } while (visited.add(uri))
+        }
+        return result.sortedWith(compareByDescending<Edit> { it.updated }.thenByDescending { it.created })
+    }
 
     @Synchronized
     fun edit(id: String): Edit? = edits[id]

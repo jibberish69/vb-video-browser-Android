@@ -35,6 +35,7 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.PrivatePictures
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.edits.EditsActivity
 import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.ui.Help
 import app.videobrowser.player.ui.LibraryPanel
@@ -1130,6 +1131,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         m.section("✂ Clips and edits")
         if (tile.mode == VideoTile.Mode.NORMAL) m.add(1, "✂", "Clips: mark A and B")
         if (tile.mode == VideoTile.Mode.NORMAL) m.add(29, "🎬", "Cut out boring parts (make an edit)")
+        if (tile.mode == VideoTile.Mode.NORMAL && !privateRefused()) {
+            tile.ref?.let { video ->
+                val count = Store.edits(isPrivate, video.uri).size
+                if (count > 0) m.add(MORE_SAVED_EDITS, "🎬", "Saved edits using this video", count.toString())
+            }
+        }
         val hasClips = tile.ref?.let { r -> Store.loopableClips(r.key).isNotEmpty() } == true
         if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(18, "🔁", "Loop this video's clips")
         if (tile.mode == VideoTile.Mode.CLIPS) {
@@ -1260,6 +1267,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             MORE_GRID -> showSaveGrid()
             MORE_NIGHT -> setNightSound(!Prefs.nightSound)
             MORE_QUEUE -> showQueue()
+            MORE_SAVED_EDITS -> tile.ref?.let { video ->
+                if (tile.mode == VideoTile.Mode.NORMAL && !privateRefused() && allowed(video)) {
+                    leavingForOwnScreen = true
+                    startActivity(EditsActivity.intent(this, isPrivate, video.uri))
+                }
+            }
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
@@ -2176,6 +2189,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         internal const val MORE_GRID = 70
         internal const val MORE_NIGHT = 71
         internal const val MORE_QUEUE = 72
+        internal const val MORE_SAVED_EDITS = 73
         /** 📉 How often the decoders are looked at. */
         private const val WATCH_MS = 2_000L
         /** 🔗 How often the videos in sync are brought together. */

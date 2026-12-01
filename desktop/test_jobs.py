@@ -16,7 +16,7 @@ from unittest.mock import patch
 from pcvault_crypto import net_key, open_container, seal_container
 from pcvault_jobs import ChangedSource, CutJobs
 from pcvault_storage import VaultStore, make_server
-from vb_vault import extract_mp4
+from vb_vault import export_phone_copy, extract_mp4
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
@@ -84,6 +84,18 @@ class RoundTrip(unittest.TestCase):
         (self.root/"mobile.mp4").write_bytes(phone_file.getvalue())
         master_id = (self.jobs.results/job_id/"master-id").read_text()
         extract_mp4(self.store,master_id,self.root/"master.mp4")
+        portable = self.root / "transfer.vbv"
+        export_phone_copy(self.jobs, master_id, portable)
+        self.assertEqual(portable.read_bytes(), mobile)
+        with self.assertRaises(FileExistsError):
+            export_phone_copy(self.jobs, master_id, portable)
+        damaged = self.jobs.results / job_id / "android.vbv"
+        damaged.write_bytes(mobile[:-1])
+        with self.assertRaises(ValueError):
+            export_phone_copy(self.jobs, master_id, self.root / "damaged.vbv")
+        self.assertFalse((self.root / "damaged.vbv").exists())
+        self.assertFalse(list(self.root.glob(".vb-export-*")))
+        damaged.write_bytes(mobile)
         for name in ("master.mp4","mobile.mp4"):
             subprocess.run(["ffmpeg","-v","error","-i",str(self.root/name),"-f","null","-"],check=True)
         with self.assertRaises(FileExistsError):

@@ -497,6 +497,14 @@ object EditPlan {
         return parts.lastIndex to parts.last().length.coerceAtLeast(0)
     }
 
+    /** Starts playback up to two seconds before a join, within the preceding part and at its playback speed. */
+    fun leadIntoPart(parts: List<EditPart>, index: Int): Mark? {
+        if (index !in 1..parts.lastIndex) return null
+        val previous = parts[index - 1]
+        val leadMs = (2_000L * speedOf(previous)).roundToLong()
+        return Mark(index - 1, (previous.end - leadMs).coerceAtLeast(previous.start))
+    }
+
     /** A point in an edit: part [index], at [at] in that part's video (the video's own time). */
     data class Mark(val index: Int, val at: Long) : Comparable<Mark> {
         override fun compareTo(other: Mark): Int = compareValuesBy(this, other, { it.index }, { it.at })

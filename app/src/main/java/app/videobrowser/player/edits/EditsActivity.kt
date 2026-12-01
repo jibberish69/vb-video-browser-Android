@@ -46,6 +46,7 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
     /** Opened from the private area: only edits with private videos, and the same lock. */
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
+    private val sourceUri by lazy { intent.getStringExtra(EXTRA_SOURCE_URI) }
 
     private fun Intent.keepPrivate(): Intent = if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
 
@@ -59,6 +60,14 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
     private lateinit var empty: TextView
     private lateinit var grid: RecyclerView
     private val adapter = EditAdapter()
+    private val updateShown = Runnable {
+        val current = visibleEdits()
+        if (current != shown) refresh(current)
+    }
+    private val editsChanged: () -> Unit = {
+        grid.removeCallbacks(updateShown)
+        grid.post(updateShown)
+    }
 
     override fun onResume() {
         super.onResume()
@@ -105,7 +114,7 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
             setBackgroundColor(color(R.color.bg))
             addView(top, lp(MATCH, WRAP))
             addView(body, lp(MATCH, 0, 1f))
-            addView(app.videobrowser.player.ui.NavBar(this@EditsActivity, app.videobrowser.player.ui.NavBar.Tab.EDITS, private = isPrivate), lp(MATCH, WRAP))
+            if (sourceUri == null) addView(app.videobrowser.player.ui.NavBar(this@EditsActivity, app.videobrowser.player.ui.NavBar.Tab.EDITS, private = isPrivate), lp(MATCH, WRAP))
         }
         setContentView(rootView)
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
@@ -121,12 +130,15 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
         reported = Exports.last
         Exports.addListener(exportsChanged)
         if (isPrivate && !guard.start()) return
+        Store.addListener(editsChanged)
         refresh()
     }
 
     override fun onStop() {
         super.onStop()
         Exports.removeListener(exportsChanged)
+        Store.removeListener(editsChanged)
+        grid.removeCallbacks(updateShown)
         if (isPrivate) guard.stop()
         Store.flush()
     }
@@ -158,11 +170,18 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
         return if (c.screenWidthDp > c.screenHeightDp) 3 else 2
     }
 
-    private fun refresh() {
-        shown = Store.edits(private = isPrivate)
-        title.text = (if (isPrivate) "🔒 Private edits" else "🎬 My edits") + " (${shown.size})"
+    private fun visibleEdits(): List<Edit> =
+        if (isPrivate && !Privacy.unlocked) emptyList() else Store.edits(private = isPrivate, sourceUri = sourceUri)
+
+    private fun refresh(current: List<Edit> = visibleEdits()) {
+        shown = current
+        title.text = when {
+            sourceUri != null -> "Edits using this video"
+            isPrivate -> "🔒 Private edits"
+            else -> "🎬 My edits"
+        } + " (${shown.size})"
         empty.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
-        empty.text = "No edits yet.\n\nAn edit plays parts of your videos as one video, without the boring bits. " +
+        empty.text = if (sourceUri != null) "No saved edits use this video." else "No edits yet.\n\nAn edit plays parts of your videos as one video, without the boring bits. " +
             "In the player: ⋯ → 🎬 Cut out boring parts. Or loop a video's clips and ⋯ → 🎬 Save this loop as an edit."
         adapter.notifyDataSetChanged()
     }
@@ -294,7 +313,12 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
     }
 
     companion object {
-        fun intent(context: Context, private: Boolean = false): Intent =
-            Intent(context, EditsActivity::class.java).apply { if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) }
+        private const val EXTRA_SOURCE_URI = "editSourceUri"
+
+        fun intent(context: Context, private: Boolean = false, sourceUri: String? = null): Intent =
+            Intent(context, EditsActivity::class.java).apply {
+                if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true)
+                if (sourceUri != null) putExtra(EXTRA_SOURCE_URI, sourceUri)
+            }
     }
 }

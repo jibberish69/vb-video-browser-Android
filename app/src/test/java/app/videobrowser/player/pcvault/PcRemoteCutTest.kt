@@ -49,6 +49,12 @@ class PcRemoteCutTest {
     @Test fun acceptsMillisecondBoundariesWithoutRounding() {
         assertEquals(1234L, PcCutRequest.milliseconds("1.234"))
         assertEquals(65_500L, PcCutRequest.milliseconds("65,5"))
+        assertEquals(65_500L, PcCutRequest.milliseconds("1:05,5"))
+        assertEquals(3_805_007L, PcCutRequest.milliseconds("1:03:25.007"))
+        assertEquals(999_999_999_999L, PcCutRequest.milliseconds("277777:46:39.999"))
+        for (bad in listOf("1:60", "2:60:00", "00::03", "1:2:3:4", "1e3", "1:05.0001", "277777:46:40")) {
+            assertNull(bad, PcCutRequest.milliseconds(bad))
+        }
         assertNull(PcCutRequest.milliseconds("1.2345"))
         assertNull(PcCutRequest.milliseconds("-0.1"))
     }

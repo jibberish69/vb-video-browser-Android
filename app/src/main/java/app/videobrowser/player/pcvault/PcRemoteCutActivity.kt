@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.data.Prefs
@@ -68,9 +69,24 @@ class PcRemoteCutActivity : VBActivity() {
         address = field("PC vault address", pending?.server ?: savedInstanceState?.getString("host") ?: VaultKey.address(this), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         source = field("PC source ID", pending?.source ?: savedInstanceState?.getString("source") ?: lastSent.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         label("The last video sent from this phone is preselected when available. For another video, use its 32-character ID from the PC vault.")
-        val numeric = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        start = field("Start in seconds", pending?.startMs?.let(::seconds) ?: savedInstanceState?.getString("start") ?: "0", numeric)
-        end = field("End in seconds", pending?.endMs?.let(::seconds) ?: savedInstanceState?.getString("end").orEmpty(), numeric)
+        label("Enter seconds or a timecode, such as 1:03:25.250.")
+        val timeInput = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        start = field("Start time", pending?.startMs?.let(::seconds) ?: savedInstanceState?.getString("start") ?: "0", timeInput)
+        end = field("End time", pending?.endMs?.let(::seconds) ?: savedInstanceState?.getString("end").orEmpty(), timeInput)
+        val length = label("")
+        fun showLength() {
+            val a = PcCutRequest.milliseconds(start.text.toString())
+            val b = PcCutRequest.milliseconds(end.text.toString())
+            length.text = when {
+                start.text.isBlank() || end.text.isBlank() -> ""
+                a == null || b == null -> "Use seconds or a timecode with up to three decimal places."
+                b <= a -> "End time must be after the start."
+                else -> "Cut length: ${seconds(b - a)} seconds"
+            }
+        }
+        start.doAfterTextChanged { showLength() }
+        end.doAfterTextChanged { showLength() }
+        showLength()
         useClip = button("Use a saved clip") {
             PcCutClipPicker.show(this, { address.text.toString() }, { source.text.toString() }) { a, b ->
                 start.setText(seconds(a))

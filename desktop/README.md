@@ -16,7 +16,13 @@ py -3.12 -m venv .venv
 
 On Android, open VB Player’s real private area, then PC vault. Create the key if needed. Save the passphrase-protected backup or record the 34 words. In the Windows app, select a folder private to your Windows user and unlock it using either backup. Compare the key fingerprint shown by the two devices. The key is entered again after reopening the desktop app. The separate Video Browser 2.4 APK opens the browser interface and cannot send these vault jobs.
 
-## Make a cut
+## Cut directly on the PC
+
+Unlock the vault and select a video. Use **Find by name or ID** to search or narrow the list to vault videos, registered PC sources, or finished masters. Choose **Make a cut…** and enter the start and end in seconds or clock time. For example, `1:03.250` means one minute and 3.250 seconds. The PC keeps the source and saves an encrypted master and a smaller encrypted phone copy. The window selects the finished master.
+
+Select **Save encrypted phone copy…** to put the verified `.vbv` on a USB drive or another folder. On the phone, open **Private → PC vault → Edit a video on the PC… → Import an encrypted PC video from a folder**. Both devices must use the same vault key. This also works for completed cuts requested over Wi-Fi. To create a regular MP4, select **Save master as MP4…** and confirm the export.
+
+## Make a cut from Android
 
 1. On the PC, select its home network interface and start the Wi-Fi receiver. Use the displayed address on the phone. A private-network Windows Firewall permission may be needed for an inbound connection. No router port forwarding is needed.
 2. For a PC original, register the file and copy the source ID. For a phone original, send it from VB Player’s private area over Wi-Fi. The phone preselects the last confirmed upload. You can also export encrypted files on the phone and import them into the PC vault from a folder.
