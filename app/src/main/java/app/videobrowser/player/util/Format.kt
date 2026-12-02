@@ -45,6 +45,12 @@ object Format {
         return dur(ms) + "." + tenths
     }
 
+    /** Editable time: keep every millisecond while omitting unneeded trailing zeroes. */
+    fun exact(ms: Long): String {
+        val fraction = String.format(Locale.US, "%03d", maxOf(ms, 0L) % 1000).trimEnd('0').ifEmpty { "0" }
+        return dur(ms) + "." + fraction
+    }
+
     /** "+30 s", "−10 s", "+1 min 30 s" */
     fun jump(seconds: Int): String {
         val sign = if (seconds < 0) "−" else "+"

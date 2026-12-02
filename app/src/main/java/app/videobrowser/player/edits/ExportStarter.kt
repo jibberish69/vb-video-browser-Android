@@ -37,17 +37,26 @@ import com.google.android.material.chip.ChipGroup
 class ExportStarter(private val activity: AppCompatActivity, private val beforeSystemPrompt: () -> Unit = {}) {
     private var pending: Edit? = null
     private var pendingOptions = ExportPlan.Options()
+    private var pendingBatch: List<String> = emptyList()
+    private var pendingBatchPrivate = false
 
     init {
         // Android can recreate the screen while its permission prompt is up (turning the phone, say):
         // the edit waiting for the answer, and how it's to be saved, are kept with the screen's state.
         activity.savedStateRegistry.registerSavedStateProvider(STATE_KEY) {
+            // A second recreation can happen before the permission result consumes restored state.
+            waiting()
+            waitingJob()
             android.os.Bundle().apply {
                 pending?.let {
                     putString("edit", it.id)
                     putInt("size", pendingOptions.size)
                     putInt("quality", pendingOptions.quality)
                     putBoolean("gif", pendingOptions.gif)
+                    if (pendingBatch.isNotEmpty()) {
+                        putStringArrayList("batch", ArrayList(pendingBatch))
+                        putBoolean("batchPrivate", pendingBatchPrivate)
+                    }
                 }
                 pendingJob?.let { putBundle("job", it.toBundle()) }
                 // ✂ The rest of a series being trimmed: they follow the first, also after the screen is made again.
@@ -147,7 +156,11 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
 
     private fun waiting(): Edit? = pending ?: runCatching {
         restoredState()?.let { b ->
-            b.getString("edit")?.let { Store.edit(it) }?.also {
+            pendingBatch = b.getStringArrayList("batch").orEmpty()
+            pendingBatchPrivate = b.getBoolean("batchPrivate")
+            val first = if (pendingBatch.isNotEmpty()) EditLibrary.accessible(pendingBatch, pendingBatchPrivate).firstOrNull()
+                else b.getString("edit")?.let { Store.edit(it) }
+            first?.also {
                 pendingOptions = ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.SOURCE), b.getBoolean("gif"))
             }
         }
@@ -158,6 +171,8 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         val e = if (job == null) waiting() ?: return@registerForActivityResult else null
         if (!ok) {
             pendingJob = null
+            pending = null
+            pendingBatch = emptyList()
             Toast.makeText(activity, "VB Player needs the storage permission to save videos in Movies", Toast.LENGTH_LONG).show()
         } else if (job != null) askNotifications { start(job) } else askNotifications { go(e!!) }
     }
@@ -219,10 +234,22 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
      * how big the file will be. [unsaved]: made just for this (clips saved as a video); kept in
      * 🎬 Edits only once Save is pressed. ⬇ Same as source is chosen every time unless changed.
      */
-    fun ask(e: Edit, unsaved: Boolean = false): AlertDialog {
+    fun ask(e: Edit, unsaved: Boolean = false): AlertDialog = ask(e, unsaved, emptyList(), false)
+
+    /** One quality/preset choice, then one independent MP4 job per currently accessible edit. */
+    internal fun askMany(edits: List<Edit>, privateScreen: Boolean): AlertDialog? {
+        val current = EditLibrary.accessible(edits.map { it.id }, privateScreen)
+        if (current.isEmpty()) return null
+        return ask(current.first(), false, current.map { it.id }, privateScreen)
+    }
+
+    private fun ask(e: Edit, unsaved: Boolean, batchIds: List<String>, batchPrivate: Boolean): AlertDialog {
         val private = Store.isPrivateEdit(e)
-        val total = EditPlan.totalMs(e.parts)
-        val canGif = !e.layers.active && total <= ExportPlan.MAX_GIF_MS
+        val batch = batchIds.isNotEmpty()
+        val videoMs = if (batch) EditLibrary.accessible(batchIds, batchPrivate).sumOf(EditLibrary::duration) else EditLibrary.duration(e)
+        // GifMaker currently plays parts consecutively; it does not render overlapping blends.
+        val gifMs = EditPlan.totalMs(e.parts)
+        val canGif = !batch && !e.layers.active && gifMs <= ExportPlan.MAX_GIF_MS
         var o = ExportPlan.Options(Prefs.exportSize.takeIf { s -> ExportPlan.sizes.any { it.first == s } } ?: 1080, ExportPlan.SOURCE)
         // Whether it can be copied as it is: worked out from the files in the background.
         var copy: Copier.Plan? = null
@@ -244,6 +271,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         val presetRow = ChipGroup(c)
         fun source() = !o.gif && o.quality == ExportPlan.SOURCE
         fun paint() {
+            val total = if (o.gif) gifMs else videoMs
             // Same as source keeps the videos' own size: nothing to choose.
             val sizes = if (o.gif || source()) View.GONE else View.VISIBLE
             sizeLabel.visibility = sizes
@@ -257,7 +285,8 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             val (w, h) = ExportPlan.outputSize(shown.first, shown.second, o)
             val bytes = if (source()) ExportPlan.copyBytes(e.parts).takeIf { it > 0 } ?: ExportPlan.estimateBytes(total, w, h, o)
             else ExportPlan.estimateBytes(total, w, h, o)
-            estimate.text = "About ${Format.size(bytes)} · " + (if (source()) "as filmed" else "$w×$h") + " · ${Format.dur(total)}"
+            estimate.text = if (batch) "${batchIds.size} separate videos · ${Format.dur(total)} total playback"
+                else "About ${Format.size(bytes)} · " + (if (source()) "as filmed" else "$w×$h") + " · ${Format.dur(total)}"
             val where = when {
                 o.gif && private -> "It stays private: kept in the private area's 📷 Pictures."
                 o.gif -> "It's saved in Pictures/${Frames.FOLDER}, where the gallery and apps like WhatsApp see it."
@@ -265,9 +294,11 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                 else -> "It's saved in Movies/${VideoFiles.FOLDER} on the phone, where the library, the gallery and apps like Google Drive see it."
             }
             val parts = if (e.parts.size == 1) "its part" else "its ${e.parts.size} parts"
-            val what = if (o.gif) "A GIF from $parts: a silent picture that loops (${ExportPlan.gifFrames(total, o.quality)} pictures). "
+            val what = if (batch) "A separate MP4 file for each selected edit, in the order shown. The same preset is used for every file; each keeps its own aspect ratio. "
+            else if (o.gif) "A GIF from $parts: a silent picture that loops (${ExportPlan.gifFrames(total, o.quality)} pictures). "
             else "A new MP4 video from $parts, with its sound. "
             val how = when {
+                batch -> "\n\nEach edit is checked again before it is queued. Already queued edits are skipped. Source-quality copying is checked per file and may require re-encoding. See Jobs for progress."
                 e.layers.active -> "\n\nThe MP4 includes the timeline title, captions and music you selected."
                 !source() -> "\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; ⬇ Jobs and a notification show how it's going."
                 copy == null -> "\n\n⏳ Checking whether it can be copied as it is…"
@@ -277,7 +308,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                     ExportPlan.shiftSaid(copy!!.shiftMs).let { if (it.isEmpty()) ": here, that's where you chose." else ": up to $it earlier here. Pick another quality for exact starts." }
             }
             about.text = what + where + (if (unsaved) " It's also kept in 🎬 Edits as “${e.name}”, to play or change." else "") +
-                (if (e.layers.active) "" else if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this is ${Format.dur(total)}." else "") + how
+                (if (batch || e.layers.active) "" else if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this GIF would play for ${Format.dur(gifMs)}." else "") + how
         }
         fun chip(row: ChipGroup, label: String, name: String, on: Boolean, enabled: Boolean = true, key: Int? = null, pick: () -> Unit) =
             row.addView(Chip(c).apply {
@@ -319,18 +350,29 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             addView(about, lp(MATCH, WRAP).apply { topMargin = c.dp(6) })
         }
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("⬇ Save “${e.name}”")
+            .setTitle(if (batch) "⬇ Save ${batchIds.size} edits" else "⬇ Save “${e.name}”")
             .setView(ScrollView(c).apply { addView(body) })
             .setPositiveButton("Save") { _, _ ->
                 // A size picked is remembered for next time another quality is chosen; Same as source stays the default.
                 if (!o.gif && o.quality != ExportPlan.SOURCE) Prefs.exportSize = o.size
-                askStorage(if (unsaved) Store.saveEdit(e) else e, private, o)
+                if (batch) {
+                    val current = EditLibrary.accessible(batchIds, batchPrivate)
+                    if (current.isNotEmpty()) {
+                        pendingBatch = current.map { it.id }
+                        pendingBatchPrivate = batchPrivate
+                        askStorage(current.first(), batchPrivate, o.copy(gif = false))
+                    }
+                } else {
+                    pendingBatch = emptyList()
+                    askStorage(if (unsaved) Store.saveEdit(e) else e, private, o)
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
+        app.videobrowser.player.ui.PrivacyDialogs.protect(dialog, activity)
         val app = activity.applicationContext
         Thread {
-            if (e.layers.active) return@Thread
+            if (batch || e.layers.active) return@Thread
             val plan = runCatching { Copier.plan(app, e.parts, e.fadeMs) }.getOrElse { Copier.Plan(emptyList(), false, 0, "a video in it can't be read") }
             activity.runOnUiThread {
                 copy = plan
@@ -369,6 +411,17 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
 
     private fun go(e: Edit) {
         pending = null
+        val ids = pendingBatch
+        val private = pendingBatchPrivate
+        pendingBatch = emptyList()
+        restored?.remove("edit")
+        restored?.remove("batch")
+        if (ids.isNotEmpty()) {
+            val current = EditLibrary.accessible(ids, private).filter { Exports.job(it.id) == null }
+            current.forEach { Exports.start(activity, it, pendingOptions.copy(gif = false)) }
+            if (current.isNotEmpty()) Toast.makeText(activity, "Queued ${current.size} separate videos. See Jobs for progress.", Toast.LENGTH_LONG).show()
+            return
+        }
         // The saved edit as it is now (the screen may have shown an older copy).
         val now = Store.edit(e.id) ?: e
         val o = pendingOptions

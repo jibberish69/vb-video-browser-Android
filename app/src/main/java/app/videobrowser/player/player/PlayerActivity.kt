@@ -1016,7 +1016,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     /** ⬇ A saved edit or timeline (🧩 Build in the clip tools) as a video file. */
-    internal fun saveEditAsVideo(e: Edit) { export.ask(e) }
+    internal fun saveEditAsVideo(e: Edit, unsaved: Boolean = false) { export.ask(e, unsaved) }
 
     /** ▶ A timeline played as it will be saved (in a player of its own; Back returns here). */
     internal fun playTimeline(editId: String) =

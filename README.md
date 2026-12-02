@@ -1,6 +1,11 @@
 # VB Player
 
-## 4.6 preview branch
+## 4.7 editing workflow preview
+
+This continuation adds timeline history and version copies, precise block operations,
+saved-edit search/filtering and batch actions, and selection tools for exact clip ranges.
+The [37-improvement inventory](docs/4.7-IMPROVEMENTS.md) lists each user-facing change,
+its entry point and the verification scope. It builds on the tested 4.6 branch below.
 
 This branch includes the next library and editing tools: action sheets, tile
 shortcuts, configurable swipes, a mini player, a compact clip bar, queue
@@ -11,8 +16,8 @@ and layers. See [README.txt](README.txt) for exact dependencies,
 intent contracts, network behavior and signing, and
 [the 4.6 review](docs/4.6-REVIEW.md) for the continuation scope.
 
-Build `./gradlew assemblePreview` for `app.videobrowser.player.preview`, which
-installs alongside the standard app and has its own library and vault. Release
+Build `./gradlew assemblePreview` for `app.videobrowser.player.preview47`, which
+installs alongside the standard app and 4.6 Preview and has its own library and vault. Release
 signing credentials are supplied separately and are never part of the source
 archive.
 
@@ -22,13 +27,13 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 - Package: `app.videobrowser.player` (installs next to the Video Browser app, `app.videobrowser.home`)
 - Android 8.0 (API 26) and newer
-- Kotlin, AndroidX Media3 ExoPlayer 1.5.1, no other player libraries
+- Kotlin 2.0.21, AndroidX Media3 1.9.4, no libVLC
 
 ## Install on the phone
 
-1. Copy `VB Player 1.0.apk` to the phone (Google Drive, a USB cable, or download it).
+1. Copy `VB-Player-4.7-Preview.apk` to the phone (Google Drive, a USB cable, or download it).
 2. Open it. Android asks to allow installing from that app (Files, Drive or Chrome) the first time; allow it.
-3. Open VB Player and allow access to videos. On Android 14 you can pick "Allow all" or only some videos.
+3. Open VB Player 4.7 Preview and use synthetic media or test copies first. Its library and vault are separate from earlier installs. On Android 14 you can pick "Allow all" or only some videos.
 
 ## What it does
 

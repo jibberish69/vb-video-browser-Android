@@ -54,6 +54,8 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
     private var windowEnd = 0L
     var zoomed = false
         private set
+    /** The owner moves both handles as one range, so the old opposite handle is not a limit. */
+    var moveTogether = false
 
     private var uri: String? = null
     private var frames: Array<Bitmap?> = emptyArray()
@@ -368,8 +370,8 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
     private fun move(msRaw: Long, done: Boolean) {
         val ms = if (dragging == 'A' || dragging == 'B') snap(msRaw) else msRaw
         when (dragging) {
-            'A' -> { a = TrimMath.clampA(ms, b, duration); listener.onMark('A', a, done) }
-            'B' -> { b = TrimMath.clampB(ms, a, duration); listener.onMark('B', b, done) }
+            'A' -> { a = if (moveTogether) ms.coerceIn(0, duration) else TrimMath.clampA(ms, b, duration); listener.onMark('A', a, done) }
+            'B' -> { b = if (moveTogether) ms.coerceIn(0, duration) else TrimMath.clampB(ms, a, duration); listener.onMark('B', b, done) }
             'S' -> { playhead = ms; listener.onScrub(ms, done) }
         }
         invalidate()

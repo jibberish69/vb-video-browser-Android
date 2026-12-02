@@ -25,8 +25,8 @@ object ClipTimes {
      */
     fun ask(context: Context, title: String, start: Long, end: Long, durationMs: Long, onOk: (Long, Long) -> Unit): AlertDialog {
         fun field(ms: Long, name: String) = EditText(context).apply {
-            setText(if (ms >= 0) Format.precise(ms) else "")
-            hint = "m:ss.s"
+            setText(if (ms >= 0) Format.exact(ms) else "")
+            hint = "m:ss.sss"
             // The number keys, with : on them.
             inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME
             setSingleLine()
@@ -51,7 +51,7 @@ object ClipTimes {
             addView(row("End", endField), lp(MATCH, WRAP))
             addView(length, lp(MATCH, WRAP).apply { topMargin = dp(4) })
             addView(problem, lp(MATCH, WRAP))
-            if (durationMs > 0) addView(context.text("The video is ${Format.precise(durationMs)} long. Type times like 2:48.8 or 1:02:03.5.", 12f, R.color.muted), lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            if (durationMs > 0) addView(context.text("The video is ${Format.exact(durationMs)} long. Type times like 2:48.834 or 1:02:03.5.", 12f, R.color.muted), lp(MATCH, WRAP).apply { topMargin = dp(6) })
         }
         fun check(): ClipPlan.Times = ClipPlan.readTimes(startField.text.toString(), endField.text.toString(), durationMs)
         fun showLength() {
@@ -81,6 +81,7 @@ object ClipTimes {
             }
         }
         dialog.show()
+        app.videobrowser.player.ui.PrivacyDialogs.protect(dialog, context)
         startField.requestFocus()
         return dialog
     }

@@ -49,8 +49,37 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     var tile: VideoTile? = null
         private set
     private var videoKey: String? = null
+    private var videoUri: String? = null
+    private var videoOpen = -1
     private var a = -1L
     private var b = -1L
+    private val markHistory = ClipSelection.History()
+    private var lockLength = false
+    private var dragOriginal: ClipSelection.Range? = null
+
+    private fun selection() = ClipSelection.Range(a, b)
+
+    private data class SelectionSession(val tile: VideoTile, val key: String, val uri: String, val open: Int)
+
+    private fun selectionAllowed(t: VideoTile): Boolean {
+        val ref = t.ref ?: return false
+        if (t.mode != VideoTile.Mode.NORMAL) return false
+        if (activity.privatePlayer()) return app.videobrowser.player.data.Privacy.unlocked && !app.videobrowser.player.data.Privacy.decoy
+        val uri = android.net.Uri.parse(ref.uri)
+        return uri.authority != "${context.packageName}.files" && !Store.isPrivate(ref.key) &&
+            !Store.isPrivateUri(ref.uri) && !Store.isPrivateNow(ref) &&
+            !app.videobrowser.player.edits.VideoFiles.isPrivateFile(context, ref.uri)
+    }
+
+    private fun selectionSession(): SelectionSession? {
+        val t = tile?.takeIf { selectionAllowed(it) } ?: return null
+        val ref = t.ref ?: return null
+        return SelectionSession(t, ref.key, ref.uri, t.opens)
+    }
+
+    private fun current(session: SelectionSession): VideoTile? = tile?.takeIf {
+        it === session.tile && it.ref?.key == session.key && it.ref?.uri == session.uri && it.opens == session.open && selectionAllowed(it)
+    }
 
     /** Which of A and B are set. */
     fun marksSet() = (a >= 0) to (b >= 0)
@@ -348,7 +377,13 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         markBox.addView(removeBox, lp(MATCH, WRAP).apply { topMargin = dp(2) })
         // 🗂 The category (tags) the next clips saved get, so scenes are sorted as they're marked.
         categoryButton = context.pill("🗂 Category: none") { chooseCategory() }.named("clip:category")
-        markBox.addView(categoryButton, lp(WRAP, WRAP).apply { topMargin = dp(4) })
+        markBox.addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            categoryButton.maxLines = 1
+            categoryButton.ellipsize = android.text.TextUtils.TruncateAt.END
+            addView(categoryButton, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            addView(context.pill("Selection tools") { selectionTools() }.named("clip:selectionTools"))
+        }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
         val extras = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -400,12 +435,198 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         named("clip:time$which")
     }
 
+    /** Extra selection actions stay in one sheet instead of crowding the video. */
+    private fun selectionTools() {
+        val session = selectionSession() ?: return
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions += "Play the selection once" to { previewSelectionOnce() }
+        actions += "Export selection as a new video…" to { exportSelection(session) }
+        actions += "Save clip and select the next range" to { saveAndAdvance(session) }
+        actions += "Divide selection into equal clips…" to { divideSelection(session) }
+        actions += "Set exact selection length…" to { chooseSelectionLength(session) }
+        actions += "Move the whole selection…" to { moveSelection(session) }
+        actions += (if (lockLength) "Unlock selection length" else "Lock length while moving A or B") to {
+            if (lockLength || ready()) {
+                lockLength = !lockLength
+                paintMarks()
+            }
+        }
+        actions += "Snap $target to the previous bookmark or scene" to { snapSelection(session, false) }
+        actions += "Snap $target to the next bookmark or scene" to { snapSelection(session, true) }
+        actions += "Select between bookmarks around the playhead" to { selectBetweenBookmarks(session) }
+        if (markHistory.canUndo) actions += "Undo mark change" to { restoreMarks(markHistory.undo()) }
+        if (markHistory.canRedo) actions += "Redo mark change" to { restoreMarks(markHistory.redo()) }
+        if (a >= 0 || b >= 0) actions += "Clear A and B" to {
+            stopPreview(); a = -1; b = -1; lockLength = false; paint()
+        }
+        val range = selection()
+        val title = if (range.valid) "Selection · ${Format.exact(range.length)}" else "Selection tools"
+        app.videobrowser.player.ui.PrivacyDialogs.protect(AlertDialog.Builder(context)
+            .setTitle(title)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                if (current(session) != null) actions[which].second()
+            }
+            .setNegativeButton("Close", null).show(), context)
+    }
+
+    private fun restoreMarks(range: ClipSelection.Range?) {
+        range ?: return
+        if (selectionSession() == null) return
+        stopPreview()
+        a = range.start; b = range.end
+        paint()
+        if (a >= 0) tile?.let { show(it, a, true) }
+    }
+
+    private fun useSelection(session: SelectionSession, range: ClipSelection.Range?): Boolean {
+        val t = current(session) ?: return false
+        if (range == null) return false
+        stopPreview()
+        a = range.start; b = range.end
+        show(t, if (target == 'A') a else b, true)
+        paint()
+        return true
+    }
+
+    private fun selectionNumber(
+        session: SelectionSession, title: String, hint: String, initial: String,
+        integer: Boolean = false, onApply: (String) -> String?,
+    ) {
+        val input = android.widget.EditText(context).apply {
+            setText(initial); selectAll(); setSingleLine()
+            inputType = if (integer) android.text.InputType.TYPE_CLASS_NUMBER else android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            named("selection:value")
+        }
+        val problem = context.text("", 13f, R.color.accent).named("selection:problem")
+        val box = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(context.text(hint, 13f, R.color.muted), lp(MATCH, WRAP))
+            addView(input, lp(MATCH, WRAP))
+            addView(problem, lp(MATCH, WRAP))
+        }
+        val dialog = AlertDialog.Builder(context).setTitle(title).setView(box)
+            .setPositiveButton("Apply", null).setNegativeButton("Cancel", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (current(session) == null) { dialog.dismiss(); return@setOnClickListener }
+                val error = onApply(input.text.toString().trim())
+                if (error == null) dialog.dismiss() else problem.text = error
+            }
+        }
+        dialog.show()
+        app.videobrowser.player.ui.PrivacyDialogs.protect(dialog, context)
+    }
+
+    private fun chooseSelectionLength(session: SelectionSession) {
+        if (!ready()) return
+        app.videobrowser.player.ui.PrivacyDialogs.protect(AlertDialog.Builder(context)
+            .setTitle("Which end stays fixed?")
+            .setItems(arrayOf("Keep A fixed; move B", "Keep B fixed; move A")) { _, which ->
+                if (current(session) == null) return@setItems
+                selectionNumber(session, "Selection length", "Seconds or a timecode, such as 5.25 or 1:20.500.", Format.exact(b - a)) { typed ->
+                    val length = Format.parseTime(typed)
+                    val duration = current(session)?.let { lengthOf(it) } ?: 0L
+                    val result = length?.let { ClipSelection.resize(selection(), it, which == 0, duration) }
+                    if (useSelection(session, result)) null else "Use at least 0.2 seconds and keep both ends inside the video."
+                }
+            }.setNegativeButton("Cancel", null).show(), context)
+    }
+
+    private fun moveSelection(session: SelectionSession) {
+        if (!ready()) return
+        selectionNumber(session, "Move the selection", "Seconds: positive moves later; a minus sign moves earlier. The selection stops at either video edge.", "1.0") { typed ->
+            val negative = typed.startsWith('-')
+            val magnitude = Format.parseTime(typed.removePrefix("-").removePrefix("+"))
+            val duration = current(session)?.let { lengthOf(it) } ?: 0L
+            val result = magnitude?.let { ClipSelection.shift(selection(), if (negative) -it else it, duration) }
+            if (useSelection(session, result)) null else "Enter a time such as -0.25 or 2. The video duration must be known."
+        }
+    }
+
+    private fun snapSelection(session: SelectionSession, forward: Boolean) {
+        if (!ready()) return
+        val t = current(session) ?: return
+        val duration = lengthOf(t)
+        val cues = Store.marks(session.key) + SceneFinder.known(session.uri, duration).orEmpty()
+        if (!useSelection(session, ClipSelection.snap(selection(), target, forward, cues, duration, lockLength))) {
+            Toast.makeText(context, "No cue in that direction can keep a valid selection inside the video.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun selectBetweenBookmarks(session: SelectionSession) {
+        val t = current(session) ?: return
+        val range = ClipSelection.betweenBookmarks(t.position(), lengthOf(t), Store.marks(session.key))
+        if (!useSelection(session, range)) Toast.makeText(context, "Add bookmarks with Mark this moment, then place the playhead between them.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun saveAndAdvance(session: SelectionSession) {
+        if (!ready()) return
+        val t = current(session) ?: return
+        val ref = t.ref ?: return
+        val range = selection()
+        stopPreview()
+        categorize(ref.key, Store.addClip(ref, a, b, repeat, rating, t.currentZoom()))
+        val next = ClipSelection.next(range, lengthOf(t))
+        if (next != null) useSelection(session, next) else { a = -1; b = -1; paint() }
+        Toast.makeText(context, if (next != null) "Clip saved. The next adjacent range is selected." else "Clip saved. The end of the video has been reached.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun divideSelection(session: SelectionSession) {
+        if (!ready()) return
+        selectionNumber(session, "Divide into saved clips", "Choose 2–50 equal clips. Each must be at least 0.2 seconds. The video file stays as it is.", "2", integer = true) { typed ->
+            val ranges = typed.toIntOrNull()?.let { ClipSelection.divide(selection(), it) }.orEmpty()
+            val t = current(session)
+            val ref = t?.ref
+            if (ranges.isEmpty() || ref == null) "Choose 2–50 clips of at least 0.2 seconds each."
+            else {
+                val have = Store.clips(ref.key).map { it.start to it.end }.toSet()
+                val newRanges = ranges.filter { (it.start to it.end) !in have }
+                newRanges.forEach { categorize(ref.key, Store.addClip(ref, it.start, it.end, repeat, rating, t.currentZoom())) }
+                paintList()
+                Toast.makeText(context, "${newRanges.size} clips saved; ${ranges.size - newRanges.size} existing ranges kept.", Toast.LENGTH_SHORT).show()
+                null
+            }
+        }
+    }
+
+    private fun exportSelection(session: SelectionSession) {
+        if (!ready()) return
+        val t = current(session) ?: return
+        val ref = t.ref ?: return
+        val taken = Store.edits(private = activity.privatePlayer()).map { it.name }
+        val name = EditPlan.uniqueName(ref.name.substringBeforeLast('.') + " selection", taken, "Selection")
+        val part = app.videobrowser.player.data.EditPart(ref, a, b, zoom = t.currentZoom())
+        val edit = app.videobrowser.player.data.Edit(Store.newEditId(), name,
+            List(repeat.coerceIn(1, 100)) { part }, loop = false)
+        activity.saveEditAsVideo(edit, unsaved = true)
+    }
+
+    private fun previewSelectionOnce() {
+        val session = selectionSession() ?: return
+        if (!ready()) return
+        val t = session.tile
+        stopPreview(); t.stopLoop()
+        previewTile = t; previewUri = session.uri; previewKey = session.key
+        previewOpen = t.opens
+        previewA = a; previewB = b; previewStage = 3
+        t.player.addListener(previewListener)
+        t.player.setSeekParameters(SeekParameters.EXACT)
+        t.player.seekTo(a)
+        if (slow != 1f) t.setSpeed(slow)
+        t.player.play()
+        postDelayed(previewWatch, 50)
+    }
+
     /** ✏ Typing A and B (as 2:48.8); the picture goes to A to show it. */
     private fun typeMarks() {
-        val t = tile ?: return
+        val session = selectionSession() ?: return
+        val t = session.tile
         val p = t.position()
         val d = t.duration()
         ClipTimes.ask(context, "✏ Clip times", if (a >= 0) a else p, if (b >= 0) b else -1, d) { s, e ->
+            if (current(session) == null) return@ask
+            stopPreview()
             a = s; b = e
             tile?.player?.seekTo(s)
             paint()
@@ -416,16 +637,21 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     fun marks() = a to b
 
     fun bind(t: VideoTile) {
-        if (tile !== t || videoKey != t.ref?.key) {
+        if (tile !== t || videoKey != t.ref?.key || videoUri != t.ref?.uri || videoOpen != t.opens) {
             a = -1; b = -1; target = 'A'
+            markHistory.reset()
+            lockLength = false
+            dragOriginal = null
             trim.zoomTo(null)
         }
         // 🎬 Another video: its scenes if they're known, else none yet.
-        val other = tile !== t || videoKey != t.ref?.key
+        val other = tile !== t || videoKey != t.ref?.key || videoUri != t.ref?.uri || videoOpen != t.opens
         if (other) stopPreview()
         // The new video is bound first: its scenes are cut to its own Main part.
         tile = t
         videoKey = t.ref?.key
+        videoUri = t.ref?.uri
+        videoOpen = t.opens
         if (other) {
             removals = emptyList()
             scenes = emptyList(); sceneChips.removeAllViews(); sceneStrip.visibility = GONE; saveScenes.visibility = GONE
@@ -441,6 +667,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     fun unbind() {
         stopPreview()
+        dragOriginal = null
+        if (activity.privatePlayer()) { markHistory.reset(); a = -1; b = -1; lockLength = false }
         // 🐢 Slow motion was for marking: the video plays on at its usual speed.
         if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: Prefs.defaultSpeed) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
         // Closed without an answer: asked again next time this video opens.
@@ -655,10 +883,16 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     override fun onMark(which: Char, ms: Long, done: Boolean) {
         val t = tile ?: return
-        if (which == 'A') a = ms else b = ms
+        stopPreview()
+        if (dragOriginal == null) dragOriginal = selection()
+        val before = dragOriginal!!
+        val shifted = if (lockLength && before.valid) ClipSelection.shift(before, ms - if (which == 'A') before.start else before.end, lengthOf(t)) else null
+        if (shifted != null) { a = shifted.start; b = shifted.end }
+        else if (which == 'A') a = ms else b = ms
         target = which
-        show(t, ms, done)
-        paintMarks()
+        show(t, if (which == 'A') a else b, done)
+        paintMarks(recordHistory = done)
+        if (done) dragOriginal = null
     }
 
     override fun onScrub(ms: Long, done: Boolean) {
@@ -691,13 +925,19 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         // Marks work on a whole video; a tile that became a clips loop (Play next) has clipped media.
         if (t.mode != VideoTile.Mode.NORMAL) { activity.hideClips(); return }
-        if (videoKey != t.ref?.key) bind(t)
+        if (videoKey != t.ref?.key || videoUri != t.ref?.uri || videoOpen != t.opens) bind(t)
     }
 
     private fun setMark(which: Char) {
         val t = tile ?: return
+        stopPreview()
         buzz()
         val p = t.position()
+        if (lockLength && selection().valid) {
+            ClipSelection.shift(selection(), p - if (which == 'A') a else b, lengthOf(t))?.let {
+                a = it.start; b = it.end; target = which; paint(); return
+            }
+        }
         if (which == 'A') {
             a = p
             if (b in 0..a) b = -1
@@ -712,6 +952,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun quick() {
         val t = tile ?: return
+        stopPreview()
         a = t.position()
         val d = t.duration()
         val len = app.videobrowser.player.data.Prefs.quickClipSecs * 1000L
@@ -722,6 +963,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun nudge(ms: Long) {
         val t = tile ?: return
+        stopPreview()
+        if (lockLength && selection().valid) {
+            ClipSelection.shift(selection(), ms, lengthOf(t))?.let {
+                a = it.start; b = it.end
+                show(t, if (target == 'A') a else b, true)
+                paint(); return
+            }
+        }
         val d = t.duration().takeIf { it > 0 } ?: Long.MAX_VALUE
         val v: Long
         if (target == 'A') {
@@ -815,15 +1064,16 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     /** Preview follows playback position, so buffering and speed do not shorten either end. */
-    private var previewStage = 0 // 0: off, 1: opening seconds, 2: closing seconds
+    private var previewStage = 0 // 0: off, 1: opening seconds, 2: closing seconds, 3: whole selection once
     private var previewA = 0L
     private var previewB = 0L
     private var previewTile: VideoTile? = null
     private var previewUri: String? = null
     private var previewKey: String? = null
+    private var previewOpen = -1
 
     private fun previewOwner(): VideoTile? = previewTile?.takeIf {
-        it === tile && it.mode == VideoTile.Mode.NORMAL && it.ref?.key == previewKey && it.ref?.uri == previewUri
+        it === tile && selectionAllowed(it) && it.ref?.key == previewKey && it.ref?.uri == previewUri && it.opens == previewOpen
     }
 
     private val previewListener = object : Player.Listener {
@@ -850,6 +1100,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                     t.player.play()
                 }
                 2 -> if (p >= previewB || p < tail - 500) { finishPreview(); return }
+                3 -> if (p >= previewB || p < previewA - 500) { finishPreview(); return }
             }
             postDelayed(this, 50)
         }
@@ -859,7 +1110,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         previewStage = 0
         removeCallbacks(previewWatch)
         previewTile?.player?.removeListener(previewListener)
-        previewTile = null; previewUri = null; previewKey = null
+        previewTile = null; previewUri = null; previewKey = null; previewOpen = -1
     }
 
     private fun finishPreview() {
@@ -881,6 +1132,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         stopPreview()
         t.stopLoop()
         previewTile = t; previewUri = t.ref?.uri; previewKey = t.ref?.key
+        previewOpen = t.opens
         previewA = a; previewB = b; previewStage = 1
         t.player.addListener(previewListener)
         t.player.setSeekParameters(SeekParameters.EXACT)
@@ -891,7 +1143,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     /** The player's length for a video (the library's while the player doesn't know it yet). */
-    private fun lengthOf(t: VideoTile) = t.duration().takeIf { it > 1_000 } ?: t.ref?.durationMs ?: 0L
+    private fun lengthOf(t: VideoTile) = t.duration().takeIf { it > 0 } ?: t.ref?.durationMs ?: 0L
 
     /** ✂ A–B is a part that goes: added to the stretches to remove (shaded on the strip); ✂ Apply then takes them all out in one go. */
     private fun removePart() {
@@ -1019,6 +1271,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     /** 🎬 A scene tapped: A and B around it, the picture at its start, the strip close up on it. */
     internal fun pickScene(r: LongRange) {
+        stopPreview()
         a = r.first; b = r.last; target = 'A'
         tile?.player?.seekTo(r.first)
         val whole = maxOf(tile?.duration() ?: 0, r.last)
@@ -1077,19 +1330,21 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     /** A, B, which one moves, and the strip. */
-    private fun paintMarks() {
+    private fun paintMarks(recordHistory: Boolean = true) {
+        if (recordHistory) markHistory.record(selection())
         paintNudges()
         val t = tile
         header.text = "✂ Clips · " + (t?.ref?.name ?: "")
         compactA.text = if (a >= 0) "A  ${Format.dur(a)}" else "Set A"
         compactB.text = if (b >= 0) "B  ${Format.dur(b)}" else "Set B"
-        aLabel.text = "A " + (if (a >= 0) Format.precise(a) else "–")
-        bLabel.text = "B " + (if (b >= 0) Format.precise(b) else "–")
+        aLabel.text = "A " + (if (a >= 0) Format.exact(a) else "–")
+        bLabel.text = "B " + (if (b >= 0) Format.exact(b) else "–")
         val accent = context.color(R.color.accent)
         aLabel.setTextColor(if (target == 'A') accent else context.color(R.color.text))
         bLabel.setTextColor(if (target == 'B') accent else context.color(R.color.text))
-        targetLabel.text = "Move $target" + if (a >= 0 && b > a) String.format(java.util.Locale.US, " · %.1f s long", (b - a) / 1000.0) else ""
+        targetLabel.text = (if (lockLength) "Move A+B" else "Move $target") + if (a >= 0 && b > a) String.format(java.util.Locale.US, " · %.3f s", (b - a) / 1000.0) else ""
         repeatButton.text = "${repeat}×"
+        trim.moveTogether = lockLength && selection().valid
         trim.setRemoved(removals)
         removeBox.visibility = if (removals.isEmpty()) GONE else VISIBLE
         if (removals.isNotEmpty()) removeLabel.text = "✂ ${removals.size} part${if (removals.size == 1) "" else "s"} to remove · " +
