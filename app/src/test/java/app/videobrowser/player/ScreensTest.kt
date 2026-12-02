@@ -1438,16 +1438,22 @@ class ScreensTest {
 
     @Test fun trimPreviewFollowsPositionAndStopsWhenTheTailWrapsAtEnd() {
         Prefs.askMainPart = false
+        // Without video bytes FakeMedia returns its PNG thumbnail, which Media3 treats as a
+        // very short still image and clamps a 1-second seek to 9 ms. Supply the real 45-second
+        // practice source, then stop its decoder so this test can drive playback positions.
+        FakeMedia.dataOf[ref(0).mediaId] = app.resources.openRawResource(R.raw.practice).use { it.readBytes() }
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
         val tile = a.tiles.single()
+        assertTrue("the fixture covers both preview ends", tile.player.duration >= 10_000L)
+        tile.player.stop()
         a.onClips(tile)
         val panel = findView(a.window.decorView, ClipPanel::class.java)!!
         panel.askMainPart()
         panel.setMarksForTest(1_000, 10_000)
         tile.setSpeed(0.5f)
         panel.findNamed("clip:mainPreview")!!.performClick()
-        // No decoded progress: advancing the clock alone must not skip to the closing seconds.
+        // With playback stopped, advancing the clock alone must not skip to the closing seconds.
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250))
         assertEquals(1_000L, tile.player.currentPosition)
         tile.player.seekTo(4_000)
