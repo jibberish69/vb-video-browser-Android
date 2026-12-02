@@ -6,8 +6,8 @@ This branch includes the next library and editing tools: action sheets, tile
 shortcuts, configurable swipes, a mini player, a compact clip bar, queue
 controls, split-to-files, export presets, title and timed-caption overlays,
 background music, private folders, a three-finger lock gesture, and scheduled
-public-library metadata backups. Layered and blended timelines use the export
-composition for preview. See [README.txt](README.txt) for exact dependencies,
+public-library metadata backups. Preview and export use the same edit timeline
+and layers. See [README.txt](README.txt) for exact dependencies,
 intent contracts, network behavior and signing, and
 [the 4.6 review](docs/4.6-REVIEW.md) for the continuation scope.
 

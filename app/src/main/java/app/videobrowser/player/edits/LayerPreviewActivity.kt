@@ -1,6 +1,8 @@
 package app.videobrowser.player.edits
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -29,16 +31,36 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
     private val guard = Privacy.Guard(this)
     private var position = 0L
     private var play = true
+    private var volume = 1f
+    private var repeatMode: Int? = null
     private var player: CompositionPlayer? = null
+    private var started = false
     private var loading: Thread? = null
     private var loadGeneration = 0
+    private var previewEdit: Edit? = null
+    private var previewFactory: (() -> Composition)? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var pendingPosition: Long? = null
+    private val rebuildPlayer = Runnable {
+        val current = player ?: return@Runnable
+        val requested = pendingPosition ?: return@Runnable
+        pendingPosition = null
+        if (!started || isFinishing || isDestroyed) return@Runnable
+        if (readable() == null) { release(); finish(); return@Runnable }
+        position = requested
+        // A pause, play, volume or repeat change may follow the seek before this callback runs.
+        play = current.playWhenReady
+        volume = current.volume
+        repeatMode = current.repeatMode
+        startPlayer()
+    }
     private lateinit var video: PlayerView
     private val editId get() = intent.getStringExtra(PlayerActivity.EXTRA_EDIT).orEmpty()
     private val checkEdit: () -> Unit = { if (readable() == null) { release(); finish() } }
 
     private fun readable(): Edit? {
         if (privateScreen && (!Privacy.unlocked || Privacy.decoy)) return null
-        return Store.edit(editId)?.takeIf { e -> e.parts.isNotEmpty() && (privateScreen || e.parts.none {
+        return Store.edit(editId)?.takeIf { e -> e.parts.isNotEmpty() && (privateScreen || (e.parts + previewEdit?.parts.orEmpty()).none {
             Store.isPrivateNow(it.video) || Store.isPrivateUri(it.video.uri) || VideoFiles.isPrivateFile(this, it.video.uri)
         }) }
     }
@@ -48,6 +70,8 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
         if (privateScreen) guard.create() else Secure.apply(this)
         position = state?.getLong("position") ?: intent.getLongExtra(PlayerActivity.EXTRA_EDIT_AT, 0L)
         play = state?.getBoolean("play", true) ?: true
+        volume = state?.getFloat("volume", 1f) ?: 1f
+        repeatMode = state?.takeIf { it.containsKey("repeatMode") }?.getInt("repeatMode")
         video = PlayerView(this)
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -70,40 +94,72 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
         super.onStart()
         if (privateScreen && !guard.start()) return
         val e = readable() ?: run { finish(); return }
+        started = true
         Store.addListener(checkEdit)
         val generation = ++loadGeneration
         loading = Thread {
-            val result = runCatching { Exporter(applicationContext).previewComposition(e) }
+            val result = runCatching { Exporter(applicationContext).preparePreview(e) }
             runOnUiThread {
                 if (generation != loadGeneration || isFinishing || isDestroyed) return@runOnUiThread
                 loading = null
                 if (readable() == null) { finish(); return@runOnUiThread }
-                result.onSuccess { startPlayer(e, it) }.onFailure { failed() }
+                result.onSuccess {
+                    previewEdit = e
+                    previewFactory = it
+                    startPlayer()
+                }.onFailure { failed() }
             }
         }.apply { name = "timeline-preview-metadata"; start() }
     }
 
-    private fun startPlayer(e: Edit, composition: Composition) {
+    private fun startPlayer() {
+        val e = previewEdit ?: return
+        val createComposition = previewFactory ?: return
+        if (!started || isFinishing || isDestroyed) return
+        if (readable() == null) { release(); finish(); return }
+        val blended = e.blend && e.fadeMs > 0 && e.parts.size > 1
         runCatching {
+            releasePlayer(remember = false)
+            // Audio processors are stateful. Rebuild them, retaining only resolved source metadata.
+            val composition = createComposition()
             val p = CompositionPlayer.Builder(this)
                 .setAudioAttributes(AudioAttributes.DEFAULT, true)
                 .apply {
-                    if (e.blend && e.fadeMs > 0 && e.parts.size > 1) setVideoGraphFactory(MultipleInputVideoGraph.Factory())
+                    if (blended) setVideoGraphFactory(MultipleInputVideoGraph.Factory())
                 }.build()
             player = p
             video.player = p
+            var initialized = false
             p.addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) { failed() }
-                override fun onIsPlayingChanged(isPlaying: Boolean) { video.keepScreenOn = isPlaying }
+                override fun onPlayerError(error: PlaybackException) {
+                    if (player === p && pendingPosition == null) failed()
+                }
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (player === p) video.keepScreenOn = isPlaying
+                }
+                override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                    if (!initialized || player !== p || !blended || !started) return
+                    if (reason != Player.DISCONTINUITY_REASON_SEEK && reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) return
+                    // Media3 1.9.4's MultipleInputVideoGraph does not support seeking. A fresh
+                    // player avoids its incomplete graph flush, including the seek used to loop.
+                    // Upstream: https://github.com/androidx/media/issues/3541
+                    // Posting coalesces rapid seeks and keeps only the latest requested position.
+                    pendingPosition = newPosition.positionMs
+                    handler.removeCallbacks(rebuildPlayer)
+                    handler.post(rebuildPlayer)
+                }
             })
             p.setComposition(composition, position.coerceIn(0, (TimelineCaptionEditor.duration(e) - 1).coerceAtLeast(0)))
-            p.repeatMode = if (e.loop) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+            p.repeatMode = repeatMode ?: if (e.loop) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+            p.volume = volume
             p.prepare()
             p.playWhenReady = play
+            initialized = true
         }.onFailure { failed() }
     }
 
     private fun failed() {
+        release()
         Toast.makeText(this, "Could not preview this timeline. Check that its video and music files are still readable.", Toast.LENGTH_LONG).show()
         finish()
     }
@@ -112,23 +168,44 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
         ++loadGeneration
         loading?.interrupt()
         loading = null
-        player?.let {
-            position = it.currentPosition
-            play = it.playWhenReady
-            video.player = null
-            it.release()
+        handler.removeCallbacks(rebuildPlayer)
+        releasePlayer(remember = true)
+        pendingPosition = null
+        previewFactory = null
+        previewEdit = null
+    }
+
+    private fun releasePlayer(remember: Boolean) {
+        val old = player
+        if (remember && old != null) {
+            position = pendingPosition ?: old.currentPosition
+            play = old.playWhenReady
+            volume = old.volume
+            repeatMode = old.repeatMode
         }
+        // Release can deliver callbacks. They must never act on the replacement player.
         player = null
+        video.player = null
+        old?.release()
         video.keepScreenOn = false
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putLong("position", player?.currentPosition ?: position)
+        outState.putLong("position", pendingPosition ?: player?.currentPosition ?: position)
         outState.putBoolean("play", player?.playWhenReady ?: play)
+        outState.putFloat("volume", player?.volume ?: volume)
+        (player?.repeatMode ?: repeatMode)?.let { outState.putInt("repeatMode", it) }
+    }
+
+    override fun finish() {
+        started = false
+        handler.removeCallbacks(rebuildPlayer)
+        super.finish()
     }
 
     override fun onStop() {
+        started = false
         Store.removeListener(checkEdit)
         release()
         if (privateScreen) guard.stop()

@@ -3,6 +3,8 @@ package app.videobrowser.player.edits
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.C
@@ -10,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Crop
@@ -18,6 +21,7 @@ import androidx.media3.effect.RgbMatrix
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.effect.ScaleAndRotateTransformation
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -54,6 +58,9 @@ class Exporter(private val context: Context) : Maker {
     }
 
     private var transformer: Transformer? = null
+    private var preparing: Thread? = null
+    private var generation = 0
+    private val main = Handler(Looper.getMainLooper())
     private val holder = ProgressHolder()
 
     /**
@@ -63,6 +70,55 @@ class Exporter(private val context: Context) : Maker {
     fun start(e: Edit, size: Pair<Int, Int>, out: File, listener: Listener, bitrate: Int = 0) {
         out.parentFile?.mkdirs()
         out.delete()
+        val attempt = ++generation
+        if (e.layers.music.isBlank()) {
+            startPrepared(e, size, out, listener, bitrate, emptyMap())
+            return
+        }
+        // A finite music sequence must end at the edited duration. Media3 1.9.4's looping
+        // sequence limit counts source time before speed changes, which can add an audio tail.
+        preparing = Thread {
+            val result = runCatching {
+                readSource(context, e.layers.music).durationMs.also { require(it > 0) }
+            }
+            main.post {
+                if (attempt != generation) return@post
+                preparing = null
+                result.onSuccess { duration ->
+                    var reported = false
+                    val once = object : Listener {
+                        override fun onDone(result: ExportResult) {
+                            if (reported || attempt != generation) return
+                            reported = true
+                            listener.onDone(result)
+                        }
+
+                        override fun onError(message: String) {
+                            if (reported || attempt != generation) return
+                            reported = true
+                            listener.onError(message)
+                        }
+                    }
+                    try {
+                        startPrepared(e, size, out, once, bitrate, mapOf(e.layers.music to duration))
+                    } catch (_: Exception) {
+                        // start() already returned before this callback. Invalid composition or
+                        // encoder setup must finish the job, rather than escape the main looper.
+                        if (!reported && attempt == generation) {
+                            reported = true
+                            val partial = transformer
+                            transformer = null
+                            runCatching { partial?.cancel() }
+                            out.delete()
+                            listener.onError("the video couldn't be prepared for export")
+                        }
+                    }
+                }.onFailure { listener.onError("the music file can't be read or has no duration") }
+            }
+        }.apply { name = "export-music-metadata"; start() }
+    }
+
+    private fun startPrepared(e: Edit, size: Pair<Int, Int>, out: File, listener: Listener, bitrate: Int, sourceDurationsMs: Map<String, Long>) {
         val t = Transformer.Builder(context)
             .apply {
                 if (bitrate > 0) setEncoderFactory(
@@ -87,7 +143,7 @@ class Exporter(private val context: Context) : Maker {
             })
             .build()
         transformer = t
-        t.start(composition(e, size), out.path)
+        t.start(composition(e, size, sourceDurationsMs), out.path)
     }
 
     /** How far it has got, 0–100, or −1 while that isn't known. */
@@ -97,13 +153,16 @@ class Exporter(private val context: Context) : Maker {
     }
 
     override fun cancel() {
+        ++generation
+        preparing?.interrupt()
+        preparing = null
         transformer?.cancel()
         transformer = null
     }
 
-    internal fun composition(e: Edit, size: Pair<Int, Int>, sourceDurationsMs: Map<String, Long> = emptyMap()): Composition {
-        if (e.blend && e.fadeMs > 0 && e.parts.size > 1) return blended(e, size, sourceDurationsMs)
-        val items = e.parts.mapIndexed { i, p -> item(p, size, i, e.parts.size, e.fadeMs, durationMs = sourceDurationsMs[p.video.uri]) }
+    internal fun composition(e: Edit, size: Pair<Int, Int>, sourceDurationsMs: Map<String, Long> = emptyMap(), preview: Boolean = false): Composition {
+        if (e.blend && e.fadeMs > 0 && e.parts.size > 1) return blended(e, size, sourceDurationsMs, preview)
+        val items = e.parts.mapIndexed { i, p -> item(p, size, i, e.parts.size, e.fadeMs, durationMs = sourceDurationsMs[p.video.uri], preview = preview) }
         // Picture and sound, said up front (Media3 1.9): parts without sound get silence, so the
         // file has sound all the way through.
         val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
@@ -117,7 +176,7 @@ class Exporter(private val context: Context) : Maker {
      * changes. Transformer reads those itself. Resolve them off the UI thread, once per URI,
      * including the music: giving it the edit's length would loop the song at the wrong point.
      */
-    internal fun previewComposition(e: Edit): Composition {
+    internal fun preparePreview(e: Edit): () -> Composition {
         val uris = e.parts.map { it.video.uri } + listOfNotNull(e.layers.music.takeIf { it.isNotBlank() })
         val sources = uris.distinct().associateWith { uri ->
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
@@ -127,8 +186,13 @@ class Exporter(private val context: Context) : Maker {
         val source = sources.getValue(first.uri)
         val shown = LookMath.shownSize(source.width, source.height, Store.look(first.key))
         val size = ExportPlan.outputSize(shown.first, shown.second, ExportPlan.Options(720, ExportPlan.STANDARD))
-        return composition(e, size, sources.mapValues { it.value.durationMs })
+        val durations = sources.mapValues { it.value.durationMs }
+        // Effects/audio processors belong to one player. A fresh graph after a blend seek gets
+        // fresh instances while reusing the source metadata, including any PC network reads.
+        return { composition(e, size, durations, preview = true) }
     }
+
+    internal fun previewComposition(e: Edit): Composition = preparePreview(e).invoke()
 
     /**
      * 🔀 Parts blended one into the next: they overlap by the edit's fade time. The even parts go in
@@ -137,7 +201,7 @@ class Exporter(private val context: Context) : Maker {
      * (none in its gaps), so the second's come through as each blend goes on. The sound crossfades
      * with the same weights.
      */
-    private fun blended(e: Edit, size: Pair<Int, Int>, sourceDurationsMs: Map<String, Long>): Composition {
+    private fun blended(e: Edit, size: Pair<Int, Int>, sourceDurationsMs: Map<String, Long>, preview: Boolean): Composition {
         val lengths = e.parts.map { EditPlan.playMs(it) }
         val starts = EditPlan.blendStarts(lengths, e.fadeMs)
         val total = EditPlan.blendTotal(lengths, e.fadeMs)
@@ -147,7 +211,7 @@ class Exporter(private val context: Context) : Maker {
             e.parts.forEachIndexed { i, p ->
                 if (i % 2 != k) return@forEachIndexed
                 if (starts[i] > at) b.addGap((starts[i] - at) * 1000)
-                b.addItem(item(p, size, sound = BlendSound { ms -> EditPlan.blendWeight(lengths, i, ms, e.fadeMs) }, durationMs = sourceDurationsMs[p.video.uri]))
+                b.addItem(item(p, size, sound = BlendSound { ms -> EditPlan.blendWeight(lengths, i, ms, e.fadeMs) }, durationMs = sourceDurationsMs[p.video.uri], preview = preview))
                 at = starts[i] + lengths[i]
             }
             if (total > at) b.addGap((total - at) * 1000)
@@ -171,11 +235,19 @@ class Exporter(private val context: Context) : Maker {
         val layers = e.layers
         val sequences = video.toMutableList()
         if (layers.music.isNotBlank()) {
-            val asset = EditedMediaItem.Builder(MediaItem.fromUri(layers.music)).setRemoveVideo(true)
-                .apply { sourceDurationsMs[layers.music]?.let { setDurationUs(it * 1000) } }
-                .setEffects(Effects(listOf(BlendSound { layers.musicVolume }), emptyList())).build()
-            sequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-                .addItem(asset).setIsLooping(true).build()
+            val durationMs = requireNotNull(sourceDurationsMs[layers.music]) { "Music duration must be prepared before building the composition" }
+            require(durationMs > 0)
+            var leftMs = TimelineCaptionEditor.duration(e)
+            val music = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            while (leftMs > 0) {
+                val takeMs = minOf(leftMs, durationMs)
+                val media = MediaItem.Builder().setUri(layers.music)
+                    .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(takeMs).build()).build()
+                music.addItem(EditedMediaItem.Builder(media).setRemoveVideo(true).setDurationUs(durationMs * 1000)
+                    .setEffects(Effects(listOf(BlendSound { layers.musicVolume }), emptyList())).build())
+                leftMs -= takeMs
+            }
+            sequences += music.build()
         }
         return Composition.Builder(sequences).setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL).apply {
             if (layers.title.isNotBlank() || layers.captions.isNotEmpty()) {
@@ -184,7 +256,7 @@ class Exporter(private val context: Context) : Maker {
         }
     }
 
-    private fun item(p: EditPart, size: Pair<Int, Int>, index: Int = 0, count: Int = 1, fadeMs: Long = 0, sound: AudioProcessor? = null, durationMs: Long? = null): EditedMediaItem {
+    private fun item(p: EditPart, size: Pair<Int, Int>, index: Int = 0, count: Int = 1, fadeMs: Long = 0, sound: AudioProcessor? = null, durationMs: Long? = null, preview: Boolean = false): EditedMediaItem {
         val media = MediaItem.Builder()
             .setUri(Uri.parse(p.video.uri))
             .setClippingConfiguration(
@@ -196,6 +268,12 @@ class Exporter(private val context: Context) : Maker {
             .build()
         val audio = ArrayList<AudioProcessor>()
         val video = ArrayList<Effect>()
+        if (!preview && p.speed != 1f) {
+            // This established export path avoids the 1.9.4 Transformer TimestampAdjustment
+            // stall seen between speed-changing clips. CompositionPlayer needs setSpeed below.
+            audio += SonicAudioProcessor().apply { setSpeed(p.speed); setPitch(1f) }
+            video += SpeedChangeEffect(p.speed)
+        }
         // 🖼 The video's picture as VB Player shows it: in its forced shape, turned, mirrored
         // (the zoom below is of the picture as shown).
         video += lookEffects(p.video.key)
@@ -216,9 +294,9 @@ class Exporter(private val context: Context) : Maker {
         }
         return EditedMediaItem.Builder(media).apply {
             durationMs?.let { setDurationUs(it * 1000) }
-            // The shared Media3 speed API keeps sound and picture together in both export and
-            // CompositionPlayer. Separate Sonic/SpeedChangeEffect pipelines are export-only.
-            if (p.speed != 1f) setSpeed(object : SpeedProvider {
+            // CompositionPlayer rejects export's separate Sonic/SpeedChangeEffect pipelines.
+            // Both adapters use the same source cuts and speed, with pitch-preserving audio.
+            if (preview && p.speed != 1f) setSpeed(object : SpeedProvider {
                 override fun getSpeed(timeUs: Long) = p.speed
                 override fun getNextSpeedChangeTimeUs(timeUs: Long) = C.TIME_UNSET
             })
@@ -295,6 +373,7 @@ internal class FadeSound(index: Int, count: Int, lengthMs: Long, fadeMs: Long) :
 @OptIn(UnstableApi::class)
 internal open class LevelSound(private val level: (Long) -> Float) : BaseAudioProcessor() {
     private var frames = 0L
+    private var positionOffsetUs = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
@@ -306,7 +385,7 @@ internal open class LevelSound(private val level: (Long) -> Float) : BaseAudioPr
         val rate = inputAudioFormat.sampleRate.coerceAtLeast(1)
         val out = replaceOutputBuffer(inputBuffer.remaining())
         while (inputBuffer.remaining() >= 2 * channels) {
-            val g = level(frames * 1000 / rate)
+            val g = level((positionOffsetUs + frames * 1_000_000 / rate) / 1000)
             for (c in 0 until channels) {
                 val v = inputBuffer.getShort()
                 out.putShort(scaled(v, g))
@@ -318,9 +397,14 @@ internal open class LevelSound(private val level: (Long) -> Float) : BaseAudioPr
         out.flip()
     }
 
-    override fun onFlush() { frames = 0 }
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        frames = 0
+        // Media3 supplies the item's seek position after any preceding speed processor. Starting
+        // a new preview graph mid-clip must retain that fade/blend gain instead of fading from 0.
+        positionOffsetUs = streamMetadata.positionOffsetUs
+    }
 
-    override fun onReset() { frames = 0 }
+    override fun onReset() { frames = 0; positionOffsetUs = 0 }
 
     companion object {
         /** One sample at gain [g]: louder ones are held at the loudest a sample can be, not wrapped round. */

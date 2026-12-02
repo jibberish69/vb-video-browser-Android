@@ -79,13 +79,14 @@ class LayerPreviewDeviceTest {
         return result!!.getOrThrow()
     }
 
-    private fun waitFor(description: String, timeoutMs: Long = 20_000, condition: () -> Boolean) {
+    private fun waitFor(description: String, timeoutMs: Long = 20_000,
+                        diagnostics: () -> String = { "" }, condition: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + timeoutMs
         while (SystemClock.uptimeMillis() < end) {
             if (condition()) return
             Thread.sleep(50)
         }
-        fail("Timed out waiting for $description")
+        fail("Timed out waiting for $description ${diagnostics()}")
     }
 
     private fun findPlayerView(view: View): PlayerView? {
@@ -181,7 +182,14 @@ class LayerPreviewDeviceTest {
             assertTrue("export finishes", done.await(60, TimeUnit.SECONDS))
             assertNull(error)
             assertNotNull(result)
-            assertEquals("export duration matches preview", 3000.0, result!!.durationMs.toDouble(), 150.0)
+            if (kotlin.math.abs(result!!.durationMs - 3000L) > 150L) runCatching {
+                context.getExternalFilesDir("test-output")?.let { folder ->
+                    folder.mkdirs()
+                    out.copyTo(File(folder, "preview-speed-duration-failure.mp4"), overwrite = true)
+                }
+            }
+            assertEquals("export duration matches preview (${result!!.videoFrameCount} video frames)",
+                3000.0, result!!.durationMs.toDouble(), 150.0)
             val retriever = android.media.MediaMetadataRetriever()
             try {
                 retriever.setDataSource(out.path)
@@ -195,7 +203,7 @@ class LayerPreviewDeviceTest {
     @Test fun layeredBlendPreviewShowsBothVideosAndTheJoin() {
         val edit = Edit("preview-blend", "Preview blend",
             listOf(EditPart(source("red.mp4"), 1000, 3000), EditPart(source("blue.mp4"), 1000, 5000, speed = 2f)),
-            loop = false, fadeMs = 500, blend = true, layers = TimelineLayers(title = "BLEND"))
+            loop = true, fadeMs = 500, blend = true, layers = TimelineLayers(title = "BLEND"))
         val (_, activity) = launch(edit)
         main {
             assertEquals(3500L, player(activity)!!.duration)
@@ -203,13 +211,44 @@ class LayerPreviewDeviceTest {
             player(activity)!!.seekTo(750)
         }
         waitFor("the first decoded video") { mostly(centerColor(activity), Color.RED) }
-        main { player(activity)!!.seekTo(1750) }
-        waitFor("both videos visible during the blend") {
+        main {
+            // A rapid scrub must end at the last requested position, including while paused.
+            val p = requireNotNull(player(activity))
+            p.seekTo(500)
+            p.seekTo(2250)
+            p.seekTo(1750)
+        }
+        val observedColors = linkedSetOf<String>()
+        waitFor("both videos visible during the blend", diagnostics = {
+            "colors=$observedColors; " + main {
+                val p = requireNotNull(player(activity))
+                "position=${p.currentPosition}, state=${p.playbackState}, error=${p.playerError}"
+            }
+        }) {
             val c = centerColor(activity)
+            observedColors += "#%06x".format(c and 0xffffff)
             Color.red(c) in 60..195 && Color.blue(c) in 60..195 && Color.green(c) < 50
+        }
+        ready(activity)
+        main {
+            assertEquals("latest rapid seek wins", 1750L, player(activity)!!.currentPosition)
+            assertFalse("seeking preserves pause", player(activity)!!.playWhenReady)
         }
         main { player(activity)!!.seekTo(2750) }
         waitFor("the second decoded video") { mostly(centerColor(activity), Color.BLUE) }
         main { assertNull(player(activity)!!.playerError) }
+        ready(activity)
+        val endingPlayer = main { requireNotNull(player(activity)).also { it.play() } }
+        waitFor("a fresh blended preview after looping") {
+            main {
+                val p = player(activity)
+                p != null && p !== endingPlayer && p.playbackState == Player.STATE_READY && p.currentPosition < 1500
+            }
+        }
+        main {
+            assertTrue("looping preserves play", player(activity)!!.playWhenReady)
+            player(activity)!!.pause()
+        }
+        waitFor("the first video after the blend loops") { mostly(centerColor(activity), Color.RED) }
     }
 }
