@@ -28,13 +28,14 @@ class AutoReplace(
         if (activity.isDestroyed || Exports.autoReplace.isEmpty()) return
         // Every finished one together: one request to Android (one approval, where it asks) covers all the originals.
         val gone = ArrayList<VideoRef>()
-        for (d in Exports.history()) {
+        for (d in (Exports.pendingReplace + Exports.history()).distinctBy { it.editId }) {
             if (d.editId !in Exports.autoReplace) continue
             if (d.private && !private()) continue
             // 🎭 Under the decoy PIN the private area looks empty: a private original is neither asked about
             // nor deleted there. It waits for a real session.
             if (d.private && app.videobrowser.player.data.Privacy.decoy) continue
             Exports.autoReplace -= d.editId
+            Exports.pendingReplace.removeAll { it.editId == d.editId }
             val made = d.video ?: continue
             val original = d.original ?: continue
             if (!VideoFiles.stillThere(activity, made.uri)) continue

@@ -4179,6 +4179,38 @@ class ScreensTest {
         Exports.cancelAll(app)
     }
 
+    @Test fun theQueueCanBePausedResumedAndReordered() {
+        val a = Exports.startFile(app, Exports.Made.TRIM, "First", ref(0), EditPart(ref(0), 1_000, 4_000))
+        Exports.current = Exports.next()
+        val b = Exports.startFile(app, Exports.Made.TRIM, "Second", ref(1), EditPart(ref(1), 1_000, 4_000))
+        val c = Exports.startFile(app, Exports.Made.TRIM, "Third", ref(2), EditPart(ref(2), 1_000, 4_000))
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        // ⬆ The third goes before the second.
+        jobs.window.decorView.findNamed("jobs:up2")!!.performClick(); idle()
+        assertEquals(listOf(c.editId, b.editId), Exports.waitingJobs().map { it.editId })
+        // ⏸ Paused: nothing more is started; ▶ resumed: the next one is.
+        jobs.window.decorView.findNamed("jobs:pause")!!.performClick(); idle()
+        assertTrue(Exports.paused && Exports.next() == null)
+        assertTrue(treeText(jobs.window.decorView).contains("PAUSED"))
+        assertEquals(2, Exports.waitingJobs().size)
+        jobs.window.decorView.findNamed("jobs:pause")!!.performClick(); idle()
+        assertTrue(!Exports.paused)
+        assertEquals(c.editId, Exports.next()!!.editId)
+        // ✂ More finished replacements than the history holds: none is forgotten.
+        Exports.cancelAll(app)
+        repeat(35) { i ->
+            Exports.autoReplace += "file-many$i"
+            Exports.last = Exports.Done("file-many$i", "T$i", false, null, "no room", original = ref(0), made = Exports.Made.TRIM)
+        }
+        assertEquals(35, Exports.pendingReplace.size)
+        assertTrue(Exports.history().size < 35)
+        Exports.changed(); idle()
+        assertTrue("each was looked at (these failed, so nothing was deleted)", Exports.pendingReplace.isEmpty() && Exports.autoReplace.none { it.startsWith("file-many") })
+        jobs.finish()
+        assertTrue(a.editId.isNotEmpty())
+    }
+
     @Test fun aSavedFileHiddenFromJobsDisappearsFromThePublicList() {
         val made = ref(3)
         Exports.last = Exports.Done("file-h", "Holiday cut", false, made, null)

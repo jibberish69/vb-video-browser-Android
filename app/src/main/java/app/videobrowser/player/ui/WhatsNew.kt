@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("⏸", "⬇ Jobs: ⏸ Pause the queue holds the waiting jobs back (the one being made is finished first), ▶ lets them go; ⬆ moves a waiting job sooner."),
         Line("▶", "Where does it really start and end? has ▶ Preview: it plays the first seconds from A, then the last seconds up to B, before you trim."),
         Line("🚨", "A wrong PIN typed at the private area's lock is noted: you're told how many times, and when, the next time it really opens."),
         Line("↗", "⬇ Jobs: long-press a finished video → ↗ Share."),

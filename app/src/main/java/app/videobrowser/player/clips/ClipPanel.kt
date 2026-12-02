@@ -415,7 +415,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     fun unbind() {
-        removeCallbacks(previewJump); removeCallbacks(previewEnd)
+        stopPreview()
         // 🐢 Slow motion was for marking: the video plays on at its usual speed.
         if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: Prefs.defaultSpeed) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
         // Closed without an answer: asked again next time this video opens.
@@ -772,23 +772,40 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             .show()
     }
 
-    /** ▶ What the cut will look like: the first seconds from A, then the last seconds up to B, and it stops there. */
-    private val previewEnd = Runnable { tile?.player?.pause() }
-    private val previewJump = Runnable {
-        val t = tile ?: return@Runnable
-        if (b <= a) return@Runnable
-        t.player.seekTo((b - PREVIEW_MS).coerceAtLeast(a))
-        t.player.play()
-        postDelayed(previewEnd, minOf(PREVIEW_MS, b - a))
+    /**
+     * ▶ What the cut will look like: the first seconds from A, then the last seconds up to B, where
+     * it stops. Followed by where playback really is (not by the clock), so it is right at any speed.
+     */
+    private var previewStage = 0 // 0: off, 1: the opening seconds, 2: the closing seconds
+    private var previewA = 0L
+    private var previewB = 0L
+    private val previewWatch: Runnable = object : Runnable {
+        override fun run() {
+            val t = tile
+            if (t == null || previewStage == 0) { previewStage = 0; return }
+            val p = t.player.currentPosition
+            val lead = minOf(PREVIEW_MS, (previewB - previewA) / 2)
+            when (previewStage) {
+                1 -> if (p >= previewA + lead || p < previewA - 500) {
+                    previewStage = 2
+                    t.player.seekTo((previewB - lead).coerceAtLeast(previewA))
+                    t.player.play()
+                }
+                2 -> if (p >= previewB) { t.player.pause(); previewStage = 0; return }
+            }
+            postDelayed(this, 50)
+        }
     }
+    private fun stopPreview() { previewStage = 0; removeCallbacks(previewWatch) }
     private fun previewCut() {
         val t = tile ?: return
         if (!ready()) return
-        removeCallbacks(previewJump); removeCallbacks(previewEnd)
+        stopPreview()
+        previewA = a; previewB = b; previewStage = 1
         t.player.seekTo(a)
         t.player.play()
         Toast.makeText(context, "▶ The start of what stays, then its end", Toast.LENGTH_SHORT).show()
-        postDelayed(previewJump, minOf(PREVIEW_MS, (b - a) / 2))
+        postDelayed(previewWatch, 200)
     }
 
     /** The player's length for a video (the library's while the player doesn't know it yet). */

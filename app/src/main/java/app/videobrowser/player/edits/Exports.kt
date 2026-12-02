@@ -84,6 +84,9 @@ object Exports {
      */
     val autoReplace = HashSet<String>()
 
+    /** ✂ Finished jobs still waiting for their originals to be replaced (not limited like the history). */
+    internal val pendingReplace = java.util.concurrent.CopyOnWriteArrayList<Done>()
+
     /** ✂ A new file is taking its original's place: every player hears (whichever screen sends the original off). */
     private val swapListeners = java.util.concurrent.CopyOnWriteArrayList<(VideoRef, VideoRef, Done) -> Unit>()
     fun addSwapListener(l: (VideoRef, VideoRef, Done) -> Unit) { swapListeners += l }
@@ -108,7 +111,11 @@ object Exports {
     var last: Done? = null
         internal set(v) {
             field = v
-            if (v != null) { done.addFirst(v); while (done.size > HISTORY) done.removeLast() }
+            if (v != null) {
+                done.addFirst(v); while (done.size > HISTORY) done.removeLast()
+                // ✂ One whose original is to be replaced waits here too, however many finish before a screen sees it.
+                if (v.editId in autoReplace) pendingReplace += v
+            }
         }
     private val done = ArrayDeque<Done>()
     private const val HISTORY = 30
@@ -200,7 +207,30 @@ object Exports {
 
     fun isWaiting(editId: String) = waiting.any { it.editId == editId }
 
-    internal fun next(): Job? = waiting.removeFirstOrNull()
+    internal fun next(): Job? = if (paused) null else waiting.removeFirstOrNull()
+
+    /** ⏸ The waiting jobs stay waiting (the one being made is finished first) until the queue is resumed. */
+    @Volatile var paused = false
+        private set
+
+    fun pause() { paused = true; changed() }
+
+    /** ▶ The waiting jobs go on, the first one now. */
+    fun resume(context: Context) {
+        paused = false
+        changed()
+        if (waiting.isNotEmpty() && current == null)
+            ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+    }
+
+    /** ⬆ A waiting job moves one place earlier. */
+    fun moveUp(editId: String) {
+        val i = waiting.indexOfFirst { it.editId == editId }
+        if (i <= 0) return
+        val j = waiting.removeAt(i)
+        waiting.add(i - 1, j)
+        changed()
+    }
 
     /**
      * Whether a job's video must be saved privately: if it was when asked for, or if any video in
@@ -280,6 +310,8 @@ object Exports {
         done.clear()
         autoReplace.clear()
         takeName.clear()
+        pendingReplace.clear()
+        paused = false
         swapListeners.clear()
         listeners.clear()
     }
