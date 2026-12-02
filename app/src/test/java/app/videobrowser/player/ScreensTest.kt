@@ -3744,7 +3744,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Playlists"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Timeline now has Undo and Redo"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
@@ -4869,11 +4869,20 @@ class ScreensTest {
 
     @Test fun trimmingTheStartAndEndReallyTrimsTheFileAndReplacesTheOriginal() {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        // Match ref(0)'s duration with real video bytes. FakeMedia's default PNG thumbnail
+        // otherwise becomes a 10-ms still image, so no minute-long removal can be valid.
+        FakeMedia.dataOf[ref(0).mediaId] = requireNotNull(javaClass.getResourceAsStream("/fixtures/trim-three-minutes.mp4"))
+            .use { it.readBytes() }
         fun jobs() = Exports.waitingJobs() + listOfNotNull(Exports.current)
         fun dialog() = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
         val t = a.tiles.single()
+        for (attempt in 0 until 50) {
+            if (t.player.duration == 180_000L) break
+            idle(2)
+        }
+        assertEquals("the parsed video matches the three-minute source", 180_000L, t.player.duration)
         a.onVideoReady(t); idle()
         // A and B still the whole video: nothing to trim.
         named(a, "clip:mainTrim")!!.performClick(); idle()
