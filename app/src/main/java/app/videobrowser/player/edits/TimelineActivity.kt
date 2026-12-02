@@ -136,13 +136,23 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             named("timeline:strip")
         }
         val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, dp(10), dp(4))
-            addView(fadeButton, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
-            addView(loopButton, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
-            addView(pill("▶ Play", primary = true) { play() }.named("timeline:play"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
-            addView(pill("⬇ Save") { saveAsVideo() }.apply { contentDescription = "Save the timeline as a video file" }.named("timeline:save"))
+            val buttons = listOf(fadeButton, loopButton,
+                pill("▶ Play", primary = true) { play() }.named("timeline:play"),
+                pill("⬇ Save") { saveAsVideo() }.apply { contentDescription = "Save the timeline as a video file" }.named("timeline:save"))
+            val columns = if (resources.configuration.screenWidthDp >= 600 && resources.configuration.fontScale <= 1.25f) 4 else 2
+            buttons.chunked(columns).forEachIndexed { rowIndex, rowButtons ->
+                addView(LinearLayout(this@TimelineActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    rowButtons.forEachIndexed { i, button ->
+                        button.maxLines = 1
+                        button.ellipsize = android.text.TextUtils.TruncateAt.END
+                        addView(button, lp(0, WRAP, 1f).apply { if (i < rowButtons.lastIndex) marginEnd = dp(6) })
+                    }
+                }, lp(MATCH, WRAP).apply { if (rowIndex > 0) topMargin = dp(6) })
+            }
         }
         empty = text(
             "Tap clips below to add them here.\nDrag ≡ to change the order, − / + to play one more times in a row, tap one to ✂ trim it.",
