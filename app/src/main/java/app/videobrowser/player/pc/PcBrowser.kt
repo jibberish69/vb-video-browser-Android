@@ -37,6 +37,16 @@ object PcBrowser {
     /** The sign-in is missing or has run out. */
     class SignInNeeded(message: String) : IOException(message)
 
+    /** 🔒 The PC's own private mode is on for this account: its PIN must be entered here first. */
+    class PinNeeded(message: String) : IOException(message)
+
+    /**
+     * 🔒 The PC's unlock for this sign-in, after its PIN was entered. Kept only while VB Player runs
+     * (never saved), so it is asked for again after the app restarts. The PC also locks by itself.
+     */
+    @Volatile private var openCookie: String? = null
+    fun pcUnlocked() = openCookie != null
+
     data class Library(val query: String, val name: String)
     data class Item(val name: String, val path: String, val folder: String, val durationMs: Long, val height: Int)
 
@@ -45,7 +55,7 @@ object PcBrowser {
     fun server(c: Context): String = prefs(c).getString("server", DEFAULT_SERVER)!!
     fun user(c: Context): String? = prefs(c).getString("user", null)
     fun isSignedIn(c: Context) = prefs(c).getString("cookie", null) != null
-    fun signOut(c: Context) = prefs(c).edit().remove("cookie").apply()
+    fun signOut(c: Context) { openCookie = null; prefs(c).edit().remove("cookie").apply() }
 
     /** "192.168.1.10" → "http://192.168.1.10:8787". */
     fun normalizeServer(input: String): String {
@@ -84,9 +94,34 @@ object PcBrowser {
         } finally { conn.disconnect() }
     }
 
+    /** 🔒 Enters the PC's PIN for its private mode. Throws with the PC's own words when it's wrong (or tried too often). */
+    fun unlock(c: Context, pin: String) {
+        val conn = open(c, "/api/appunlock", "POST")
+        try {
+            try { send(conn, JSONObject().put("pin", pin).toString()) } catch (e: IOException) { throw explain(e, server(c)) }
+            val code = conn.responseCode
+            if (code == 401) { signOut(c); throw SignInNeeded("The sign-in to Video Browser has run out. Please sign in again.") }
+            if (code != 200) throw IOException(errorText(conn, code))
+            var open: String? = null
+            conn.headerFields.forEach { (key, values) ->
+                if (key != null && key.equals("set-cookie", ignoreCase = true)) values.firstOrNull { it.startsWith("vb_open=") }?.let { open = it.substringBefore(';') }
+            }
+            openCookie = open ?: throw IOException("The PC accepted the PIN but didn't unlock. Try again.")
+        } finally { conn.disconnect() }
+    }
+
+    /** 🔒 Locks the PC's private mode again (its play links for this unlock stop working). */
+    fun lockPc(c: Context) {
+        if (openCookie == null) return
+        runCatching { open(c, "/api/applock", "POST").also { send(it, "{}"); it.responseCode; it.disconnect() } }
+        openCookie = null
+    }
+
     /** Favorites, Recently watched, then the PC's libraries. */
     fun libraries(c: Context): List<Library> {
         val json = getJson(c, "/api/config")
+        // 🔒 The PC's private mode is on and not unlocked here: nothing but the PIN question.
+        if (json.optBoolean("locked")) { openCookie = null; throw PinNeeded("The PC is locked: enter its PIN.") }
         val out = mutableListOf(Library("special=favorites", "♥ Favorites"), Library("special=recent", "🕘 Recently watched"))
         json.optJSONArray("libraries")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -196,7 +231,7 @@ object PcBrowser {
         try {
             return (URL(server + path).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 6000; readTimeout = 60000; requestMethod = method
-                setRequestProperty("cookie", cookie)
+                setRequestProperty("cookie", openCookie?.let { "$cookie; $it" } ?: cookie)
                 if (method == "POST") setRequestProperty("content-type", "application/json")
             }
         } catch (e: IOException) { throw explain(e, server) }
@@ -208,10 +243,14 @@ object PcBrowser {
         try {
             val code = conn.responseCode
             if (code == 401) { signOut(c); throw SignInNeeded("The sign-in to Video Browser has run out. Please sign in again.") }
+            // 🔒 Locked on the PC (by itself after a while, or from another device): its PIN again.
+            if (code == 423) { openCookie = null; throw PinNeeded("The PC is locked: enter its PIN.") }
             if (code != 200) throw IOException(errorText(conn, code))
             val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
             return try { JSONObject(text) } catch (e: JSONException) { throw IOException("Odd answer from the PC: ${e.message}") }
         } catch (e: SignInNeeded) {
+            throw e
+        } catch (e: PinNeeded) {
             throw e
         } catch (e: IOException) {
             throw explain(e, server(c))
@@ -238,7 +277,7 @@ object PcBrowser {
         else e
 
     /** For tests. */
-    internal fun resetForTest(c: Context) = prefs(c).edit().clear().apply()
+    internal fun resetForTest(c: Context) { openCookie = null; prefs(c).edit().clear().apply() }
     /** For tests: makes [ref]'s link look as if it was got [ms] ago. */
     internal fun ageForTest(c: Context, ref: VideoRef, ms: Long) {
         val all = paths(c)

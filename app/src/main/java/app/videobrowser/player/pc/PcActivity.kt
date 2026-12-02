@@ -114,6 +114,8 @@ class PcActivity : VBActivity() {
                 if (what != null) busy = null
                 r.onSuccess(done).onFailure { e ->
                     if (e is PcBrowser.SignInNeeded) { libraries = null; items = null }
+                    // 🔒 The PC's private mode: its PIN, then on as before.
+                    if (e is PcBrowser.PinNeeded) { libraries = null; items = null; paint(); askPin(); return@onFailure }
                     Toast.makeText(this, e.message ?: "Something went wrong talking to the PC", Toast.LENGTH_LONG).show()
                     paint()
                 }
@@ -147,11 +149,16 @@ class PcActivity : VBActivity() {
                     libs.forEachIndexed { i, l ->
                         addView(pill(l.name, primary = l == library) { if (l != library) loadList(l) }.named("pc:lib$i"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
                     }
-                    addView(pill("Sign out") { PcBrowser.signOut(this@PcActivity); libraries = null; items = null; paint() }.named("pc:signout"))
+                    if (PcBrowser.pcUnlocked()) addView(pill("🔒 Lock the PC") {
+                        run(null, { PcBrowser.lockPc(this@PcActivity) }) { libraries = null; items = null; paint(); loadLibraries() }
+                    }.named("pc:lock"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                    addView(pill("Sign out") { PcBrowser.lockPc(this@PcActivity); PcBrowser.signOut(this@PcActivity); libraries = null; items = null; paint() }.named("pc:signout"))
                 })
             }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         }
         busy?.let { body.addView(text("⏳ $it", 15f, R.color.text).named("pc:busy")); return }
+        // Nothing loaded (the PC was locked, or couldn't be reached): one tap to try again.
+        if (libraries == null) { body.addView(pill("↻ Try again", primary = true) { loadLibraries() }.named("pc:retry"), lp(WRAP, WRAP)); return }
         val all = items ?: run { body.addView(text("Pick a library above.", 14f, R.color.muted)); return }
         body.addView(EditText(this).apply {
             hint = "🔎 Search ${visibleItems().size} videos"
@@ -267,6 +274,30 @@ class PcActivity : VBActivity() {
             paint()
             startActivity(PlayerActivity.intent(this, refs))
         }
+    }
+
+    /** 🔒 The PIN of the PC's private mode (Video Browser's own, not VB Player's). */
+    internal fun askPin(): androidx.appcompat.app.AlertDialog {
+        val pin = EditText(this).apply {
+            hint = "The PIN set in Video Browser on the PC"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setSingleLine()
+            named("pc:pin")
+        }
+        val d = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("🔒 The PC is locked")
+            .setMessage("Video Browser's private mode is on for this account. Enter its PIN to see the videos.")
+            .setView(LinearLayout(this).apply { setPadding(dp(20), dp(4), dp(20), 0); addView(pin, lp(MATCH, WRAP)) })
+            .setPositiveButton("Unlock", null)
+            .setNegativeButton("Cancel", null)
+            .show()
+        d.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val p = pin.text.toString()
+            if (p.isEmpty()) return@setOnClickListener
+            d.dismiss()
+            run("Unlocking…", { PcBrowser.unlock(this, p) }) { loadLibraries() }
+        }
+        return d
     }
 
     private fun paintSignIn() {

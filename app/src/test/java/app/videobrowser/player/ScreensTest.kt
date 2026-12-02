@@ -4629,6 +4629,9 @@ class ScreensTest {
         val address get() = "127.0.0.1:${socket.localPort}"
         @Volatile var links = 0
         @Volatile var signedIn = true
+        /** 🔒 The PC's private mode: everything but the PIN question waits until "4321" is entered. */
+        @Volatile var pinOn = false
+        @Volatile var locks = 0
         fun stop() = socket.close()
 
         init {
@@ -4658,7 +4661,15 @@ class ScreensTest {
             fun json(code: Int, o: org.json.JSONObject, extra: String = "") = reply(code, "application/json", o.toString().toByteArray(), extra)
             val path = java.net.URLDecoder.decode(target.substringBefore('?'), "UTF-8")
             val ok = signedIn && h["cookie"]?.contains("vb_session=abc") == true
+            val open = !pinOn || h["cookie"]?.contains("vb_open=open1") == true
             when {
+                ok && method == "POST" && path == "/api/appunlock" -> {
+                    if (org.json.JSONObject(String(body)).optString("pin") == "4321") json(200, org.json.JSONObject().put("ok", true), "Set-Cookie: vb_open=open1; Path=/; HttpOnly\r\n")
+                    else json(403, org.json.JSONObject().put("error", "Wrong PIN."))
+                }
+                ok && method == "POST" && path == "/api/applock" -> { locks++; json(200, org.json.JSONObject().put("ok", true)) }
+                ok && !open && path == "/api/config" -> json(200, org.json.JSONObject().put("locked", true))
+                ok && !open && path.startsWith("/api/") -> json(423, org.json.JSONObject().put("error", "Locked: enter your PIN.").put("locked", true))
                 method == "POST" && path == "/api/login" -> {
                     val o = org.json.JSONObject(String(body))
                     if (o.optString("user") == "robert" && o.optString("password") == "pw") { signedIn = true; json(200, org.json.JSONObject().put("ok", true), "Set-Cookie: vb_session=abc; Path=/; HttpOnly\r\n") }
@@ -4743,6 +4754,28 @@ class ScreensTest {
             assertTrue(!treeText(a.window.decorView).contains("Holiday in Rome.mp4") && treeText(a.window.decorView).contains("Wedding.mp4"))
             Store.setPrivate(listOf(Store.get(third.key)!!.ref), false); idle()
             assertTrue(treeText(a.window.decorView).contains("Holiday in Rome.mp4"))
+            // 🔒 The PC's own private mode: its PIN first (a wrong one says so), then the libraries; 🔒 Lock locks it again.
+            pc.pinOn = true
+            assertTrue(runCatching { PcBrowser.libraries(app) }.exceptionOrNull() is PcBrowser.PinNeeded)
+            assertTrue(runCatching { PcBrowser.list(app, "lib=lib1") }.exceptionOrNull() is PcBrowser.PinNeeded)
+            assertTrue(runCatching { PcBrowser.unlock(app, "1111") }.exceptionOrNull()!!.message!!.contains("Wrong PIN"))
+            PcBrowser.unlock(app, "4321")
+            assertTrue(PcBrowser.pcUnlocked() && PcBrowser.libraries(app).any { it.name == "Films" })
+            PcBrowser.lockPc(app)
+            assertTrue(!PcBrowser.pcUnlocked() && pc.locks == 1)
+            assertTrue(runCatching { PcBrowser.libraries(app) }.exceptionOrNull() is PcBrowser.PinNeeded)
+            // On the screen: the PIN question, then the list.
+            val b = open(Robolectric.buildActivity(PcActivity::class.java))
+            val w = System.currentTimeMillis() + 10_000
+            while (named(b, "pc:retry") == null && System.currentTimeMillis() < w) idle(2)
+            val pinBox = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+            (pinBox.window!!.decorView.findNamed("pc:pin") as android.widget.EditText).setText("4321")
+            pinBox.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            while ((b.itemsForTest() == null || b.busyForTest() != null) && System.currentTimeMillis() < w + 10_000) idle(2)
+            assertEquals(2, b.itemsForTest()!!.size)
+            assertTrue(named(b, "pc:lock") != null)
+            b.finish()
+            pc.pinOn = false
             // The sign-in run out on the PC: asked for again.
             pc.signedIn = false
             assertTrue(runCatching { PcBrowser.libraries(app) }.exceptionOrNull() is PcBrowser.SignInNeeded)

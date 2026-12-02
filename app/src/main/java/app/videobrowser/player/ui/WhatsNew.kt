@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🔒", "Videos on your PC works with Video Browser's own private mode: enter the PC's PIN to see its videos, and 🔒 Lock the PC when you're done."),
         Line("↩", "Timeline now has Undo and Redo. History follows the current edit across a screen rotation and resets if another screen changes that edit."),
         Line("🧩", "Use a timeline clip's action button to set exact repeats, move it to a numbered position, split at a source time, adjust speed or sound, or append a copy."),
         Line("🎬", "Timeline's menu can save a named version, reverse clip order, clear the sequence, make every block play once, reset speeds, and mute or restore source audio."),
