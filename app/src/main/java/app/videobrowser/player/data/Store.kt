@@ -880,7 +880,7 @@ object Store {
                                 put("captions", JSONArray().apply {
                                     e.layers.captions.forEach { c -> put(JSONArray().put(c.startMs).put(c.endMs).put(c.text)) }
                                 })
-                            }
+                            })
                         }
                         .apply { if (e.fadeMs > 0) put("fade", e.fadeMs); if (e.blend) put("blend", true) },
                 )

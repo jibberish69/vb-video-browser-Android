@@ -42,6 +42,7 @@ import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.R
 import app.videobrowser.player.util.slideUp
 import app.videobrowser.player.util.buzz
+import app.videobrowser.player.util.color
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
