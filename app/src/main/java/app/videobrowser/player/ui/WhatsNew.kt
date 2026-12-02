@@ -23,6 +23,7 @@ object WhatsNew {
     val lines = listOf(
         Line("▣", "Open the mini player from the player menu to keep watching while you browse. Swipe a video name for a shortcut, or tap its three dots for quick actions."),
         Line("✂", "Switch clip tools to Compact, split a video at its marks, or choose a preset when saving. In Timeline, use the menu to add a title, timed captions and music."),
+        Line("⬇", "Pause the export queue between files, resume it when ready, or move a waiting job earlier. Timeline blends now show the same overlapping join when you play them."),
         Line("📂", "File private videos into named folders. A three-finger touch locks the private area. Settings also offers scheduled backups of the public library."),
         Line("🎬", "Open a video’s Clips and edits menu to find saved edits that use it. In an edit, select a later part to preview the join from the preceding part."),
         Line("🖥", "Under PC vault, check an encrypted .vbv file on the phone. When cutting on the PC, enter seconds or a timecode and see the cut length before rendering."),

@@ -84,7 +84,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private var name = ""
     private var loop = true
     private var fadeMs = 0L
-    /** 🔀 Clips blend one into the next (in the saved video) instead of fading through black. */
+    /** 🔀 Clips overlap in playback and export instead of fading through black. */
     private var blend = false
     private var blocks: List<Block> = emptyList()
     private var query = ""
@@ -303,8 +303,10 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private fun paint() {
         title.text = "🧩 $name"
         val plays = blocks.sumOf { it.repeat }
+        val lengths = TimelineMath.parts(blocks).map(EditPlan::playMs)
+        val duration = EditPlan.blendTotal(lengths, if (blend) fadeMs else 0)
         summary.text = if (blocks.isEmpty()) "Nothing in it yet"
-        else "${blocks.size} clip${if (blocks.size == 1) "" else "s"} · $plays play${if (plays == 1) "" else "s"} · ${Format.dur(TimelineMath.length(blocks))}"
+        else "${blocks.size} clip${if (blocks.size == 1) "" else "s"} · $plays play${if (plays == 1) "" else "s"} · ${Format.dur(duration)}"
         loopButton.text = if (loop) "🔁 Loop: on" else "🔁 Loop: off"
         fadeButton.text = when {
             fadeMs <= 0 -> "🌗 Fade: off"
@@ -323,15 +325,15 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val parts = TimelineMath.parts(blocks)
         strip.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
         if (parts.isEmpty()) return
+        val lengths = parts.map(EditPlan::playMs)
+        val starts = EditPlan.blendStarts(lengths, if (blend) fadeMs else 0)
+        val duration = starts.last() + lengths.last()
         // A very long timeline: its plays shown a few at a time (each still where it plays).
         val every = (parts.size + MAX_STRIP - 1) / MAX_STRIP
-        var at = 0L
         parts.forEachIndexed { i, p ->
-            val len = EditPlan.playMs(p)
-            val start = at
-            at += len
             if (i % every != 0) return@forEachIndexed
-            val shownLen = parts.subList(i, minOf(parts.size, i + every)).sumOf { EditPlan.playMs(it) }
+            val start = starts[i]
+            val shownLen = (starts.getOrNull(i + every) ?: duration) - start
             strip.addView(ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 setBackgroundColor(color(R.color.surface2))
@@ -345,11 +347,13 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
 
     /**
      * 🌗 None, quick or gentle fades through black between clips (also in the saved video or GIF),
-     * or 🔀 blends one into the next (in the saved video; shown as a fade while it plays here).
+     * or 🔀 blends one into the next, in both the preview and saved video.
      */
     private fun chooseFade() {
         val options = EditPlan.betweenParts
-        val labels = options.map { it.third }.toTypedArray()
+        val labels = options.map { (ms, blends, label) ->
+            if (blends) "🔀 ${if (ms < 700) "Quick" else "Gentle"} blend, one into the next" else label
+        }.toTypedArray()
         val now = options.indexOfFirst { it.first == fadeMs && it.second == (blend && fadeMs > 0) }.coerceAtLeast(0)
         AlertDialog.Builder(this)
             .setTitle("🌗 Between clips")

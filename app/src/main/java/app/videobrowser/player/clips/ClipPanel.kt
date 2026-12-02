@@ -16,6 +16,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.SeekParameters
 import app.videobrowser.player.R
@@ -420,6 +422,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         // 🎬 Another video: its scenes if they're known, else none yet.
         val other = tile !== t || videoKey != t.ref?.key
+        if (other) stopPreview()
         // The new video is bound first: its scenes are cut to its own Main part.
         tile = t
         videoKey = t.ref?.key
@@ -437,7 +440,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     fun unbind() {
-        removeCallbacks(previewJump); removeCallbacks(previewEnd)
+        stopPreview()
         // 🐢 Slow motion was for marking: the video plays on at its usual speed.
         if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: Prefs.defaultSpeed) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
         // Closed without an answer: asked again next time this video opens.
@@ -811,23 +814,80 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             .show()
     }
 
-    /** ▶ What the cut will look like: the first seconds from A, then the last seconds up to B, and it stops there. */
-    private val previewEnd = Runnable { tile?.player?.pause() }
-    private val previewJump = Runnable {
-        val t = tile ?: return@Runnable
-        if (b <= a) return@Runnable
-        t.player.seekTo((b - PREVIEW_MS).coerceAtLeast(a))
-        t.player.play()
-        postDelayed(previewEnd, minOf(PREVIEW_MS, b - a))
+    /** Preview follows playback position, so buffering and speed do not shorten either end. */
+    private var previewStage = 0 // 0: off, 1: opening seconds, 2: closing seconds
+    private var previewA = 0L
+    private var previewB = 0L
+    private var previewTile: VideoTile? = null
+    private var previewUri: String? = null
+    private var previewKey: String? = null
+
+    private fun previewOwner(): VideoTile? = previewTile?.takeIf {
+        it === tile && it.mode == VideoTile.Mode.NORMAL && it.ref?.key == previewKey && it.ref?.uri == previewUri
     }
+
+    private val previewListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(state: Int) {
+            if (previewStage != 0 && state == Player.STATE_ENDED) finishPreview()
+        }
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // At the source end, repeat can wrap to zero between polls without ever exposing B.
+            if (previewStage != 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) finishPreview()
+        }
+    }
+
+    private val previewWatch: Runnable = object : Runnable {
+        override fun run() {
+            if (previewStage == 0) return
+            val t = previewOwner() ?: run { stopPreview(); return }
+            val p = t.player.currentPosition
+            val lead = minOf(PREVIEW_MS, (previewB - previewA) / 2)
+            val tail = (previewB - lead).coerceAtLeast(previewA)
+            when (previewStage) {
+                1 -> if (p >= previewA + lead || p < previewA - 500) {
+                    previewStage = 2
+                    t.player.seekTo(tail)
+                    t.player.play()
+                }
+                2 -> if (p >= previewB || p < tail - 500) { finishPreview(); return }
+            }
+            postDelayed(this, 50)
+        }
+    }
+
+    private fun stopPreview() {
+        previewStage = 0
+        removeCallbacks(previewWatch)
+        previewTile?.player?.removeListener(previewListener)
+        previewTile = null; previewUri = null; previewKey = null
+    }
+
+    private fun finishPreview() {
+        val t = previewOwner()
+        val end = (previewB - 1).coerceAtLeast(previewA)
+        stopPreview()
+        // Never seek or pause a different video that the queue opened while the preview ended.
+        if (t != null) { t.player.pause(); t.player.seekTo(end) }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopPreview()
+        super.onDetachedFromWindow()
+    }
+
     private fun previewCut() {
         val t = tile ?: return
         if (!ready()) return
-        removeCallbacks(previewJump); removeCallbacks(previewEnd)
+        stopPreview()
+        t.stopLoop()
+        previewTile = t; previewUri = t.ref?.uri; previewKey = t.ref?.key
+        previewA = a; previewB = b; previewStage = 1
+        t.player.addListener(previewListener)
+        t.player.setSeekParameters(SeekParameters.EXACT)
         t.player.seekTo(a)
         t.player.play()
         Toast.makeText(context, "▶ The start of what stays, then its end", Toast.LENGTH_SHORT).show()
-        postDelayed(previewJump, minOf(PREVIEW_MS, (b - a) / 2))
+        postDelayed(previewWatch, 50)
     }
 
     /** The player's length for a video (the library's while the player doesn't know it yet). */

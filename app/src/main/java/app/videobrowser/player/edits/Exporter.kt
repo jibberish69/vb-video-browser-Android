@@ -10,7 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Crop
 import androidx.media3.effect.Presentation
@@ -18,7 +18,6 @@ import androidx.media3.effect.RgbMatrix
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.effect.ScaleAndRotateTransformation
-import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -102,15 +101,33 @@ class Exporter(private val context: Context) : Maker {
         transformer = null
     }
 
-    internal fun composition(e: Edit, size: Pair<Int, Int>): Composition {
-        if (e.blend && e.fadeMs > 0 && e.parts.size > 1) return blended(e, size)
-        val items = e.parts.mapIndexed { i, p -> item(p, size, i, e.parts.size, e.fadeMs) }
+    internal fun composition(e: Edit, size: Pair<Int, Int>, sourceDurationsMs: Map<String, Long> = emptyMap()): Composition {
+        if (e.blend && e.fadeMs > 0 && e.parts.size > 1) return blended(e, size, sourceDurationsMs)
+        val items = e.parts.mapIndexed { i, p -> item(p, size, i, e.parts.size, e.fadeMs, durationMs = sourceDurationsMs[p.video.uri]) }
         // Picture and sound, said up front (Media3 1.9): parts without sound get silence, so the
         // file has sound all the way through.
         val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
             .addItems(items)
             .build()
-        return finishComposition(e, listOf(sequence)).build()
+        return finishComposition(e, listOf(sequence), sourceDurationsMs).build()
+    }
+
+    /**
+     * CompositionPlayer needs the duration of each complete source, before clipping or speed
+     * changes. Transformer reads those itself. Resolve them off the UI thread, once per URI,
+     * including the music: giving it the edit's length would loop the song at the wrong point.
+     */
+    internal fun previewComposition(e: Edit): Composition {
+        val uris = e.parts.map { it.video.uri } + listOfNotNull(e.layers.music.takeIf { it.isNotBlank() })
+        val sources = uris.distinct().associateWith { uri ->
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            readSource(context, uri).also { require(it.durationMs > 0) { "The source has no readable duration" } }
+        }
+        val first = e.parts.first().video
+        val source = sources.getValue(first.uri)
+        val shown = LookMath.shownSize(source.width, source.height, Store.look(first.key))
+        val size = ExportPlan.outputSize(shown.first, shown.second, ExportPlan.Options(720, ExportPlan.STANDARD))
+        return composition(e, size, sources.mapValues { it.value.durationMs })
     }
 
     /**
@@ -120,7 +137,7 @@ class Exporter(private val context: Context) : Maker {
      * (none in its gaps), so the second's come through as each blend goes on. The sound crossfades
      * with the same weights.
      */
-    private fun blended(e: Edit, size: Pair<Int, Int>): Composition {
+    private fun blended(e: Edit, size: Pair<Int, Int>, sourceDurationsMs: Map<String, Long>): Composition {
         val lengths = e.parts.map { EditPlan.playMs(it) }
         val starts = EditPlan.blendStarts(lengths, e.fadeMs)
         val total = EditPlan.blendTotal(lengths, e.fadeMs)
@@ -130,7 +147,7 @@ class Exporter(private val context: Context) : Maker {
             e.parts.forEachIndexed { i, p ->
                 if (i % 2 != k) return@forEachIndexed
                 if (starts[i] > at) b.addGap((starts[i] - at) * 1000)
-                b.addItem(item(p, size, sound = BlendSound { ms -> EditPlan.blendWeight(lengths, i, ms, e.fadeMs) }))
+                b.addItem(item(p, size, sound = BlendSound { ms -> EditPlan.blendWeight(lengths, i, ms, e.fadeMs) }, durationMs = sourceDurationsMs[p.video.uri]))
                 at = starts[i] + lengths[i]
             }
             if (total > at) b.addGap((total - at) * 1000)
@@ -147,14 +164,15 @@ class Exporter(private val context: Context) : Maker {
                 return androidx.media3.effect.StaticOverlaySettings.Builder().setAlphaScale(alpha).build()
             }
         }
-        return finishComposition(e, sequences).setVideoCompositorSettings(places).build()
+        return finishComposition(e, sequences, sourceDurationsMs).setVideoCompositorSettings(places).build()
     }
 
-    private fun finishComposition(e: Edit, video: List<EditedMediaItemSequence>): Composition.Builder {
+    private fun finishComposition(e: Edit, video: List<EditedMediaItemSequence>, sourceDurationsMs: Map<String, Long>): Composition.Builder {
         val layers = e.layers
         val sequences = video.toMutableList()
         if (layers.music.isNotBlank()) {
             val asset = EditedMediaItem.Builder(MediaItem.fromUri(layers.music)).setRemoveVideo(true)
+                .apply { sourceDurationsMs[layers.music]?.let { setDurationUs(it * 1000) } }
                 .setEffects(Effects(listOf(BlendSound { layers.musicVolume }), emptyList())).build()
             sequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                 .addItem(asset).setIsLooping(true).build()
@@ -166,7 +184,7 @@ class Exporter(private val context: Context) : Maker {
         }
     }
 
-    private fun item(p: EditPart, size: Pair<Int, Int>, index: Int = 0, count: Int = 1, fadeMs: Long = 0, sound: AudioProcessor? = null): EditedMediaItem {
+    private fun item(p: EditPart, size: Pair<Int, Int>, index: Int = 0, count: Int = 1, fadeMs: Long = 0, sound: AudioProcessor? = null, durationMs: Long? = null): EditedMediaItem {
         val media = MediaItem.Builder()
             .setUri(Uri.parse(p.video.uri))
             .setClippingConfiguration(
@@ -178,10 +196,6 @@ class Exporter(private val context: Context) : Maker {
             .build()
         val audio = ArrayList<AudioProcessor>()
         val video = ArrayList<Effect>()
-        if (p.speed != 1f) {
-            audio += SonicAudioProcessor().apply { setSpeed(p.speed); setPitch(1f) }
-            video += SpeedChangeEffect(p.speed)
-        }
         // 🖼 The video's picture as VB Player shows it: in its forced shape, turned, mirrored
         // (the zoom below is of the picture as shown).
         video += lookEffects(p.video.key)
@@ -200,7 +214,15 @@ class Exporter(private val context: Context) : Maker {
             video += FadeMatrix(index, count, len, fadeMs)
             audio += FadeSound(index, count, len, fadeMs)
         }
-        return EditedMediaItem.Builder(media).setEffects(Effects(audio, video)).build()
+        return EditedMediaItem.Builder(media).apply {
+            durationMs?.let { setDurationUs(it * 1000) }
+            // The shared Media3 speed API keeps sound and picture together in both export and
+            // CompositionPlayer. Separate Sonic/SpeedChangeEffect pipelines are export-only.
+            if (p.speed != 1f) setSpeed(object : SpeedProvider {
+                override fun getSpeed(timeUs: Long) = p.speed
+                override fun getNextSpeedChangeTimeUs(timeUs: Long) = C.TIME_UNSET
+            })
+        }.setEffects(Effects(audio, video)).build()
     }
 
     private fun explain(e: ExportException): String = when (e.errorCode) {
@@ -217,20 +239,29 @@ class Exporter(private val context: Context) : Maker {
     }
 
     companion object {
-        /** The shown picture size of a video (turned upright as it plays), or 0×0 if it can't be read. */
-        fun shownSize(context: Context, uri: String): Pair<Int, Int> {
+        private data class SourceInfo(val durationMs: Long, val width: Int, val height: Int)
+
+        private fun readSource(context: Context, uri: String): SourceInfo {
             val r = MediaMetadataRetriever()
             return try {
                 val u = Uri.parse(uri)
                 if (u.scheme == "http" || u.scheme == "https") r.setDataSource(uri, HashMap()) else r.setDataSource(context, u)
+                val duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
                 val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                 val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                 val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                if (rot == 90 || rot == 270) h to w else w to h
-            } catch (_: Exception) {
-                0 to 0
+                if (rot == 90 || rot == 270) SourceInfo(duration, h, w) else SourceInfo(duration, w, h)
             } finally {
                 runCatching { r.release() }
+            }
+        }
+
+        /** The shown picture size of a video (turned upright as it plays), or 0×0 if it can't be read. */
+        fun shownSize(context: Context, uri: String): Pair<Int, Int> {
+            return try {
+                readSource(context, uri).let { it.width to it.height }
+            } catch (_: Exception) {
+                0 to 0
             }
         }
     }

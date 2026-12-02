@@ -41,6 +41,8 @@ import app.videobrowser.player.util.Looks
 import app.videobrowser.player.util.buzz
 import app.videobrowser.player.ui.Shortcuts
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import app.videobrowser.player.edits.FadeSound
 import app.videobrowser.player.edits.FadeMatrix
 import app.videobrowser.player.player.GifEncoder
@@ -79,6 +81,7 @@ import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.PlayQueue
 import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
+import app.videobrowser.player.player.TileGrid
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.pcvault.PcVaultSelection
 import app.videobrowser.player.pc.PcActivity
@@ -1351,6 +1354,130 @@ class ScreensTest {
         assertTrue(q.list(false).isEmpty())
         assertEquals("nothing waiting: it repeats again", androidx.media3.common.Player.REPEAT_MODE_ONE, t.player.repeatMode)
         a.finish()
+    }
+
+    @Test fun miniLibrarySelectionDoesNotOpenTheMainPartToolsOverTheVideo() {
+        grant()
+        Prefs.askMainPart = false
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val tile = a.tiles.single()
+        a.onMoreItem(tile, 80, tile)
+        idle()
+        assertNotNull(a.window.decorView.findNamed("mini:controls"))
+        val picker = findView(a.window.decorView, LibraryPanel::class.java)!!
+        Prefs.askMainPart = true
+        picker.selectForTest(listOf(ref(1)))
+        picker.findNamed("lib:addpicked")!!.performClick()
+        idle()
+        assertEquals(ref(1).key, a.tiles.single().ref!!.key)
+        assertFalse(Prefs.mainPartAsked(ref(1).key))
+        // Robolectric does not decode video; deliver the actual host callback for the selected video.
+        a.onVideoReady(a.tiles.single())
+        idle()
+        assertEquals(View.GONE, findView(a.window.decorView, ClipPanel::class.java)!!.visibility)
+        assertNotNull(a.window.decorView.findNamed("mini:controls"))
+
+        a.onClips(a.tiles.single())
+        idle()
+        assertNull(a.window.decorView.findNamed("mini:controls"))
+        assertEquals(View.VISIBLE, findView(a.window.decorView, ClipPanel::class.java)!!.visibility)
+        assertEquals(View.GONE, (picker.parent as View).visibility)
+    }
+
+    @Test fun cuttingFromTheMiniPlayerExpandsTheEditTools() {
+        grant()
+        Prefs.askMainPart = false
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val tile = a.tiles.single()
+        a.onMoreItem(tile, 80, tile)
+        idle()
+        assertNotNull(a.window.decorView.findNamed("mini:controls"))
+        assertTrue(a.cutAsEdit(tile, 20_000L, 30_000L))
+        idle()
+        assertEquals(VideoTile.Mode.EDIT, tile.mode)
+        assertNull(a.window.decorView.findNamed("mini:controls"))
+        assertEquals(View.VISIBLE, findView(a.window.decorView, EditPanel::class.java)!!.visibility)
+        val grid = findView(a.window.decorView, TileGrid::class.java)!!
+        assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, (grid.parent as View).layoutParams.height)
+    }
+
+    @Test fun privateFolderChooserAndRenameKeepThePanicGestureAndScreenshotBlock() {
+        Privacy.unlock()
+        Prefs.panicTouch = true
+        Prefs.quickLock = QuickLock.OFF
+        Store.setPrivate(listOf(ref(0)), true)
+        Store.fileInVaultFolder(listOf(ref(0)), "Final cuts")
+        val a = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle()
+        val panel = findView(a.window.decorView, LibraryPanel::class.java)!!
+        panel.selectForTest(listOf(ref(0)))
+        panel.onSelectionAction(LibraryPanel.MENU_VAULT_FOLDER)
+        idle()
+        val chooser = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        assertTrue(chooser.window!!.attributes.flags and secure != 0)
+        chooser.listView.performItemClick(chooser.listView.getChildAt(0), 0, 0)
+        idle()
+        val rename = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertNotNull(rename.window!!.decorView.findNamed("rename:box"))
+        assertTrue(rename.window!!.attributes.flags and secure != 0)
+        val properties = Array(3) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+        val coordinates = Array(3) { i -> MotionEvent.PointerCoords().apply { x = 30f + i * 30f; y = 90f; pressure = 1f; size = 1f } }
+        val event = MotionEvent.obtain(0, 10, MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            3, properties, coordinates, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+        try { rename.window!!.callback.dispatchTouchEvent(event) } finally { event.recycle() }
+        idle()
+        assertFalse(Privacy.unlocked)
+        assertTrue(a.isFinishing)
+        assertFalse(rename.isShowing)
+        Privacy.unlock()
+        assertEquals(listOf("Final cuts"), Store.vaultFolders())
+    }
+
+    @Test fun trimPreviewFollowsPositionAndStopsWhenTheTailWrapsAtEnd() {
+        Prefs.askMainPart = false
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val tile = a.tiles.single()
+        a.onClips(tile)
+        val panel = findView(a.window.decorView, ClipPanel::class.java)!!
+        panel.askMainPart()
+        panel.setMarksForTest(1_000, 10_000)
+        tile.setSpeed(0.5f)
+        panel.findNamed("clip:mainPreview")!!.performClick()
+        // No decoded progress: advancing the clock alone must not skip to the closing seconds.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250))
+        assertEquals(1_000L, tile.player.currentPosition)
+        tile.player.seekTo(4_000)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(60))
+        assertEquals(7_000L, tile.player.currentPosition)
+        // Simulate the source's repeat boundary between polls. The preview holds its last frame.
+        tile.player.seekTo(0)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(60))
+        assertFalse(tile.player.playWhenReady)
+        assertEquals(9_999L, tile.player.currentPosition)
+    }
+
+    @Test fun trimPreviewNeverSeeksTheNextVideoWithThePreviousVideosMarks() {
+        Prefs.askMainPart = false
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val tile = a.tiles.single()
+        a.onClips(tile)
+        val panel = findView(a.window.decorView, ClipPanel::class.java)!!
+        panel.askMainPart()
+        panel.setMarksForTest(10_000, 60_000)
+        panel.findNamed("clip:mainPreview")!!.performClick()
+        // The same tile receives a different video while its preview callback is pending.
+        tile.open(ref(1))
+        tile.player.seekTo(2_000)
+        tile.player.pause()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250))
+        assertEquals(ref(1).key, tile.ref!!.key)
+        assertEquals(2_000L, tile.player.currentPosition)
+        assertFalse(tile.player.playWhenReady)
     }
 
     @Test fun nightSoundIsOneSwitchForEveryVideo() {
@@ -4179,6 +4306,66 @@ class ScreensTest {
         assertEquals(renamed.uri, j.original!!.uri)
         assertEquals(renamed.uri, j.source!!.single().video.uri)
         Exports.cancelAll(app)
+    }
+
+    @Test fun theQueueCanBePausedResumedAndReordered() {
+        val a = Exports.startFile(app, Exports.Made.TRIM, "First", ref(0), EditPart(ref(0), 1_000, 4_000))
+        Exports.current = Exports.next()
+        val b = Exports.startFile(app, Exports.Made.TRIM, "Second", ref(1), EditPart(ref(1), 1_000, 4_000))
+        val c = Exports.startFile(app, Exports.Made.TRIM, "Third", ref(2), EditPart(ref(2), 1_000, 4_000))
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        jobs.window.decorView.findNamed("jobs:up2")!!.performClick(); idle()
+        assertEquals(listOf(c.editId, b.editId), Exports.waitingJobs().map { it.editId })
+        jobs.window.decorView.findNamed("jobs:pause")!!.performClick(); idle()
+        assertTrue(Exports.paused && Exports.next() == null)
+        assertTrue(treeText(jobs.window.decorView).contains("PAUSED"))
+        assertEquals(2, Exports.waitingJobs().size)
+        jobs.window.decorView.findNamed("jobs:pause")!!.performClick(); idle()
+        assertFalse(Exports.paused)
+        assertEquals(c.editId, Exports.next()!!.editId)
+        Exports.cancelAll(app)
+        repeat(35) { i ->
+            Exports.autoReplace += "file-many$i"
+            Exports.last = Exports.Done("file-many$i", "T$i", false, null, "no room", original = ref(0), made = Exports.Made.TRIM)
+        }
+        assertEquals(35, Exports.pendingReplace.size)
+        assertTrue(Exports.history().size < 35)
+        Exports.changed(); idle()
+        assertTrue("every failed replacement was handled", Exports.pendingReplace.isEmpty() && Exports.autoReplace.none { it.startsWith("file-many") })
+        jobs.finish()
+        assertTrue(a.editId.isNotEmpty())
+    }
+
+    @Test fun anOlderPendingReplacementFollowsHiddenAndRelocatedFiles() {
+        val original = ref(0)
+        val made = ref(1)
+        val id = "file-pending-private"
+        Store.touch(original); Store.touch(made)
+        Exports.autoReplace += id
+        Exports.last = Exports.Done(id, "Waiting cut", false, made, null, original = original, made = Exports.Made.TRIM)
+        repeat(35) { i -> Exports.last = Exports.Done("ordinary-$i", "Other", false, null, "cancelled") }
+        assertTrue(Exports.history().none { it.editId == id })
+
+        // Hide the original while no export screen is open, then move both files.
+        Store.setPrivate(listOf(original), true)
+        val movedOriginal = original.copy(uri = "content://media/external/video/media/50", name = "Private renamed.mp4")
+        val movedResult = made.copy(uri = "content://media/external/video/media/51", name = "Renamed cut.mp4")
+        Store.relocate(original, movedOriginal, private = true)
+        Store.relocate(made, movedResult, private = false)
+        idle()
+
+        // MainActivity's real AutoReplace observer must leave this private original waiting.
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle()
+        val pending = Exports.pendingReplace.single { it.editId == id }
+        assertEquals(movedOriginal, pending.original)
+        assertEquals(movedResult, pending.video)
+        assertTrue(pending.private)
+        assertTrue(id in Exports.autoReplace)
+        assertFalse(id in Exports.replaced)
+        assertTrue(Exports.takeName.isEmpty())
+        home.finish()
     }
 
     @Test fun aSavedFileHiddenFromJobsDisappearsFromThePublicList() {

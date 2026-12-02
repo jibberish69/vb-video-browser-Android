@@ -489,7 +489,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             val e = Store.edit(id) ?: return false
             // A private edit only plays from the private area.
             if (Store.isPrivateEdit(e) && !isPrivate) return false
-            if (e.layers.active) {
+            if (e.layers.active || (e.blend && e.fadeMs > 0 && e.parts.size > 1)) {
                 if (e.parts.any { !allowed(it.video) }) return false
                 startActivity(Intent(this, app.videobrowser.player.edits.LayerPreviewActivity::class.java)
                     .putExtra(EXTRA_EDIT, e.id).putExtra(EXTRA_PRIVATE, isPrivate).putExtra(EXTRA_EDIT_AT, i.getLongExtra(EXTRA_EDIT_AT, 0L)))
@@ -696,7 +696,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             .setTitle("⏭ Up next")
             .setView(android.widget.ScrollView(this).apply { addView(list) })
             .setNegativeButton("Close", null)
-            .show()
+            .create()
+        app.videobrowser.player.ui.PrivacyDialogs.protect(dialog, this)
+        dialog.show()
         // The list follows the queue while it's open (a video ending takes the next one).
         val follow = { runOnUiThread { if (dialog.isShowing) paint() } }
         PlayQueue.addListener(follow)
@@ -818,7 +820,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     override fun onBack() = finish()
 
     /** ＋ Add: pick one video or several (on a clip wall too: each gets a tile, playing its clips). */
-    override fun onAdd(tile: VideoTile) = showPicker()
+    override fun onAdd(tile: VideoTile) {
+        if (miniControls != null) closeMini()
+        showPicker()
+    }
 
     /** ▦ On a clip wall: one more tile, with another clip from the wall. */
     private fun addClipTile() {
@@ -886,12 +891,14 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** ＋ Play next: pick a video to play after this tile's (as its clips, if it has any). */
     fun pickNext(tile: VideoTile) {
+        if (miniControls != null) closeMini()
         pickFor = tile
         showPicker()
     }
 
     override fun onClips(tile: VideoTile) {
         if (tile.mode != VideoTile.Mode.NORMAL) return
+        if (miniControls != null) closeMini()
         if (editPanel.visibility == View.VISIBLE) hideEdit()
         clipPanel.bind(tile)
         if (clipPanel.visibility != View.VISIBLE) clipPanel.slideUp()
@@ -914,7 +921,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 tile.offer("⏭ Skip intro") { if (tile.ref?.key == r.key && tile.mode == VideoTile.Mode.NORMAL) tile.player.seekTo(main.start) }
             } else tile.dropOfferNow()
         }
-        if (grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
+        // Browsing in the mini player must not put the full clip tools into its 104 dp video row.
+        if (miniControls != null || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
         val r = tile.ref ?: return
         // ✂ Picked in the library to be gone through one after another: asked whatever the setting.
         if (MainBatch.active && MainBatch.private == isPrivate && !r.isRemote && !kidsLock.locked) {
@@ -971,6 +979,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     override fun onEdit(tile: VideoTile) {
         if (tile.mode != VideoTile.Mode.EDIT) return
+        if (miniControls != null) closeMini()
         if (clipPanel.visibility == View.VISIBLE) hideClips()
         editPanel.bind(tile)
         if (editPanel.visibility != View.VISIBLE) editPanel.slideUp()
@@ -1966,12 +1975,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (morePanel.showing) morePanel.hide()
         val barHeight = dp(104)
         val controls = LinearLayout(this).apply {
+            named("mini:controls")
             gravity = android.view.Gravity.CENTER
             setBackgroundColor(color(R.color.surface))
-            miniPlay = iconButton(R.drawable.ic_pause, "Pause mini player") { tile.togglePlay(); refreshMini() }
+            miniPlay = iconButton(R.drawable.ic_pause, "Pause mini player") { tile.togglePlay(); refreshMini() }.named("mini:play")
             addView(miniPlay)
-            addView(iconButton(R.drawable.ic_solo, "Expand mini player") { closeMini() })
-            addView(iconButton(R.drawable.ic_close, "Close player and return to library") { finish() })
+            addView(iconButton(R.drawable.ic_solo, "Expand mini player") { closeMini() }.named("mini:expand"))
+            addView(iconButton(R.drawable.ic_close, "Close player and return to library") { finish() }.named("mini:close"))
         }
         miniControls = controls
         showPicker()

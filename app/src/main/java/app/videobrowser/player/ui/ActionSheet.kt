@@ -8,21 +8,7 @@ import app.videobrowser.player.util.*
 import com.google.android.material.bottomsheet.BottomSheetDialog
 
 internal fun showActionSheet(context: Context, title: String, menu: Menu) {
-    val sheet = object : BottomSheetDialog(context) {
-        override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-            val owner = context as? android.app.Activity ?: ownerActivity
-            if (owner != null && event.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN &&
-                event.pointerCount == 3 && app.videobrowser.player.data.Prefs.panicTouch &&
-                app.videobrowser.player.data.QuickLock.panic(owner)) { dismiss(); return true }
-            return super.dispatchTouchEvent(event)
-        }
-    }
-    val owner = context as? android.app.Activity
-    if (owner != null) {
-        sheet.setOwnerActivity(owner)
-        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
-        if (owner.window.attributes.flags and secure != 0) sheet.window?.addFlags(secure)
-    }
+    val sheet = BottomSheetDialog(context)
     val list = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(14), dp(18), dp(18))
@@ -47,5 +33,6 @@ internal fun showActionSheet(context: Context, title: String, menu: Menu) {
         }, lp(MATCH, WRAP))
     }
     sheet.setContentView(androidx.core.widget.NestedScrollView(context).apply { addView(list) })
+    PrivacyDialogs.protect(sheet, context)
     sheet.show()
 }

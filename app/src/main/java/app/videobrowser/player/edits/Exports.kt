@@ -84,6 +84,9 @@ object Exports {
      */
     val autoReplace = HashSet<String>()
 
+    /** Finished replacements wait independently of the limited history until a suitable screen handles them. */
+    internal val pendingReplace = java.util.concurrent.CopyOnWriteArrayList<Done>()
+
     /** ✂ A new file is taking its original's place: every player hears (whichever screen sends the original off). */
     private val swapListeners = java.util.concurrent.CopyOnWriteArrayList<(VideoRef, VideoRef, Done) -> Unit>()
     fun addSwapListener(l: (VideoRef, VideoRef, Done) -> Unit) { swapListeners += l }
@@ -108,7 +111,13 @@ object Exports {
     var last: Done? = null
         internal set(v) {
             field = v
-            if (v != null) { done.addFirst(v); while (done.size > HISTORY) done.removeLast() }
+            if (v != null) {
+                done.addFirst(v); while (done.size > HISTORY) done.removeLast()
+                if (v.editId in autoReplace) {
+                    pendingReplace.removeAll { it.editId == v.editId }
+                    pendingReplace += v
+                }
+            }
         }
     private val done = ArrayDeque<Done>()
     private const val HISTORY = 30
@@ -132,15 +141,16 @@ object Exports {
             val e = Store.edit(j.editId)
             if ((e != null && Store.isPrivateEdit(e)) || stillPrivate(j, j.parts)) { j.private = true; any = true }
         }
-        // Finished ones whose file was hidden since (or a video in it): private rows from now on.
+        // Both copies must follow privacy changes; a replacement may have outlived the history.
+        fun privateDone(d: Done): Done = if (!d.private &&
+            (d.video?.let { Store.isPrivateNow(it) } == true || d.original?.let { Store.isPrivateNow(it) } == true)) {
+            any = true
+            d.copy(private = true)
+        } else d
         for (i in done.indices) {
-            val d = done[i]
-            if (d.private) continue
-            if (d.video?.let { Store.isPrivateNow(it) } == true || d.original?.let { Store.isPrivateNow(it) } == true) {
-                done[i] = d.copy(private = true)
-                any = true
-            }
+            done[i] = privateDone(done[i])
         }
+        for (i in pendingReplace.indices) pendingReplace[i] = privateDone(pendingReplace[i])
         return any
     }
 
@@ -167,14 +177,21 @@ object Exports {
         // The one being made: its inputs are in use as they are, but what was saved for the video it's
         // made from is now under the new reference (its clips and history go with the new file from there).
         current?.let { j -> if (j.original?.let(::moved) == true) { j.original = to; any = true } }
-        for (i in done.indices) {
-            var d = done[i]
+        fun followDone(value: Done): Done {
+            var d = value
             // The video it was made from, wherever its own file is: ↩ Replace the original deletes it where it is now.
-            if (d.original?.let(::moved) == true) { d = d.copy(original = to); done[i] = d; any = true }
-            if (d.video?.key != from.key && d.video?.uri != from.uri) continue
-            done[i] = d.copy(video = to, name = to.name.substringBeforeLast('.'), private = nowPrivate)
-            any = true
+            if (d.original?.let(::moved) == true) {
+                d = d.copy(original = to, private = d.private || nowPrivate)
+                any = true
+            }
+            if (d.video?.let(::moved) == true) {
+                d = d.copy(video = to, name = to.name.substringBeforeLast('.'), private = nowPrivate)
+                any = true
+            }
+            return d
         }
+        for (i in done.indices) done[i] = followDone(done[i])
+        for (i in pendingReplace.indices) pendingReplace[i] = followDone(pendingReplace[i])
         if (any) changed()
     }
 
@@ -208,7 +225,31 @@ object Exports {
         changed()
     }
 
-    internal fun next(): Job? = waiting.removeFirstOrNull()
+    internal fun next(): Job? = if (paused) null else waiting.removeFirstOrNull()
+
+    /** Pause between files: the current export finishes, and waiting jobs keep their order. */
+    @Volatile var paused = false
+        private set
+
+    fun pause() { paused = true; changed() }
+
+    fun resume(context: Context) {
+        paused = false
+        changed()
+        if (waiting.isNotEmpty() && current == null)
+            ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+    }
+
+    /** One place earlier, with the same private-screen check as Save next. */
+    fun moveUp(editId: String, privateScreen: Boolean = false) {
+        val i = waiting.indexOfFirst { it.editId == editId }
+        if (i <= 0) return
+        val job = waiting[i]
+        if (job.private && (!privateScreen || !app.videobrowser.player.data.Privacy.unlocked || app.videobrowser.player.data.Privacy.decoy)) return
+        waiting.removeAt(i)
+        waiting.add(i - 1, job)
+        changed()
+    }
 
     /**
      * Whether a job's video must be saved privately: if it was when asked for, or if any video in
@@ -288,6 +329,8 @@ object Exports {
         done.clear()
         autoReplace.clear()
         takeName.clear()
+        pendingReplace.clear()
+        paused = false
         swapListeners.clear()
         listeners.clear()
     }

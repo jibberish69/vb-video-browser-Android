@@ -1017,13 +1017,15 @@ class LibraryPanel(
             refresh(keepScroll = true)
         }
         val labels = listOf("Create a folder…", "Remove from folder") + folders
-        androidx.appcompat.app.AlertDialog.Builder(context).setTitle("Private folder").setItems(labels.toTypedArray()) { _, index ->
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(context).setTitle("Private folder").setItems(labels.toTypedArray()) { _, index ->
             when (index) {
                 0 -> Rename.ask(context, "New private folder", "", "Folder name") { place(it) }
                 1 -> place("")
                 else -> place(folders[index - 2])
             }
-        }.show()
+        }.create()
+        PrivacyDialogs.protect(dialog, context)
+        dialog.show()
     }
 
     fun onSelectionAction(id: Int) {

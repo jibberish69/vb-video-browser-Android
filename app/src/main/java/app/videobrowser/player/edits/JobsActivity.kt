@@ -249,13 +249,18 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
             }, lp(MATCH, WRAP))
         }
         if (waiting.isNotEmpty()) {
-            heading("WAITING (${waiting.size})")
+            heading(if (Exports.paused) "WAITING (${waiting.size}) · PAUSED" else "WAITING (${waiting.size})")
+            list.addView(pill(if (Exports.paused) "▶ Resume the queue" else "⏸ Pause the queue", primary = Exports.paused) {
+                if (Exports.paused) Exports.resume(this) else Exports.pause()
+            }.named("jobs:pause"), lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
             waiting.forEachIndexed { i, j ->
                 list.addView(card().apply {
                     addView(LinearLayout(this@JobsActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                         addView(text("${i + 1}. " + shown(j.name, j.private), 15f, R.color.text).named("jobs:name${i + 1}"), lp(0, WRAP, 1f))
+                        if (i > 0 && canSee(j)) addView(pill("⬆") { Exports.moveUp(j.editId, isPrivate) }
+                            .apply { contentDescription = "Make this one sooner" }.named("jobs:up${i + 1}"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
                         if (canSee(j)) addView(pill("✏") { rename(j) }.named("jobs:rename${i + 1}"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
                         addView(pill("✕ Cancel") { Exports.cancel(this@JobsActivity, j.editId) }.named("jobs:cancel${i + 1}"))
                     }, lp(MATCH, WRAP))

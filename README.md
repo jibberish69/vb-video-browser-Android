@@ -1,5 +1,21 @@
 # VB Player
 
+## 4.6 preview branch
+
+This branch includes the next library and editing tools: action sheets, tile
+shortcuts, configurable swipes, a mini player, a compact clip bar, queue
+controls, split-to-files, export presets, title and timed-caption overlays,
+background music, private folders, a three-finger lock gesture, and scheduled
+public-library metadata backups. Layered and blended timelines use the export
+composition for preview. See [README.txt](README.txt) for exact dependencies,
+intent contracts, network behavior and signing, and
+[the 4.6 review](docs/4.6-REVIEW.md) for the continuation scope.
+
+Build `./gradlew assemblePreview` for `app.videobrowser.player.preview`, which
+installs alongside the standard app and has its own library and vault. Release
+signing credentials are supplied separately and are never part of the source
+archive.
+
 A video player for Android phones, built around the parts of **Video Browser** that work best on a phone: up to 12 videos at once, zoom on each video separately, double-tap the sides to jump, controls that get out of the way, and A–B clips with a clip wall.
 
 It plays the videos **stored on the phone**, so it works away from home and without the PC. It also opens links from **Video Browser on the PC** (its "↗ Play in another app" button) while the phone is on the home Wi-Fi.
@@ -200,15 +216,18 @@ It plays the videos **stored on the phone**, so it works away from home and with
 - Clips, favorites and history are kept **on the phone** in VB Player's own storage. They are not synced with Video Browser's clips on the PC. Uninstalling VB Player deletes them.
 - Phones have a limited number of hardware video decoders. Twelve videos (or a few 4K ones) at once may be more than a phone can decode; VB Player tries software decoders next, and a tile that still can't start says so; close one or pick smaller files.
 
-## Features to consider later
+## Timeline titles, captions and music
 
-**Maybe later**
-- 🔤 Titles and captions drawn into a saved video (a title card at the start, a caption on any part).
-- 🎵 Music for an edit: a song from the phone under a saved edit, replacing or mixed with its sound.
+In the Timeline menu, Title and timed captions adds an opening text overlay for
+the first three seconds and captions at output-timeline times. Background music
+adds a selected audio file, looping it as needed and mixing it at the chosen
+volume. These layers are saved with the edit and drawn into MP4 exports. They
+are not included in GIF exports. An opening title is an overlay on the first
+video, not a separate title-card segment.
 
 ## Build
 
-Needs JDK 17+ and the Android SDK (platform 35, build-tools 35).
+Needs JDK 17+ and the Android SDK (platform 35, Build Tools 34.0.0).
 
 ```
 ./gradlew assembleRelease        # app/build/outputs/apk/release/app-release.apk
