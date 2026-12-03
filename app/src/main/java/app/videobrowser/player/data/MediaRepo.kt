@@ -45,7 +45,10 @@ object MediaRepo {
     fun rotation(uri: String): Int = rotations[uri] ?: 0
 
     /** Every video the phone knows about. Slow on big libraries: call off the main thread. */
-    fun load(context: Context): List<VideoRef> {
+    fun load(context: Context): List<VideoRef> = loadOrNull(context) ?: emptyList()
+
+    /** As [load], but null when Android couldn't be asked (no answer, or the read failed part way): not the same as no videos. */
+    fun loadOrNull(context: Context): List<VideoRef>? {
         val out = ArrayList<VideoRef>()
         val cols = arrayOf(
             MediaStore.Video.Media._ID,
@@ -58,8 +61,9 @@ object MediaRepo {
             MediaStore.Video.Media.HEIGHT,
         ) + if (android.os.Build.VERSION.SDK_INT >= 29) arrayOf(MediaStore.MediaColumns.ORIENTATION) else emptyArray()
         val base = collection()
-        runCatching {
-            context.contentResolver.query(base, cols, null, null, null)?.use { c ->
+        val read = runCatching {
+            val cursor = context.contentResolver.query(base, cols, null, null, null) ?: return null
+            cursor.use { c ->
                 val iId = c.getColumnIndexOrThrow(cols[0])
                 val iName = c.getColumnIndexOrThrow(cols[1])
                 val iBucket = c.getColumnIndexOrThrow(cols[2])
@@ -87,7 +91,7 @@ object MediaRepo {
                 }
             }
         }
-        return out
+        return if (read.isSuccess) out else null
     }
 
     /** A video handed to us by another app or the file picker. */

@@ -5030,13 +5030,19 @@ class ScreensTest {
             assertTrue(PcLinks.needed(a, PlayerActivity.clipIntent(app, ClipRef(third, clip), 1)))
             assertTrue(PcLinks.needed(a, PlayerActivity.loopIntent(app, listOf(third))))
             assertTrue(PcLinks.needed(a, PlayerActivity.editIntent(app, edit.id)))
+            // ⬇ A saving job that waited: its PC video gets a fresh link before it's made.
+            val renewed = PcLinks.renewParts(app, edit.parts)
+            assertTrue("renewed for the job", renewed.single().video.uri.contains("/media/tok4/") && renewed.single().video.key == third.key)
+            idle()
+            assertEquals("what was saved follows it", renewed.single().video.uri, Store.get(third.key)!!.ref.uri)
+            PcBrowser.ageForTest(app, third, PcBrowser.LINK_MAX_AGE_MS + 60_000)
             assertTrue("other screens' launches are not touched", !PcLinks.needed(a, Intent(app, SettingsActivity::class.java)))
             var launched: Intent? = null
             PcLinks.renewThen(a, PlayerActivity.editIntent(app, edit.id)) { launched = it }
             val wait = System.currentTimeMillis() + 10_000
             while (launched == null && System.currentTimeMillis() < wait) idle(2)
             val fourth = Store.get(third.key)!!.ref
-            assertTrue("a new link", launched != null && fourth.uri != third.uri && fourth.uri.contains("/media/tok4/"))
+            assertTrue("a new link", launched != null && fourth.uri != third.uri && fourth.uri.contains("/media/tok5/"))
             assertEquals("the edit plays the new link", fourth.uri, Store.edit(edit.id)!!.parts.single().video.uri)
             assertTrue(!PcLinks.needed(a, PlayerActivity.editIntent(app, edit.id)))
             Store.deleteEdit(edit.id)
@@ -7037,6 +7043,18 @@ class ScreensTest {
         }
     }
 
+    @Test fun aLibraryReadThatFailsIsNotMistakenForAnEmptyLibrary() {
+        grant()
+        assertEquals(names.size, MediaRepo.loadOrNull(app)!!.size)
+        FakeMedia.failQueries = true
+        try {
+            assertNull("failed, not empty", MediaRepo.loadOrNull(app))
+            assertTrue(MediaRepo.load(app).isEmpty())
+        } finally {
+            FakeMedia.failQueries = false
+        }
+    }
+
     @Test fun settings() {
         val a = open(Robolectric.buildActivity(SettingsActivity::class.java))
         idle()
@@ -7058,7 +7076,9 @@ class ScreensTest {
             /** Videos put in: what was asked for, and the file written. */
             class Put(val values: ContentValues, val file: File)
             val inserted = mutableListOf<Put>()
-            fun reset() { data = ByteArray(0); dataOf.clear(); rotations.clear(); deleteAllowed = true; deleted.clear(); inserted.clear() }
+            /** On: Android's media index fails to answer (as it can while busy). */
+            var failQueries = false
+            fun reset() { data = ByteArray(0); dataOf.clear(); rotations.clear(); deleteAllowed = true; deleted.clear(); inserted.clear(); failQueries = false }
         }
 
         override fun onCreate() = true
@@ -7066,6 +7086,7 @@ class ScreensTest {
         private fun idOf(uri: Uri) = uri.lastPathSegment?.toLongOrNull()
 
         override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+            if (failQueries) throw IllegalStateException("the media index is busy")
             val cols = projection ?: arrayOf("_id")
             val c = MatrixCursor(cols)
             val one = idOf(uri)

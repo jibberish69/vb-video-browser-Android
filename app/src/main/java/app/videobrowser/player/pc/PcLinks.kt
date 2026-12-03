@@ -15,6 +15,22 @@ import app.videobrowser.player.player.PlayerActivity
  * for those videos follows the new links, and then the player opens.
  */
 object PcLinks {
+    /**
+     * [parts] with their PC videos' run-out links renewed (blocking: call off the main thread), for a
+     * saving job that may have waited hours. A link that can't be renewed stays as it was.
+     */
+    fun renewParts(c: android.content.Context, parts: List<app.videobrowser.player.data.EditPart>): List<app.videobrowser.player.data.EditPart> {
+        if (!PcBrowser.isSignedIn(c)) return parts
+        val fresh = HashMap<String, VideoRef>()
+        parts.map { it.video }.filter { it.isRemote }.distinctBy { it.key }.filter { PcBrowser.stale(c, it) }.forEach { r ->
+            runCatching { PcBrowser.fresh(c, r, andFollow = false) }.onSuccess { fresh[r.key] = it }
+        }
+        if (fresh.isEmpty()) return parts
+        // What was saved for those videos follows the new links (it tells the library screens: on the main thread).
+        android.os.Handler(android.os.Looper.getMainLooper()).post { fresh.values.forEach { PcBrowser.follow(it) } }
+        return parts.map { p -> fresh[p.video.key]?.let { p.copy(video = it) } ?: p }
+    }
+
     private fun refs(i: Intent): List<VideoRef> = IntentCompat.getParcelableArrayListExtra(i, PlayerActivity.EXTRA_REFS, VideoRef::class.java).orEmpty()
 
     /** The PC videos this launch will play whose links have run out. */

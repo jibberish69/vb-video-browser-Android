@@ -102,11 +102,13 @@ class TrashActivity : VBActivity() {
         if (!Trash.supported()) { paint(); return }
         io.execute {
             val read = if (Build.VERSION.SDK_INT >= 30) Trash.listOrNull(this) else emptyList()
-            val complete = read != null && Trash.fullAccess(this)
-            val found = read ?: emptyList()
             // Restored meanwhile from the phone's own gallery (not here): back in the library, so
-            // what was set aside for them comes back too, rather than being dropped below.
-            val returned = if (complete) runCatching { app.videobrowser.player.data.MediaRepo.load(this) }.getOrDefault(emptyList()).filter { Store.inBin(it.key) } else emptyList()
+            // what was set aside for them comes back too, rather than being dropped below. Both reads
+            // must have worked: a library that failed to load would look like those videos were gone.
+            val library = if (read != null) runCatching { app.videobrowser.player.data.MediaRepo.loadOrNull(this) }.getOrNull() else null
+            val complete = read != null && library != null && Trash.fullAccess(this)
+            val found = read ?: emptyList()
+            val returned = if (complete) library!!.filter { Store.inBin(it.key) } else emptyList()
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 // Never a private video here, whoever sent it.

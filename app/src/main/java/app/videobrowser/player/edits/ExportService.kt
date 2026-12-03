@@ -1,5 +1,6 @@
 package app.videobrowser.player.edits
 
+import app.videobrowser.player.pc.PcLinks
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.player.ClipNames
 import android.app.Notification
@@ -102,15 +103,15 @@ class ExportService : Service() {
             return
         }
         // 🧩 A grid isn't an edit: what it's made of came with it.
-        val e = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: Store.edit(job.editId)
-        if (e == null) {
+        val saved = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: Store.edit(job.editId)
+        if (saved == null) {
             finish(job, null, "the edit was deleted")
             return
         }
         // A video in it may have been hidden while it waited: then it's saved privately. What it's
         // made from stays with it, for that check while it's made (the edit may be deleted meanwhile).
-        job.parts = e.parts
-        job.private = Exports.stillPrivate(job, e.parts)
+        job.parts = saved.parts
+        job.private = Exports.stillPrivate(job, saved.parts)
         working = true
         Exports.current = job
         Exports.changed()
@@ -119,7 +120,9 @@ class ExportService : Service() {
         val app = applicationContext
         // The first part's picture decides the file's size. Reading it can take a moment (a link to the PC).
         Thread {
-            val first = e.parts.first().video
+            // 🖥 A PC video's link may have run out while the job waited: renewed first.
+            val edit = saved.copy(parts = PcLinks.renewParts(app, saved.parts))
+            val first = edit.parts.first().video
             val filmed = Exporter.shownSize(app, first.uri).takeIf { it.first > 0 } ?: (first.width to first.height)
             // 🖼 As VB Player shows it (its shape forced, turned).
             val shown = LookMath.shownSize(filmed.first, filmed.second, Store.look(first.key))
@@ -128,7 +131,7 @@ class ExportService : Service() {
             // ⬇ Same as source: copied as it is if it can be (the files are read for that here, off the main thread).
             // ✂ Not a stretch cut out for good: joined copies start at keyframes, which would put some of what
             // was removed back (and the original is replaced). That one is made anew, exact to the cut.
-            val copy = if (!e.layers.active && job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE && job.made != Exports.Made.CUT) Copier.plan(app, e.parts, e.fadeMs) else null
+            val copy = if (!edit.layers.active && job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE && job.made != Exports.Made.CUT) Copier.plan(app, edit.parts, edit.fadeMs) else null
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile
                 val out = madeFile(job)
@@ -138,24 +141,24 @@ class ExportService : Service() {
                         val c = Copier(app)
                         exporter = c
                         c.startTurned(job.original!!, job.turn, out, object : Exporter.Listener {
-                            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+                            override fun onDone(result: ExportResult) = save(job, edit.parts, out, result)
                             override fun onError(message: String) = finish(job, null, message)
                         })
                     }
                     job.grid != null -> {
                         val g = GridMaker(app)
                         exporter = g
-                        g.start(e.parts, job.sound, out, object : Exporter.Listener {
-                            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+                        g.start(edit.parts, job.sound, out, object : Exporter.Listener {
+                            override fun onDone(result: ExportResult) = save(job, edit.parts, out, result)
                             override fun onError(message: String) = finish(job, null, message)
                         })
                     }
-                    o.gif && e.layers.active -> finish(job, null, "Choose MP4 to include titles, captions and music")
+                    o.gif && edit.layers.active -> finish(job, null, "Choose MP4 to include titles, captions and music")
                     o.gif -> {
                         val g = GifMaker(app)
                         exporter = g
-                        g.start(e, size, o.quality, out, object : GifMaker.Listener {
-                            override fun onDone() = saveGif(job, e.parts, out)
+                        g.start(edit, size, o.quality, out, object : GifMaker.Listener {
+                            override fun onDone() = saveGif(job, edit.parts, out)
                             override fun onError(message: String) = finish(job, null, message)
                         })
                     }
@@ -163,16 +166,16 @@ class ExportService : Service() {
                         val c = Copier(app)
                         exporter = c
                         c.start(copy, out, object : Exporter.Listener {
-                            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+                            override fun onDone(result: ExportResult) = save(job, edit.parts, out, result)
                             override fun onError(message: String) {
                                 // This phone couldn't join them as they are: made anew at the videos' own size and quality.
                                 if (Exports.current !== job || exporter !== c) return
                                 CrashLog.note("export: copy failed ($message), making it anew")
-                                make(job, e, size, out)
+                                make(job, edit, size, out)
                             }
                         })
                     }
-                    else -> make(job, e, size, out)
+                    else -> make(job, edit, size, out)
                 }
                 main.removeCallbacks(tick)
                 main.post(tick)
