@@ -20,6 +20,8 @@
         tools:ignore="ScopedStorage" />
     <!-- Links from Video Browser on the PC (home Wi-Fi) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 📡 Finding media servers on the Wi-Fi (they answer a multicast search). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- ⬇ Saving an edit as a video file: runs in the foreground with a progress notification -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -137,6 +139,11 @@
         <!-- 🖥 The videos on the PC (Video Browser running there), browsed and played from here. -->
         <activity
             android:name=".pc.PcActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- 📡 Network videos: media servers (DLNA) and shared folders (SMB) on the home Wi-Fi. -->
+        <activity
+            android:name=".net.NetActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <!-- 🖥 The PC vault: its key, and sending private videos to the PC encrypted. -->

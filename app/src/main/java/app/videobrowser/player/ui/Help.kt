@@ -199,6 +199,14 @@ object Help {
 • If VB Player isn't in that list, use ⋮ → <b>Open a link</b> in the library and paste a play link from Video Browser.<br>
 • Formats this phone can't play (often WMV) still need Video Browser, which converts them on the PC.
 """),
+        Topic("network", "📡", "Network videos (NAS, DLNA, shared folders)", """
+• Library ⋯ → <b>📡 Network videos</b> plays videos from the home network, without copying them to the phone.<br>
+• <b>📡 Media servers (DLNA)</b>: tap <b>🔎 Look for media servers</b>. A NAS, Plex, Jellyfin, Emby or Windows media sharing on the same Wi-Fi shows up; tap it, then its folders.<br>
+• <b>🗂 Shared folders (SMB)</b>: tap <b>＋ Add a shared folder</b> and type its address, like <b>\\NAS\Videos</b> or <b>\\192.168.1.5\Films</b>, with the user name and password the NAS or PC uses (or tick Guest). The password stays locked on this phone. Long-press a folder to change or remove it.<br>
+• Tap a video to play it; long-press several, then <b>▦ Play together</b> to watch them side by side.<br>
+• Clips, marks and the clip wall work as for the phone's videos. The phone has to be on the same Wi-Fi to play them.<br>
+• 🎯 Auto-frame and scene finding look at videos on the phone only; a network video just fills the tile.
+"""),
         Topic("settings", "⚙", "Settings and tips", """
 • ⚙ Settings (⋮ in the library) has every option. The names along the top jump to a group, and the search box finds a setting by its words.<br>
 • <b>Reset settings to defaults</b> (at the bottom) puts the gestures, playback, subtitle, screen and clip settings back. Your videos, clips, edits and the private area stay as they are.<br>

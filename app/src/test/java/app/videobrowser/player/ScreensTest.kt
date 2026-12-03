@@ -90,6 +90,9 @@ import app.videobrowser.player.player.TileGrid
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.pcvault.PcVaultSelection
 import app.videobrowser.player.pc.PcActivity
+import app.videobrowser.player.net.Dlna
+import app.videobrowser.player.net.NetActivity
+import app.videobrowser.player.net.Shares
 import app.videobrowser.player.pc.PcBrowser
 import app.videobrowser.player.pc.PcLinks
 import app.videobrowser.player.pcvault.PcVaultActivity
@@ -4820,6 +4823,64 @@ class ScreensTest {
             selections.discard(app, id)
         }
         assertTrue(runCatching { selections.read(app, id) }.isFailure)
+    }
+
+    @Test fun networkVideosComeFromMediaServersAndSharedFoldersAndPlayThroughTheBridge() {
+        // The computer's tests have no Android Keystore: the password is kept as it is here.
+        VaultKey.wrap = object : VaultKey.Wrap {
+            override fun wrap(plain: ByteArray) = plain.copyOf()
+            override fun unwrap(wrapped: ByteArray) = wrapped.copyOf()
+        }
+        try {
+            assertTrue("help explains it", Help.topic("network") != null)
+            val a = open(Robolectric.buildActivity(NetActivity::class.java, NetActivity.intent(app)))
+            idle()
+            assertEquals("home", a.placeForTest())
+            assertTrue(named(a, "net:look") != null && named(a, "net:add") != null)
+            // ＋ A shared folder: typed as Windows shows it, with a DOMAIN\user sign-in.
+            val d = a.editShare(null); idle()
+            (d.window!!.decorView.findNamed("net:address") as android.widget.EditText).setText("\\\\127.0.0.1\\Videos\\Films")
+            (d.window!!.decorView.findNamed("net:user") as android.widget.EditText).setText("HOME\\bob")
+            (d.window!!.decorView.findNamed("net:password") as android.widget.EditText).setText("pw")
+            d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+            val s = Shares.list(app).single()
+            assertEquals(listOf("127.0.0.1", "Videos", "Films", "bob", "HOME"), listOf(s.host, s.share, s.path, s.user, s.domain))
+            assertEquals("Videos", s.name)
+            assertTrue("the password is kept locked", app.getSharedPreferences("netshares", 0).contains("pw:${s.id}"))
+            // Its folder: folders first, then videos; long-press picks several to play together.
+            a.showFolderForTest(s, "", listOf(
+                Shares.Entry("2024", "2024", isFolder = true),
+                Shares.Entry("Trip.mp4", "Trip.mp4", isFolder = false, size = 1000),
+                Shares.Entry("Beach.mkv", "Beach.mkv", isFolder = false, size = 2000),
+            )); idle()
+            assertTrue(treeText(a.window.decorView).contains("Trip.mp4") && treeText(a.window.decorView).contains("2024"))
+            named(a, "net:video0")!!.performLongClick(); idle()
+            assertTrue("picked", named(a, "net:playpicked") != null)
+            // A shared-folder video plays through the bridge on this phone, with a secret in its link.
+            val ref = Shares.ref(app, s, Shares.Entry("Trip.mp4", "Trip.mp4", isFolder = false, size = 1000))
+            val port = Shares.bridge(app).port
+            assertTrue(ref.uri, ref.isRemote && ref.uri.startsWith("http://127.0.0.1:$port/net/") && ref.uri.endsWith("/${s.id}/Trip.mp4"))
+            assertEquals("🗂 Videos", ref.folder)
+            assertFalse("not a PC link to renew", PcBrowser.stale(app, ref))
+            // 📡 A media server's video plays from its own link.
+            val server = Dlna.Server("Living room NAS", "http://192.168.1.20:8200/ctl/ContentDir", "http://192.168.1.20:8200/rootDesc.xml")
+            a.showServerForTest(server, listOf(
+                Dlna.Entry("64$1", "Films", isFolder = true, children = 3),
+                Dlna.Entry("64$2", "Beach day", isFolder = false, url = "http://192.168.1.20:8200/MediaItems/22.mp4", durationMs = 62_500, size = 1_048_576, width = 1920, height = 1080),
+            )); idle()
+            assertTrue(treeText(a.window.decorView).contains("Beach day") && treeText(a.window.decorView).contains("1080p"))
+            assertNull("a shared folder still opening doesn't say so over the media server", named(a, "net:busy"))
+            named(a, "net:video0")!!.performClick(); idle()
+            val started = shadowOf(a).nextStartedActivity
+            assertEquals(PlayerActivity::class.java.name, started?.component?.className)
+            shot(a, "69-network-videos")
+            // 🗑 Removed: the share and its password go.
+            Shares.remove(app, s.id)
+            assertTrue(Shares.list(app).isEmpty() && !app.getSharedPreferences("netshares", 0).contains("pw:${s.id}"))
+            a.finish()
+        } finally {
+            VaultKey.wrap = VaultKey.Keystore
+        }
     }
 
     @Test fun thePcVaultKeyIsMadeBackedUpAsWordsAndRestored() {

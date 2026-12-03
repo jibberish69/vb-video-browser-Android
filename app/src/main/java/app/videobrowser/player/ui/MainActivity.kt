@@ -217,6 +217,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 2, 2, "📂 Open a file…")
             menu.add(0, 3, 3, "🔗 Open a link…")
             menu.add(0, 4, 4, "🖥 Videos on your PC")
+            menu.add(0, 13, 4, "📡 Network videos (NAS, shared folders)")
             menu.add(0, 8, 4, "🧹 Find videos kept twice")
             menu.add(0, 9, 4, "📊 Watch stats")
             if (app.videobrowser.player.data.Trash.supported()) menu.add(0, 10, 4, "🗑 Recently deleted")
@@ -237,6 +238,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
                     10 -> startActivity(TrashActivity.intent(this@MainActivity))
                     11 -> startActivity(ShrinkActivity.intent(this@MainActivity))
                     12 -> startActivity(CleanupActivity.intent(this@MainActivity))
+                    13 -> startActivity(app.videobrowser.player.net.NetActivity.intent(this@MainActivity))
                     6 -> Help.show(this@MainActivity)
                 }
                 true

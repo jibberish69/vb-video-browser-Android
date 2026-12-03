@@ -19,6 +19,8 @@ android {
     namespace = "app.videobrowser.player"
     compileSdk = 35
     buildFeatures.buildConfig = true
+    // 🗂 Shared folders' sign-in (jcifs-ng) needs BouncyCastle's hashes, not its post-quantum tables.
+    packaging.resources.excludes += "org/bouncycastle/pqc/**"
 
     defaultConfig {
         applicationId = "app.videobrowser.player"
@@ -91,6 +93,8 @@ dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     // 📱 Side by side: the library and the player share a wide screen (activity embedding).
     implementation("androidx.window:window:1.4.0")
+    // 🗂 Shared folders on the home network (SMB 2/3: a NAS or a Windows PC's shared folder).
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

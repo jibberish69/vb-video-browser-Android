@@ -20,6 +20,8 @@ class VBApp : Application() {
         // 📱 Side by side on a wide screen: the library on the left, the player on the right.
         app.videobrowser.player.data.Prefs.init(this)
         app.videobrowser.player.ui.SideBySide.apply(this)
+        // 🗂 Shared-folder videos in the library and clips play through a link on this phone: ready before they're asked for.
+        app.videobrowser.player.net.Shares.startIfUsed(this)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         // 🧩 A video hidden or deleted: the home-screen widget never goes on showing it.
         Privacy.lockHook = { app.videobrowser.player.ui.LibraryPanel.forgetPrivate() }
