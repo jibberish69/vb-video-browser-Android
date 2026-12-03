@@ -116,6 +116,11 @@ object PcBrowser {
         if (openCookie == null) return
         runCatching { open(c, "/api/applock", "POST").also { send(it, "{}"); it.responseCode; it.disconnect() } }
         openCookie = null
+        // Locking revokes the play links handed out while unlocked: count every remembered link as run
+        // out (keeping their order), so saved videos, clips and edits ask for new ones next time.
+        val all = paths(c)
+        all.keys().asSequence().toList().forEach { k -> all.optJSONObject(k)?.let { it.put("at", it.optLong("at") - LINK_MAX_AGE_MS - 1) } }
+        prefs(c).edit().putString("paths", all.toString()).apply()
     }
 
     /** Favorites, Recently watched, then the PC's libraries. */

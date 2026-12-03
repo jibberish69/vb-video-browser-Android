@@ -28,6 +28,8 @@ import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.clips.TrimBar
 import app.videobrowser.player.clips.ClipsActivity
 import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.edits.ClipPreview as TimelineClipPreview
+import app.videobrowser.player.player.EditPlan as TimelineEditPlan
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
@@ -50,6 +52,7 @@ import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.ui.PrivateActivity
+import app.videobrowser.player.ui.WallActivity
 import app.videobrowser.player.ui.VideoActions
 import app.videobrowser.player.ui.Unlock
 import app.videobrowser.player.data.Store
@@ -1789,6 +1792,66 @@ class ScreensTest {
         Store.updateClip(named.video.key, named.clip.copy(name = ""))
         assertEquals("${Format.precise(named.clip.start)}–${Format.precise(named.clip.end)}",
             Format.clipTitle(Store.clips(named.video.key).single { it.id == named.clip.id }))
+    }
+
+    @Test fun theWallTabStartsTheClipWallAndPlaysPlaylistsAsAWallAGridOrInTurn() {
+        grant()
+        seedHistory()
+        val c0 = Store.allClips().first()
+        Store.updateClip(c0.video.key, c0.clip.copy(tags = listOf("doggy")))
+        val list = Store.savePlaylist(Store.newPlaylist("Favourites", listOf(ref(0), ref(1), ref(2)), private = false))
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle()
+        named(home, "tab:wall")!!.performClick(); idle()
+        val wall = open(Robolectric.buildActivity(WallActivity::class.java, shadowOf(home).nextStartedActivity))
+        idle()
+        assertTrue(named(wall, "tab:wall")!!.isSelected)
+        assertTrue(treeText(wall.window.decorView).contains("📃 Favourites"))
+        shot(wall, "68d-wall-tab")
+        fun started() = shadowOf(wall).nextStartedActivity
+        // The clip wall, and one category's.
+        named(wall, "wall:shuffle")!!.performClick(); idle()
+        assertEquals(PlayerActivity.MODE_WALL, started().getStringExtra(PlayerActivity.EXTRA_MODE))
+        named(wall, "wall:tag:doggy")!!.performClick(); idle()
+        assertEquals("doggy", started().getStringExtra(PlayerActivity.EXTRA_TAG))
+        // A playlist: a wall of its clips, its videos side by side, or one after another.
+        named(wall, "wall:list0:wall")!!.performClick(); idle()
+        assertEquals(list.id, started().getStringExtra(PlayerActivity.EXTRA_PLAYLIST))
+        named(wall, "wall:list0:grid")!!.performClick(); idle()
+        @Suppress("DEPRECATION")
+        assertEquals(3, started().getParcelableArrayListExtra<VideoRef>(PlayerActivity.EXTRA_REFS)!!.size)
+        named(wall, "wall:list0:play")!!.performClick(); idle()
+        assertEquals("Favourites", started().getStringExtra(PlayerActivity.EXTRA_LIST))
+    }
+
+    @Test fun clipsGetQuickCategoriesInOneTapAndCustomOnesJoinTheQuickList() {
+        grant()
+        seedHistory()
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        fun dialog() = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val first = clips.shownForTest()[0]
+        fun now() = Store.clips(first.video.key).single { it.id == first.clip.id }
+        // 🏷 on the clip: the quick list, one tap each, saved at once.
+        named(clips, "clips:tags0")!!.performClick(); idle()
+        val d = dialog()
+        shot(clips, "68b-clip-quick-tags")
+        (d.window!!.decorView.findNamed("tag:doggy") as android.widget.CheckBox).performClick(); idle()
+        assertEquals(listOf("doggy"), now().tags)
+        (d.window!!.decorView.findNamed("tag:anal") as android.widget.CheckBox).performClick(); idle()
+        assertEquals(listOf("doggy", "anal"), now().tags)
+        (d.window!!.decorView.findNamed("tag:doggy") as android.widget.CheckBox).performClick(); idle()
+        assertEquals(listOf("anal"), now().tags)
+        // A custom one: ➕ ticks it and puts it on the quick list for next time.
+        (d.window!!.decorView.findNamed("tag:new") as android.widget.EditText).setText("Shower")
+        d.window!!.decorView.findNamed("tag:add")!!.performClick(); idle()
+        assertEquals(listOf("anal", "shower"), now().tags)
+        assertTrue("shower" in Prefs.quickTags)
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertTrue(treeText(clips.window.decorView).contains("#anal #shower"))
+        // The chips above the clips sort by category.
+        named(clips, "clips:tag:anal")!!.performClick(); idle()
+        assertEquals(1, clips.shownForTest().size)
     }
 
     @Test fun clipsCanBeTaggedFoundByTagAndChangedSeveralAtATime() {
@@ -4047,7 +4110,7 @@ class ScreensTest {
         assertTrue(named(jobs, "jobs:timeline1") != null)
         assertEquals("3 parts · 0:20 in all  ▼ tap for the parts", (named(jobs, "jobs:summary1") as android.widget.TextView).text.toString())
         named(jobs, "jobs:timeline1")!!.performClick(); idle()
-        assertTrue((named(jobs, "jobs:part1:1") as android.widget.TextView).text.toString().startsWith("2. ${ref(0).name}  0:00–0:04"))
+        assertTrue((named(jobs, "jobs:part1:1") as android.widget.TextView).text.toString().startsWith("▶ 2. ${ref(0).name}  0:00–0:04"))
         shot(jobs, "68b-jobs-timeline")
         // ✏ Renamed while it waits: the file gets the new name when it's saved.
         named(jobs, "jobs:rename1")!!.performClick(); idle()
@@ -4060,6 +4123,61 @@ class ScreensTest {
         assertTrue(Exports.rename(Exports.current!!.editId, "Beach day"))
         assertEquals("Beach day", Exports.current!!.name)
         assertTrue("blank: not renamed", !Exports.rename(Exports.current!!.editId, "  "))
+        Exports.cancelAll(app)
+    }
+
+    @Test fun waitingJobsCanBePreviewedAndAFinishedOneMarkedForPartsToRemove() {
+        Prefs.askMainPart = false
+        val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
+        val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 2_000, 12_000), EditPart(ref(0), 0, 4_000))))
+        Exports.start(app, e1); Exports.start(app, e2)
+        Exports.current = Exports.next()!!.also { it.progress = 10 }
+        val made = ref(3).copy(name = "Concert best bits.mp4", durationMs = 180_000L)
+        // Real video bytes: FakeMedia's default thumbnail otherwise plays as a 10-ms still picture.
+        FakeMedia.dataOf[made.mediaId] = requireNotNull(javaClass.getResourceAsStream("/fixtures/trim-three-minutes.mp4"))
+            .use { it.readBytes() }
+        Exports.last = Exports.Done("done-1", "Concert best bits", false, made, null)
+        val jobs = open(Robolectric.buildActivity(JobsActivity::class.java, JobsActivity.intent(app)))
+        idle()
+        // ▶ A waiting job's parts, played in turn in its card, before it's made.
+        named(jobs, "jobs:preview1")!!.performClick(); idle()
+        assertEquals(e2.id, jobs.previewJobForTest())
+        assertTrue(named(jobs, "jobs:preview")!!.isShown)
+        assertTrue(treeText(jobs.window.decorView).contains("⏹ Stop the preview"))
+        // One part on its own: tap it in the list of parts.
+        named(jobs, "jobs:timeline1")!!.performClick(); idle()
+        named(jobs, "jobs:part1:1")!!.performClick(); idle()
+        assertTrue(treeText(jobs.window.decorView).contains("Part 2 of 2"))
+        shot(jobs, "68c-jobs-preview")
+        named(jobs, "jobs:preview1")!!.performClick(); idle()
+        assertNull(jobs.previewJobForTest())
+        // ✂ A finished one: watch it with the clip tools marking parts to remove.
+        named(jobs, "jobs:remove0")!!.performClick(); idle()
+        val started = shadowOf(jobs).nextStartedActivity
+        assertTrue(started.getBooleanExtra(PlayerActivity.EXTRA_MARK_REMOVE, false))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, started))
+        idle(20)
+        val t = a.tiles.single()
+        for (attempt in 0 until 50) {
+            if (t.player.duration == 180_000L) break
+            idle(2)
+        }
+        a.onVideoReady(t); idle()
+        assertTrue(treeText(a.window.decorView).contains("Marking: ✂ parts to remove"))
+        a.setClipMarksForTest(1_000, 2_000); idle()
+        named(a, "clip:remove")!!.performClick(); idle()
+        // Kept with the video: still there next time, and counted on the job.
+        assertEquals(listOf(1_000L..2_000L), Store.removals(made.key))
+        a.finish(); idle()
+        val again = open(Robolectric.buildActivity(PlayerActivity::class.java, started))
+        idle(20)
+        again.onVideoReady(again.tiles.single()); idle()
+        assertEquals(listOf(1_000L..2_000L), again.clipPanelForTest().removalsForTest())
+        assertTrue(treeText(again.window.decorView).contains("1 part to remove"))
+        again.finish()
+        // Switching back to clips: ✓ Save clip is the main button again.
+        again.clipPanelForTest().setRemoveMode(false); idle()
+        assertTrue(treeText(again.window.decorView).contains("Marking: 🎬 clips"))
         Exports.cancelAll(app)
     }
 
@@ -5198,6 +5316,59 @@ class ScreensTest {
         assertTrue(items.all { item -> item.effects.audioProcessors.any { it is FadeSound } })
         val plain = Exporter(app).composition(e.copy(fadeMs = 0), 1280 to 720).sequences[0].editedMediaItems
         assertTrue(plain.none { item -> item.effects.videoEffects.any { it is FadeMatrix } })
+    }
+
+    @Test fun theTimelineLetsClipsBeWatchedBeforeAddingAndTrimmedWhileWatching() {
+        grant()
+        val c0 = Store.addClip(ref(0), 10_000, 15_000, 1, 0, null)
+        val c1 = Store.addClip(ref(1), 20_000, 24_000, 1, 0, null)
+        val a = open(Robolectric.buildActivity(TimelineActivity::class.java, TimelineActivity.intent(app)))
+        idle(20)
+        val shelf = named(a, "timeline:clips") as androidx.recyclerview.widget.RecyclerView
+        // ▶ on a clip's picture plays it above, without adding it; ➕ there adds it.
+        named(a, "timeline:look-clip1")!!.performClick(); idle()
+        assertEquals(c1.id, (a.previewingForTest() as ClipRef).clip.id)
+        assertTrue(a.blocksForTest().isEmpty())
+        val box = named(a, "timeline:preview") as TimelineClipPreview
+        assertTrue(box.isShown)
+        assertEquals(20_000L to 24_000L, box.a to box.b)
+        assertTrue(treeText(a.window.decorView).contains("➕ Add"))
+        named(a, "timeline:preview-action")!!.performClick(); idle()
+        assertEquals(listOf(ref(1).key), a.blocksForTest().map { it.part.video.key })
+        shot(a, "73-timeline-preview")
+        // A tap elsewhere on a tile still adds it straight away.
+        shelf.findViewHolderForAdapterPosition(0)!!.itemView.performClick(); idle()
+        assertEquals(listOf(ref(1).key, ref(0).key), a.blocksForTest().map { it.part.video.key })
+        // A block's picture plays that block; ✂ there opens its trim.
+        named(a, "timeline:look1")!!.performClick(); idle()
+        assertEquals(1, a.previewingForTest())
+        assertEquals(10_000L to 15_000L, box.a to box.b)
+        named(a, "timeline:preview-close")!!.performClick(); idle()
+        assertNull(a.previewingForTest())
+        assertFalse(box.isShown)
+        // ═ More room for the clips: kept for next time, and ⤢ gives them nearly all of it.
+        a.setShelfShare(0.8f); idle()
+        assertEquals(0.8f, Prefs.timelineShelf, 0.001f)
+        named(a, "timeline:expand")!!.performClick(); idle()
+        assertEquals(Prefs.TIMELINE_SHELF_MAX, (shelf.layoutParams as android.widget.LinearLayout.LayoutParams).weight, 0.001f)
+        named(a, "timeline:expand")!!.performClick(); idle()
+        assertEquals(0.75f, (shelf.layoutParams as android.widget.LinearLayout.LayoutParams).weight, 0.001f)
+        // ✂ Trim shows the video: nudges move A and B by a tenth or a whole second, never past each other.
+        named(a, "timeline:trim1")!!.performClick(); idle()
+        val t = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val root = t.window!!.decorView
+        assertNotNull(root.findNamed("trim:preview"))
+        val bar = root.findNamed("trim:bar") as TrimBar
+        root.findNamed("trim:a+")!!.performClick(); idle()
+        root.findNamed("trim:b-1s")!!.performClick(); idle()
+        assertEquals(10_100L to 14_000L, bar.a to bar.b)
+        repeat(10) { root.findNamed("trim:b-1s")!!.performClick() }; idle()
+        assertEquals("B stays after A", 10_100L + TimelineEditPlan.MIN_PART_MS, bar.b)
+        root.findNamed("trim:play")!!.performClick(); idle()
+        shot(a, "74-timeline-trim-preview")
+        t.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(10_100L, a.blocksForTest()[1].part.start)
+        assertTrue(c0.id.isNotEmpty())
     }
 
     @Test fun aClipTrimmedIntoTheOneBeforeItChangesItsOwnSavedClip() {

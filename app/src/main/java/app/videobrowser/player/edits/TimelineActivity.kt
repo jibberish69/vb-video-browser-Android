@@ -35,6 +35,7 @@ import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.TimelineLayers
+import app.videobrowser.player.player.ClipNames
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.TimelineMath
@@ -107,6 +108,16 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private lateinit var strip: LinearLayout
     private lateinit var list: RecyclerView
     private lateinit var shelf: RecyclerView
+    private lateinit var listBox: android.widget.FrameLayout
+    private lateinit var shelfArea: LinearLayout
+    private lateinit var expandButton: TextView
+    /** ▶ The clip being looked at before adding it (or a block of the timeline), above the list. */
+    private lateinit var previewBox: LinearLayout
+    private lateinit var preview: ClipPreview
+    private lateinit var previewLabel: TextView
+    private lateinit var previewPlay: TextView
+    private lateinit var previewAction: TextView
+    private var previewing: Any? = null
     private val blockAdapter = BlockAdapter()
     private val shelfAdapter = ShelfAdapter()
     private lateinit var dragger: ItemTouchHelper
@@ -147,11 +158,15 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, dp(10), dp(4))
-            val buttons = listOf(fadeButton, loopButton,
+            // Two rows: Play, Save, Undo, Redo and Tools; then Fade and Loop (one row on a wide screen).
+            undoButton = barButton("↶", "Undo the last timeline change") { undoChange() }.named("timeline:undo")
+            redoButton = barButton("↷", "Redo the last timeline change") { redoChange() }.named("timeline:redo")
+            val main = listOf(
                 pill("▶ Play", primary = true) { play() }.named("timeline:play"),
                 pill("⬇ Save") { saveAsVideo() }.apply { contentDescription = "Save the timeline as a video file" }.named("timeline:save"))
-            val columns = if (resources.configuration.screenWidthDp >= 600 && resources.configuration.fontScale <= 1.25f) 4 else 2
-            buttons.chunked(columns).forEachIndexed { rowIndex, rowButtons ->
+            val wide = resources.configuration.screenWidthDp >= 600 && resources.configuration.fontScale <= 1.25f
+            val rows = if (wide) listOf(main + listOf(fadeButton, loopButton)) else listOf(main, listOf(fadeButton, loopButton))
+            rows.forEachIndexed { rowIndex, rowButtons ->
                 addView(LinearLayout(this@TimelineActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -160,17 +175,13 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
                         button.ellipsize = android.text.TextUtils.TruncateAt.END
                         addView(button, lp(0, WRAP, 1f).apply { if (i < rowButtons.lastIndex) marginEnd = dp(6) })
                     }
-                }, lp(MATCH, WRAP).apply { if (rowIndex > 0) topMargin = dp(6) })
+                    if (rowIndex == 0) {
+                        addView(undoButton, lp(WRAP, WRAP))
+                        addView(redoButton, lp(WRAP, WRAP))
+                        addView(barButton("⚙", "Timeline tools") { timelineTools(it) }.named("timeline:tools"), lp(WRAP, WRAP))
+                    }
+                }, lp(MATCH, WRAP).apply { if (rowIndex > 0) topMargin = dp(4) })
             }
-            addView(LinearLayout(this@TimelineActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                undoButton = barButton("↶ Undo", "Undo the last timeline change") { undoChange() }.named("timeline:undo")
-                redoButton = barButton("↷ Redo", "Redo the last timeline change") { redoChange() }.named("timeline:redo")
-                addView(undoButton, lp(0, WRAP, 1f))
-                addView(redoButton, lp(0, WRAP, 1f))
-                addView(barButton("Tools", "Timeline tools") { timelineTools(it) }.named("timeline:tools"), lp(0, WRAP, 1f))
-            }, lp(MATCH, WRAP))
         }
         empty = text(
             "Tap clips below to add them here.\nDrag ≡ to change the order, − / + to play one more times in a row, tap one to ✂ trim it.",
@@ -200,7 +211,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             }
         })
         dragger.attachToRecyclerView(list)
-        val listBox = android.widget.FrameLayout(this).apply {
+        listBox = android.widget.FrameLayout(this).apply {
             addView(list, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
             addView(empty, android.widget.FrameLayout.LayoutParams(MATCH, WRAP))
         }
@@ -225,15 +236,49 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             setBackgroundColor(color(R.color.surface))
             addView(text(if (isPrivate) "🔒 PRIVATE CLIPS · tap to add" else "CLIPS · tap to add, hold for more", 12f, R.color.muted, bold = true), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(search, lp(0, WRAP, 1f))
+            expandButton = barButton("⤢", "Show more clips") { toggleShelf() }.named("timeline:expand")
+            addView(expandButton)
         }
         shelf = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(this@TimelineActivity, 3)
+            layoutManager = GridLayoutManager(this@TimelineActivity, if (resources.configuration.screenWidthDp >= 600) 5 else 3)
             adapter = shelfAdapter
             clipToPadding = false
             setPadding(dp(6), dp(2), dp(6), dp(8))
             setBackgroundColor(color(R.color.surface))
             named("timeline:clips")
         }
+        // ═ The divider: drag it to give the clips below more room (or the timeline above).
+        val divider = text("═══", 14f, R.color.muted, bold = true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(22)
+            setBackgroundColor(color(R.color.surface2))
+            contentDescription = "Drag to resize the timeline and the clips"
+            named("timeline:divider")
+        }
+        shelfArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(listBox, lp(MATCH, 0, 1f - Prefs.timelineShelf))
+            addView(divider, lp(MATCH, WRAP))
+            addView(shelfHead, lp(MATCH, WRAP))
+            addView(shelf, lp(MATCH, 0, Prefs.timelineShelf))
+        }
+        divider.setOnTouchListener(object : View.OnTouchListener {
+            @SuppressLint("ClickableViewAccessibility")
+            override fun onTouch(v: View, e: MotionEvent): Boolean {
+                val h = shelfArea.height - divider.height - shelfHead.height
+                if (h <= 0) return false
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                        val top = IntArray(2).also { shelfArea.getLocationOnScreen(it) }[1]
+                        val listPart = (e.rawY - top - divider.height / 2f) / h
+                        setShelfShare(1f - listPart, keep = e.actionMasked == MotionEvent.ACTION_UP)
+                    }
+                }
+                return true
+            }
+        })
+        buildPreviewBox()
+        paintExpand(Prefs.timelineShelf)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(color(R.color.bg))
@@ -241,9 +286,8 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             addView(summary.apply { setPadding(dp(16), 0, dp(16), dp(2)) }, lp(MATCH, WRAP))
             addView(strip, lp(MATCH, dp(40)))
             addView(actions, lp(MATCH, WRAP))
-            addView(listBox, lp(MATCH, 0, 1.1f))
-            addView(shelfHead, lp(MATCH, WRAP))
-            addView(shelf, lp(MATCH, 0, 1f))
+            addView(previewBox, lp(MATCH, WRAP))
+            addView(shelfArea, lp(MATCH, 0, 1f))
             addView(app.videobrowser.player.ui.NavBar(this@TimelineActivity, app.videobrowser.player.ui.NavBar.Tab.TIMELINE, private = isPrivate), lp(MATCH, WRAP))
         }
         setContentView(root)
@@ -281,6 +325,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
 
     override fun onStop() {
         super.onStop()
+        closePreview()
         if (isPrivate) guard.stop()
         if (isPrivate && (!Privacy.unlocked || Privacy.decoy)) history.clear()
         Store.flush()
@@ -465,20 +510,49 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val p = b.part
         val clip = Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end }
         val whole = maxOf(p.video.durationMs, p.end)
+        closePreview()
         val label = text("", 14f, R.color.text, bold = true).apply { named("trim:times") }
         fun paintLabel(a: Long, z: Long) {
             label.text = "${Format.precise(a)}–${Format.precise(z)} · " + String.format(java.util.Locale.US, "%.1f s", (z - a) / 1000.0)
         }
+        // ▶ What A and B look like: the picture at the mark being dragged, or A–B playing.
+        val look = ClipPreview(this).apply { loop = true; named("trim:preview") }
+        val playAB = barButton("▶ Play A–B", "Play from A to B") { }.named("trim:play")
+        look.onPlaying = { playing -> playAB.text = if (playing) "⏸ Pause" else "▶ Play A–B" }
         lateinit var bar: app.videobrowser.player.clips.TrimBar
         bar = app.videobrowser.player.clips.TrimBar(this, object : app.videobrowser.player.clips.TrimBar.Listener {
-            override fun onMark(which: Char, ms: Long, done: Boolean) = paintLabel(bar.a, bar.b)
-            override fun onScrub(ms: Long, done: Boolean) = Unit
+            override fun onMark(which: Char, ms: Long, done: Boolean) {
+                paintLabel(bar.a, bar.b)
+                look.showAt(p.video, ms, exact = done)
+            }
+            override fun onScrub(ms: Long, done: Boolean) = look.showAt(p.video, ms, exact = done)
         }, stripDp = 56).apply { named("trim:bar") }
+        playAB.setOnClickListener { if (look.isPlaying()) look.pause() else look.play(p.video, bar.a, bar.b) }
+        /** A or B moved by [step] ms (never past the other, nor out of the video), its picture shown. */
+        fun nudge(which: Char, step: Long) {
+            var a = bar.a; var z = bar.b
+            if (which == 'A') a = (a + step).coerceIn(0, z - EditPlan.MIN_PART_MS)
+            else z = (z + step).coerceIn(a + EditPlan.MIN_PART_MS, whole)
+            bar.setMarks(a, z, emptyList())
+            paintLabel(a, z)
+            look.showAt(p.video, if (which == 'A') a else z)
+        }
+        fun nudges(which: Char) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(text(which.toString(), 14f, R.color.gold, bold = true).apply { minWidth = dp(22) })
+            addView(barButton("−1s", "$which one second earlier") { nudge(which, -1000) }.named("trim:${which.lowercaseChar()}-1s"))
+            addView(barButton("−0.1", "$which a tenth of a second earlier") { nudge(which, -100) }.named("trim:${which.lowercaseChar()}-"))
+            addView(barButton("👁", "Show the picture at $which") { look.showAt(p.video, if (which == 'A') bar.a else bar.b) }.named("trim:${which.lowercaseChar()}-see"))
+            addView(barButton("+0.1", "$which a tenth of a second later") { nudge(which, 100) }.named("trim:${which.lowercaseChar()}+"))
+            addView(barButton("+1s", "$which one second later") { nudge(which, 1000) }.named("trim:${which.lowercaseChar()}+1s"))
+        }
         bar.setVideo(p.video.uri, whole)
         val pad = maxOf((p.end - p.start) / 2, 2_000L)
         bar.zoomTo((p.start - pad).coerceAtLeast(0)..(p.end + pad).coerceAtMost(whole))
         bar.setMarks(p.start, p.end, emptyList())
         paintLabel(p.start, p.end)
+        look.showAt(p.video, p.start)
         val alsoClip = android.widget.CheckBox(this).apply {
             text = "Change the saved clip too (timeline Undo won't change that clip)"
             setTextColor(color(R.color.text))
@@ -487,10 +561,18 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), 0)
-            addView(label, lp(MATCH, WRAP))
+            addView(look, lp(MATCH, minOf(resources.displayMetrics.widthPixels * 9 / 16, dp(200))))
+            addView(LinearLayout(this@TimelineActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label, lp(0, WRAP, 1f))
+                addView(playAB)
+            }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
             addView(bar, lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            addView(nudges('A'), lp(MATCH, WRAP))
+            addView(nudges('B'), lp(MATCH, WRAP))
             addView(text(
-                (if (b.repeat > 1) "Every one of its ${b.repeat} plays here changes. " else "") + "Drag A and B; the pictures are the video's around the clip.",
+                (if (b.repeat > 1) "Every one of its ${b.repeat} plays here changes. " else "") + "Drag A and B and watch the picture above, or nudge them; ▶ plays A to B.",
                 12f, R.color.muted,
             ), lp(MATCH, WRAP).apply { topMargin = dp(6) })
             if (clip != null) addView(alsoClip, lp(MATCH, WRAP))
@@ -500,7 +582,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             .setView(body)
             .setPositiveButton("Keep") { _, _ -> trimTo(i, bar.a, bar.b, alsoClip.isChecked && clip != null) }
             .setNegativeButton("Cancel", null)
-            .setOnDismissListener { bar.release() }
+            .setOnDismissListener { bar.release(); look.release() }
             .safeShow()
     }
 
@@ -524,6 +606,116 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             .sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start }))
         shelfAdapter.notifyDataSetChanged()
     }
+
+    /* ---------- room for the clips, and looking before adding ---------- */
+
+    /** The clips below take [share] of the lower part (the timeline the rest); [keep] remembers it. */
+    internal fun setShelfShare(share: Float, keep: Boolean = true) {
+        val s = share.coerceIn(Prefs.TIMELINE_SHELF_MIN, Prefs.TIMELINE_SHELF_MAX)
+        (listBox.layoutParams as LinearLayout.LayoutParams).weight = 1f - s
+        (shelf.layoutParams as LinearLayout.LayoutParams).weight = s
+        shelfArea.requestLayout()
+        if (keep) Prefs.timelineShelf = s
+        paintExpand(s)
+    }
+
+    private fun shelfShare() = (shelf.layoutParams as LinearLayout.LayoutParams).weight
+
+    private fun paintExpand(s: Float = shelfShare()) {
+        val big = s >= Prefs.TIMELINE_SHELF_MAX - 0.01f
+        expandButton.text = if (big) "⤡" else "⤢"
+        expandButton.contentDescription = if (big) "Show the timeline again" else "Show more clips"
+    }
+
+    /** ⤢ The clips take nearly all the room; again, back to how it was before. */
+    private var shareBefore = 0.6f
+    private fun toggleShelf() {
+        val now = shelfShare()
+        if (now >= Prefs.TIMELINE_SHELF_MAX - 0.01f) setShelfShare(shareBefore.coerceAtMost(0.75f))
+        else { shareBefore = now; setShelfShare(Prefs.TIMELINE_SHELF_MAX) }
+    }
+
+    private fun buildPreviewBox() {
+        preview = ClipPreview(this).apply { named("timeline:preview") }
+        previewLabel = text("", 13f, R.color.text, bold = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            named("timeline:preview-label")
+        }
+        previewPlay = barButton("⏸", "Pause") { togglePreviewPlay() }.named("timeline:preview-play")
+        previewAction = barButton("", "") { previewAct() }.named("timeline:preview-action")
+        preview.onPlaying = { playing ->
+            previewPlay.text = if (playing) "⏸" else "▶"
+            previewPlay.contentDescription = if (playing) "Pause" else "Play it again"
+        }
+        val width = resources.displayMetrics.widthPixels
+        val height = minOf(width * 9 / 16, dp(if (resources.configuration.screenHeightDp >= 700) 220 else 170))
+        previewBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(8), dp(2), dp(8), dp(4))
+            addView(preview, lp(MATCH, height))
+            addView(LinearLayout(this@TimelineActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(previewPlay)
+                addView(previewLabel, lp(0, WRAP, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
+                addView(previewAction)
+                addView(barButton("✕", "Close the preview") { closePreview() }.named("timeline:preview-close"))
+            }, lp(MATCH, WRAP))
+        }
+    }
+
+    /** ▶ Plays a saved clip, looping, above the timeline; ➕ there adds it. */
+    internal fun previewClip(c: ClipRef) {
+        if (Store.isPrivateNow(c.video) != isPrivate) return
+        val p = partOf(c)
+        previewing = c
+        previewLabel.text = ClipNames.shown(c.video, c.clip) + " · " + Format.precise(p.start) + "–" + Format.precise(p.end)
+        previewAction.text = "➕ Add"
+        previewAction.contentDescription = "Add this clip to the timeline"
+        showPreview(p)
+    }
+
+    /** ▶ Plays block [i] of the timeline, looping; ✂ there trims it. */
+    internal fun previewBlock(i: Int) {
+        val p = blocks.getOrNull(i)?.part ?: return
+        previewing = i
+        previewLabel.text = "${i + 1}. " + p.video.name.substringBeforeLast('.') + " · " + Format.precise(p.start) + "–" + Format.precise(p.end)
+        previewAction.text = "✂ Trim"
+        previewAction.contentDescription = "Trim this clip"
+        showPreview(p)
+    }
+
+    private fun showPreview(p: EditPart) {
+        previewBox.visibility = View.VISIBLE
+        preview.loop = true
+        preview.play(p.video, p.start, p.end)
+    }
+
+    private fun togglePreviewPlay() {
+        if (preview.isPlaying()) { preview.pause(); return }
+        when (val w = previewing) {
+            is ClipRef -> previewClip(w)
+            is Int -> previewBlock(w)
+        }
+    }
+
+    private fun previewAct() {
+        when (val w = previewing) {
+            is ClipRef -> add(w)
+            is Int -> { closePreview(); trim(w) }
+        }
+    }
+
+    internal fun closePreview() {
+        previewing = null
+        if (!::preview.isInitialized) return
+        preview.release()
+        previewBox.visibility = View.GONE
+    }
+
+    internal fun previewingForTest() = previewing
 
     /* ---------- building ---------- */
 
@@ -898,7 +1090,8 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             h.more.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> setRepeat(i, blocks[i].repeat + 1) } }
             h.drop.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> removeAt(i) } }
             h.middle.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> trim(i) } }
-            h.image.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> trim(i) } }
+            h.image.contentDescription = "Play this clip"
+            h.image.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> previewBlock(i) } }
             h.actions.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> blockTools(i, it) } }
             h.itemView.setOnLongClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i -> blockTools(i, it) }; true }
             h.times.setOnClickListener { h.bindingAdapterPosition.takeIf { it >= 0 }?.let { i ->
@@ -926,6 +1119,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             h.less.named("timeline:less$i")
             h.drop.named("timeline:drop$i")
             h.middle.named("timeline:trim$i")
+            h.image.named("timeline:look$i")
             h.actions.named("timeline:actions$i")
             h.times.named("timeline:repeats$i")
             ThumbLoader.load(h.image, p.video, p.start)
@@ -938,6 +1132,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val image: ImageView = view.findViewWithTag("image")
         val label: TextView = view.findViewWithTag("label")
         val info: TextView = view.findViewWithTag("info")
+        val look: TextView = view.findViewWithTag("look")
     }
 
     private inner class ShelfAdapter : RecyclerView.Adapter<ShelfHolder>() {
@@ -953,10 +1148,19 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
                 c.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
                 setBackgroundResource(tv.resourceId)
                 layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
-                addView(ImageView(c).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setBackgroundColor(c.color(R.color.surface2))
-                    tag = "image"
+                addView(android.widget.FrameLayout(c).apply {
+                    addView(ImageView(c).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setBackgroundColor(c.color(R.color.surface2))
+                        tag = "image"
+                    }, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+                    // ▶ Look at it first (a tap elsewhere on the tile adds it).
+                    addView(c.text("▶", 15f, R.color.text, bold = true).apply {
+                        gravity = Gravity.CENTER
+                        setBackgroundColor(0x99000000.toInt())
+                        setTextColor(0xFFFFFFFF.toInt())
+                        tag = "look"
+                    }, android.widget.FrameLayout.LayoutParams(c.dp(40), c.dp(32), Gravity.BOTTOM or Gravity.START))
                 }, lp(MATCH, if (w > 0) (w - c.dp(6)) * 9 / 16 else c.dp(60)))
                 addView(c.text("", 12f, R.color.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; tag = "label" })
                 addView(c.text("", 11f, R.color.muted).apply { maxLines = 1; tag = "info" })
@@ -971,6 +1175,9 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
                 (if (app.videobrowser.player.data.Prefs.clipStars && c.clip.rating > 0) " " + Format.stars(c.clip.rating) else "")
             h.itemView.setOnClickListener { add(c) }
             h.itemView.setOnLongClickListener { addTimes(c); true }
+            h.look.setOnClickListener { previewClip(c) }
+            h.look.contentDescription = "Play ${h.label.text} before adding it"
+            h.look.named("timeline:look-clip$i")
             h.itemView.contentDescription = "Add ${h.label.text} to the timeline"
             h.itemView.named("timeline:clip$i")
             ThumbLoader.load(h.image, c.video, c.clip.start)

@@ -21,7 +21,13 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🖥", "Sign out of your PC now also locks it, and opening a PC video whose link ran out plays the renewed link."),
+        Line("▦", "New ▦ Wall tab: start the clip wall (shuffled, in order, how many at once, one category), and play any playlist as a wall of its clips, a grid side by side, or one after another."),
+        Line("📱", "Clip wall and grid: two upright videos now share one place side by side, so there are no tall black boxes. A new upright one moves next to the one already there."),
+        Line("🏷", "Clips: tap 🏷 on a clip for one-tap categories (bj, anal, missionary, doggy and more), saved as you tap. Add your own with ➕; ✎ Quick list edits the list."),
+        Line("🧩", "Timeline: tap ▶ on a clip to watch it before adding it, and tap a timeline clip's picture to watch it. Drag the ═ bar (or tap ⤢) to see many more clips at once."),
+        Line("⬇", "Jobs: ▶ Preview plays a waiting job's parts in turn before it's made (tap a part to watch just that one). On a finished one, ✂ Mark parts to remove opens it with A–B marking what goes; the marks stay with the video until you remove them."),
+        Line("🗑", "A video deleted here and restored from the phone's gallery gets its clips, marks and history back, and 🔒 Lock the PC makes saved PC videos fetch new links."),
+        Line("✂", "Timeline trim shows the video: the picture at A or B as you drag, nudges of a tenth or a whole second, and ▶ Play A–B."),
         Line("🔒", "Videos on your PC works with Video Browser's own private mode: enter the PC's PIN to see its videos, and 🔒 Lock the PC when you're done."),
         Line("↩", "Timeline now has Undo and Redo. History follows the current edit across a screen rotation and resets if another screen changes that edit."),
         Line("🧩", "Use a timeline clip's action button to set exact repeats, move it to a numbered position, split at a source time, adjust speed or sound, or append a copy."),

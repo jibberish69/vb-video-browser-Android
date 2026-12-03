@@ -102,8 +102,18 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private lateinit var mainTrim: View
     private lateinit var slowButton: com.google.android.material.button.MaterialButton
     private var slow = 1f
-    /** ✂ Stretches marked to remove from this video, until ✂ Apply (or another video). */
+    /** ✂ Stretches marked to remove from this video, until ✂ Apply: kept with the video, so they're there next time. */
     private var removals: List<LongRange> = emptyList()
+        set(v) {
+            field = v
+            if (!loadingRemovals) tile?.ref?.let { Store.setRemovals(it, v) }
+        }
+    private var loadingRemovals = false
+    /** ✂ Marking what goes rather than clips: A–B's main button marks it to remove. */
+    private var removeMode = false
+    private lateinit var saveButton: com.google.android.material.button.MaterialButton
+    private lateinit var removeButton: com.google.android.material.button.MaterialButton
+    private lateinit var modeButton: com.google.android.material.button.MaterialButton
     private val removeBox = LinearLayout(context)
     private val removeLabel = context.text("", 13f, R.color.text, bold = true)
     /** ✨ Scenes are being found to place A and B by. */
@@ -360,11 +370,18 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             // 🐢 The loop in slow motion: tap through ½×, ¼× and back to normal.
             slowButton = context.pill("🐢 1×") { cycleSlow() }.apply { contentDescription = "Slow motion for the loop" }.named("clip:slow")
             addView(slowButton, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
-            addView(context.pill(if (Prefs.clipStars) "★ Save clip" else "✓ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+            saveButton = context.pill(if (Prefs.clipStars) "★ Save clip" else "✓ Save clip", primary = true) { save() }.named("clip:save")
+            addView(saveButton, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
             // ✂ Or the opposite: A–B is the part that goes.
-            addView(context.pill("✂ Remove") { removePart() }.named("clip:remove"), lp(WRAP, WRAP))
+            removeButton = context.pill("✂ Remove") { removePart() }.apply { contentDescription = "Mark A–B to remove" }.named("clip:remove")
+            addView(removeButton, lp(WRAP, WRAP))
         }
         markBox.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        // 🎬 / ✂ What A–B marks: clips to keep, or parts to take out (its main button swaps).
+        modeButton = context.pill("Marking: 🎬 clips") { setRemoveMode(!removeMode) }.apply {
+            contentDescription = "Switch between marking clips and marking parts to remove"
+        }.named("clip:mode")
+        markBox.addView(modeButton, lp(WRAP, WRAP).apply { topMargin = dp(4) })
         // ✂ What's marked to go: applied together, as one new file.
         removeBox.apply {
             orientation = HORIZONTAL
@@ -653,7 +670,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         videoUri = t.ref?.uri
         videoOpen = t.opens
         if (other) {
-            removals = emptyList()
+            // ✂ What was marked to remove from it before (kept with the video).
+            removalsLoad(t.ref?.key)
             scenes = emptyList(); sceneChips.removeAllViews(); sceneStrip.visibility = GONE; saveScenes.visibility = GONE
             sceneLabel.text = ""; sceneButton.text = "🎬 Find scenes"; trim.setScenes(emptyList())
             t.ref?.let { r -> SceneFinder.known(r.uri, t.duration())?.let { showScenes(it, t.duration()) } }
@@ -1144,6 +1162,32 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     /** The player's length for a video (the library's while the player doesn't know it yet). */
     private fun lengthOf(t: VideoTile) = t.duration().takeIf { it > 0 } ?: t.ref?.durationMs ?: 0L
+
+    private fun removalsLoad(key: String?) {
+        // Straight into the field: loading isn't a change to save back.
+        val saved = key?.let { Store.removals(it) }.orEmpty()
+        val d = tile?.let { lengthOf(it) } ?: 0L
+        removalsField(if (d > 0) saved.filter { it.first < d } else saved)
+    }
+
+    private fun removalsField(v: List<LongRange>) {
+        loadingRemovals = true
+        try { removals = v } finally { loadingRemovals = false }
+    }
+
+    /** ✂ On: A–B's main button marks it to remove (✓ Save clip moves aside); off: clips as usual. */
+    fun setRemoveMode(on: Boolean) {
+        removeMode = on
+        modeButton.text = if (on) "Marking: ✂ parts to remove" else "Marking: 🎬 clips"
+        removeButton.text = if (on) "✂ Mark A–B to remove" else "✂ Remove"
+        saveButton.text = if (on) "✓ Clip" else if (Prefs.clipStars) "★ Save clip" else "✓ Save clip"
+        (saveButton.layoutParams as? LinearLayout.LayoutParams)?.let { it.weight = if (on) 0f else 1f; it.width = if (on) WRAP else 0 }
+        (removeButton.layoutParams as? LinearLayout.LayoutParams)?.let { it.weight = if (on) 1f else 0f; it.width = if (on) 0 else WRAP }
+        removeButton.backgroundTintList = if (on) android.content.res.ColorStateList.valueOf(context.color(R.color.accent)) else null
+        saveButton.requestLayout()
+    }
+
+    internal fun removalsForTest() = removals
 
     /** ✂ A–B is a part that goes: added to the stretches to remove (shaded on the strip); ✂ Apply then takes them all out in one go. */
     private fun removePart() {

@@ -207,6 +207,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val texture = TextureView(context)
     val zoom = ZoomState()
     private var aspect = 16f / 9f
+    private var aspectKnown = false
+
+    /** The picture's shape as shown (turned, forced shape), width / height; 0 before the video says. */
+    fun shownAspect(): Float = if (!aspectKnown) 0f else LookMath.aspect(aspect, look) ?: aspect
     /** 🖼 How the picture of the video showing is shown (remembered per video). */
     var look = Look()
         private set
@@ -2388,8 +2392,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
+                val was = shownAspect()
                 aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                aspectKnown = true
                 refit()
+                // 📱📱 Upright now (or no longer): the grid may pair it with another upright one.
+                if ((was > 0f && was < TileMath.TALL_ASPECT) != (shownAspect() < TileMath.TALL_ASPECT)) (parent as? TileGrid)?.shapeChanged(this@VideoTile)
                 LookMath.aspect(aspect, look)?.let { host.onVideoAspect(this@VideoTile, it) }
             }
         }

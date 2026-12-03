@@ -83,7 +83,27 @@ class TileGrid(context: Context, private val onActivity: () -> Unit) : ViewGroup
         divider.measure(MeasureSpec.makeMeasureSpec(dw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dh, MeasureSpec.EXACTLY))
     }
 
-    private fun boxes(w: Int, h: Int) = TileMath.layout(order.size, w, h, Prefs.split, gap, Prefs.gridUpright)
+    private fun boxes(w: Int, h: Int) =
+        if (Prefs.pairUpright) TileMath.layoutPaired(order.map { it.shownAspect() }, w, h, Prefs.split, gap, Prefs.gridUpright)
+        else TileMath.layout(order.size, w, h, Prefs.split, gap, Prefs.gridUpright)
+
+    /**
+     * 📱📱 A video turned out upright (or stopped being): it moves next to an upright one that's on
+     * its own, so the two share a place side by side, and the grid is laid out again.
+     */
+    fun shapeChanged(tile: VideoTile) {
+        if (Prefs.pairUpright && tile.shownAspect().let { it > 0f && it < TileMath.TALL_ASPECT }) {
+            val others = order.filter { it !== tile }
+            val alone = TileMath.pairs(others.map { it.shownAspect() }).firstOrNull { slot ->
+                slot.size == 1 && others[slot[0]].shownAspect().let { it > 0f && it < TileMath.TALL_ASPECT }
+            }?.let { others[it[0]] }
+            if (alone != null) {
+                order.remove(tile)
+                order.add(order.indexOf(alone) + 1, tile)
+            }
+        }
+        changed()
+    }
 
     private fun dividerSize(w: Int, h: Int): Pair<Int, Int> = if (w > h) dp(6) to dp(56) else dp(56) to dp(6)
 

@@ -143,6 +143,8 @@ class VideoRecord(
     /** 📍 Moments marked in it (ms), in time order. */
     val marks: MutableList<Long> = mutableListOf(),
     var vaultFolder: String = "",
+    /** ✂ Stretches marked to take out of it (ms), kept until they're applied or taken back. */
+    val removals: MutableList<LongRange> = mutableListOf(),
 ) {
     companion object {
         const val SUBS_OFF = "off"

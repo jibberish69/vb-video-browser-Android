@@ -34,7 +34,7 @@ object Help {
     val topics = listOf(
         Topic("start", "🎞", "Getting started", """
 • Tap a video to play it. It picks up where you left off.<br>
-• The tabs at the bottom: <b>Videos</b>, <b>Clips</b> (the parts you saved, and the clip wall), <b>Timeline</b>, <b>Edits</b> (videos with the boring parts cut out) and <b>Jobs</b>.<br>
+• The tabs at the bottom: <b>Videos</b>, <b>Clips</b> (the parts you saved), <b>Wall</b> (the clip wall and playlists), <b>Timeline</b>, <b>Edits</b> (videos with the boring parts cut out) and <b>Jobs</b>.<br>
 • Above your videos: <b>▶ Continue watching</b> (from where you left off), <b>✂ Recent clips</b>, <b>🧩 Timelines and edits</b> (hold one to change it in the Timeline) and <b>♥ Favorites</b>. They scroll away with the videos.<br>
 • Above the videos: search, sort, the size of the tiles, and <b>All videos</b>, <b>Favorites</b>, <b>Private</b>, <b>Recent</b> and your folders.<br>
 • The sort button also has <b>🗂 Sections</b> (by date: Today, Yesterday, This week, then by month; or by folder) and <b>☰ List</b>, a compact list with a small picture and the details beside it. Sort by name, date, size (largest or smallest) or length (longest or shortest).<br>
@@ -92,6 +92,7 @@ object Help {
 • <b>🔗 Play in sync</b> (⋯ → Playback, with two or more videos): play, pause, jump or change the speed of any one and the others follow, for several angles of the same moment or a before and after. <b>Play in sync from the start</b> starts them all at the beginning; <b>as they are now</b> keeps each where it is, so line them up first. The one you touched last leads.<br>
 • <b>📉 When the phone can't keep up</b> (the videos stutter), VB Player offers to pause the ones you're not watching; ⚙ Settings → Playback can have it do that by itself, or never.<br>
 • Upright, three or four videos stack in rows. Sideways, four make a 2×2 grid. For 2×2 while upright: ⋯ → Picture → Four videos as a 2×2 grid. Five or more make the grid that gives each picture the most room (3×3, 3×4, …).<br>
+• <b>📱📱 Upright videos pair up</b>: with three or more videos, two upright (phone) videos share one place, side by side, instead of each sitting in a wide box with black sides. When one you add turns out upright, it moves next to an upright one that is on its own. It only happens when the pair shows more picture; ⚙ Settings → Two upright videos share a place turns it off.<br>
 • How many play smoothly together depends on the phone: each video needs one of its video decoders, and after those run out VB Player uses slower software ones. A tile that can't start says so; close one, or pick smaller videos. Videos share the memory VB Player has for reading ahead, so more videos each read less far ahead.
 """),
         Topic("clips", "✂", "Clips: save the best parts", """
@@ -103,7 +104,7 @@ object Help {
 • <b>✏ Name a clip</b>: its ⋯ → ✏ Rename (in the clip tools' Saved clips, or the Clips tab). The name shows instead of its times, and the Clips tab's search finds it.<br>
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
 • The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.<br>
-• <b>🏷 Tags</b>: a clip's ⋯ → 🏷 Tags… ticks tags or types new ones (with commas between). The tags show as chips over the Clips tab: tap one to see only its clips. Search finds <b>#goals</b> too, and so does the clip wall.<br>
+• <b>🏷 Categories</b>: tap 🏷 on a clip in the Clips tab (or its ⋯ → 🏷 Tags…). The ⚡ quick list comes first (bj, anal, missionary, doggy and more): one tap puts a category on, another takes it off, saved at once. Type a custom one and tap ➕ Add; it joins the quick list unless you untick that. <b>✎ Quick list</b> changes the list and its order (Defaults puts the starting list back). The categories show as chips over the Clips tab: tap one to see only its clips. Search finds <b>#doggy</b> too, and so does the clip wall<br>
 • <b>Several at once</b>: long-press a clip in the Clips tab to pick it, then tap more. The bar at the bottom gives them all ★ stars, 🏷 tags, 🧩 a place at the end of a timeline (in the order picked), or 🗑 deletes them.
 • The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own pictures; drag its A or B to fine-tune it (the video above shows the exact frame, and the timeline follows the clip), ▶ plays it, ⋯ has more.<br>
 • A video with clips shows <b>✂ N</b> on its picture in the library: tap it to pick one of its clips to play (the clips playlist goes on from there), all of them, or the whole video. In the player: ⋯ → <b>▤ Pick a clip to play</b>.<br>
@@ -116,6 +117,13 @@ object Help {
 • In the library, long-press videos, then ⋯ → <b>🔁 Loop their clips</b> to play them like that one after another.<br>
 • <b>▦ Clip wall</b> (Clips tab) fills four tiles with your clips (⚙ Settings → Clips: from 1 to 12; ＋ adds more). Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
 """),
+        Topic("wall", "▦", "The Wall tab", """
+• <b>▦ Wall</b> (the tab at the bottom) starts the clip wall: <b>🔀 Shuffled</b> or <b>▶ In order</b>, and <b>▦ N at once</b> sets how many clips play together (1 to 12).<br>
+• <b>🏷 One category</b>: tap a category (bj, doggy, …) for a wall of only those clips.<br>
+• <b>📱📱 Upright pairs</b> turns on or off two upright videos sharing one place side by side.<br>
+• Each <b>📃 playlist</b> has <b>▦ Wall</b> (a wall of only its videos' clips), <b>⊞ Grid</b> (its videos side by side, up to 12), <b>▶</b> (one after another) and <b>🔀</b> (shuffled).<br>
+• In 🔒 private mode, the Wall tab shows the private area's clips and playlists.
+"""),
         Topic("playlists", "📃", "Playlists", """
 • Long-press videos in the library, then ⋯ → <b>📃 Add to a playlist…</b>: pick one, or <b>＋ New playlist</b> and give it a name.<br>
 • Each playlist has its own chip above your videos, next to Favorites. It shows its videos in its own order.<br>
@@ -124,9 +132,11 @@ object Help {
 • A playlist made in the private area, or with a private video in it, shows only there.
 """),
         Topic("timeline", "🧩", "Timeline: your clips in any order", """
-• The <b>🧩 Timeline</b> tab builds a sequence from your saved clips. Tap a clip below to add it at the end (hold it to add it 2, 3, 5 or 10 times).<br>
+• The <b>🧩 Timeline</b> tab builds a sequence from your saved clips. Tap a clip below to add it at the end (hold it to add it 2, 3, 5 or 10 times). Tap <b>▶</b> on its picture to watch it first, above the timeline; <b>➕ Add</b> there adds it.<br>
+• Drag the <b>═</b> bar to give the clips below more room (it's kept), or tap <b>⤢</b> for nearly all of it and <b>⤡</b> to go back.<br>
 • Above, each clip in the timeline: drag <b>≡</b> to move it, <b>−</b> / <b>+</b> for how many times it plays in a row, <b>✕</b> to take it out. The same clip twice in a row becomes one, played twice.<br>
-• <b>✂ Trim</b>: tap a clip in the timeline to drag its A and B on a strip of its pictures. Every play of it in this timeline changes; tick <b>Change the saved clip too</b> to change the clip itself.<br>
+• Tap a clip's picture in the timeline to watch just that clip; <b>✂ Trim</b> there trims it.<br>
+• <b>✂ Trim</b>: tap a clip in the timeline to drag its A and B on a strip of its pictures. The video above shows the picture at the mark you drag; <b>−1s −0.1 +0.1 +1s</b> nudge A or B, <b>👁</b> shows its picture, and <b>▶ Play A–B</b> plays the result. Every play of it in this timeline changes; tick <b>Change the saved clip too</b> to change the clip itself.<br>
 • <b>🌗 Fade</b>: none, quick or gentle fades through black (and quiet) between clips, when it plays and in the saved video or GIF.<br>
 • The strip at the top is the whole timeline, each play as wide as it lasts: tap a part to play from there.<br>
 • <b>▶ Play</b> plays it (🔁 Loop on: round and round); <b>⬇ Save</b> makes it a video file or a GIF (follow it in ⬇ Jobs).<br>
@@ -145,7 +155,7 @@ object Help {
 • It makes a real MP4 of the edit in Movies/VB Player, to share, put on Google Drive or play on a TV. <b>⚡ Same as source</b> is the default: the videos are copied as they are, so it's quick and looks exactly the same. Several parts each start at a keyframe of their video, up to about a second before the start you chose (the dialog says how much); pick another <b>quality</b> (High, Standard, Smaller file) and a <b>picture size</b> (as filmed, up to 4K; 1080p; 720p; 480p) for exact starts. A speed, zoom, turn or fade means it's made anew at the videos' own size and quality. The dialog says about how big the file will be.<br>
 • <b>🖼 GIF</b>: a clip or edit up to 15 seconds can be saved as a GIF instead: a small, silent picture that loops, which any app shows. It goes in Pictures/VB Player (private ones in the private area's 📷 Pictures).<br>
 • It runs in the background with a notification (Cancel is there) and takes a few minutes.<br>
-• The <b>⬇ Jobs</b> tab shows the one being made (how far, about how long left), the ones waiting, and how recent ones went: <b>⏹ Cancel</b> any of them, or ▶ Play a finished one. Private ones show there without their names; 🔒 Private → ⋮ → ⬇ Private jobs shows them in full.<br>
+• The <b>⬇ Jobs</b> tab shows the one being made (how far, about how long left), the ones waiting, and how recent ones went: <b>⏹ Cancel</b> any of them, or ▶ Play a finished one. <b>▶ Preview</b> on a waiting job plays its parts in turn right in its card (tap a part in its list to watch only that one). On a finished one, <b>✂ Mark parts to remove</b> opens it with the clip tools set to mark what goes: set A and B, tap ✂ Mark A–B to remove, repeat, then ✂ Apply. Marks are kept with the video, so you can stop and carry on later; <b>Marking:</b> switches back to marking clips. Private ones show there without their names; 🔒 Private → ⋮ → ⬇ Private jobs shows them in full.<br>
 • Edits with private videos are saved privately, inside VB Player.
 """),
         Topic("private", "🔒", "Private area", """
@@ -154,7 +164,7 @@ object Help {
 • <b>📴 Quick lock</b>: while the private area shows, turn the phone face down (or shake it, or either: ⚙ Settings → Private area) and it locks, closes and goes to the phone's home screen.<br>
 • <b>🎭 Decoy PIN</b> (⚙ Settings → Private area): a second PIN that opens the private area looking empty, for when someone makes you open it. Nothing is changed or deleted; your real PIN or fingerprint opens it as it is.<br>
 • <b>💾 Storage</b> (⋮): how much room the private area takes and how much is free on the phone, the videos biggest first (🗑 to delete one), and the same video kept twice, with <b>Delete the extra copies</b>.<br>
-• <b>Private mode</b>: once it's open, the tabs at the bottom (Videos, Clips, Timeline, Edits, Jobs) are the private area's own, so you can go between them without unlocking again. <b>Lock</b> on the bar closes it and goes back to the main library; leaving VB Player locks it too. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
+• <b>Private mode</b>: once it's open, the tabs at the bottom (Videos, Clips, Wall, Timeline, Edits, Jobs) are the private area's own, so you can go between them without unlocking again. <b>Lock</b> on the bar closes it and goes back to the main library; leaving VB Player locks it too. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
 • To hide videos, long-press them in the library, then <b>🔒 Hide</b> → <b>Move into the vault</b>. Videos from the phone's gallery move into VB Player's own storage, so WhatsApp, Photos, the Files app and other apps can't see them (Android may ask you to allow removing them from the gallery). They leave the library, Recent, Favorites and Clips, and only show here, with their clips and history. <b>🔓 Unhide</b> here puts a video back in the gallery.<br>
 • In the vault, videos live only in VB Player: uninstalling VB Player or clearing its storage deletes them. Unhide the ones you want to keep first.<br>
 • <b>⋮ → Find hidden videos</b> looks through the phone for videos other apps have hidden. It needs “All files access”, and only reads your files.<br>

@@ -203,6 +203,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** For tests: A and B in the clip tools, as if dragged there. */
     internal fun setClipMarksForTest(a: Long, b: Long) = clipPanel.setMarksForTest(a, b)
+    internal fun clipPanelForTest() = clipPanel
 
     /** 🎬 [a]..[b] left out when playing, nothing changed in the file: the video becomes an edit of itself without it. */
     fun cutAsEdit(tile: VideoTile, a: Long, b: Long): Boolean = cutAsEdit(tile, listOf(a..b))
@@ -531,6 +532,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             return true
         }
         openRefs(refs, whole = i.getBooleanExtra(EXTRA_WHOLE, false))
+        // ✂ Opened to mark what to take out (a finished job's ✂): the clip tools, marking parts to remove.
+        if (i.getBooleanExtra(EXTRA_MARK_REMOVE, false)) root.post {
+            val t = tiles.firstOrNull() ?: return@post
+            if (isDestroyed || t.mode != VideoTile.Mode.NORMAL) return@post
+            onClips(t)
+            clipPanel.setRemoveMode(true)
+        }
         return true
     }
 
@@ -609,7 +617,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
             (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
             else Store.allClips(private = isPrivate)
+        // ▦ From the Wall tab, one playlist: only its videos' clips.
+        val inList = intent.getStringExtra(EXTRA_PLAYLIST)?.let { id -> Store.playlist(id)?.videos?.map { it.key }?.toSet() ?: emptySet() }
         val clips = pool.filter { c ->
+            (inList == null || c.video.key in inList) &&
             // ★ A shortcut made while ratings were on asks for stars: only counted while they still are.
             c.clip.rating >= (if (Prefs.clipStars) minStars else 0) && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
                 (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
@@ -2323,6 +2334,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         const val EXTRA_IN_ORDER = "inOrder"
         /** 🏷 The wall plays only clips with this tag. */
         const val EXTRA_TAG = "tag"
+        /** ▦ A wall of one playlist's clips only (its id). */
+        const val EXTRA_PLAYLIST = "wallPlaylist"
         const val EXTRA_ALL_CLIPS = "allClips"
         const val EXTRA_LOOP_START = "loopStart"
         const val EXTRA_LOOP_END = "loopEnd"
@@ -2337,6 +2350,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         /** ▤ The saved clip (its id) a clips loop starts at. */
         const val EXTRA_START_CLIP = "startClip"
         const val EXTRA_WHOLE = "whole"
+        /** ✂ Opens the clip tools marking parts to remove. */
+        const val EXTRA_MARK_REMOVE = "markRemove"
         const val EXTRA_EDIT = "edit"
         const val EXTRA_EDIT_AT = "editAt"
         const val EXTRA_PRACTICE = "practice"

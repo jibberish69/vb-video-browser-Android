@@ -324,6 +324,22 @@ object Store {
         changed()
     }
 
+    /* ---------- ✂ parts marked to remove ---------- */
+
+    @Synchronized
+    fun removals(key: String): List<LongRange> = records[key]?.removals?.toList().orEmpty()
+
+    /** ✂ The stretches of [ref] marked to remove (kept, like marks, until applied or taken back). */
+    fun setRemovals(ref: VideoRef, parts: List<LongRange>) {
+        if (builtIn(ref)) return
+        synchronized(this) {
+            if (parts.isEmpty() && records[ref.key] == null) return
+            val r = touch(ref)
+            r.removals.clear(); r.removals.addAll(parts.filter { it.last > it.first && it.first >= 0 })
+        }
+        changed()
+    }
+
     /* ---------- 📍 marks ---------- */
 
     @Synchronized
@@ -428,10 +444,13 @@ object Store {
      * for any deleted video.)
      */
     private val bin = LinkedHashMap<String, VideoRecord>()
+    /** 🗑 When each was set aside (this run only): a library read that started earlier can't tell it was restored. */
+    private val binAt = HashMap<String, Long>()
 
     /** 🗑 [refs] went to Recently deleted: what was saved for them is set aside, and they're forgotten. */
     fun toBin(refs: Collection<VideoRef>) {
-        synchronized(this) { for (r in refs) records[r.key]?.let { bin[r.key] = it } }
+        val now = System.currentTimeMillis()
+        synchronized(this) { for (r in refs) records[r.key]?.let { bin[r.key] = it; binAt[r.key] = now } }
         forget(refs)
     }
 
@@ -439,6 +458,7 @@ object Store {
     fun fromBin(refs: Collection<VideoRef>) {
         synchronized(this) {
             for (r in refs) {
+                binAt.remove(r.key)
                 val kept = bin.remove(r.key) ?: continue
                 kept.ref = r
                 val now = records[r.key]
@@ -448,13 +468,23 @@ object Store {
         changed()
     }
 
+    /**
+     * 🗑 Videos back in the library (restored from the phone's own trash or gallery) get what was set
+     * aside for them, without opening Recently deleted. [readSince]: when the library read started, so a
+     * read already under way when a video was deleted doesn't bring its record straight back.
+     */
+    fun restoredToLibrary(videos: List<VideoRef>, readSince: Long) {
+        val back = synchronized(this) { videos.filter { it.key in bin && (binAt[it.key] ?: 0L) < readSince } }
+        if (back.isNotEmpty()) fromBin(back)
+    }
+
     /** 🗑 Whether something is set aside for [key] in the bin. */
     @Synchronized
     fun inBin(key: String) = key in bin
 
     /** 🗑 Deleted for good (or no longer in Recently deleted): what was set aside for these goes too. */
     fun dropFromBin(keys: Collection<String>) {
-        synchronized(this) { keys.forEach { bin.remove(it) } }
+        synchronized(this) { keys.forEach { bin.remove(it); binAt.remove(it) } }
         changed()
     }
 
@@ -799,7 +829,7 @@ object Store {
                 val r = it.next()
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0
                 // 🏷 ⏱ Tags, a chosen speed and the file's history aren't watch history: their records stay.
-                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.tags.isEmpty() && r.speed == 0f && r.log.isEmpty() && r.ref.key !in privateKeys) it.remove()
+                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.removals.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.tags.isEmpty() && r.speed == 0f && r.log.isEmpty() && r.ref.key !in privateKeys) it.remove()
             }
             // 🗑 And the videos waiting in Recently deleted: restoring one doesn't bring its history back.
             for (r in bin.values) { r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0 }
@@ -931,6 +961,7 @@ object Store {
                 if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
                 if (r.sound > 0) o.put("sound", r.sound)
                 if (r.marks.isNotEmpty()) o.put("marks", JSONArray(r.marks))
+                if (r.removals.isNotEmpty()) o.put("removals", JSONArray(r.removals.map { JSONArray(listOf(it.first, it.last)) }))
                 o.put("clips", clipsJson(r.clips))
                 vids.put(key, o)
             }
@@ -1061,6 +1092,9 @@ object Store {
                     look = o.optJSONObject("look")?.let { l -> Look(l.optString("shape"), l.optInt("turn"), l.optBoolean("mirror")) } ?: Look(),
                     sound = o.optInt("sound"),
                     marks = o.optJSONArray("marks")?.let { a -> (0 until a.length()).map { a.optLong(it) }.filter { it >= 0 }.sorted().toMutableList() } ?: mutableListOf(),
+                    removals = o.optJSONArray("removals")?.let { a -> (0 until a.length()).mapNotNull { i ->
+                        a.optJSONArray(i)?.let { p -> p.optLong(0, -1)..p.optLong(1, -1) }?.takeIf { it.first >= 0 && it.last > it.first }
+                    }.toMutableList() } ?: mutableListOf(),
                 )
             }
             return out

@@ -42,6 +42,10 @@ object Prefs {
         set(v) = sp.edit().putInt("wallTiles", v).apply()
 
     /** Four videos on an upright screen: 2×2 grid instead of four rows. */
+    /** 📱📱 Two upright videos share one place in the grid, side by side, when that shows more picture. */
+    var pairUpright: Boolean
+        get() = sp.getBoolean("pairUpright", true)
+        set(v) = sp.edit().putBoolean("pairUpright", v).apply()
     var gridUpright: Boolean
         get() = sp.getBoolean("gridUpright", false)
         set(v) = sp.edit().putBoolean("gridUpright", v).apply()
@@ -118,6 +122,11 @@ object Prefs {
     var oneHand: Boolean
         get() = sp.getBoolean("oneHand", false)
         set(v) = sp.edit().putBoolean("oneHand", v).apply()
+
+    /** ⚡ The categories offered first for clips, in order: one tap each (edited in the tag dialog's ✎ Quick list). */
+    var quickTags: List<String>
+        get() = sp.getString("quickTags", null)?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: DEFAULT_QUICK_TAGS
+        set(v) = sp.edit().putString("quickTags", v.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")).apply()
 
     /** ★ Star ratings for clips (off: clip rows offer ⬇ save and 🎬 edit tools instead). */
     var clipStars: Boolean
@@ -407,7 +416,7 @@ object Prefs {
         "librarySwipeRight", "librarySwipeLeft", "compactClips", "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
-        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "wallTiles", "quickClipSecs", "wallRepeat",
+        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "quickClipSecs", "wallRepeat",
         "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse",
     )
 
@@ -444,6 +453,17 @@ object Prefs {
     var exportSize: Int
         get() = sp.getInt("exportSize", 1080)
         set(v) = sp.edit().putInt("exportSize", v).apply()
+
+    /** 🧩 How much of the timeline screen's lower part the clips to add take (0.2..0.9), dragged on its divider. */
+    var timelineShelf: Float
+        get() = sp.getFloat("timelineShelf", 0.6f).coerceIn(TIMELINE_SHELF_MIN, TIMELINE_SHELF_MAX)
+        set(v) = sp.edit().putFloat("timelineShelf", v.coerceIn(TIMELINE_SHELF_MIN, TIMELINE_SHELF_MAX)).apply()
+    val DEFAULT_QUICK_TAGS = listOf(
+        "bj", "anal", "missionary", "doggy", "cowgirl", "reverse cowgirl", "spooning", "standing", "69",
+        "handjob", "eating out", "titjob", "facial", "creampie", "solo", "kissing", "foreplay", "threesome",
+    )
+    const val TIMELINE_SHELF_MIN = 0.2f
+    const val TIMELINE_SHELF_MAX = 0.9f
 
     /** 🧩 The timeline last built (an edit's id), in the main library and in private mode. */
     var timelineEdit: String

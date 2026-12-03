@@ -23,7 +23,7 @@ import app.videobrowser.player.util.named
 import app.videobrowser.player.util.text
 
 /**
- * The tabs along the bottom of the library: Videos, Clips, Timeline, Edits, Jobs. Each is its own
+ * The tabs along the bottom of the library: Videos, Clips, Wall, Timeline, Edits, Jobs. Each is its own
  * screen with the same bar; Videos is home, so Back from the others returns to it. ⬇ Jobs counts
  * the videos being saved.
  *
@@ -34,7 +34,7 @@ import app.videobrowser.player.util.text
 @SuppressLint("ViewConstructor")
 class NavBar(private val activity: Activity, private val current: Tab, private val private: Boolean = false) : LinearLayout(activity) {
     enum class Tab(val glyph: String, val label: String) {
-        VIDEOS("🎞", "Videos"), CLIPS("✂", "Clips"), TIMELINE("🧩", "Timeline"), EDITS("🎬", "Edits"), JOBS("⬇", "Jobs")
+        VIDEOS("🎞", "Videos"), CLIPS("✂", "Clips"), WALL("▦", "Wall"), TIMELINE("🧩", "Timeline"), EDITS("🎬", "Edits"), JOBS("⬇", "Jobs")
     }
 
     private var jobsLabel: android.widget.TextView? = null
@@ -111,6 +111,7 @@ class NavBar(private val activity: Activity, private val current: Tab, private v
                 activity.finish()
             } else activity.finish()
             Tab.CLIPS -> activity.startActivity(Intent(activity, ClipsActivity::class.java).apply { if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) })
+            Tab.WALL -> activity.startActivity(WallActivity.intent(activity, private))
             Tab.TIMELINE -> activity.startActivity(TimelineActivity.intent(activity, private))
             Tab.EDITS -> activity.startActivity(EditsActivity.intent(activity, private))
             Tab.JOBS -> activity.startActivity(JobsActivity.intent(activity, private))

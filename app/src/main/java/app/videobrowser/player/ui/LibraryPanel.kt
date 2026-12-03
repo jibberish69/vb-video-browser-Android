@@ -457,6 +457,7 @@ class LibraryPanel(
         spinner.visibility = VISIBLE
         val app = context.applicationContext
         io.execute {
+            val readSince = System.currentTimeMillis()
             val list = MediaRepo.load(app)
             main.post {
                 spinner.visibility = GONE
@@ -464,6 +465,8 @@ class LibraryPanel(
                 loaded = true
                 // Private videos' records point where the private area keeps them (the vault's copy).
                 Store.syncWithLibrary(list.filterNot { Store.isPrivate(it.key) })
+                // 🗑 Deleted here, restored elsewhere: clips, marks and history come back with the video.
+                Store.restoredToLibrary(list.filterNot { Store.isPrivate(it.key) }, readSince)
                 buildChips()
                 refresh()
             }

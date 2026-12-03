@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -52,7 +53,12 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     private val storeChanged = { if (Exports.refreshPrivacy()) paint() }
     // The time left changes even between progress steps.
     private val tick = object : Runnable {
-        override fun run() { if (Exports.current != null) paint(); main.postDelayed(this, 2000) }
+        override fun run() {
+            val now = Exports.current
+            // ▶ While a preview plays, only the progress moves (a whole repaint would restart its picture).
+            if (now != null) { if (previewJob == null) paint() else { nowBar?.let { b -> if (now.progress >= 0) { b.isIndeterminate = false; b.progress = now.progress } }; nowStatus?.text = status(now) } }
+            main.postDelayed(this, 2000)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -100,6 +106,7 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         Exports.removeListener(changed)
         Store.removeListener(storeChanged)
         main.removeCallbacks(tick)
+        stopPreview()
         if (isPrivate) guard.stop()
     }
 
@@ -119,6 +126,32 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
 
     /** Jobs whose list of parts is open (tap the timeline to open or close it). */
     private val opened = HashSet<String>()
+
+    /** ▶ The job being previewed (its parts played in turn, in its card), and which of its parts (-1: all). */
+    private var previewJob: String? = null
+    private var previewPart = -1
+    private var jobPreview: ClipPreview? = null
+    private var nowBar: ProgressBar? = null
+    private var nowStatus: android.widget.TextView? = null
+
+    private fun preview(j: Exports.Job, part: Int = -1) {
+        val parts = Exports.partsOf(j)
+        if (!canSee(j) || parts.isEmpty()) return
+        previewJob = j.editId
+        previewPart = part
+        val v = jobPreview ?: ClipPreview(this).apply { named("jobs:preview") }.also { jobPreview = it }
+        v.playParts(if (part in parts.indices) listOf(parts[part]) else parts)
+        paint()
+    }
+
+    private fun stopPreview() {
+        previewJob = null
+        previewPart = -1
+        jobPreview?.release()
+        (jobPreview?.parent as? ViewGroup)?.removeView(jobPreview)
+    }
+
+    internal fun previewJobForTest() = previewJob
 
     /**
      * 🧩 What [j] is made of, as a strip: one block per part, as long as it plays, with how many
@@ -141,11 +174,13 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
             orientation = if (grid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             named("jobs:timeline$row")
             setOnClickListener { if (!opened.remove(j.editId)) opened += j.editId; paint() }
-            parts.forEachIndexed { k, _ ->
-                addView(View(this@JobsActivity).apply {
+            parts.forEachIndexed { k, p ->
+                // 🖼 Each part as a picture of where it starts, as wide as it plays.
+                addView(android.widget.ImageView(this@JobsActivity).apply {
+                    scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
                     setBackgroundColor(color(if (k % 2 == 0) R.color.accent else R.color.muted))
-                    alpha = if (k % 2 == 0) 0.85f else 0.6f
-                }, if (grid) lp(MATCH, dp(5)).apply { bottomMargin = dp(2) } else lp(0, dp(14), lengths[k].toFloat()).apply { if (k > 0) marginStart = dp(2) })
+                    if (k < MAX_PICTURES) app.videobrowser.player.ui.ThumbLoader.load(this, p.video, p.start)
+                }, if (grid) lp(MATCH, dp(5)).apply { bottomMargin = dp(2) } else lp(0, dp(36), lengths[k].toFloat()).apply { if (k > 0) marginStart = dp(2) })
             }
         }
         box.addView(strip, lp(MATCH, WRAP).apply { topMargin = dp(8) })
@@ -158,10 +193,23 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         box.addView(text(what + if (open) "  ▲" else "  ▼ tap for the parts", 12f, R.color.muted).apply {
             setOnClickListener { strip.performClick() }
         }.named("jobs:summary$row"), lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        // ▶ See what it will make before it's made: its parts, one after another, here in its card.
+        val showing = previewJob == j.editId
+        box.addView(pill(if (showing) "⏹ Stop the preview" else if (grid) "▶ Preview (each video in turn)" else "▶ Preview") {
+            if (showing) { stopPreview(); paint() } else preview(j)
+        }.named("jobs:preview$row"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
+        if (showing) jobPreview?.let { v ->
+            (v.parent as? ViewGroup)?.removeView(v)
+            box.addView(v, lp(MATCH, minOf(resources.displayMetrics.widthPixels * 9 / 16, dp(200))).apply { topMargin = dp(4) })
+            if (previewPart >= 0) box.addView(text("Part ${previewPart + 1} of ${parts.size}", 12f, R.color.muted), lp(MATCH, WRAP))
+        }
         if (open) parts.forEachIndexed { k, p ->
             val speed = if (p.speed != 1f) " · ${p.speed}×" else ""
-            box.addView(text("${k + 1}. ${p.video.name}  ${app.videobrowser.player.util.Format.dur(p.start)}–${app.videobrowser.player.util.Format.dur(p.end)} (${app.videobrowser.player.util.Format.dur(lengths[k])})$speed", 13f, R.color.text)
-                .named("jobs:part$row:$k"), lp(MATCH, WRAP).apply { topMargin = dp(2) })
+            box.addView(text("▶ ${k + 1}. ${p.video.name}  ${app.videobrowser.player.util.Format.dur(p.start)}–${app.videobrowser.player.util.Format.dur(p.end)} (${app.videobrowser.player.util.Format.dur(lengths[k])})$speed", 13f, R.color.text).apply {
+                contentDescription = "Preview part ${k + 1}"
+                setPadding(0, dp(6), 0, dp(6))
+                setOnClickListener { preview(j, k) }
+            }.named("jobs:part$row:$k"), lp(MATCH, WRAP))
         }
     }
 
@@ -223,6 +271,8 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         val now = Exports.current?.takeUnless { decoy && it.private }
         val waiting = Exports.waitingJobs().filterNot { decoy && it.private }
         val done = Exports.history().filterNot { decoy && it.private }
+        // ▶ A preview stops once its job is made, cancelled or can't be seen here.
+        previewJob?.let { id -> if (listOfNotNull(now).plus(waiting).none { it.editId == id && canSee(it) }) stopPreview() }
         if (now == null && waiting.isEmpty() && done.isEmpty()) {
             list.addView(text(
                 "Nothing being saved.\n\nSave clips or an edit as a video file: ⬇ in the clip tools, the Clips tab's ⬇ Save as one video, or an edit's ⋯ → ⬇ Save as a video file. It shows here while it's made, with ⏹ Cancel.",
@@ -238,8 +288,9 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                     max = 100
                     isIndeterminate = now.progress < 0
                     if (now.progress >= 0) progress = now.progress
+                    nowBar = this
                 }, lp(MATCH, WRAP).apply { topMargin = dp(8) })
-                addView(text(status(now), 13f, R.color.muted).apply { named("jobs:status") })
+                addView(text(status(now), 13f, R.color.muted).apply { named("jobs:status"); nowStatus = this })
                 timeline(this, now, 0)
                 addView(LinearLayout(this@JobsActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -308,6 +359,15 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                         if (o != null && d.video != null && d.editId !in Exports.replaced && (!d.private || isPrivate)) {
                             addView(pill("↩ Replace the original") { replace(d, o) }.named("jobs:replace"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
                         }
+                        // ✂ Watch it and mark what to take out (kept with it until applied).
+                        val f = d.video
+                        if (f != null && !d.gif && (!d.private || isPrivate)) {
+                            val marked = Store.removals(f.key).size
+                            addView(pill(if (marked > 0) "✂ $marked part${if (marked == 1) "" else "s"} marked to remove" else "✂ Mark parts to remove") {
+                                startActivity(PlayerActivity.intent(this@JobsActivity, listOf(f)).putExtra(PlayerActivity.EXTRA_MARK_REMOVE, true)
+                                    .apply { if (d.private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) })
+                            }.named("jobs:remove$k"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
+                        }
                     }, lp(0, WRAP, 1f))
                     val v = d.video
                     // A private one plays only in the private area.
@@ -355,6 +415,9 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     }
 
     companion object {
+        /** At most this many part pictures per job (the rest stay plain blocks). */
+        private const val MAX_PICTURES = 24
+
         fun intent(context: Context, private: Boolean = false): Intent =
             Intent(context, JobsActivity::class.java).apply { if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) }
     }

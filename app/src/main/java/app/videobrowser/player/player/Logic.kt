@@ -49,6 +49,64 @@ object TileMath {
         }
     }
 
+    /** An upright picture (a phone held up): narrower than this, two can share a place side by side. */
+    const val TALL_ASPECT = 0.8f
+
+    /** Two upright videos pair up unless that shows less than this share of the picture the usual grid shows. */
+    const val PAIR_MIN_SHARE = 0.85
+
+    /**
+     * 📱📱 Which videos share a place: each upright one ([aspects] below [TALL_ASPECT]) joins the
+     * first upright one still on its own; the rest have a place each. In screen order of first member.
+     */
+    fun pairs(aspects: List<Float>): List<List<Int>> {
+        val out = ArrayList<MutableList<Int>>()
+        var open: MutableList<Int>? = null
+        aspects.forEachIndexed { i, a ->
+            if (a > 0f && a < TALL_ASPECT) {
+                val o = open
+                if (o != null) { o += i; open = null } else out += mutableListOf(i).also { open = it }
+            } else out += mutableListOf(i)
+        }
+        return out
+    }
+
+    /** How much of [b] a picture of [aspect] (width / height) fills, fitted inside. */
+    fun shownArea(b: Box, aspect: Float): Double {
+        if (b.width <= 0 || b.height <= 0 || aspect <= 0f) return 0.0
+        val pw = min(b.width.toDouble(), b.height * aspect.toDouble())
+        return pw * (pw / aspect)
+    }
+
+    /**
+     * [layout], but two upright videos share one place side by side (no two tall black boxes),
+     * unless that shows much less picture in all ([PAIR_MIN_SHARE]). [aspects]: each video's shape as shown, 0 when not known yet.
+     * Two videos keep their own split (and divider).
+     */
+    fun layoutPaired(aspects: List<Float>, w: Int, h: Int, split: Float, gap: Int, gridUpright: Boolean): List<Box> {
+        val n = aspects.size
+        val plain = layout(n, w, h, split, gap, gridUpright)
+        if (n < 3) return plain
+        val slots = pairs(aspects)
+        if (slots.size == n) return plain
+        val places = layout(slots.size, w, h, split, gap, gridUpright)
+        val paired = arrayOfNulls<Box>(n)
+        slots.forEachIndexed { s, members ->
+            val b = places[s]
+            if (members.size == 1) paired[members[0]] = b
+            else {
+                val mid = b.left + (b.width - gap) / 2
+                paired[members[0]] = Box(b.left, b.top, mid, b.bottom)
+                paired[members[1]] = Box(mid + gap, b.top, b.right, b.bottom)
+            }
+        }
+        val shape = { i: Int -> aspects[i].takeIf { it > 0f } ?: (16f / 9f) }
+        val pairedArea = (0 until n).sumOf { shownArea(paired[it]!!, shape(it)) }
+        val plainArea = (0 until n).sumOf { shownArea(plain[it], shape(it)) }
+        // Pairing is wanted (no tall black boxes), even at a little less picture in all; not at much less.
+        return if (pairedArea >= plainArea * PAIR_MIN_SHARE) paired.map { it!! } else plain
+    }
+
     /** Columns for [n] videos in [w]×[h]: the most room for a 16:9 picture in each; fewer empty cells on a tie. */
     fun columnsFor(n: Int, w: Int, h: Int, gap: Int): Int {
         var best = 1

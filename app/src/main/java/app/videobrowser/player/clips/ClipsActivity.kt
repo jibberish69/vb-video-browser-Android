@@ -389,6 +389,15 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
         tags.forEach { (t, n) -> tagChips.addView(chip("#$t ($n)", t)) }
     }
 
+    /** 🏷 One clip's categories: each tap saved at once (bj, doggy, …, or a custom one). */
+    private fun quickTags(c: ClipRef) {
+        var latest = c.clip
+        TagDialog.show(this, "🏷 Category for this clip", knownTags(), c.clip.tags.toSet(), instant = true) { chosen ->
+            latest = latest.copy(tags = chosen.toList())
+            Store.updateClip(c.video.key, latest)
+        }.setOnDismissListener { refresh() }
+    }
+
     private fun togglePick(c: ClipRef) {
         val k = keyOf(c)
         if (!picked.remove(k)) picked += k
@@ -502,10 +511,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                     6 -> startActivity(PlayerActivity.loopIntent(this@ClipsActivity, listOf(c.video)).privateFor(c))
                     7 -> addToEdit(c)
                     11 -> saveOne(c)
-                    10 -> TagDialog.show(this@ClipsActivity, "🏷 Tags for this clip", knownTags(), c.clip.tags.toSet()) { chosen ->
-                        Store.updateClip(c.video.key, c.clip.copy(tags = chosen.toList()))
-                        refresh()
-                    }
+                    10 -> quickTags(c)
                     9 -> Rename.ask(this@ClipsActivity, "✏ Name this clip", c.clip.name, "${Format.precise(c.clip.start)}–${Format.precise(c.clip.end)}", allowEmpty = true) { name ->
                         Store.updateClip(c.video.key, c.clip.copy(name = name))
                         refresh()
@@ -613,6 +619,9 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             if (!c.clip.on && picked.isEmpty()) h.tile.alpha = 0.5f
             h.tile.save.setOnClickListener { saveOne(c) }
             h.tile.edit.setOnClickListener { addToEdit(c) }
+            h.tile.tagButton.visibility = if (picked.isNotEmpty()) View.GONE else View.VISIBLE
+            h.tile.tagButton.setOnClickListener { quickTags(c) }
+            h.tile.tagButton.named("clips:tags$position")
             h.tile.save.named("clips:save$position")
             h.tile.edit.named("clips:edit$position")
             h.tile.more.named("clips:more$position")
@@ -632,6 +641,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
         val more: ImageView
         val save: TextView
         val edit: TextView
+        val tagButton: TextView
         val tools: LinearLayout
         val use: TextView
 
@@ -644,8 +654,9 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             pressScale()
             save = context.barButton("⬇", "Save this clip as a video file") {}
             edit = context.barButton("🎬", "Add this clip to an edit") {}
+            tagButton = context.barButton("🏷", "Category: tap to tag this clip") {}
             use = context.barButton("☑", "In or out of videos made from the clips") {}.apply { textSize = 18f }
-            tools = LinearLayout(context).apply { orientation = HORIZONTAL; addView(use); addView(save); addView(edit) }
+            tools = LinearLayout(context).apply { orientation = HORIZONTAL; addView(use); addView(tagButton); addView(save); addView(edit) }
             val frame = AspectFrame(context, 16f / 9f)
             image.scaleType = ImageView.ScaleType.CENTER_CROP
             image.setBackgroundColor(context.color(R.color.surface))

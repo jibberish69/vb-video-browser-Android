@@ -1306,4 +1306,30 @@ class LogicTest {
         val kept = ep.keep(two, EditPlan.Mark(0, 200_000), EditPlan.Mark(1, 20_000))
         assertEquals(listOf(200_000L to 240_000L, 10_000L to 20_000L), kept.map { it.start to it.end })
     }
+
+    @Test fun twoUprightVideosShareAPlaceSideBySideWhenThatShowsMore() {
+        val tall = 9f / 16f
+        val wide = 16f / 9f
+        val TM = app.videobrowser.player.player.TileMath
+        // Each upright one joins the first upright one still on its own.
+        assertEquals(listOf(listOf(0, 2), listOf(1), listOf(3, 4)), TM.pairs(listOf(tall, wide, tall, tall, tall)))
+        assertEquals(listOf(listOf(0), listOf(1), listOf(2)), TM.pairs(listOf(0f, wide, tall)))
+        // A wide screen with four videos, two of them upright: three places, the two upright side by side in one.
+        val aspects = listOf(tall, wide, tall, wide)
+        val boxes = TM.layoutPaired(aspects, 2340, 1080, 0.5f, 0, false)
+        assertEquals(boxes[0].top, boxes[2].top)
+        assertEquals(boxes[0].bottom, boxes[2].bottom)
+        assertEquals(boxes[0].right, boxes[2].left)
+        val plain = TM.layout(4, 2340, 1080, 0.5f, 0, false)
+        assertTrue(aspects.indices.sumOf { TM.shownArea(boxes[it], aspects[it]) } >= TM.PAIR_MIN_SHARE * aspects.indices.sumOf { TM.shownArea(plain[it], aspects[it]) })
+        // Four upright on a wide screen: two places, two side by side in each, far more picture.
+        val four = TM.layoutPaired(List(4) { tall }, 2340, 1080, 0.5f, 0, false)
+        assertEquals(listOf(0, 0, 0, 0), four.map { it.top })
+        assertTrue(four.sumOf { TM.shownArea(it, tall) } > 3 * TM.layout(4, 2340, 1080, 0.5f, 0, false).sumOf { TM.shownArea(it, tall) })
+        // Shapes not known yet, or only one upright: the usual grid.
+        assertEquals(plain, TM.layoutPaired(listOf(0f, 0f, 0f, 0f), 2340, 1080, 0.5f, 0, false))
+        assertEquals(plain, TM.layoutPaired(listOf(tall, wide, wide, wide), 2340, 1080, 0.5f, 0, false))
+        // Two videos keep their own split.
+        assertEquals(TM.layout(2, 1080, 2340, 0.5f, 0, false), TM.layoutPaired(listOf(tall, tall), 1080, 2340, 0.5f, 0, false))
+    }
 }
