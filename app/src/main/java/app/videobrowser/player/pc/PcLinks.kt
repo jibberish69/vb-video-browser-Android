@@ -40,8 +40,10 @@ object PcLinks {
         Thread {
             val fresh = HashMap<String, VideoRef>()
             var failed: String? = null
-            for (r in old) runCatching { PcBrowser.fresh(a, r) }.onSuccess { fresh[r.key] = it }.onFailure { failed = it.message }
+            // The network work here; moving what was saved (which tells the library screens) on the main thread.
+            for (r in old) runCatching { PcBrowser.fresh(a, r, andFollow = false) }.onSuccess { fresh[r.key] = it }.onFailure { failed = it.message }
             a.runOnUiThread {
+                fresh.values.forEach { PcBrowser.follow(it) }
                 if (a.isDestroyed) return@runOnUiThread
                 failed?.let { Toast.makeText(a, it, Toast.LENGTH_LONG).show() }
                 val asked = refs(i)

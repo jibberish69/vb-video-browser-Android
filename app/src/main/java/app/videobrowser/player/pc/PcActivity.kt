@@ -152,7 +152,10 @@ class PcActivity : VBActivity() {
                     if (PcBrowser.pcUnlocked()) addView(pill("🔒 Lock the PC") {
                         run(null, { PcBrowser.lockPc(this@PcActivity) }) { libraries = null; items = null; paint(); loadLibraries() }
                     }.named("pc:lock"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
-                    addView(pill("Sign out") { PcBrowser.lockPc(this@PcActivity); PcBrowser.signOut(this@PcActivity); libraries = null; items = null; paint() }.named("pc:signout"))
+                    addView(pill("Sign out") {
+                        // The lock request is network work: off the main thread, then the local sign-out (lockPc never throws).
+                        run(null, { PcBrowser.lockPc(this@PcActivity) }) { PcBrowser.signOut(this@PcActivity); libraries = null; items = null; paint() }
+                    }.named("pc:signout"))
                 })
             }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         }
@@ -269,7 +272,8 @@ class PcActivity : VBActivity() {
         val hidden = Store.privateNames()
         val list = all.filter { it.name.lowercase() !in hidden }
         if (list.isEmpty()) return
-        run(if (list.size == 1) "Opening ${list[0].name}…" else "Opening ${list.size} videos…", { list.map { PcBrowser.toRef(this, it) } }) { refs ->
+        run(if (list.size == 1) "Opening ${list[0].name}…" else "Opening ${list.size} videos…", { list.map { PcBrowser.toRef(this, it, andFollow = false) } }) { refs ->
+            refs.forEach { PcBrowser.follow(it) }
             picked.clear()
             paint()
             startActivity(PlayerActivity.intent(this, refs))

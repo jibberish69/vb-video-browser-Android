@@ -3,6 +3,7 @@ package app.videobrowser.player.pc
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.annotation.MainThread
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
@@ -156,20 +157,22 @@ object PcBrowser {
     /**
      * [item] as a video VB Player can play, clip and edit: a fresh link, its size asked of the PC
      * (so its saved data has a key that stays the same), its path remembered for later links, and
-     * anything saved for it under an older link moved to this one.
+     * anything saved for it under an older link moved to this one ([andFollow] false: the caller
+     * calls [follow] itself on the main thread, since moving it tells the library screens).
      */
-    fun toRef(c: Context, item: Item): VideoRef {
+    fun toRef(c: Context, item: Item, andFollow: Boolean = true): VideoRef {
         val h = if (item.height > 0) item.height else 0
         val w = if (h > 0) ((h * 16f / 9f) / 2f).toInt() * 2 else 0
         val link = playLink(c, item.path)
         val ref = MediaRepo.withRemoteSize(VideoRef(link, item.name, -1, item.durationMs, w, h, folder = "🖥 " + item.folder.ifEmpty { "PC" }))
         remember(c, ref, item.path)
-        follow(ref)
+        if (andFollow) follow(ref)
         return ref
     }
 
     /** What was saved under an older link to the same video (same name and size) goes with the new link. */
-    private fun follow(ref: VideoRef) {
+    @MainThread
+    fun follow(ref: VideoRef) {
         val old = Store.get(ref.key)?.ref ?: return
         if (old.uri != ref.uri && old.isRemote) Store.relocate(old, ref, private = Store.isPrivate(ref.key))
     }
@@ -195,14 +198,14 @@ object PcBrowser {
     fun stale(c: Context, ref: VideoRef, now: Long = System.currentTimeMillis()) =
         knows(c, ref) && now - (paths(c).optJSONObject(ref.key)?.optLong("at") ?: 0) > LINK_MAX_AGE_MS
 
-    /** [ref] with a new link, if it's a PC video known here; else [ref] as it is. Throws when the PC can't be reached or the sign-in ran out. */
-    fun fresh(c: Context, ref: VideoRef): VideoRef {
+    /** [ref] with a new link, if it's a PC video known here; else [ref] as it is. Throws when the PC can't be reached or the sign-in ran out. [andFollow] as for [toRef]. */
+    fun fresh(c: Context, ref: VideoRef, andFollow: Boolean = true): VideoRef {
         if (!knows(c, ref)) return ref
         val path = paths(c).optJSONObject(ref.key)?.optString("path").orEmpty()
         if (path.isEmpty()) return ref
         val now = ref.copy(uri = playLink(c, path))
         remember(c, now, path)
-        follow(now)
+        if (andFollow) follow(now)
         return now
     }
 
