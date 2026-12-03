@@ -1,0 +1,149 @@
+package app.videobrowser.player.catalog
+
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * 🔎 The scene catalog's rules, plain so they can be tested: reading what the body-region
+ * detector saw in a frame, then turning one look per second into stretches of a video (the
+ * action, the breaks between, and close-ups of the hips or between the legs).
+ */
+object CatalogMath {
+    /** The detector's regions, in its own order. */
+    val LABELS = listOf(
+        "FEMALE_GENITALIA_COVERED", "FACE_FEMALE", "BUTTOCKS_EXPOSED", "FEMALE_BREAST_EXPOSED",
+        "FEMALE_GENITALIA_EXPOSED", "MALE_BREAST_EXPOSED", "ANUS_EXPOSED", "FEET_EXPOSED",
+        "BELLY_COVERED", "FEET_COVERED", "ARMPITS_COVERED", "ARMPITS_EXPOSED", "FACE_MALE",
+        "BELLY_EXPOSED", "MALE_GENITALIA_EXPOSED", "ANUS_COVERED", "FEMALE_BREAST_COVERED", "BUTTOCKS_COVERED",
+    )
+    private val GENITALS = setOf("FEMALE_GENITALIA_EXPOSED", "MALE_GENITALIA_EXPOSED")
+    private val HIPS = setOf("BUTTOCKS_EXPOSED", "ANUS_EXPOSED")
+    private val NUDE = GENITALS + HIPS + setOf("FEMALE_BREAST_EXPOSED")
+    private val FACES = setOf("FACE_FEMALE", "FACE_MALE")
+
+    /** One region found in a frame: its label, how sure, and its box as parts of the frame (0..1). */
+    data class Region(val label: String, val score: Float, val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
+        val area: Float get() = max(0f, x2 - x1) * max(0f, y2 - y1)
+    }
+
+    /**
+     * The regions in the detector's answer for a [size]×[size] picture: [out] is laid out as
+     * 4 + labels rows (centre x, centre y, width, height, then a score per label) of [count] columns.
+     * Overlapping boxes of the same label keep only the surest.
+     */
+    fun regions(out: FloatArray, count: Int, size: Int = 320, minScore: Float = 0.3f, overlap: Float = 0.45f): List<Region> {
+        val rows = 4 + LABELS.size
+        require(out.size >= rows * count) { "the answer is too short" }
+        val found = ArrayList<Region>()
+        for (i in 0 until count) {
+            var best = -1; var bestScore = minScore
+            for (k in LABELS.indices) {
+                val s = out[(4 + k) * count + i]
+                if (s >= bestScore) { best = k; bestScore = s }
+            }
+            if (best < 0) continue
+            val cx = out[i] / size; val cy = out[count + i] / size
+            val w = out[2 * count + i] / size; val h = out[3 * count + i] / size
+            found += Region(LABELS[best], bestScore, (cx - w / 2).coerceIn(0f, 1f), (cy - h / 2).coerceIn(0f, 1f), (cx + w / 2).coerceIn(0f, 1f), (cy + h / 2).coerceIn(0f, 1f))
+        }
+        val kept = ArrayList<Region>()
+        for (r in found.sortedByDescending { it.score }) {
+            if (kept.none { it.label == r.label && iou(it, r) > overlap }) kept += r
+        }
+        return kept
+    }
+
+    fun iou(a: Region, b: Region): Float {
+        val w = min(a.x2, b.x2) - max(a.x1, b.x1); val h = min(a.y2, b.y2) - max(a.y1, b.y1)
+        if (w <= 0f || h <= 0f) return 0f
+        val inter = w * h
+        return inter / (a.area + b.area - inter)
+    }
+
+    /** What one look at the video at [atMs] showed. */
+    data class Look(val atMs: Long, val nudity: Float, val genitals: Float, val hips: Float, val faceOnly: Boolean)
+
+    /** One look from the regions found: how sure of nudity, and how much of the frame the closest region fills. */
+    fun look(atMs: Long, regions: List<Region>): Look {
+        val nude = regions.filter { it.label in NUDE }
+        return Look(
+            atMs,
+            nudity = nude.maxOfOrNull { it.score } ?: 0f,
+            genitals = regions.filter { it.label in GENITALS }.maxOfOrNull { it.area } ?: 0f,
+            hips = regions.filter { it.label in HIPS }.maxOfOrNull { it.area } ?: 0f,
+            faceOnly = nude.isEmpty() && regions.any { it.label in FACES },
+        )
+    }
+
+    enum class Kind { ACTION, BREAK, CLOSE_GENITALS, CLOSE_HIPS }
+
+    /** A stretch of the video, [startMs] to [endMs]. */
+    data class Stretch(val startMs: Long, val endMs: Long, val kind: Kind) {
+        val lengthMs: Long get() = endMs - startMs
+    }
+
+    /** Middle of three, so one odd frame doesn't start or end a stretch. */
+    fun smooth(values: List<Float>): List<Float> = values.indices.map { i ->
+        listOf(values[max(0, i - 1)], values[i], values[min(values.lastIndex, i + 1)]).sorted()[1]
+    }
+
+    /**
+     * Where [on] holds, with hysteresis: it starts at [start] or more and goes on until it falls
+     * below [stop]. Runs shorter than [minMs] go; gaps up to [gapMs] are bridged.
+     */
+    fun runs(looks: List<Look>, stepMs: Long, endMs: Long, value: (Look) -> Float, start: Float, stop: Float, minMs: Long, gapMs: Long): List<Pair<Long, Long>> {
+        if (looks.isEmpty()) return emptyList()
+        val v = smooth(looks.map(value))
+        val raw = ArrayList<Pair<Long, Long>>()
+        var from = -1L
+        for (i in looks.indices) {
+            val inside = if (from >= 0) v[i] >= stop else v[i] >= start
+            if (inside && from < 0) from = looks[i].atMs
+            if (!inside && from >= 0) { raw += from to looks[i].atMs; from = -1 }
+        }
+        if (from >= 0) raw += from to min(endMs, looks.last().atMs + stepMs)
+        val merged = ArrayList<Pair<Long, Long>>()
+        for (r in raw) {
+            val last = merged.lastOrNull()
+            if (last != null && r.first - last.second <= gapMs) merged[merged.lastIndex] = last.first to r.second else merged += r
+        }
+        return merged.filter { it.second - it.first >= minMs }
+    }
+
+    /**
+     * The video's stretches: the action (nudity held for at least [minActionMs], gaps up to
+     * [gapMs] bridged), the breaks between, and close-ups (a region filling at least [closeArea] of the frame).
+     */
+    fun stretches(
+        looks: List<Look>, durationMs: Long, stepMs: Long = 1000,
+        minActionMs: Long = 4000, gapMs: Long = 3000, closeArea: Float = 0.25f, minCloseMs: Long = 2000,
+    ): List<Stretch> {
+        val action = runs(looks, stepMs, durationMs, { it.nudity }, 0.5f, 0.3f, minActionMs, gapMs)
+        val out = ArrayList<Stretch>()
+        var at = 0L
+        for ((a, b) in action) {
+            if (a - at > 0) out += Stretch(at, a, Kind.BREAK)
+            out += Stretch(a, b, Kind.ACTION)
+            at = b
+        }
+        if (durationMs - at > 0 && looks.isNotEmpty()) out += Stretch(at, durationMs, Kind.BREAK)
+        runs(looks, stepMs, durationMs, { if (it.genitals >= closeArea) 1f else 0f }, 0.5f, 0.5f, minCloseMs, stepMs + 1).forEach { out += Stretch(it.first, it.second, Kind.CLOSE_GENITALS) }
+        runs(looks, stepMs, durationMs, { if (it.hips >= closeArea) 1f else 0f }, 0.5f, 0.5f, minCloseMs, stepMs + 1).forEach { out += Stretch(it.first, it.second, Kind.CLOSE_HIPS) }
+        return out.sortedWith(compareBy({ it.startMs }, { it.kind.ordinal }))
+    }
+
+    /**
+     * ✂ Keep the action: the parts to keep, each widened by [padMs] (so a cut doesn't land on the
+     * first thrust), joined where they then touch. [dropped] removes stretches the owner turned down.
+     */
+    fun keep(stretches: List<Stretch>, durationMs: Long, padMs: Long = 500, dropped: Set<Long> = emptySet()): List<LongRange> {
+        val parts = stretches.filter { it.kind == Kind.ACTION && it.startMs !in dropped }
+            .map { max(0, it.startMs - padMs) to min(durationMs, it.endMs + padMs) }
+        val out = ArrayList<Pair<Long, Long>>()
+        for (p in parts) {
+            val last = out.lastOrNull()
+            if (last != null && p.first <= last.second) out[out.lastIndex] = last.first to max(last.second, p.second) else out += p
+        }
+        return out.map { it.first..it.second }
+    }
+}
