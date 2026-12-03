@@ -672,11 +672,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     private fun renewThenOpen(tile: VideoTile, ref: VideoRef) {
+            val asked = tile.opens
         Thread {
             val fresh = runCatching { app.videobrowser.player.pc.PcBrowser.fresh(this, ref, andFollow = false) }
             runOnUiThread {
                 fresh.getOrNull()?.let { app.videobrowser.player.pc.PcBrowser.follow(it) }
-                if (isDestroyed || tile !in grid.order) return@runOnUiThread
+                if (isDestroyed || tile !in grid.order || tile.opens != asked) return@runOnUiThread
                 fresh.exceptionOrNull()?.message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
                 tile.open(fresh.getOrNull() ?: ref)
             }
