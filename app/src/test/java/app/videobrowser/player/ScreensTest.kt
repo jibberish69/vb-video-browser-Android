@@ -4143,6 +4143,11 @@ class ScreensTest {
         named(jobs, "jobs:preview1")!!.performClick(); idle()
         assertEquals(e2.id, jobs.previewJobForTest())
         assertTrue(named(jobs, "jobs:preview")!!.isShown)
+        // 🔇 Previews start silent; the corner button turns the sound on.
+        val sound = named(jobs, "preview:sound") as android.widget.TextView
+        assertEquals("🔇", sound.text.toString())
+        sound.performClick(); idle()
+        assertEquals("🔊", sound.text.toString())
         assertTrue(treeText(jobs.window.decorView).contains("⏹ Stop the preview"))
         // One part on its own: tap it in the list of parts.
         named(jobs, "jobs:timeline1")!!.performClick(); idle()

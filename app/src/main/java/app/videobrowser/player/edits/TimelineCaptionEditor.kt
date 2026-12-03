@@ -37,7 +37,10 @@ internal object TimelineCaptionEditor {
             addView(c.text("One caption per line. Enter start | end | text. Timeline length ${time(duration(e))}.")); addView(cues)
         }
         val d = AlertDialog.Builder(c).setTitle("Title and captions").setView(ScrollView(c).apply { addView(form) })
-            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).show()
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create()
+        // 🔒 Its own window: the timeline's screenshot block and panic gesture follow it.
+        app.videobrowser.player.ui.PrivacyDialogs.protect(d, c)
+        d.show()
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             runCatching { read(cues.text.toString(), duration(e)) }.onSuccess {
                 save(e.layers.copy(title = title.text.toString().trim(), captions = it)); d.dismiss()

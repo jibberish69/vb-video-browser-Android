@@ -689,10 +689,11 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                 addView(title, lp(MATCH, WRAP))
                 addView(info, lp(MATCH, WRAP))
             }
+            // The name and source keep the card's width; the buttons sit in a row of their own below.
+            addView(textCol, lp(MATCH, WRAP))
             addView(LinearLayout(context).apply {
                 orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(textCol, lp(0, WRAP, 1f))
+                gravity = Gravity.CENTER_VERTICAL or Gravity.END
                 addView(tools)
                 addView(more)
             }, lp(MATCH, WRAP))

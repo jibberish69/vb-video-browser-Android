@@ -30,6 +30,10 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     }
     private var player: ExoPlayer? = null
     private var uri: String? = null
+    /** What [playParts] plays (empty when playing one video). */
+    private var parts: List<app.videobrowser.player.data.EditPart> = emptyList()
+
+    private fun speedOf(part: app.videobrowser.player.data.EditPart) = part.speed.takeIf { it > 0f } ?: 1f
     private val main = Handler(Looper.getMainLooper())
 
     /** The part that plays: [a] to [b] in the video. */
@@ -37,12 +41,33 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     var b = 0L; private set
     /** Plays [a]–[b] again from [a] when it reaches [b]; off, it stops at [b]. */
     var loop = true
+    /** 🔇 Previews start silent; the 🔇/🔊 button in the corner turns the sound on or off. */
+    var muted = true
+        set(v) { field = v; player?.volume = if (v) 0f else 1f; paintSound() }
+    private val sound = android.widget.TextView(context).apply {
+        textSize = 16f
+        setTextColor(android.graphics.Color.WHITE)
+        setBackgroundResource(R.drawable.badge_bg)
+        val pad = (6 * resources.displayMetrics.density).toInt()
+        setPadding(pad, pad / 2, pad, pad / 2)
+        isClickable = true
+        setOnClickListener { muted = !muted }
+        setTag(R.id.guide_tag, "preview:sound")
+    }
+    private fun paintSound() {
+        sound.text = if (muted) "🔇" else "🔊"
+        sound.contentDescription = if (muted) "Sound off: tap to hear the preview" else "Sound on: tap to mute the preview"
+    }
+
     /** Told when playing starts or stops (for a ▶/⏸ button). */
     var onPlaying: ((Boolean) -> Unit)? = null
 
     init {
         setBackgroundColor(context.color(R.color.surface2))
         addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        val m = (6 * resources.displayMetrics.density).toInt()
+        addView(sound, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP or android.view.Gravity.END).apply { setMargins(m, m, m, m) })
+        paintSound()
     }
 
     private val watch = object : Runnable {
@@ -58,10 +83,16 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     private fun ensure(): ExoPlayer = player ?: ExoPlayer.Builder(context).build().also { p ->
         player = p
         view.player = p
+        p.volume = if (muted) 0f else 1f
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 keepScreenOn = isPlaying
                 onPlaying?.invoke(isPlaying)
+            }
+
+            /** Each part of [playParts] at its own speed, as the job will make it (loops too). */
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                parts.getOrNull(p.currentMediaItemIndex)?.let { p.setPlaybackSpeed(speedOf(it)) }
             }
         })
         main.post(watch)
@@ -71,6 +102,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
         val p = ensure()
         if (uri != video.uri) {
             uri = video.uri
+            parts = emptyList()
             player?.repeatMode = Player.REPEAT_MODE_OFF
             player?.setPlaybackSpeed(1f)
             p.setMediaItem(MediaItem.fromUri(Uri.parse(video.uri)), at.coerceAtLeast(0))
@@ -110,6 +142,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
         val p = player ?: return
         player = null
         uri = null
+        parts = emptyList()
         view.player = null
         keepScreenOn = false
         p.release()
@@ -124,6 +157,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
         val p = ensure()
         a = 0; b = 0
         uri = null
+        this.parts = parts
         p.setMediaItems(parts.map { part ->
             MediaItem.Builder().setUri(Uri.parse(part.video.uri))
                 .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
@@ -131,7 +165,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
                 .build()
         })
         p.repeatMode = Player.REPEAT_MODE_ALL
-        p.setPlaybackSpeed(parts.first().speed.takeIf { it > 0f } ?: 1f)
+        p.setPlaybackSpeed(speedOf(parts.first()))
         p.prepare()
         p.play()
     }

@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🔇", "Previews (timeline, jobs, trim and the timeline preview) start with the sound off: tap 🔇 to hear them. Clip cards keep their names in view, and a job preview plays each part at its own speed."),
         Line("▦", "New ▦ Wall tab: start the clip wall (shuffled, in order, how many at once, one category), and play any playlist as a wall of its clips, a grid side by side, or one after another."),
         Line("📱", "Clip wall and grid: two upright videos now share one place side by side, so there are no tall black boxes. A new upright one moves next to the one already there."),
         Line("🏷", "Clips: tap 🏷 on a clip for one-tap categories (bj, anal, missionary, doggy and more), saved as you tap. Add your own with ➕; ✎ Quick list edits the list."),

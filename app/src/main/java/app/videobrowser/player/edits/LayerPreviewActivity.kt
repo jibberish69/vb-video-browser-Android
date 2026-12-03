@@ -31,7 +31,14 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
     private val guard = Privacy.Guard(this)
     private var position = 0L
     private var play = true
-    private var volume = 1f
+    private var volume = 0f
+    private var soundButton: android.widget.TextView? = null
+
+    private fun toggleSound() {
+        volume = if ((player?.volume ?: volume) > 0f) 0f else 1f
+        player?.volume = volume
+        soundButton?.text = if (volume > 0f) "🔊" else "🔇"
+    }
     private var repeatMode: Int? = null
     private var player: CompositionPlayer? = null
     private var started = false
@@ -67,10 +74,14 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // Restored from Recents after the process was let go: the edits must be read back first.
+        app.videobrowser.player.data.Prefs.init(this)
+        app.videobrowser.player.data.Store.init(this)
         if (privateScreen) guard.create() else Secure.apply(this)
         position = state?.getLong("position") ?: intent.getLongExtra(PlayerActivity.EXTRA_EDIT_AT, 0L)
         play = state?.getBoolean("play", true) ?: true
-        volume = state?.getFloat("volume", 1f) ?: 1f
+        // 🔇 Previews start silent (🔊 at the top turns the sound on).
+        volume = state?.getFloat("volume", 0f) ?: 0f
         repeatMode = state?.takeIf { it.containsKey("repeatMode") }?.getInt("repeatMode")
         video = PlayerView(this)
         val column = LinearLayout(this).apply {
@@ -78,7 +89,9 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
             addView(LinearLayout(this@LayerPreviewActivity).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(iconButton(R.drawable.ic_back, "Close preview") { finish() })
-                addView(text("Timeline preview", 17f, R.color.text, bold = true))
+                addView(text("Timeline preview", 17f, R.color.text, bold = true), lp(0, WRAP, 1f))
+                soundButton = barButton(if (volume > 0f) "🔊" else "🔇", "Sound on or off") { toggleSound() }.named("layer:sound")
+                addView(soundButton)
             })
             addView(video, lp(MATCH, 0, 1f))
         }

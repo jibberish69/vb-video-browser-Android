@@ -661,8 +661,26 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         while (true) {
             val next = PlayQueue.take(isPrivate) ?: return null
             // Hidden since it was queued: not here.
-            if (allowed(next)) return next
+            if (!allowed(next)) continue
+            // 🖥 A PC video that waited past its play link: a new link first (off the main thread), then it opens.
+            if (next.isRemote && app.videobrowser.player.pc.PcBrowser.isSignedIn(this) && app.videobrowser.player.pc.PcBrowser.stale(this, next)) {
+                renewThenOpen(tile, next)
+                return null
+            }
+            return next
         }
+    }
+
+    private fun renewThenOpen(tile: VideoTile, ref: VideoRef) {
+        Thread {
+            val fresh = runCatching { app.videobrowser.player.pc.PcBrowser.fresh(this, ref, andFollow = false) }
+            runOnUiThread {
+                fresh.getOrNull()?.let { app.videobrowser.player.pc.PcBrowser.follow(it) }
+                if (isDestroyed || tile !in grid.order) return@runOnUiThread
+                fresh.exceptionOrNull()?.message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                tile.open(fresh.getOrNull() ?: ref)
+            }
+        }.start()
     }
 
     private val queueChanged = { if (::grid.isInitialized) grid.order.forEach { it.refreshRepeat() } }
