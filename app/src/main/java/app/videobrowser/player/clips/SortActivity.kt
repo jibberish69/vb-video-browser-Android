@@ -110,6 +110,7 @@ class SortActivity : VBActivity() {
 
     override fun onStop() {
         super.onStop()
+        shows++ // a link still being renewed doesn't start the preview behind another app
         preview.pause()
         if (isPrivate) guard.stop()
     }
@@ -186,7 +187,7 @@ class SortActivity : VBActivity() {
             val got = runCatching { PcBrowser.fresh(this, ref, andFollow = false) }
             runOnUiThread {
                 got.onSuccess { PcBrowser.follow(it) }
-                if (isDestroyed || asked != shows) return@runOnUiThread
+                if (isDestroyed || asked != shows || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@runOnUiThread
                 got.onFailure { Toast.makeText(this, it.message ?: "Couldn't reach the PC", Toast.LENGTH_LONG).show() }
                 preview.play(got.getOrDefault(ref), c.clip.start, c.clip.end)
             }

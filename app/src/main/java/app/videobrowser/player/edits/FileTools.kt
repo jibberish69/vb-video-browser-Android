@@ -27,7 +27,9 @@ object FileTools {
                 turn(starter, ref, order[i].first)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+            .let { app.videobrowser.player.ui.PrivacyDialogs.protect(it, activity) }
+            .also { it.show() }
     }
 
     /** 🔄 A copy of [ref] turned [degrees] clockwise (made in seconds: only the file's turn setting changes). */
@@ -42,7 +44,9 @@ object FileTools {
                 "Clips and marks inside it go with it. The full video stays until you ↩ Replace the original in ⬇ Jobs (it then waits in 🗑 Recently deleted).")
             .setPositiveButton("✂ Make it") { _, _ -> trim(starter, ref, start, end) }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+            .let { app.videobrowser.player.ui.PrivacyDialogs.protect(it, activity) }
+            .also { it.show() }
 
     fun trim(starter: ExportStarter, ref: VideoRef, start: Long, end: Long) =
         starter.saveFile(Exports.Made.TRIM, "${Rename.baseName(ref.name)} (trimmed)", ref, EditPart(ref, start, end))

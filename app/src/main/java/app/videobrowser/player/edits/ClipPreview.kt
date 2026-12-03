@@ -85,6 +85,11 @@ class ClipPreview(context: Context) : FrameLayout(context) {
         view.player = p
         p.volume = if (muted) 0f else 1f
         p.addListener(object : Player.Listener {
+            /** A part ending at the video's very end: the file ends before the watch sees B, so it starts again at A here. */
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED && loop && parts.isEmpty() && b > a && p.playWhenReady) { p.seekTo(a); p.play() }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 keepScreenOn = isPlaying
                 onPlaying?.invoke(isPlaying)
