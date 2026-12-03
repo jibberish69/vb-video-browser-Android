@@ -153,6 +153,33 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
     }
 
+    private val justSavedBox = LinearLayout(context)
+    private val justSavedChips = com.google.android.material.chip.ChipGroup(context).apply { isSingleLine = true }
+    /** The clip the quick chips tag: its video's key and its id. */
+    private var justSaved: Pair<String, String>? = null
+
+    /** 🏷 The quick chips for the clip just saved (ticked as it has them); gone for another video. */
+    private fun paintJustSaved() {
+        val (key, id) = justSaved ?: return run { justSavedBox.visibility = GONE }
+        val clip = Store.clips(key).firstOrNull { it.id == id }
+        if (clip == null || tile?.ref?.key != key) { justSaved = null; justSavedBox.visibility = GONE; return }
+        justSavedBox.visibility = VISIBLE
+        justSavedChips.removeAllViews()
+        val quick = Prefs.quickTags.map { it.lowercase(java.util.Locale.ROOT) }.distinct()
+        (clip.tags.filter { it !in quick } + quick).forEach { t ->
+            justSavedChips.addView(com.google.android.material.chip.Chip(context).apply {
+                text = t
+                isCheckable = true
+                isChecked = t in clip.tags
+                named("clip:justSaved:$t")
+                setOnCheckedChangeListener { _, on ->
+                    val now = Store.clips(key).firstOrNull { it.id == id } ?: return@setOnCheckedChangeListener
+                    Store.updateClip(key, now.copy(tags = if (on) (now.tags + t).distinct() else now.tags - t))
+                }
+            })
+        }
+    }
+
     /** A clip just saved gets the category chosen. */
     private fun categorize(key: String, c: Clip): Clip =
         if (nextTags.isEmpty()) c else c.copy(tags = (c.tags + nextTags).distinct()).also { Store.updateClip(key, it) }
@@ -269,6 +296,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(context.pill("Save") { save() })
         }
         addView(compactRow, lp(MATCH, WRAP))
+        // 🏷 The clip just saved: its quick categories, under the compact bar or above the full tools.
+        addView(justSavedBox, lp(MATCH, WRAP).apply { bottomMargin = dp(2) })
 
         // Two tabs: ✂ marking a new clip, and ▤ the clips saved (each with its own short timeline).
         markTab = context.pill("✂ Mark") { showTab(false) }.apply { named("clips:tab:mark") }
@@ -401,6 +430,17 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(categoryButton, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
             addView(context.pill("Selection tools") { selectionTools() }.named("clip:selectionTools"))
         }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        // 🏷 Right after a save: the quick categories, one tap each, for the clip just saved.
+        justSavedBox.apply {
+            orientation = VERTICAL
+            visibility = GONE
+            addView(context.text("🏷 Category for the clip just saved", 12f, R.color.muted), lp(MATCH, WRAP))
+            addView(android.widget.HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(justSavedChips)
+            }, lp(MATCH, WRAP))
+            named("clip:justSaved")
+        }
         val extras = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -583,7 +623,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val ref = t.ref ?: return
         val range = selection()
         stopPreview()
-        categorize(ref.key, Store.addClip(ref, a, b, repeat, rating, t.currentZoom()))
+        val saved = categorize(ref.key, Store.addClip(ref, a, b, repeat, rating, t.currentZoom()))
+        justSaved = ref.key to saved.id
         val next = ClipSelection.next(range, lengthOf(t))
         if (next != null) useSelection(session, next) else { a = -1; b = -1; paint() }
         Toast.makeText(context, if (next != null) "Clip saved. The next adjacent range is selected." else "Clip saved. The end of the video has been reached.", Toast.LENGTH_SHORT).show()
@@ -1263,7 +1304,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         val ref = t.ref ?: return
         if (!ready()) return
-        categorize(ref.key, Store.addClip(ref, a, b, repeat, rating, t.currentZoom()))
+        val saved = categorize(ref.key, Store.addClip(ref, a, b, repeat, rating, t.currentZoom()))
+        justSaved = ref.key to saved.id
         Toast.makeText(context, "Clip saved (${Format.precise(a)}–${Format.precise(b)})" + if (nextTags.isEmpty()) "" else " in " + nextTags.joinToString(" ") { "#$it" }, Toast.LENGTH_SHORT).show()
         a = -1; b = -1; target = 'A'
         paint()
@@ -1371,6 +1413,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         paintMarks()
         paintStars()
         paintList()
+        paintJustSaved()
     }
 
     /** A, B, which one moves, and the strip. */

@@ -8,6 +8,8 @@ import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.player.BoostMath
+import app.videobrowser.player.player.FocusMath
+import app.videobrowser.player.player.WallMath
 import app.videobrowser.player.player.Box
 import app.videobrowser.player.player.FrameMath
 import app.videobrowser.player.player.LookMath
@@ -1305,6 +1307,41 @@ class LogicTest {
         val two = one + app.videobrowser.player.data.EditPart(w, 10_000, 50_000)
         val kept = ep.keep(two, EditPlan.Mark(0, 200_000), EditPlan.Mark(1, 20_000))
         assertEquals(listOf(200_000L to 240_000L, 10_000L to 20_000L), kept.map { it.start to it.end })
+    }
+
+    @Test fun autoFrameFindsWhatMovesFacesFirstAndGlides() {
+        val w = 40; val h = 30
+        fun picture(bx: Int, by: Int) = IntArray(w * h) { i -> val x = i % w; val y = i / w; if (x in bx until bx + 6 && y in by until by + 6) 230 else 40 }
+        // A bright square that moved: the spot is where it is now.
+        val before = picture(5, 5); val now = picture(28, 18)
+        val spot = FocusMath.subject(now, before, w, h)!!
+        assertTrue("across: ${spot.x}", spot.x > 0.6f)
+        assertTrue("down: ${spot.y}", spot.y > 0.5f)
+        // A flat picture: nothing to go by.
+        assertEquals(null, FocusMath.subject(IntArray(w * h) { 90 }, null, w, h))
+        // Faces: between them, the bigger counting more, a little below the eyes.
+        val f = FocusMath.faces(listOf(Triple(20f, 10f, 10f), Triple(80f, 10f, 30f)), 100, 100)!!
+        assertEquals(0.65f, f.x, 0.001f)
+        assertEquals(0.2f, f.y, 0.001f)
+        assertEquals(null, FocusMath.faces(emptyList(), 100, 100))
+        // Aiming: an unsure guess moves only part of the way; gliding gets there and stops.
+        assertEquals(0.535f, FocusMath.aim(0.5f, 0.6f, 0f), 0.0001f)
+        assertEquals(0.6f, FocusMath.aim(0.5f, 0.6f, 1f), 0.0001f)
+        var x = 0.2f
+        repeat(200) { x = FocusMath.glide(x, 0.8f) }
+        assertEquals(0.8f, x, 0.0001f)
+        assertEquals(100, FocusMath.grey(intArrayOf(0xff646464.toInt()))[0])
+    }
+
+    @Test fun aWallSwipeSkipsPastAQuarterAndAPlaylistWallStartsWithItsRememberedTiles() {
+        assertFalse(WallMath.skips(-99f, 400))
+        assertTrue(WallMath.skips(-100f, 400))
+        assertTrue(WallMath.skips(150f, 400))
+        assertFalse(WallMath.skips(500f, 0))
+        assertEquals(6, WallMath.startTiles(6, 4, 20, 12))
+        assertEquals(4, WallMath.startTiles(0, 4, 20, 12))
+        assertEquals(3, WallMath.startTiles(6, 4, 3, 12))
+        assertEquals(12, WallMath.startTiles(30, 4, 40, 12))
     }
 
     @Test fun twoUprightVideosShareAPlaceSideBySideWhenThatShowsMore() {

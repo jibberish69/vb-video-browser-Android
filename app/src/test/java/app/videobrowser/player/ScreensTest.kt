@@ -27,6 +27,8 @@ import app.videobrowser.player.player.ClipNames
 import app.videobrowser.player.clips.ClipPanel
 import app.videobrowser.player.clips.TrimBar
 import app.videobrowser.player.clips.ClipsActivity
+import app.videobrowser.player.clips.SortActivity
+import app.videobrowser.player.player.ZoomState
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.edits.ClipPreview as TimelineClipPreview
 import app.videobrowser.player.player.EditPlan as TimelineEditPlan
@@ -1824,6 +1826,61 @@ class ScreensTest {
         assertEquals("Favourites", started().getStringExtra(PlayerActivity.EXTRA_LIST))
     }
 
+    @Test fun wallTilesSkipBySwipeStayPinnedAndTheWallSwitchesCategoryAndRemembersItsTiles() {
+        grant()
+        seedHistory()
+        val r7clip = Store.clips(ref(7).key).single()
+        Store.updateClip(ref(7).key, r7clip.copy(tags = listOf("doggy")))
+        val list = Store.savePlaylist(Store.newPlaylist("Evening", listOf(ref(0), ref(1)), private = false))
+        Prefs.setWallTilesFor(list.id, 2)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java,
+            PlayerActivity.wallIntent(app, 0, "", false).putExtra(PlayerActivity.EXTRA_PLAYLIST, list.id)))
+        idle(); tick(700); idle()
+        // ▦ As many tiles as this playlist's wall had last time.
+        assertEquals(2, a.tiles.size)
+        val (t0, t1) = a.tiles[0] to a.tiles[1]
+        // 👉 A sideways swipe moves a tile on to its next clip.
+        val before = t0.wallClip!!.clip.id
+        drag({ t0.dispatchTouchEvent(it) }, t0.width * 0.8f, t0.height / 2f, t0.width * 0.1f, t0.height / 2f)
+        idle()
+        for (i in 0 until 20) { if (t0.wallClip!!.clip.id != before) break; tick(200); idle() }
+        assertTrue("swiped on", t0.wallClip!!.clip.id != before)
+        // 📌 Pinned: it keeps its clip.
+        val anchor = View(a)
+        assertTrue(a.moreMenu(t1).find(PlayerActivity.MORE_PIN) != null)
+        a.onMoreItem(t1, PlayerActivity.MORE_PIN, anchor); idle()
+        assertTrue(t1.pinned)
+        assertTrue(treeText(t1).contains("📌"))
+        val kept = t1.wallClip!!.clip.id
+        // One more tile, then 🏷 a category: the tile count is remembered for the playlist, the unpinned tiles switch.
+        a.onMoreItem(t0, 43, anchor); idle(); tick(300); idle()
+        assertEquals(3, a.tiles.size)
+        a.showOnWall("doggy", null); idle(); tick(300); idle()
+        assertEquals(3, Prefs.wallTilesFor(list.id))
+        assertEquals(kept, t1.wallClip!!.clip.id)
+        assertTrue(a.tiles.filter { !it.pinned }.all { it.wallClip!!.video.key == ref(7).key })
+        shot(a, "68e-wall-pinned")
+        a.finish()
+    }
+
+    @Test fun autoFrameFillsTheTileAndGivesWayToAPinch() {
+        grant()
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle(); tick(700); idle()
+        val t = a.tiles.single()
+        val anchor = View(a)
+        assertTrue(a.moreMenu(t).find(PlayerActivity.MORE_AUTOFRAME) != null)
+        a.onMoreItem(t, PlayerActivity.MORE_AUTOFRAME, anchor); idle()
+        assertTrue(t.autoFrame)
+        tick(2000); idle()
+        val fill = ZoomState.coverRatio(t.width, t.height, t.shownAspect().takeIf { it > 0f } ?: 16f / 9f)
+        assertTrue("fills the tile: ${t.currentZoom().s} vs $fill", kotlin.math.abs(t.currentZoom().s - fill) < 0.05f)
+        // Off again from ⋯: it stays where it was, and pinching works as before.
+        a.onMoreItem(t, PlayerActivity.MORE_AUTOFRAME, anchor); idle()
+        assertTrue(!t.autoFrame)
+        a.finish()
+    }
+
     @Test fun clipsGetQuickCategoriesInOneTapAndCustomOnesJoinTheQuickList() {
         grant()
         seedHistory()
@@ -1852,6 +1909,58 @@ class ScreensTest {
         // The chips above the clips sort by category.
         named(clips, "clips:tag:anal")!!.performClick(); idle()
         assertEquals(1, clips.shownForTest().size)
+    }
+
+    @Test fun untaggedClipsAreSortedOneTapEachAndTheClipJustSavedGetsQuickChips() {
+        grant()
+        seedHistory()
+        val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
+        idle()
+        named(clips, "clips:sort")!!.performClick(); idle()
+        val started = shadowOf(clips).nextStartedActivity
+        assertEquals(SortActivity::class.java.name, started.component!!.className)
+        clips.finish()
+        val s = open(Robolectric.buildActivity(SortActivity::class.java, started))
+        idle()
+        assertTrue(treeText(s.window.decorView).contains("5 left"))
+        shot(s, "68c-sort-clips")
+        fun tagsOf(c: ClipRef) = Store.clips(c.video.key).single { it.id == c.clip.id }.tags
+        // One tap: that category, and the next clip plays.
+        val first = s.onShowForTest()!!
+        named(s, "sort:tag:doggy")!!.performClick(); idle()
+        assertEquals(listOf("doggy"), tagsOf(first))
+        val second = s.onShowForTest()!!
+        assertTrue(second != first)
+        assertTrue(treeText(s.window.decorView).contains("4 left"))
+        // ↩ takes it back; ⏭ leaves one for later.
+        named(s, "sort:undo")!!.performClick(); idle()
+        assertEquals(emptyList<String>(), tagsOf(first))
+        assertEquals(first, s.onShowForTest())
+        named(s, "sort:skip")!!.performClick(); idle()
+        assertEquals(second, s.onShowForTest())
+        repeat(4) { named(s, "sort:tag:anal")!!.performClick(); idle() }
+        assertEquals(View.VISIBLE, named(s, "sort:done")!!.visibility)
+        assertEquals(1, SortActivity.untagged(private = false))
+        s.finish()
+        // In the player: after ✂ saving a clip, the quick chips tag it.
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(longRef("Trip.mp4")))))
+        idle(); tick(700); idle()
+        assertNotNull("clips button", named(a, "tile:clips"))
+        named(a, "tile:clips")!!.performClick(); idle()
+        val t = a.tiles[0]
+        assertNull("no quick chips before a save", named(a, "clip:justSaved"))
+        tick(700); idle()
+        t.player.seekTo(10_000); idle()
+        named(a, "clip:a")!!.performClick(); idle(); tick(700); idle()
+        t.player.seekTo(20_000); idle()
+        named(a, "clip:b")!!.performClick(); idle(); tick(700); idle()
+        named(a, "clip:save")!!.performClick(); idle(); tick(700); idle()
+        assertEquals("saved", 1, Store.clips(t.ref!!.key).size)
+        assertNotNull("quick chips after a save", named(a, "clip:justSaved"))
+        (named(a, "clip:justSaved:cowgirl") as android.widget.CheckBox).performClick(); idle()
+        assertEquals(listOf("cowgirl"), Store.clips(t.ref!!.key).single().tags)
+        shot(a, "68d-just-saved-chips")
+        a.finish()
     }
 
     @Test fun clipsCanBeTaggedFoundByTagAndChangedSeveralAtATime() {
@@ -3807,7 +3916,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Timeline now has Undo and Redo"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Sort clips"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)

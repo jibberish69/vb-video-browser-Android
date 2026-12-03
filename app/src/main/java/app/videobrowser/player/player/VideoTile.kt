@@ -206,11 +206,64 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var subsChoice = 0
     private val texture = TextureView(context)
     val zoom = ZoomState()
+    /** Pinched on this wall clip: a sideways drag pans it instead of skipping (a clip's own saved zoom doesn't count). */
+    private var pinchedHere = false
     private var aspect = 16f / 9f
     private var aspectKnown = false
 
     /** The picture's shape as shown (turned, forced shape), width / height; 0 before the video says. */
     fun shownAspect(): Float = if (!aspectKnown) 0f else LookMath.aspect(aspect, look) ?: aspect
+
+    /* ---------- 🎯 auto-framing (experimental) ---------- */
+
+    private var framer: AutoFramer? = null
+    /** Where the view is headed (the picture point for the tile's middle, 0..1). */
+    private var aimX = 0.5f
+    private var aimY = 0.5f
+
+    /**
+     * 🎯 The picture fills the tile and the view follows the action: faces, else what moves.
+     * Pinching or moving the picture by hand turns it off. Videos on the phone only (a PC video
+     * just fills the tile, centred).
+     */
+    var autoFrame = false
+        set(v) {
+            if (field == v || (v && released)) return
+            field = v
+            removeCallbacks(frameTick); removeCallbacks(frameLook)
+            framer?.release(); framer = null
+            if (v) {
+                framer = AutoFramer(context) { spot ->
+                    // A turned or mirrored picture keeps to its middle: the spot is in the file's own picture.
+                    if (look.isPlain) { aimX = FocusMath.aim(aimX, spot.x, spot.sure); aimY = FocusMath.aim(aimY, spot.y, spot.sure) }
+                }
+                aimX = 0.5f; aimY = 0.5f
+                post(frameTick); post(frameLook)
+            }
+            host.onModeChanged(this)
+        }
+
+    private val frameLook: Runnable = object : Runnable {
+        override fun run() {
+            if (!autoFrame || released) return
+            val r = ref
+            if (r != null && !r.isRemote && player.isPlaying) framer?.look(r.uri, videoTime())
+            postDelayed(this, LOOK_MS)
+        }
+    }
+
+    private val frameTick: Runnable = object : Runnable {
+        override fun run() {
+            if (!autoFrame || released) return
+            val shape = shownAspect().takeIf { it > 0f } ?: aspect
+            val k = ZoomState.coverRatio(width, height, shape).coerceIn(1f, zoom.maxK)
+            val (ck, cx, cy) = zoom.normalized()
+            zoom.applyNormalized(FocusMath.glide(ck, k, 0.15f), FocusMath.glide(cx, aimX), FocusMath.glide(cy, aimY))
+            pendingZoom = null
+            applyZoom()
+            postDelayed(this, 33)
+        }
+    }
     /** 🖼 How the picture of the video showing is shown (remembered per video). */
     var look = Look()
         private set
@@ -288,7 +341,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val hideBubble = Runnable { bubble.visibility = GONE }
 
     /** A one-finger drag: moving a zoomed picture, or a swipe gesture (⚙ Settings → Gestures). */
-    private enum class Drag { NONE, PAN, SEEK, BRIGHTNESS, VOLUME }
+    private enum class Drag { NONE, PAN, SEEK, BRIGHTNESS, VOLUME, SKIP }
     private var drag = Drag.NONE
     private var dragStartPos = 0L
     private var dragTarget = -1L
@@ -532,6 +585,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         saveProgress()
         addPlayTime(SystemClock.elapsedRealtime())
         mode = Mode.WALL
+        pinned = false
         cancelDecoderRetry(); freshDecoder()
         clearClipsLoop()
         loop = null
@@ -594,9 +648,25 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /** Clip wall: repeat each clip until ⏭, or move on when it ends. */
     fun setWallRepeat(on: Boolean) {
         if (mode != Mode.WALL) return
-        player.repeatMode = if (on) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        if (!on) queueNextSoon()
+        player.repeatMode = if (on || pinned) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        if (!on && !pinned) queueNextSoon()
     }
+
+    /**
+     * 📌 A pinned wall tile keeps its clip, round and round: it doesn't move on by itself, and
+     * showing another category or playlist leaves it as it is (⏭ or a swipe still moves it on).
+     */
+    var pinned = false
+        set(v) {
+            if (mode != Mode.WALL && v) return
+            field = v
+            if (mode == Mode.WALL) {
+                setWallRepeat(host.wallRepeats())
+                wallClip?.let { title.text = wallTitle(it) }
+            }
+        }
+
+    private fun wallTitle(c: ClipRef) = (if (pinned) "📌 " else "") + ClipNames.shown(c.video, c.clip)
 
     private fun queueNextSoon() {
         removeCallbacks(queueNext)
@@ -701,13 +771,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     private fun showWallClip(c: ClipRef) {
+        pinchedHere = false
         // Watch time so far belongs to the clip that just ended; a new interval starts for this one.
         val now = SystemClock.elapsedRealtime()
         addPlayTime(now)
         if (player.isPlaying) playStartedAt = now
         wallClip = c
         ref = c.video
-        title.text = ClipNames.shown(c.video, c.clip)
+        title.text = wallTitle(c)
         pendingZoom = c.clip.zoom ?: Zoom(1f, 0.5f, 0.5f)
         applyPendingZoom()
         paintFav()
@@ -2156,6 +2227,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
 
         override fun onScale(d: ScaleGestureDetector): Boolean {
+            autoFrame = false
+            pinchedHere = true
             zoom.pinch(d.scaleFactor, d.focusX, d.focusY)
             zoom.pan(d.focusX - fx, d.focusY - fy)
             fx = d.focusX; fy = d.focusY
@@ -2197,6 +2270,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                         if (!holding && !multi) beginDrag(e.x - downX, e.y - downY)
                     }
                     if (moved && (drag == Drag.PAN || (drag == Drag.NONE && zoom.k > 1f))) {
+                        autoFrame = false
                         zoom.pan(e.x - lastX, e.y - lastY)
                         pendingZoom = null
                         chosen = zoom.normalized()
@@ -2205,6 +2279,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
                     } else {
                         when (drag) {
                             Drag.SEEK -> dragSeek(e.x - downX)
+                            Drag.SKIP -> {
+                                dragTarget = kotlin.math.abs(e.x - downX).toLong()
+                                showBubble(if (WallMath.skips(e.x - downX, width)) "⏭ Next clip" else "⏭ …", Gravity.CENTER, keep = true)
+                            }
                             Drag.BRIGHTNESS -> {
                                 val level = SwipeMath.level(dragStartLevel, e.y - downY, height)
                                 host.setBrightness(level)
@@ -2254,7 +2332,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
      * off), or a swipe (⚙ Settings → Gestures).
      */
     private fun beginDrag(dx: Float, dy: Float) {
-        drag = if (zoom.drags(dx, dy)) Drag.PAN else when (
+        // 👉 On the clip wall, sideways moves this tile on to its next clip (unless zoomed in: then it moves the picture).
+        drag = if (mode == Mode.WALL && Prefs.wallSwipeSkip && !pinchedHere && kotlin.math.abs(dx) > kotlin.math.abs(dy)) Drag.SKIP
+        else if (zoom.drags(dx, dy)) Drag.PAN
+        else when (
             SwipeMath.kind(dx, dy, downX, width, Prefs.swipeSeek && barDuration() > 0, Prefs.swipeBrightness, Prefs.swipeVolume)
         ) {
             SwipeMath.Kind.SEEK -> { dragStartPos = barPosition(); dragTarget = -1; Drag.SEEK }
@@ -2287,7 +2368,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             player.setSeekParameters(jumpPrecision())
             seekOnBar(dragTarget)
         }
-        if (drag == Drag.SEEK || drag == Drag.BRIGHTNESS || drag == Drag.VOLUME) hideBubbleSoon()
+        if (drag == Drag.SKIP && commit && WallMath.skips(dragTarget.toFloat(), width)) next()
+        if (drag == Drag.SEEK || drag == Drag.BRIGHTNESS || drag == Drag.VOLUME || drag == Drag.SKIP) hideBubbleSoon()
         if (commit) when (drag) {
             Drag.SEEK -> onGesture?.invoke(Gesture.SEEK)
             Drag.BRIGHTNESS -> onGesture?.invoke(Gesture.BRIGHTNESS)
@@ -2718,6 +2800,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun release() {
         if (released) return
+        framer?.release(); framer = null
         addPlayTime(SystemClock.elapsedRealtime())
         saveProgress()
         released = true
@@ -2760,6 +2843,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         const val TAP_MAX_MS = 350L
         /** Touch and hold this long to play fast. */
         const val HOLD_MS = 450L
+        /** 🎯 How often auto-framing looks at the picture. */
+        const val LOOK_MS = 900L
         const val IDLE_ENLARGE = 1.4f
         /** Larger than any real subtitle file. */
         const val MAX_SUBTITLE_BYTES = 10 * 1024 * 1024

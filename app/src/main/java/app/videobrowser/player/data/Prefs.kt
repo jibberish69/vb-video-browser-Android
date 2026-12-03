@@ -41,6 +41,15 @@ object Prefs {
         get() = sp.getInt("wallTiles", 4)
         set(v) = sp.edit().putInt("wallTiles", v).apply()
 
+    /** ▦ How many tiles one playlist's wall had when last left (0: none yet, the usual [wallTiles]). */
+    fun wallTilesFor(playlist: String): Int = sp.getInt("wallTiles:$playlist", 0)
+    fun setWallTilesFor(playlist: String, n: Int) = sp.edit().putInt("wallTiles:$playlist", n).apply()
+
+    /** 👉 On the clip wall, a sideways swipe on a tile skips to its next clip (instead of moving in the clip). */
+    var wallSwipeSkip: Boolean
+        get() = sp.getBoolean("wallSwipeSkip", true)
+        set(v) = sp.edit().putBoolean("wallSwipeSkip", v).apply()
+
     /** Four videos on an upright screen: 2×2 grid instead of four rows. */
     /** 📱📱 Two upright videos share one place in the grid, side by side, when that shows more picture. */
     var pairUpright: Boolean
@@ -416,7 +425,7 @@ object Prefs {
         "librarySwipeRight", "librarySwipeLeft", "compactClips", "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
-        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "quickClipSecs", "wallRepeat",
+        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
         "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse",
     )
 
@@ -425,7 +434,10 @@ object Prefs {
      * private area, watch history and screenshot blocking), and so does everything saved.
      */
     fun resetSettings() {
-        sp.edit().apply { settingKeys.forEach { remove(it) } }.apply()
+        sp.edit().apply {
+            settingKeys.forEach { remove(it) }
+            sp.all.keys.filter { it.startsWith("wallTiles:") }.forEach { remove(it) }
+        }.apply()
     }
 
     /** 💡 A tip on each screen, the first time it's used. */

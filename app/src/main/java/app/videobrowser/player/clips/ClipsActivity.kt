@@ -8,6 +8,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.widget.Toast
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.HorizontalScrollView
@@ -186,6 +187,11 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             addView(pill("▶ Play these in order") {
                 startActivity(PlayerActivity.wallIntent(this@ClipsActivity, Prefs.clipMinStarsNow, query.trim(), inOrder = true, tag = tagFilter).forWall())
             }, lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            // 🏷 The clips without a category, one at a time, a big button for each category.
+            addView(pill("🏷 Sort clips") {
+                if (SortActivity.untagged(isPrivate) == 0) Toast.makeText(this@ClipsActivity, "Every clip has a category already", Toast.LENGTH_SHORT).show()
+                else startActivity(SortActivity.intent(this@ClipsActivity, isPrivate))
+            }.named("clips:sort"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
             addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // 🗂 The clips of a category (a tag), from every video, as one timeline; or one for each category.

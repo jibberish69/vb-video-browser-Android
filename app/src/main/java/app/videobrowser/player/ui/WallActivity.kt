@@ -139,7 +139,7 @@ class WallActivity : VBActivity() {
             addView(LinearLayout(this@WallActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 val bs = listOf(
-                    pill("▦ Wall", primary = true) { playlistWall(p) }.named("wall:list$i:wall"),
+                    pill(Prefs.wallTilesFor(p.id).let { n -> if (n > 0) "▦ Wall · $n" else "▦ Wall" }, primary = true) { playlistWall(p) }.named("wall:list$i:wall"),
                     pill("⊞ Grid") { grid(p) }.named("wall:list$i:grid"),
                     pill("▶") { play(p, shuffle = false) }.apply { contentDescription = "Play one after another" }.named("wall:list$i:play"),
                     pill("🔀") { play(p, shuffle = true) }.apply { contentDescription = "Play shuffled" }.named("wall:list$i:shuffle"),

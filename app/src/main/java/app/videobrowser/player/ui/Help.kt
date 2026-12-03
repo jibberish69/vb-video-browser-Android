@@ -57,6 +57,7 @@ object Help {
 • <b>Swipe up or down on the right</b> for volume, <b>on the left</b> for brightness.<br>
 • <b>Touch and hold</b> to play fast until you let go.<br>
 • <b>Pinch</b> to zoom in, <b>drag</b> to move around, <b>double-tap the middle</b> to zoom in or back out.<br>
+• <b>🎯 Auto-frame</b> (⋯, experimental): the picture fills the tile and follows faces and movement, about once a second. Pinching or moving the picture takes over. It follows the action in videos on the phone; a PC or network video just fills the tile.<br>
 • <b>🎯 The seek bar</b>: drag it and a picture of that moment shows above your finger. Drag up off the bar to move slower (half, a quarter, a tenth as fast) for the exact moment. Paused, <b>◀|</b> and <b>|▶</b> step one frame back or ahead (hold: a second); the time shows to the hundredth.<br>
 • ⚙ Settings → Gestures sets every amount, and turns any of them off.<br>
 • <b>Practice the gestures</b> (below, under Tutorials) lets you try each one on a practice video.
@@ -104,7 +105,9 @@ object Help {
 • <b>✏ Name a clip</b>: its ⋯ → ✏ Rename (in the clip tools' Saved clips, or the Clips tab). The name shows instead of its times, and the Clips tab's search finds it.<br>
 • A clip plays again when it ends, until you stop it (⚙ Settings → Playback can make it stop after its "Plays N×").<br>
 • The <b>Clips</b> tab in the library shows every clip. Tap one to loop it.<br>
-• <b>🏷 Categories</b>: tap 🏷 on a clip in the Clips tab (or its ⋯ → 🏷 Tags…). The ⚡ quick list comes first (bj, anal, missionary, doggy and more): one tap puts a category on, another takes it off, saved at once. Type a custom one and tap ➕ Add; it joins the quick list unless you untick that. <b>✎ Quick list</b> changes the list and its order (Defaults puts the starting list back). The categories show as chips over the Clips tab: tap one to see only its clips. Search finds <b>#doggy</b> too, and so does the clip wall<br>
+• <b>🏷 Categories</b>: tap 🏷 on a clip in the Clips tab (or its ⋯ → 🏷 Tags…). The ⚡ quick list comes first (bj, anal, missionary, doggy and more): one tap puts a category on, another takes it off, saved at once. Type a custom one and tap ➕ Add; it joins the quick list unless you untick that. <b>✎ Quick list</b> changes the list and its order (Defaults puts the starting list back). The categories show as chips over the Clips tab: tap one to see only its clips. Search finds <b>#doggy</b> too, and so does the clip wall<br>• <b>🏷 Sort clips</b> (Clips tab): the clips without a category play one at a time, a big button for each quick category. One tap sorts the clip and the next one plays. ⏭ Skip leaves it for later, ↩ Undo takes the last one back, ➕ Several gives it more than one or a new one, ✎ Buttons changes the list<br>
+• <b>Right after saving</b> a clip in the player, the quick categories show under the clip tools: tap one to put it on the clip just saved<br>
+
 • <b>Several at once</b>: long-press a clip in the Clips tab to pick it, then tap more. The bar at the bottom gives them all ★ stars, 🏷 tags, 🧩 a place at the end of a timeline (in the order picked), or 🗑 deletes them.
 • The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own pictures; drag its A or B to fine-tune it (the video above shows the exact frame, and the timeline follows the clip), ▶ plays it, ⋯ has more.<br>
 • A video with clips shows <b>✂ N</b> on its picture in the library: tap it to pick one of its clips to play (the clips playlist goes on from there), all of them, or the whole video. In the player: ⋯ → <b>▤ Pick a clip to play</b>.<br>
@@ -122,6 +125,8 @@ object Help {
 • <b>🏷 One category</b>: tap a category (bj, doggy, …) for a wall of only those clips.<br>
 • <b>📱📱 Upright pairs</b> turns on or off two upright videos sharing one place side by side.<br>
 • Each <b>📃 playlist</b> has <b>▦ Wall</b> (a wall of only its videos' clips), <b>⊞ Grid</b> (its videos side by side, up to 12), <b>▶</b> (one after another) and <b>🔀</b> (shuffled).<br>
+• A playlist's wall remembers how many tiles it had: the next time it starts with that many (the number shows on its ▦ Wall button).<br>
+• <b>While the wall plays</b>: swipe a tile sideways to skip to its next clip (⚙ Settings can turn that off). Tap a tile's ⋯ for <b>📌 Pin this tile</b> (it keeps its clip, round and round, while the others move on) and <b>🏷 Show a category or playlist…</b> (switch what the wall plays without leaving it; pinned tiles stay).<br>
 • In 🔒 private mode, the Wall tab shows the private area's clips and playlists.
 """),
         Topic("playlists", "📃", "Playlists", """

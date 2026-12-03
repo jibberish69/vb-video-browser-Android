@@ -327,6 +327,16 @@ class ZoomState {
  * Clip wall order: shuffled, every clip once before any repeats, and not a video that is
  * already on screen when that can be avoided.
  */
+/** ▦ Small rules of the clip wall. */
+object WallMath {
+    /** A sideways swipe on a wall tile moves it on once it's gone a quarter of the tile's width. */
+    fun skips(dx: Float, width: Int): Boolean = width > 0 && kotlin.math.abs(dx) >= width * 0.25f
+
+    /** How many tiles a wall starts with: what this playlist had last ([remembered], 0 if none), else [usual]; never more than the clips. */
+    fun startTiles(remembered: Int, usual: Int, clips: Int, max: Int): Int =
+        minOf((if (remembered > 0) remembered else usual).coerceIn(1, max), clips)
+}
+
 class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private val shuffle: Boolean = true, private val random: java.util.Random = java.util.Random()) {
     private var all = items.toList()
     private var list = order()

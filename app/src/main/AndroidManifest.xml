@@ -95,6 +95,9 @@
         <activity
             android:name=".clips.ClipsActivity"
             android:exported="false" />
+        <activity
+            android:name=".clips.SortActivity"
+            android:exported="false" />
 
         <activity
             android:name=".ui.WallActivity"

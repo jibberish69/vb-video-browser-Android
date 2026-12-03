@@ -78,6 +78,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private var wall: WallQueue<ClipRef>? = null
     /** "▶ Play these in order" (My clips): one tile that moves on from each clip, whatever the wall's repeat setting. */
     private var wallInOrder = false
+    /** What the wall shows: ★ at least, the search words, 🏷 one category, ▦ one playlist (its id). */
+    private var wallMinStars = 0
+    private var wallQuery = ""
+    private var wallTag = ""
+    private var wallPlaylist: String? = null
     private var rotationLocked = false
     /** ＋ Play next: the tile the picked video is queued on (else the picker adds or replaces a tile). */
     private var pickFor: VideoTile? = null
@@ -612,31 +617,97 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** [tag]: 🏷 only clips with this tag, kept apart from [query]'s words (a tag may have spaces: "best of"). */
     private fun startWall(minStars: Int, query: String, inOrder: Boolean, tag: String = ""): Boolean {
-        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
-        val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
-            (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
-            else Store.allClips(private = isPrivate)
+        wallMinStars = minStars; wallQuery = query; wallTag = tag; wallInOrder = inOrder
         // ▦ From the Wall tab, one playlist: only its videos' clips.
-        val inList = intent.getStringExtra(EXTRA_PLAYLIST)?.let { id -> Store.playlist(id)?.videos?.map { it.key }?.toSet() ?: emptySet() }
-        val clips = pool.filter { c ->
-            (inList == null || c.video.key in inList) &&
-            // ★ A shortcut made while ratings were on asks for stars: only counted while they still are.
-            c.clip.rating >= (if (Prefs.clipStars) minStars else 0) && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
-                (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
-            }
-        }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
+        wallPlaylist = intent.getStringExtra(EXTRA_PLAYLIST)
+        val clips = wallClips()
         if (clips.isEmpty()) {
             Toast.makeText(this, "No clips to show yet. Save some with ✂ in the player.", Toast.LENGTH_LONG).show()
             return false
         }
         val q = WallQueue(clips, { it.video.key }, shuffle = !inOrder)
         wall = q
-        wallInOrder = inOrder
-        val n = if (inOrder) 1 else minOf(Prefs.wallTiles.coerceIn(1, TileMath.MAX_TILES), clips.size)
+        // ▦ A playlist's wall starts with as many tiles as it had when last left.
+        val n = if (inOrder) 1 else WallMath.startTiles(wallPlaylist?.let { Prefs.wallTilesFor(it) } ?: 0, Prefs.wallTiles, clips.size, TileMath.MAX_TILES)
         for (c in q.firstPicks(n)) addTile().openWall(c)
         paintAllSound()
         return true
+    }
+
+    /** The clips the wall plays now: as asked when it began, or 🏷 / ▦ as chosen since. */
+    private fun wallClips(): List<ClipRef> {
+        val words = wallQuery.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
+        val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
+            (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
+            else Store.allClips(private = isPrivate)
+        val inList = wallPlaylist?.let { id -> Store.playlist(id)?.videos?.map { it.key }?.toSet() ?: emptySet() }
+        val tag = wallTag
+        return pool.filter { c ->
+            (inList == null || c.video.key in inList) && c.video.key !in wallGone &&
+            // ★ A shortcut made while ratings were on asks for stars: only counted while they still are.
+            c.clip.rating >= (if (Prefs.clipStars) wallMinStars else 0) && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
+                (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
+            }
+        }.let { list -> if (wallInOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
+    }
+
+    /**
+     * 🏷 / ▦ While the wall plays: another category ([tag], "" for every one) or playlist ([playlist],
+     * null for every clip). Each tile not 📌 pinned moves on to one of those clips.
+     */
+    internal fun showOnWall(tag: String, playlist: String?) {
+        if (wall == null) return
+        val was = Triple(wallTag, wallPlaylist, wall)
+        rememberWallTiles()
+        wallTag = tag; wallPlaylist = playlist
+        val clips = wallClips()
+        if (clips.isEmpty()) {
+            wallTag = was.first; wallPlaylist = was.second
+            Toast.makeText(this, "No clips there", Toast.LENGTH_SHORT).show()
+            return
+        }
+        wall = WallQueue(clips, { it.video.key }, shuffle = !wallInOrder)
+        grid.order.filter { !it.pinned }.forEach { t -> nextClip(t)?.let { t.openWall(it) } ?: onClose(t) }
+        Toast.makeText(this, wallLabel(), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun wallLabel(): String = listOfNotNull(
+        wallPlaylist?.let { Store.playlist(it)?.name }?.let { "📃 $it" },
+        wallTag.takeIf { it.isNotEmpty() }?.let { "#$it" },
+    ).joinToString(" · ").ifEmpty { "✂ Every clip" }
+
+    /** ▦ A playlist's wall: how many tiles it has, for next time. */
+    private fun rememberWallTiles() {
+        val id = wallPlaylist ?: return
+        if (wall != null && !wallInOrder && grid.order.isNotEmpty()) Prefs.setWallTilesFor(id, grid.order.size)
+    }
+
+    /** 🎯 Auto-framing on or off for [tiles] (experimental: it looks at the picture about once a second). */
+    private fun setAutoFrame(tiles: List<VideoTile>, on: Boolean) {
+        tiles.forEach { it.autoFrame = on }
+        val remote = on && tiles.any { it.ref?.isRemote == true }
+        Toast.makeText(this, when {
+            !on -> "Auto-frame off: pinch to zoom as usual"
+            remote -> "🎯 Auto-frame on. PC videos fill the tile, centred: following the action needs a video on the phone"
+            else -> "🎯 Auto-frame on: the picture fills the tile and follows faces and movement. Pinch to take over"
+        }, Toast.LENGTH_LONG).show()
+    }
+
+    /** 🏷 / ▦ Choose what the wall shows: every clip, a category, or a playlist. */
+    private fun chooseWallShow() {
+        val tags = Store.allClips(private = isPrivate).flatMap { it.clip.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
+        val lists = Store.playlists(private = isPrivate).filter { p -> p.videos.any { Store.loopableClips(it.key).isNotEmpty() } }
+        val labels = ArrayList<String>(); val picks = ArrayList<Pair<String, String?>>()
+        labels += "✂ Every clip"; picks += "" to null
+        tags.forEach { (t, n) -> labels += "🏷 #$t ($n)"; picks += t to null }
+        lists.forEach { p -> labels += "📃 ${p.name}"; picks += "" to p.id }
+        val d = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Show on the wall (now: ${wallLabel()})")
+            .setItems(labels.toTypedArray()) { _, i -> picks[i].let { (t, p) -> showOnWall(t, p) } }
+            .create()
+        app.videobrowser.player.ui.PrivacyDialogs.protect(d, this)
+        d.show()
     }
 
     override fun wallRepeats() = Prefs.wallRepeat && !wallInOrder
@@ -672,11 +743,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     private fun renewThenOpen(tile: VideoTile, ref: VideoRef) {
+        // Something else opened in the tile meanwhile: that stays, and the queued video waits for nothing.
+        val asked = tile.opens
         Thread {
             val fresh = runCatching { app.videobrowser.player.pc.PcBrowser.fresh(this, ref, andFollow = false) }
             runOnUiThread {
                 fresh.getOrNull()?.let { app.videobrowser.player.pc.PcBrowser.follow(it) }
-                if (isDestroyed || tile !in grid.order) return@runOnUiThread
+                if (isDestroyed || tile !in grid.order || tile.opens != asked) return@runOnUiThread
                 fresh.exceptionOrNull()?.message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
                 tile.open(fresh.getOrNull() ?: ref)
             }
@@ -1231,7 +1304,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (tile.mode == VideoTile.Mode.WALL) {
             m.add(2, "⏭", "Next clip")
             if (!wallInOrder) m.add(21, "🔁", "Repeat each clip until ⏭", MoreMenu.onOff(Prefs.wallRepeat))
+            m.add(MORE_PIN, "📌", if (tile.pinned) "Unpin this tile" else "Pin this tile (keeps its clip)")
+            m.add(MORE_WALL_SHOW, "🏷", "Show a category or playlist…", wallLabel())
         }
+
+        m.add(MORE_AUTOFRAME, "🎯", "Auto-frame: follow the action (test)", MoreMenu.onOff(tile.autoFrame))
+        if (grid.order.size > 1) m.add(MORE_AUTOFRAME_ALL, "🎯", if (grid.order.all { it.autoFrame }) "Auto-frame: off for every tile" else "Auto-frame every tile (test)")
 
         m.section("▶ Playback")
         m.add(3, "⏱", if (inEdit) "This part's speed" else "Speed", app.videobrowser.player.util.Format.speed(speed))
@@ -1337,6 +1415,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             MORE_GRID -> showSaveGrid()
             MORE_NIGHT -> setNightSound(!Prefs.nightSound)
             MORE_QUEUE -> showQueue()
+            MORE_AUTOFRAME -> setAutoFrame(listOf(tile), !tile.autoFrame)
+            MORE_AUTOFRAME_ALL -> setAutoFrame(grid.order, !grid.order.all { it.autoFrame })
+            MORE_PIN -> { tile.pinned = !tile.pinned; Toast.makeText(this, if (tile.pinned) "📌 This tile keeps its clip" else "This tile moves on again", Toast.LENGTH_SHORT).show() }
+            MORE_WALL_SHOW -> chooseWallShow()
             MORE_SAVED_EDITS -> tile.ref?.let { video ->
                 if (tile.mode == VideoTile.Mode.NORMAL && !privateRefused() && allowed(video)) {
                     leavingForOwnScreen = true
@@ -2294,6 +2376,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // 🧩 Where the videos were left: the home-screen widget carries on from there.
         if (!isPrivate) { app.videobrowser.player.ui.ContinueWidget.update(this); app.videobrowser.player.ui.Shortcuts.update(this) }
         if (isPrivate) guard.stop()
+        rememberWallTiles()
         if (::root.isInitialized) { root.removeCallbacks(syncTick); root.removeCallbacks(watchDecoders) }
         // 🎧 ⚙ Keep playing the sound: the video with sound plays on (sound only); the others pause.
         // Not when the small window was closed: that's stopping the video.
@@ -2339,6 +2422,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         internal const val MORE_NIGHT = 71
         internal const val MORE_QUEUE = 72
         internal const val MORE_SAVED_EDITS = 73
+        internal const val MORE_PIN = 74
+        internal const val MORE_WALL_SHOW = 75
+        internal const val MORE_AUTOFRAME = 76
+        internal const val MORE_AUTOFRAME_ALL = 77
         /** 📉 How often the decoders are looked at. */
         private const val WATCH_MS = 2_000L
         /** 🔗 How often the videos in sync are brought together. */
