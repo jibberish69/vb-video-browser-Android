@@ -1,6 +1,7 @@
 package app.videobrowser.player
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -97,6 +98,25 @@ class CaptionRenderIntegrationTest {
         Privacy.unlock(decoy = true)
         assertNotNull(Exports.authorizationError(job, app))
         assertEquals(cue, job.render!!.edit.parts.single().clipCaptions.single())
+    }
+
+    @Test fun serviceRejectsAQueuedSourceThatBecamePrivateWhileLockedBeforeReadingIt() {
+        val original = Store.saveEdit(edit())
+        assertTrue(Exports.start(app, original))
+        val job = Exports.job(original.id)!!
+        Store.setPrivate(listOf(source), true)
+        val service = Robolectric.buildService(ExportService::class.java,
+            Intent(app, ExportService::class.java).setAction(ExportService.ACTION_START))
+        try {
+            service.create().startCommand(0, 1)
+            assertNull(Exports.current)
+            assertEquals(0, Exports.active())
+            assertTrue(Exports.last!!.private)
+            assertEquals("Unlock the private area and queue this export again.", Exports.last!!.error)
+            assertFalse(java.io.File(app.cacheDir, job.madeName).exists())
+            assertEquals(original, Store.edit(original.id))
+            assertEquals(cue, job.render!!.edit.parts.single().clipCaptions.single())
+        } finally { service.destroy() }
     }
 
     @Test fun clipOnlyEditUsesCompositionAndCannotDropCaptionsThroughGifOrCopy() {

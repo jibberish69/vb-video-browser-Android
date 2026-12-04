@@ -491,7 +491,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
                 setOnClickListener { play(start) }
                 named("timeline:strip$i")
                 ThumbLoader.load(this, p.video, p.start)
-            }, lp(0, MATCH, shownLen.coerceAtLeast(1).toFloat()).apply { marginEnd = if (fadeMs > 0) dp(3) else dp(1) })
+            }, lp(0, MATCH, (shownLen.coerceAtLeast(1) / 1000.0).toFloat()).apply { marginEnd = if (fadeMs > 0) dp(3) else dp(1) })
         }
     }
 
