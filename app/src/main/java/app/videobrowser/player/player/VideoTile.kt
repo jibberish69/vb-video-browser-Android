@@ -292,6 +292,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private val playButton: ImageView
     private val soundButton: ImageView
     private val nextButton: ImageView
+    /** ▦ The wall's own big ▶ and ⏭ (spread across a small tile; the bar's own stay at its start elsewhere). */
+    private var wallPlay: ImageView? = null
+    private fun wallPlayButton(): ImageView = wallPlay ?: context.iconButton(R.drawable.ic_pause, "Play or pause") { togglePlay() }.named("tile:wallplay").also { wallPlay = it }
+    private val wallNextButton: ImageView by lazy { context.iconButton(R.drawable.ic_next, "Next clip") { next() }.named("tile:wallnext") }
+    private fun paintWallPlay(playing: Boolean = player.playWhenReady) {
+        wallPlay?.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        wallPlay?.contentDescription = if (playing) "Pause" else "Play"
+    }
     private val jumpBack: ImageView
     private val jumpAhead: ImageView
     private val time: TextView
@@ -1871,6 +1879,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun setPlayIcon(playing: Boolean) {
         playButton.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
         playButton.contentDescription = if (playing) "Pause" else "Play"
+        paintWallPlay(playing)
         paintFrameSteps(playing)
     }
 
@@ -2030,11 +2039,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         backButton.visibility = if (host.isFirst(this)) VISIBLE else GONE
         helpButton.visibility = if (host.isFirst(this) && !compact) VISIBLE else GONE
         nextButton.visibility = if (mode != Mode.NORMAL) VISIBLE else GONE
+        playButton.visibility = VISIBLE
         compactSlot.removeAllViews()
         buttonsRow.removeAllViews()
         val c = context
         val more = c.iconButton(R.drawable.ic_more, "More: everything else for this video") { host.onMore(this, it) }.named("tile:more")
-        narrow = compact && width in 1 until dp(330)
+        // ▦ On the clip wall a small tile's seek bar is too small to use: big buttons take its place.
+        narrow = compact && (width in 1 until dp(330) || mode == Mode.WALL)
         seek.visibility = if (narrow) GONE else VISIBLE
         thinLine.visibility = if (narrow) VISIBLE else GONE
         if (narrow) {
@@ -2042,6 +2053,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             // for how far along, and the jumps on a row below when the tile is tall enough.
             thinLine.progress = seek.progress
             fun spread(v: View) { compactSlot.addView(v, lp(0, WRAP, 1f)) }
+            if (mode == Mode.WALL) {
+                // ▶ ⏭ 🔊 ✕ ⋯ spread across the tile, each easy to hit.
+                playButton.visibility = GONE
+                nextButton.visibility = GONE
+                spread(wallPlayButton().also { paintWallPlay() })
+                spread(wallNextButton)
+            }
             spread(soundButton)
             if (many) spread(c.iconButton(R.drawable.ic_close, "Close this video") { host.onClose(this@VideoTile) }.named("tile:close"))
             spread(more)
@@ -2052,12 +2070,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             jumpAhead.visibility = GONE
             val tall = height == 0 || height >= dp(190)
             buttonsRow.visibility = if (tall) VISIBLE else GONE
+            // ＋ stays in sight on the clip wall's first tile: below with the jumps, or in the row when there's no room below.
+            val add = if (mode == Mode.WALL && host.isFirst(this)) c.iconButton(R.drawable.ic_add, "Add videos") { host.onAdd(this@VideoTile) }.named("tile:add") else null
             if (tall) {
                 val back = backSecs()
                 val ahead = fwdSecs()
                 buttonsRow.addView(c.barButton("−$back", "Back $back seconds") { seekBy(-back * 1000L) }.named("tile:back"), lp(0, WRAP, 1f))
+                add?.let { buttonsRow.addView(it, lp(0, WRAP, 1f)) }
                 buttonsRow.addView(c.barButton("+$ahead", "Ahead $ahead seconds") { seekBy(ahead * 1000L) }.named("tile:ahead"), lp(0, WRAP, 1f))
-            }
+            } else add?.let { compactSlot.addView(it, compactSlot.childCount - 1, lp(0, WRAP, 1f)) }
             return
         }
         (compactSlot.layoutParams as LinearLayout.LayoutParams).apply { width = WRAP; weight = 0f }

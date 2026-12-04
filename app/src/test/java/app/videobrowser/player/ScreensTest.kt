@@ -3588,6 +3588,25 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun smallWallTilesGetBigButtonsInsteadOfASeekBar() {
+        for (i in 0 until 8) Store.addClip(ref(i), 1_000, 4_000, 1, 0, null)
+        Prefs.wallTiles = 4
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle(); tick(500); idle()
+        assertEquals(4, a.tiles.size)
+        for (t in a.tiles) {
+            // ▶ ⏭ 🔊 ✕ ⋯ spread across the tile; no seek bar too small to use.
+            assertTrue("big play", t.findNamed("tile:wallplay") != null && t.findNamed("tile:wallnext") != null)
+            assertTrue("close", t.findNamed("tile:close") != null)
+        }
+        val t = a.tiles[0]
+        t.findNamed("tile:wallplay")!!.performClick(); idle()
+        assertFalse("paused by the big button", t.player.playWhenReady)
+        assertEquals("Play", t.findNamed("tile:wallplay")!!.contentDescription)
+        shot(a, "71-wall-big-buttons")
+        a.finish()
+    }
+
     @Test fun loopedClipsCanBeSavedAsANewVideoFile() {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val v = ref(0)
