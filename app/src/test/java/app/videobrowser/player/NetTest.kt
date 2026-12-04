@@ -43,6 +43,22 @@ class NetTest {
         assertEquals("http://192.168.1.20:8200/MediaItems/22.mp4", v.url)
         assertEquals(62_500L, v.durationMs); assertEquals(1_048_576L, v.size); assertEquals(1080, v.height)
         assertEquals(3_723_000L, DlnaXml.duration("1:02:03"))
+        // 📄 A big folder, page by page: this server sends at most 100 at a time (fewer than asked) and says there are 250.
+        fun page(start: Int, n: Int, total: Int?) = """<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:BrowseResponse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"><Result>${DlnaXml.escape(
+            "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
+                (start until start + n).joinToString("") { "<item id=\"v$it\"><dc:title>Clip $it</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"http-get:*:video/mp4:*\">http://nas/$it.mp4</res></item>" } +
+                "</DIDL-Lite>")}</Result><NumberReturned>$n</NumberReturned>${total?.let { "<TotalMatches>$it</TotalMatches>" } ?: ""}</u:BrowseResponse></s:Body></s:Envelope>"""
+        val asked = ArrayList<Int>()
+        val all = DlnaXml.allPages(500, 20_000) { start, _ -> asked += start; page(start, minOf(100, 250 - start), 250) }
+        assertEquals(250, all.size)
+        assertEquals("Clip 249", all.last().title)
+        assertEquals(listOf(0, 100, 200), asked)
+        // One that doesn't say its total: a short page is the last.
+        asked.clear()
+        val some = DlnaXml.allPages(50, 20_000) { start, _ -> asked += start; page(start, if (start < 100) 50 else 20, null) }
+        assertEquals(120, some.size); assertEquals(listOf(0, 50, 100), asked)
+        // And never more than the limit.
+        assertEquals(300, DlnaXml.allPages(100, 300) { start, count -> page(start, count, 10_000) }.size)
         assertEquals(0L, DlnaXml.duration("soon"))
     }
 
