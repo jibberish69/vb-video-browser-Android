@@ -77,6 +77,7 @@ object CatalogUi {
         withModel(a) {
             var stopped = false
             var failed = 0
+            var interrupted = 0
             val d = shown(a, AlertDialog.Builder(a).setTitle("🔎 Looking through ${todo.size} video${if (todo.size == 1) "" else "s"}")
                 .setMessage("Starting…").setPositiveButton("Hide", null)
                 .setNegativeButton("Stop") { _, _ -> stopped = true; Catalog.cancel() }.create())
@@ -84,7 +85,7 @@ object CatalogUi {
                 if (stopped || a.isDestroyed) return
                 if (i >= todo.size) {
                     if (d.isShowing) d.dismiss()
-                    summary(a, videos, failed)
+                    summary(a, videos, failed, interrupted)
                     onDone()
                     return
                 }
@@ -94,7 +95,8 @@ object CatalogUi {
                         if (d.isShowing) d.setMessage("Video ${i + 1} of ${todo.size} · ${(scan.progress * 100).toInt()} %\nIt goes on if you hide this.")
                         return@scan
                     }
-                    if (scan.failed != null) failed++
+                    // A scan stopped for another video (one started in the player meanwhile) counts as not looked through.
+                    if (scan.cancelled) interrupted++ else if (scan.failed != null) failed++
                     next(i + 1)
                 }
             }
@@ -103,13 +105,14 @@ object CatalogUi {
     }
 
     /** What was found in [videos]: how many have action, and their close-ups (saved as clips with one tap). */
-    internal fun summary(a: Activity, videos: List<VideoRef>, failed: Int): AlertDialog {
+    internal fun summary(a: Activity, videos: List<VideoRef>, failed: Int, interrupted: Int = 0): AlertDialog {
         val found = videos.mapNotNull { r -> Catalog.stretches(a, r)?.let { r to it } }
         val withAction = found.count { (_, s) -> s.any { it.kind == CatalogMath.Kind.ACTION } }
         val closeUps = found.sumOf { (_, s) -> s.count { it.kind == CatalogMath.Kind.CLOSE_GENITALS || it.kind == CatalogMath.Kind.CLOSE_HIPS } }
         val msg = buildString {
             append("${found.size} video${if (found.size == 1) "" else "s"} looked through: the action found in $withAction, $closeUps close-up${if (closeUps == 1) "" else "s"}.")
             if (failed > 0) append("\n\n$failed couldn't be read.")
+            if (interrupted > 0) append("\n\n$interrupted ${if (interrupted == 1) "was" else "were"} stopped to look at another video first: ask again to look ${if (interrupted == 1) "at it" else "at them"} too.")
             append("\n\nIn the player, ⋯ → What's in this video shows each one, and ✂ Keep the action takes out its breaks.")
         }
         val b = AlertDialog.Builder(a).setTitle("🔎 Done").setMessage(msg)

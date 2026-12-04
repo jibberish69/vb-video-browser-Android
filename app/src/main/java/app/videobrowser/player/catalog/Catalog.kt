@@ -109,7 +109,8 @@ object Catalog {
                         val n = ((duration + step - 1) / step).toInt().coerceAtLeast(1)
                         val out = ArrayList<CatalogMath.Look>(n)
                         for (i in 0 until n) {
-                            if (scan.cancelled) return@execute
+                            // Stopped (by its owner, or for another video): it ends here, and its watchers hear so.
+                            if (scan.cancelled) { scan.failed = STOPPED; return@execute }
                             val at = minOf(i * step, (duration - 200).coerceAtLeast(0))
                             f.at(at)?.let { frame -> out += CatalogMath.look(at, d.regions(frame, at)) }
                             scan.progress = (i + 1f) / n
@@ -132,6 +133,9 @@ object Catalog {
     }
 
     fun cancel() { current?.cancelled = true }
+
+    /** What a scan that was stopped before the end says (it's [Scan.done], with nothing saved). */
+    const val STOPPED = "Stopped"
 
     /** The phone's own frame reader: the picture at a time, small (it's only looked at, not shown). */
     private class RetrieverFrames(c: Context, ref: VideoRef) : Frames {

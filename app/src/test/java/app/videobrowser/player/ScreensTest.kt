@@ -1902,6 +1902,25 @@ class ScreensTest {
             while ((first == 0 || second == 0) && System.currentTimeMillis() < until) idle(2)
             assertEquals(1, first); assertEquals(1, second)
             assertTrue(Catalog.looks(app, r.key) != null)
+            // Another video asked for while one is being looked at: the first stops, and says it has ended.
+            val gate2 = java.util.concurrent.CountDownLatch(1)
+            Catalog.frames = { _, _ ->
+                object : Catalog.Frames {
+                    override fun at(ms: Long): android.graphics.Bitmap { gate2.await(); return android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888) }
+                    override fun close() {}
+                }
+            }
+            val (r2, r3) = ref(2) to ref(3)
+            Catalog.forget(app, r2.key); Catalog.forget(app, r3.key)
+            var stopped: Catalog.Scan? = null; var other = 0
+            Catalog.scan(app, r2) { if (it.done) stopped = it }
+            Catalog.scan(app, r3) { if (it.done) other++ }
+            gate2.countDown()
+            val until2 = System.currentTimeMillis() + 20_000
+            while ((stopped == null || other == 0) && System.currentTimeMillis() < until2) idle(2)
+            assertTrue("the first scan ended", stopped != null && stopped!!.cancelled && stopped!!.failed == Catalog.STOPPED)
+            assertEquals(1, other)
+            assertTrue(Catalog.looks(app, r2.key) == null && Catalog.looks(app, r3.key) != null)
         } finally {
             gate.countDown()
             Catalog.detector = realDetector; Catalog.frames = realFrames
