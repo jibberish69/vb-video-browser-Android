@@ -687,15 +687,20 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         showPreview(p)
     }
 
+    /** PC videos given a new link here (the timeline's own parts keep the one they were saved with). */
+    private val renewedLinks = HashMap<String, app.videobrowser.player.data.VideoRef>()
+
     /** Which preview was asked for last: a renewed link arriving late only plays if it's still that one. */
     private var previewGen = 0
 
-    private fun showPreview(p: EditPart) {
+    private fun showPreview(asked: EditPart) {
         previewBox.visibility = View.VISIBLE
         preview.loop = true
         val gen = ++previewGen
-        // A PC video whose link ran out gets a new one first (off the main thread), as the player does.
-        val v = p.video
+        // A PC video whose link ran out gets a new one first (off the main thread), as the player does;
+        // once renewed, later previews of that video use the new link.
+        val v = renewedLinks[asked.video.key]?.takeIf { it.uri != asked.video.uri && asked.video.isRemote } ?: asked.video
+        val p = if (v === asked.video) asked else asked.copy(video = v)
         if (!v.isRemote || !app.videobrowser.player.pc.PcBrowser.isSignedIn(this) || !app.videobrowser.player.pc.PcBrowser.stale(this, v)) {
             // As the job will make it: the part's own speed, volume and zoom.
             preview.playParts(listOf(p))
@@ -705,6 +710,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         Thread {
             val fresh = runCatching { app.videobrowser.player.pc.PcLinks.renewParts(ctx, listOf(p)).first() }.getOrDefault(p)
             runOnUiThread {
+                if (fresh.video.uri != p.video.uri) renewedLinks[fresh.video.key] = fresh.video
                 if (gen != previewGen || isDestroyed || isFinishing || previewing == null || !::preview.isInitialized) return@runOnUiThread
                 preview.playParts(listOf(fresh))
             }
