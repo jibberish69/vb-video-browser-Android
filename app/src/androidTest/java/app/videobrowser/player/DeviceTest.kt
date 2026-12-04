@@ -898,6 +898,9 @@ class DeviceTest {
         val a = player(PlayerActivity.editIntent(ctx, e.id))
         val t = main { a.tiles.single() }
         waitFor("edit playing") { t.player.isPlaying }
+        // A slow emulator can be well into the first part before looking starts: from just before its clear middle.
+        main { t.player.seekTo(0, 500) }
+        Thread.sleep(100)
         data class Snap(val part: Int, val pos: Long, val dark: Float)
         val snaps = mutableListOf<Snap>()
         val end = SystemClock.uptimeMillis() + 15_000
