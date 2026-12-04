@@ -134,17 +134,38 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     private var nowBar: ProgressBar? = null
     private var nowStatus: android.widget.TextView? = null
 
+    /** PC videos given a new link here, used for later previews too (a job keeps the links it was given). */
+    private val renewedLinks = HashMap<String, app.videobrowser.player.data.VideoRef>()
+    /** Which preview was asked for last: a renewed link arriving late only plays if it's still that one. */
+    private var previewGen = 0
+
     private fun preview(j: Exports.Job, part: Int = -1) {
-        val parts = Exports.partsOf(j)
-        if (!canSee(j) || parts.isEmpty()) return
+        val all = Exports.partsOf(j)
+        if (!canSee(j) || all.isEmpty()) return
         previewJob = j.editId
         previewPart = part
+        val gen = ++previewGen
         val v = jobPreview ?: ClipPreview(this).apply { named("jobs:preview") }.also { jobPreview = it }
-        v.playParts(if (part in parts.indices) listOf(parts[part]) else parts)
+        val asked = (if (part in all.indices) listOf(all[part]) else all)
+            .map { p -> renewedLinks[p.video.key]?.takeIf { p.video.isRemote && it.uri != p.video.uri }?.let { p.copy(video = it) } ?: p }
+        val pc = app.videobrowser.player.pc.PcBrowser
+        val stale = pc.isSignedIn(this) && asked.any { it.video.isRemote && pc.stale(this, it.video) }
+        if (!stale) { v.playParts(asked); paint(); return }
+        // A PC video whose link ran out gets a new one first, off the main thread.
+        val ctx = applicationContext
+        Thread {
+            val fresh = runCatching { app.videobrowser.player.pc.PcLinks.renewParts(ctx, asked) }.getOrDefault(asked)
+            runOnUiThread {
+                fresh.zip(asked).forEach { (f, a) -> if (f.video.uri != a.video.uri) renewedLinks[f.video.key] = f.video }
+                if (gen != previewGen || isDestroyed || isFinishing || previewJob != j.editId) return@runOnUiThread
+                v.playParts(fresh)
+            }
+        }.apply { isDaemon = true; name = "vb-job-preview-link" }.start()
         paint()
     }
 
     private fun stopPreview() {
+        previewGen++
         previewJob = null
         previewPart = -1
         jobPreview?.release()
