@@ -248,6 +248,11 @@ object Prefs {
         get() = sp.getBoolean("wallRepeat", true)
         set(v) = sp.edit().putBoolean("wallRepeat", v).apply()
 
+    /** ⏭ While a video plays, jump over the breaks the scene catalog found between the action. */
+    var skipBreaks: Boolean
+        get() = sp.getBoolean("skipBreaks", false)
+        set(v) = sp.edit().putBoolean("skipBreaks", v).apply()
+
     /* ---------- gestures ---------- */
 
     val libraryActions = listOf("favorite" to "Favorite", "queue" to "Add to queue", "next" to "Play next", "menu" to "Quick actions", "off" to "Off")
@@ -426,7 +431,7 @@ object Prefs {
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
         "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
-        "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse",
+        "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
     )
 
     /**

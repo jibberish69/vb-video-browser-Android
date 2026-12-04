@@ -99,6 +99,50 @@ class CatalogTest {
         assertTrue(CatalogMath.spans(s, 0).isEmpty())
     }
 
+    @Test fun onlyTheCloseUpsCanBeKeptJoinedWhereTheyOverlap() {
+        val s = listOf(
+            CatalogMath.Stretch(0, 60_000, Kind.ACTION),
+            CatalogMath.Stretch(10_000, 20_000, Kind.CLOSE_HIPS),
+            CatalogMath.Stretch(19_000, 25_000, Kind.CLOSE_GENITALS),
+            CatalogMath.Stretch(40_000, 45_000, Kind.CLOSE_HIPS),
+        )
+        assertEquals(listOf(9_500L..25_500L, 39_500L..45_500L), CatalogMath.keep(s, 60_000, kinds = CatalogMath.CLOSE_UPS))
+        assertEquals(listOf(0L..60_000L), CatalogMath.keep(s, 60_000))
+    }
+
+    @Test fun breaksArePlayedOverOnlyWhenPlayingRunsIntoThem() {
+        val breaks = listOf(
+            CatalogMath.Stretch(0, 10_000, Kind.BREAK),
+            CatalogMath.Stretch(30_000, 32_000, Kind.BREAK), // too short to bother
+            CatalogMath.Stretch(50_000, 70_000, Kind.BREAK),
+        )
+        val k = CatalogMath.BreakSkipper()
+        // From the start: the opening break is jumped over.
+        assertEquals(10_000L, k.next(breaks, 0, playing = true, seeking = false))
+        assertEquals(null, k.next(breaks, 10_200, true, false))
+        assertEquals("short ones play", null, k.next(breaks, 30_000.also { k.next(breaks, 29_800, true, false) }, true, false))
+        // Playing on into the next one.
+        k.next(breaks, 49_800, true, false).let { assertEquals(null, it) }
+        assertEquals(70_000L, k.next(breaks, 50_000, true, false))
+        // Seeking back into it: it plays, all the way through.
+        assertEquals(null, k.next(breaks, 55_000, true, false))
+        assertEquals(null, k.next(breaks, 55_200, true, false))
+        assertEquals(null, k.next(breaks, 60_000.also { (55_400L..59_800L step 200).forEach { p -> k.next(breaks, p, true, false) } }, true, false))
+        // Out of it, then back in by playing again later (looped round): skipped again.
+        k.next(breaks, 71_000, true, false)
+        k.reset()
+        assertEquals(10_000L, k.next(breaks, 200, true, false))
+        // Paused in a break, or a break near its end: play on.
+        k.reset(); k.next(breaks, 0, false, false)
+        assertEquals(null, k.next(breaks, 200, false, false))
+        k.reset(); k.next(breaks, 68_400, true, false)
+        assertEquals(null, k.next(breaks, 68_600, true, false))
+        // Dragging the bar into a break: it's theirs to watch.
+        k.reset(); k.next(breaks, 49_800, true, false)
+        assertEquals(null, k.next(breaks, 50_000, true, true))
+        assertEquals(null, k.next(breaks, 50_200, true, false))
+    }
+
     @Test fun nothingSeenMeansNoStretches() {
         assertTrue(CatalogMath.stretches(emptyList(), 10_000).isEmpty())
         assertTrue(CatalogMath.keep(emptyList(), 10_000).isEmpty())

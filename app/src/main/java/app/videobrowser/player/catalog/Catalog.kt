@@ -44,11 +44,13 @@ object Catalog {
 
     /** Read once, then kept (the seek bar asks each time the controls show). */
     private val read = java.util.concurrent.ConcurrentHashMap<String, List<CatalogMath.Look>>()
+    /** Videos known not to be looked through yet (the player asks several times a second). */
+    private val notYet = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** What was found in the video [key] (null: not scanned yet). */
-    fun looks(c: Context, key: String): List<CatalogMath.Look>? = read[key] ?: runCatching {
+    fun looks(c: Context, key: String): List<CatalogMath.Look>? = read[key] ?: if (key in notYet) null else runCatching {
         val f = file(c, key)
-        if (!f.exists()) return null
+        if (!f.exists()) { notYet += key; return null }
         f.readLines().mapNotNull { line ->
             val p = line.split(',')
             if (p.size < 5) null else CatalogMath.Look(p[0].toLong(), p[1].toFloat(), p[2].toFloat(), p[3].toFloat(), p[4] == "1")
@@ -61,6 +63,7 @@ object Catalog {
         tmp.writeText(looks.joinToString("\n") { "${it.atMs},${it.nudity},${it.genitals},${it.hips},${if (it.faceOnly) 1 else 0}" })
         tmp.renameTo(file(c, key))
         read[key] = looks
+        notYet -= key
     }
 
     /** The video's stretches (action, breaks, close-ups), if it was scanned. */
@@ -72,7 +75,7 @@ object Catalog {
         }
 
     /** Forgets what was found (the video was deleted, or is to be scanned again). */
-    fun forget(c: Context, key: String) { read.remove(key); file(c, key).delete() }
+    fun forget(c: Context, key: String) { read.remove(key); notYet -= key; file(c, key).delete() }
 
     /** One look per [stepMs] through [ref]; [onChange] runs on the main thread as it goes and when done. */
     fun scan(c: Context, ref: VideoRef, onChange: (Scan) -> Unit): Scan {

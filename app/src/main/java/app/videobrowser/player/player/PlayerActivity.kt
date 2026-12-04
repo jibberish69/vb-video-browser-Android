@@ -736,23 +736,43 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         fun total(k: CatalogKind) = s.filter { it.kind == k }.sumOf { it.lengthMs }
         val action = s.filter { it.kind == CatalogKind.ACTION }
         val groin = s.count { it.kind == CatalogKind.CLOSE_GENITALS }; val hips = s.count { it.kind == CatalogKind.CLOSE_HIPS }
-        val msg = if (action.isEmpty()) "No action found in this video." else
+        val summary = if (action.isEmpty()) "No action found in this video." else
             "Action: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.ACTION))} in ${action.size} part${if (action.size == 1) "" else "s"}\n" +
             "Breaks between: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.BREAK))}\n" +
             "Close-ups: $groin of the groin, $hips of the hips"
-        val b = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔎 What's in this video").setMessage(msg)
-        if (action.isNotEmpty()) b.setPositiveButton("✂ Keep the action") { _, _ -> keepAction(tile, ref, s) }
-        if (groin + hips > 0) b.setNeutralButton("🏷 Save close-ups") { _, _ -> saveCloseUps(ref, s) }
+        // What can be done with it, as a list (one tap each), under what was found.
+        val choices = ArrayList<Pair<String, () -> Unit>>()
+        if (action.isNotEmpty()) choices += "✂ Keep the action (the breaks taken out)" to { keepAction(tile, ref, s) }
+        if (groin + hips > 0) {
+            choices += "🎯 Keep only the close-ups" to { keepAction(tile, ref, s, closeUps = true) }
+            choices += "🏷 Save the close-ups as clips" to { saveCloseUps(ref, s); Unit }
+        }
+        if (s.any { it.kind == CatalogKind.BREAK }) choices += "⏭ Skip the breaks while watching: ${if (Prefs.skipBreaks) "on" else "off"}" to {
+            Prefs.skipBreaks = !Prefs.skipBreaks
+            Toast.makeText(this, if (Prefs.skipBreaks) "⏭ Breaks are skipped as videos play (where they were looked through)" else "⏭ Breaks play as they are", Toast.LENGTH_SHORT).show()
+        }
+        val head = android.widget.TextView(this).apply {
+            text = "🔎 What's in this video\n\n$summary"
+            textSize = 16f
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p, p, p / 2)
+        }
+        val b = androidx.appcompat.app.AlertDialog.Builder(this).setCustomTitle(head)
+        if (choices.isNotEmpty()) b.setItems(choices.map { it.first }.toTypedArray()) { _, i -> choices[i].second() }
         b.setNegativeButton("Close", null)
         return shown(b.create())
     }
 
-    /** ✂ An edit of just the action (the breaks taken out), opened to check before saving it. */
-    internal fun keepAction(tile: VideoTile, ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>) {
-        val keep = app.videobrowser.player.catalog.CatalogMath.keep(s, ref.durationMs)
+    /**
+     * ✂ An edit of just the action (the breaks taken out), or 🎯 [closeUps] only the close-ups,
+     * opened to check before saving it.
+     */
+    internal fun keepAction(tile: VideoTile, ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>, closeUps: Boolean = false) {
+        val kinds = if (closeUps) app.videobrowser.player.catalog.CatalogMath.CLOSE_UPS else setOf(CatalogKind.ACTION)
+        val keep = app.videobrowser.player.catalog.CatalogMath.keep(s, ref.durationMs, kinds = kinds)
         if (keep.isEmpty()) return
         if (clipPanel.tile === tile) hideClips()
-        val name = EditPlan.uniqueName(ref.name.substringBeforeLast('.'), takenEditNames(), "action")
+        val name = EditPlan.uniqueName(ref.name.substringBeforeLast('.'), takenEditNames(), if (closeUps) "close-ups" else "action")
         val e = Edit(Store.newEditId(), name, keep.map { EditPart(ref, it.first, it.last) })
         tile.openEdit(e, atMs = 0, draft = true)
         onEdit(tile)

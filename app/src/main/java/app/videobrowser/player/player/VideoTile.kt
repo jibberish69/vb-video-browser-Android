@@ -2723,6 +2723,26 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         super.onDetachedFromWindow()
     }
 
+    /* ⏭ Skipping the breaks the scene catalog found (Prefs.skipBreaks). */
+    private var breaksOf: List<app.videobrowser.player.catalog.CatalogMath.Look>? = null
+    private var breaks: List<app.videobrowser.player.catalog.CatalogMath.Stretch> = emptyList()
+    private val skipper = app.videobrowser.player.catalog.CatalogMath.BreakSkipper()
+    private var breaksKey: String? = null
+    private fun skipBreak(pos: Long) {
+        val r = ref ?: return
+        val looks = app.videobrowser.player.catalog.Catalog.looks(context, r.key) ?: return
+        if (r.key != breaksKey) { breaksKey = r.key; skipper.reset() }
+        if (looks !== breaksOf) {
+            breaksOf = looks
+            breaks = app.videobrowser.player.catalog.Catalog.stretches(context, r).orEmpty()
+                .filter { it.kind == app.videobrowser.player.catalog.CatalogMath.Kind.BREAK }
+        }
+        val to = skipper.next(breaks, pos, player.isPlaying, seeking) ?: return
+        val len = to - pos
+        player.seekTo(to)
+        showBubble("⏭ Break skipped (${app.videobrowser.player.util.Format.dur(len)})", Gravity.CENTER)
+    }
+
     private fun tick() {
         val pos = player.currentPosition
         if (controlsShown) paintMarks()
@@ -2733,6 +2753,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         val l = loop
         if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) loopAround(l)
+        if (mode == Mode.NORMAL && l == null && Prefs.skipBreaks) skipBreak(pos) else skipper.reset()
         if (!seeking && controlsShown && mode == Mode.EDIT && SystemClock.elapsedRealtime() - lastStepAt > 1500) {
             // An edit: the whole edit's time (its parts at their speeds), the bar spanning all of it.
             val t = editPosition()

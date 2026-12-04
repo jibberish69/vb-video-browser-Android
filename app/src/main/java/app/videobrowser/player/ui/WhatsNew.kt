@@ -21,10 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("▦", "Clip wall: small tiles now show big ▶ ⏭ 🔊 ✕ buttons instead of a seek bar too small to use. The −/+ jumps are below when there's room."),
-        Line("🔎", "After 🔎 Find the action and close-ups, a band under the seek bar shows where they are: the action in orange, close-ups in pink."),
-        Line("📚", "Library: long-press several videos, then ⋯ → 🔎 Find the action and close-ups in these. They're looked through one after another, and every close-up can be saved as a clip in one tap."),
-        Line("🧩", "Timeline: a part's preview now plays at its own speed, volume and zoom, as it will be saved."),
+        Line("⏭", "Skip the breaks: once a video has been looked through (🔎), it can play straight through the action, jumping over the breaks between. Turn it on in ⋯ → What's in this video, or in Settings."),
+        Line("🎯", "Keep only the close-ups: an edit of just the groin and hips close-ups, next to ✂ Keep the action."),
+        Line("🔎", "What's in this video is now one short list of what you can do with what was found."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

@@ -1917,12 +1917,29 @@ class ScreensTest {
             assertTrue(spans.count { it.third == CatalogMath.ACTION_COLOUR } == 2 && spans.count { it.third == CatalogMath.CLOSE_COLOUR } == 1)
             val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
             assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Close-ups: 0 of the groin, 1 of the hips"))
+            /** Taps the choice in the results list that says [what]. */
+            fun choose(d: androidx.appcompat.app.AlertDialog, what: String) {
+                val lv = d.listView
+                val i = (0 until lv.adapter.count).first { lv.adapter.getItem(it).toString().contains(what) }
+                shadowOf(lv).performItemClick(i); idle()
+            }
             // 🏷 The close-up becomes a clip in its categories, once.
-            d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle()
+            choose(d, "Save the close-ups as clips")
             assertEquals(listOf(listOf("close-up", "hips")), Store.clips(r.key).map { it.tags })
             assertEquals(0, a.saveCloseUps(r, s))
+            // ⏭ Skip the breaks: turned on and off from the same list.
+            Prefs.skipBreaks = false
+            choose(a.showFound(t, r)!!, "Skip the breaks while watching: off")
+            assertTrue(Prefs.skipBreaks)
+            a.showFound(t, r)!!.listView.adapter.let { ad -> assertTrue((0 until ad.count).any { ad.getItem(it).toString() == "⏭ Skip the breaks while watching: on" }) }
+            Prefs.skipBreaks = false
+            // 🎯 Only the close-up: an edit of that one part.
+            choose(a.showFound(t, r)!!, "Keep only the close-ups")
+            assertEquals(VideoTile.Mode.EDIT, t.mode)
+            assertEquals(1, t.editParts.size)
+            assertEquals("Beach Day 2026 (close-ups)", t.edit!!.name)
             // ✂ Keep the action: an edit of the two stretches, opened to check.
-            a.showFound(t, r)!!.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+            choose(a.showFound(t, r)!!, "Keep the action")
             assertEquals(VideoTile.Mode.EDIT, t.mode)
             assertEquals(2, t.editParts.size)
             assertTrue("the break between is gone", t.editParts[0].end < t.editParts[1].start)
@@ -4048,7 +4065,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Clip wall: small tiles"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Skip the breaks: once a video"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)

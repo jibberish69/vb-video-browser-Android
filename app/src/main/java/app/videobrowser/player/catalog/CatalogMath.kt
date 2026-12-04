@@ -43,6 +43,44 @@ object CatalogMath {
     /** How far apart the looks are: once a second, less often in long videos (at most about 2,400 looks). */
     fun step(durationMs: Long): Long = maxOf(1000L, (durationMs / 2400 + 999) / 1000 * 1000)
 
+    val CLOSE_UPS = setOf(Kind.CLOSE_GENITALS, Kind.CLOSE_HIPS)
+
+    /**
+     * ⏭ The break to jump over at [posMs] while playing: one of [stretches] at least [minMs] long,
+     * with more than [leftMs] of it still to come. Null: play on.
+     */
+    fun breakAt(stretches: List<Stretch>, posMs: Long, minMs: Long = 4000, leftMs: Long = 1500): Stretch? =
+        stretches.firstOrNull { it.kind == Kind.BREAK && it.lengthMs >= minMs && posMs >= it.startMs && it.endMs - posMs > leftMs }
+
+    /**
+     * ⏭ Follows playback tick by tick and says where to jump to skip a break, but only a break that
+     * playing ran into: one the owner sought or resumed into is theirs to watch.
+     */
+    class BreakSkipper {
+        private var lastPos = -1L
+        private var spared = -1L
+
+        /** Playback was stopped or left (the next position is a fresh start). */
+        fun reset() { lastPos = -1; spared = -1 }
+
+        /** Where to seek to at [posMs] (null: play on). A tick is 200 ms; fast play covers a few seconds at most. */
+        fun next(breaks: List<Stretch>, posMs: Long, playing: Boolean, seeking: Boolean): Long? {
+            val prev = lastPos
+            lastPos = posMs
+            val b = breakAt(breaks, posMs)
+            if (b == null) {
+                if (breaks.none { it.kind == Kind.BREAK && posMs >= it.startMs && posMs < it.endMs }) spared = -1
+                return null
+            }
+            if (b.startMs == spared) return null
+            val jumped = if (prev < 0) posMs > 1500 else posMs < prev - 500 || posMs > prev + 3000
+            if (jumped || seeking) { spared = b.startMs; return null }
+            if (!playing) return null
+            lastPos = b.endMs
+            return b.endMs
+        }
+    }
+
     /** A close-up's clip: where it is, and the categories it goes in. */
     data class CloseUp(val startMs: Long, val endMs: Long, val tags: List<String>)
 
@@ -177,10 +215,11 @@ object CatalogMath {
 
     /**
      * ✂ Keep the action: the parts to keep, each widened by [padMs] (so a cut doesn't land on the
-     * first thrust), joined where they then touch. [dropped] removes stretches the owner turned down.
+     * first thrust), joined where they then touch. [dropped] removes stretches the owner turned down;
+     * [kinds] keeps other stretches instead (🎯 only the close-ups).
      */
-    fun keep(stretches: List<Stretch>, durationMs: Long, padMs: Long = 500, dropped: Set<Long> = emptySet()): List<LongRange> {
-        val parts = stretches.filter { it.kind == Kind.ACTION && it.startMs !in dropped }
+    fun keep(stretches: List<Stretch>, durationMs: Long, padMs: Long = 500, dropped: Set<Long> = emptySet(), kinds: Set<Kind> = setOf(Kind.ACTION)): List<LongRange> {
+        val parts = stretches.filter { it.kind in kinds && it.startMs !in dropped }.sortedBy { it.startMs }
             .map { max(0, it.startMs - padMs) to min(durationMs, it.endMs + padMs) }
         val out = ArrayList<Pair<Long, Long>>()
         for (p in parts) {
