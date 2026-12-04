@@ -87,6 +87,18 @@ class CatalogTest {
         assertTrue(s.none { it.kind == Kind.BREAK })
     }
 
+    @Test fun theBandUnderTheBarShowsActionThenCloseUpsAndLeavesBreaksBare() {
+        val s = listOf(
+            CatalogMath.Stretch(0, 10_000, Kind.BREAK),
+            CatalogMath.Stretch(10_000, 50_000, Kind.ACTION),
+            CatalogMath.Stretch(20_000, 30_000, Kind.CLOSE_HIPS),
+            CatalogMath.Stretch(50_000, 100_000, Kind.BREAK),
+        )
+        val spans = CatalogMath.spans(s, 100_000)
+        assertEquals(listOf(Triple(0.1f, 0.5f, CatalogMath.ACTION_COLOUR), Triple(0.2f, 0.3f, CatalogMath.CLOSE_COLOUR)), spans)
+        assertTrue(CatalogMath.spans(s, 0).isEmpty())
+    }
+
     @Test fun nothingSeenMeansNoStretches() {
         assertTrue(CatalogMath.stretches(emptyList(), 10_000).isEmpty())
         assertTrue(CatalogMath.keep(emptyList(), 10_000).isEmpty())

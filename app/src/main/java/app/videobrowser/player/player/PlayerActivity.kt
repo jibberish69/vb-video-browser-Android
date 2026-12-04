@@ -745,6 +745,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if (isDestroyed) return@scan
             if (!scan.done) { if (d.isShowing) d.setMessage("${(scan.progress * 100).toInt()} % looked at. It goes on if you hide this."); return@scan }
             if (d.isShowing) d.dismiss()
+            // 🔎 The band under the bar shows what was found at once.
+            grid.order.filter { it.ref?.key == ref.key }.forEach { it.paintMarks() }
             when {
                 scan.cancelled -> Unit
                 scan.failed != null -> Toast.makeText(this, "Couldn't look through it: ${scan.failed}", Toast.LENGTH_LONG).show()

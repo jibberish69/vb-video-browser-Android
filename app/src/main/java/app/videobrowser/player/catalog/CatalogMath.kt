@@ -52,6 +52,18 @@ object CatalogMath {
             .filter { s -> existing.none { kotlin.math.abs(it.first - s.startMs) < 1000 && kotlin.math.abs(it.last - s.endMs) < 1000 } }
             .map { CloseUp(it.startMs, it.endMs, listOf("close-up", if (it.kind == Kind.CLOSE_GENITALS) "groin" else "hips")) }
 
+    const val ACTION_COLOUR = 0xCCFF7043.toInt()
+    const val CLOSE_COLOUR = 0xFFFF4081.toInt()
+
+    /** 🔎 The band under the seek bar: the action, then close-ups over it, as shares of [durationMs] with their colours. Breaks are left bare. */
+    fun spans(stretches: List<Stretch>, durationMs: Long): List<Triple<Float, Float, Int>> {
+        if (durationMs <= 0) return emptyList()
+        fun share(ms: Long) = (ms.toFloat() / durationMs).coerceIn(0f, 1f)
+        val order = listOf(Kind.ACTION, Kind.CLOSE_HIPS, Kind.CLOSE_GENITALS)
+        return stretches.filter { it.kind != Kind.BREAK }.sortedBy { order.indexOf(it.kind) }
+            .map { Triple(share(it.startMs), share(it.endMs), if (it.kind == Kind.ACTION) ACTION_COLOUR else CLOSE_COLOUR) }
+    }
+
     /** One region found in a frame: its label, how sure, and its box as parts of the frame (0..1). */
     data class Region(val label: String, val score: Float, val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
         val area: Float get() = max(0f, x2 - x1) * max(0f, y2 - y1)

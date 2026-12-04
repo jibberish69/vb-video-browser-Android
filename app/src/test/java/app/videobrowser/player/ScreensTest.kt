@@ -1909,6 +1909,10 @@ class ScreensTest {
             assertEquals("two stretches of action", 2, s.count { it.kind == CatalogMath.Kind.ACTION })
             assertEquals(1, s.count { it.kind == CatalogMath.Kind.CLOSE_HIPS })
             assertEquals(0, s.count { it.kind == CatalogMath.Kind.CLOSE_GENITALS })
+            // The band under the seek bar: both stretches of action, and the close-up over the first.
+            val spans = t.spansForTest()
+            assertEquals(3, spans.size)
+            assertTrue(spans.count { it.third == CatalogMath.ACTION_COLOUR } == 2 && spans.count { it.third == CatalogMath.CLOSE_COLOUR } == 1)
             val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
             assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Close-ups: 0 of the groin, 1 of the hips"))
             // 🏷 The close-up becomes a clip in its categories, once.

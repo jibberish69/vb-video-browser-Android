@@ -1120,10 +1120,16 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     /* ---------- 📍 marks ---------- */
 
     /** Ticks on the bar where this video is marked (playing it whole: the bar is the whole video). */
-    private fun paintMarks() {
+    internal fun paintMarks() {
         val r = ref
         seek.marks = if (mode == Mode.NORMAL && r != null) MarkMath.shares(Store.marks(r.key), duration()) else FloatArray(0)
+        // 🔎 Where the scene catalog found the action and close-ups (videos it has looked through).
+        seek.spans = if (mode == Mode.NORMAL && r != null) app.videobrowser.player.catalog.Catalog.stretches(context, r)
+            ?.let { app.videobrowser.player.catalog.CatalogMath.spans(it, duration().takeIf { d -> d > 0 } ?: r.durationMs) }.orEmpty() else emptyList()
     }
+
+    /** For tests: the catalog's band under the bar. */
+    internal fun spansForTest() = seek.spans
 
     /** Marks can be made and used: a whole video playing (not a clip loop, an edit or the wall). */
     fun canMark(): Boolean = mode == Mode.NORMAL && ref != null && !ref!!.uri.startsWith("android.resource:")
