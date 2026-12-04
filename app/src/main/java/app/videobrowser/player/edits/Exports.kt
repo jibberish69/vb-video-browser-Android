@@ -6,6 +6,7 @@ import androidx.core.content.ContextCompat
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.ExportPlan
 
@@ -53,6 +54,8 @@ object Exports {
         @Volatile internal var cancelled = false
         /** What it is made from, once it has started (its edit may be changed or deleted meanwhile). */
         @Volatile internal var parts: List<EditPart> = emptyList()
+        /** Frozen before entering the queue; later saved edits cannot replace its content. */
+        @Volatile internal var render: AcceptedRender? = null
         /**
          * The file it is made in, its own: a cancelled attempt still being put in place cleans up
          * after itself later, and must never delete a newer attempt's file for the same edit.
@@ -130,16 +133,14 @@ object Exports {
 
     /**
      * A video in a job's edit hidden since it was queued: the job is private from then on (it never
-     * becomes public again). True if any changed. Checked in the edit as saved (a waiting job reads
-     * it when it starts) and, once it has started, in the [Job.parts] it is made from, which go on
-     * being made even if the edit is deleted.
+     * becomes public again). The accepted source list remains authoritative even if a saved edit
+     * is changed or deleted while its export waits.
      */
     fun refreshPrivacy(): Boolean {
         var any = false
         for (j in waiting + listOfNotNull(current)) {
             if (j.private) continue
-            val e = Store.edit(j.editId)
-            if ((e != null && Store.isPrivateEdit(e)) || stillPrivate(j, j.parts)) { j.private = true; any = true }
+            if (stillPrivate(j, partsOf(j))) { j.private = true; any = true }
         }
         // Both copies must follow privacy changes; a replacement may have outlived the history.
         fun privateDone(d: Done): Done = if (!d.private &&
@@ -167,9 +168,15 @@ object Exports {
         fun moved(v: VideoRef) = v.key == from.key || v.uri == from.uri
         fun follow(parts: List<EditPart>?) = parts?.map { p -> if (moved(p.video)) p.copy(video = to) else p }
         for (j in waiting) {
-            if (j.grid?.any { moved(it.video) } != true && j.source?.any { moved(it.video) } != true && j.original?.let(::moved) != true) continue
+            val accepted = j.render
+            if (j.grid?.any { moved(it.video) } != true && j.source?.any { moved(it.video) } != true && j.original?.let(::moved) != true && accepted?.edit?.parts?.any { moved(it.video) } != true) continue
             j.grid = follow(j.grid)
             j.source = follow(j.source)
+            if (accepted != null) {
+                // This callback is the app's explicit byte-preserving rename/move path.
+                j.render = accepted.withSourceReferences(follow(accepted.edit.parts)!!)
+                j.parts = j.render!!.edit.parts
+            }
             if (j.original?.let(::moved) == true) j.original = to
             if (nowPrivate) j.private = true
             any = true
@@ -257,14 +264,43 @@ object Exports {
      * never becomes public on its own).
      */
     fun stillPrivate(job: Job, parts: List<EditPart>): Boolean =
-        job.private || parts.any { Store.isPrivateNow(it.video) }
+        job.private || parts.any { Store.isPrivateNow(it.video) || Store.isPrivateUri(it.video.uri) } ||
+            job.render?.edit?.layers?.music?.takeIf { it.isNotBlank() }?.let(Store::isPrivateUri) == true
+
+    /** Freezing editing choices never grants continuing access after a private lock. */
+    internal fun authorizationError(job: Job, context: Context): String? {
+        val parts = partsOf(job)
+        val privateInput = stillPrivate(job, parts) || parts.any { VideoFiles.isPrivateFile(context, it.video.uri) } ||
+            job.render?.edit?.layers?.music?.takeIf { it.isNotBlank() }?.let { VideoFiles.isPrivateFile(context, it) } == true
+        if (privateInput) job.private = true
+        return if (privateInput && (!Privacy.unlocked || Privacy.decoy))
+            "Unlock the private area and queue this export again." else null
+    }
 
     /** Saves [e] as a video file (or a GIF), after any already waiting, in the background with a notification. */
-    fun start(context: Context, e: Edit, options: ExportPlan.Options = ExportPlan.Options()) {
-        if (job(e.id) != null) return
-        waiting.addLast(Job(e.id, e.name, Store.isPrivateEdit(e), options))
+    fun start(context: Context, e: Edit, options: ExportPlan.Options = ExportPlan.Options()): Boolean {
+        if (job(e.id) != null) return false
+        val captured = runCatching { AcceptedRender.capture(e) }.getOrElse {
+            android.widget.Toast.makeText(context, "Cannot queue this edit: ${it.message}", android.widget.Toast.LENGTH_LONG).show()
+            return false
+        }
+        val queued = Job(e.id, e.name, Store.isPrivateEdit(e), options).apply {
+            render = captured
+            parts = captured.edit.parts
+        }
+        val problem = authorizationError(queued, context) ?: when {
+            e.parts.isEmpty() -> "Add a clip before exporting."
+            options.gif && e.hasLayers -> "Choose MP4 to include titles, captions and music."
+            else -> null
+        }
+        if (problem != null) {
+            android.widget.Toast.makeText(context, problem, android.widget.Toast.LENGTH_LONG).show()
+            return false
+        }
+        waiting.addLast(queued)
         changed()
         ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+        return true
     }
 
     /** 🧩 Saves 2–4 videos side by side as one ([parts], playing at once), with [sound]'s sound. */
@@ -309,9 +345,10 @@ object Exports {
 
     /**
      * 🧩 ⬇ Jobs: what a job will be made from, in order: its grid or video part, the parts it has
-     * started with, or (still waiting) its edit as saved now.
+     * started with, or its accepted edit snapshot. The Store fallback covers legacy in-memory
+     * jobs constructed before snapshot capture; new ordinary jobs always carry [Job.render].
      */
-    fun partsOf(j: Job): List<EditPart> = j.grid ?: j.source ?: j.parts.takeIf { it.isNotEmpty() } ?: Store.edit(j.editId)?.parts.orEmpty()
+    fun partsOf(j: Job): List<EditPart> = j.grid ?: j.source ?: j.render?.edit?.parts ?: j.parts.takeIf { it.isNotEmpty() } ?: Store.edit(j.editId)?.parts.orEmpty()
 
     fun cancel(context: Context, editId: String) {
         if (waiting.removeAll { it.editId == editId }) changed()

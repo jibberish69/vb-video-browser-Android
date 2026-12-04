@@ -66,6 +66,14 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
         library = LibraryPanel(this, pickMode = false, listener = this)
         val rootView = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
+            if (Store.writeBlocked) addView(android.widget.TextView(this@MainActivity).apply {
+                text = "Saved data needs attention. Automatic saves are paused to preserve the original file. " +
+                    (Store.lastError?.message ?: "This document could not be read.") + " Open Settings to restore a supported backup."
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(android.graphics.Color.rgb(105, 41, 30))
+                setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
+            })
             addView(library, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(NavBar(this@MainActivity, NavBar.Tab.VIDEOS))
         }

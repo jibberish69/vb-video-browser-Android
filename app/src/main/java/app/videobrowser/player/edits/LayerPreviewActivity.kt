@@ -45,6 +45,8 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
     private var loading: Thread? = null
     private var loadGeneration = 0
     private var previewEdit: Edit? = null
+    private var previewRevision: Edit? = null
+    private var previewAccepted: AcceptedRender? = null
     private var previewFactory: (() -> Composition)? = null
     private val handler = Handler(Looper.getMainLooper())
     private var pendingPosition: Long? = null
@@ -63,13 +65,32 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
     }
     private lateinit var video: PlayerView
     private val editId get() = intent.getStringExtra(PlayerActivity.EXTRA_EDIT).orEmpty()
-    private val checkEdit: () -> Unit = { if (readable() == null) { release(); finish() } }
+    private val checkEdit: () -> Unit = {
+        val current = readable()
+        if (current == null) { release(); finish() }
+        else if (!sameAcceptedContent(current)) timelineChanged()
+    }
+
+    private fun sameAcceptedContent(current: Edit): Boolean {
+        val revision = previewRevision ?: return true
+        val accepted = previewAccepted ?: return true
+        return TimelineHistory.sameContent(revision, current) && accepted.looks.all { (key, look) -> Store.look(key) == look }
+    }
+
+    private fun timelineChanged() {
+        release()
+        Toast.makeText(this, "Timeline changed. Open its preview again to see the current edit.", Toast.LENGTH_LONG).show()
+        finish()
+    }
 
     private fun readable(): Edit? {
         if (privateScreen && (!Privacy.unlocked || Privacy.decoy)) return null
-        return Store.edit(editId)?.takeIf { e -> e.parts.isNotEmpty() && (privateScreen || (e.parts + previewEdit?.parts.orEmpty()).none {
-            Store.isPrivateNow(it.video) || Store.isPrivateUri(it.video.uri) || VideoFiles.isPrivateFile(this, it.video.uri)
-        }) }
+        return Store.edit(editId)?.takeIf { e -> e.parts.isNotEmpty() && (privateScreen || (
+            (e.parts + previewEdit?.parts.orEmpty()).none {
+                Store.isPrivateNow(it.video) || Store.isPrivateUri(it.video.uri) || VideoFiles.isPrivateFile(this, it.video.uri)
+            } && listOfNotNull(e.layers.music, previewEdit?.layers?.music).filter { it.isNotBlank() }.none {
+                Store.isPrivateUri(it) || VideoFiles.isPrivateFile(this, it)
+            })) }
     }
 
     override fun onCreate(state: Bundle?) {
@@ -107,20 +128,30 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
         super.onStart()
         if (privateScreen && !guard.start()) return
         val e = readable() ?: run { finish(); return }
+        val accepted = runCatching { AcceptedRender.capture(e) }.getOrElse { failed(); return }
         started = true
         Store.addListener(checkEdit)
         val generation = ++loadGeneration
         loading = Thread {
             // 🖥 A PC video's link may have run out while this was away: renewed first, and played as renewed.
-            val fresh = e.copy(parts = app.videobrowser.player.pc.PcLinks.renewParts(applicationContext, e.parts))
-            val result = runCatching { Exporter(applicationContext).preparePreview(fresh) }
+            val result = runCatching {
+                val fresh = accepted.withSourceReferences(app.videobrowser.player.pc.PcLinks.renewParts(applicationContext, accepted.edit.parts))
+                fresh to Exporter(applicationContext).preparePreview(fresh)
+            }
             runOnUiThread {
                 if (generation != loadGeneration || isFinishing || isDestroyed) return@runOnUiThread
                 loading = null
-                if (readable() == null) { finish(); return@runOnUiThread }
-                result.onSuccess {
-                    previewEdit = fresh
-                    previewFactory = it
+                val current = readable() ?: run { finish(); return@runOnUiThread }
+                result.onSuccess { (fresh, factory) ->
+                    if ((!TimelineHistory.sameContent(e, current) && !TimelineHistory.sameContent(fresh.edit, current)) ||
+                        fresh.looks.any { (key, look) -> Store.look(key) != look }) {
+                        timelineChanged()
+                        return@onSuccess
+                    }
+                    previewRevision = current
+                    previewAccepted = fresh
+                    previewEdit = fresh.edit
+                    previewFactory = factory
                     startPlayer()
                 }.onFailure { failed() }
             }
@@ -131,7 +162,8 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
         val e = previewEdit ?: return
         val createComposition = previewFactory ?: return
         if (!started || isFinishing || isDestroyed) return
-        if (readable() == null) { release(); finish(); return }
+        val current = readable() ?: run { release(); finish(); return }
+        if (!sameAcceptedContent(current)) { timelineChanged(); return }
         val blended = e.blend && e.fadeMs > 0 && e.parts.size > 1
         runCatching {
             releasePlayer(remember = false)
@@ -164,7 +196,7 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
                     handler.post(rebuildPlayer)
                 }
             })
-            p.setComposition(composition, position.coerceIn(0, (TimelineCaptionEditor.duration(e) - 1).coerceAtLeast(0)))
+            p.setComposition(composition, position.coerceIn(0, previewAccepted?.plan?.seekMaxMs ?: 0))
             p.repeatMode = repeatMode ?: if (e.loop) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
             p.volume = volume
             p.prepare()
@@ -188,6 +220,8 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
         pendingPosition = null
         previewFactory = null
         previewEdit = null
+        previewRevision = null
+        previewAccepted = null
     }
 
     private fun releasePlayer(remember: Boolean) {
