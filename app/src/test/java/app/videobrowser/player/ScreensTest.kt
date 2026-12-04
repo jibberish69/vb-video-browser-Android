@@ -91,6 +91,9 @@ import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.pcvault.PcVaultSelection
 import app.videobrowser.player.pc.PcActivity
 import app.videobrowser.player.net.Dlna
+import app.videobrowser.player.catalog.Catalog
+import app.videobrowser.player.catalog.CatalogMath
+import app.videobrowser.player.catalog.Detector
 import app.videobrowser.player.net.NetActivity
 import app.videobrowser.player.net.Shares
 import app.videobrowser.player.pc.PcBrowser
@@ -1486,6 +1489,9 @@ class ScreensTest {
         panel.findNamed("clip:mainPreview")!!.performClick()
         // The same tile receives a different video while its preview callback is pending.
         tile.open(ref(1))
+        // Once the new video has loaded (it sets its own start then; slower machines take longer).
+        val ready = System.currentTimeMillis() + 5_000
+        while (tile.player.playbackState != androidx.media3.common.Player.STATE_READY && System.currentTimeMillis() < ready) idle(2)
         tile.player.seekTo(2_000)
         tile.player.pause()
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250))
@@ -1846,8 +1852,9 @@ class ScreensTest {
         val before = t0.wallClip!!.clip.id
         drag({ t0.dispatchTouchEvent(it) }, t0.width * 0.8f, t0.height / 2f, t0.width * 0.1f, t0.height / 2f)
         idle()
-        for (i in 0 until 20) { if (t0.wallClip!!.clip.id != before) break; tick(200); idle() }
-        assertTrue("swiped on", t0.wallClip!!.clip.id != before)
+        // Which clip comes next is the wall's own choice (it can be the same one again): the swipe skipped on.
+        assertEquals("swiped on", 1, t0.skips)
+        assertTrue(t0.wallClip != null && before.isNotEmpty())
         // 📌 Pinned: it keeps its clip.
         val anchor = View(a)
         assertTrue(a.moreMenu(t1).find(PlayerActivity.MORE_PIN) != null)
@@ -1864,6 +1871,63 @@ class ScreensTest {
         assertTrue(a.tiles.filter { !it.pinned }.all { it.wallClip!!.video.key == ref(7).key })
         shot(a, "68e-wall-pinned")
         a.finish()
+    }
+
+    @Test fun theCatalogFindsTheActionKeepsItAndSavesCloseUpsAsClips() {
+        grant()
+        // The tests can't run the real detector: a stand-in sees hips close up from 0:20 to 1:20,
+        // something small from 1:40 to 2:20, and only faces otherwise.
+        val (realDetector, realFrames) = Catalog.detector to Catalog.frames
+        Catalog.detector = {
+            object : Detector {
+                override fun regions(frame: android.graphics.Bitmap, atMs: Long) = when (atMs) {
+                    in 20_000..80_000 -> listOf(CatalogMath.Region("BUTTOCKS_EXPOSED", 0.9f, 0.1f, 0.1f, 0.9f, 0.9f))
+                    in 100_000..140_000 -> listOf(CatalogMath.Region("FEMALE_GENITALIA_EXPOSED", 0.8f, 0.4f, 0.4f, 0.6f, 0.6f))
+                    else -> listOf(CatalogMath.Region("FACE_FEMALE", 0.9f, 0.4f, 0.1f, 0.6f, 0.3f))
+                }
+                override fun close() {}
+            }
+        }
+        Catalog.frames = { _, _ ->
+            object : Catalog.Frames {
+                override fun at(ms: Long): android.graphics.Bitmap = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+                override fun close() {}
+            }
+        }
+        try {
+            val r = ref(0)
+            Catalog.forget(app, r.key)
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(r))))
+            idle(); tick(700); idle()
+            val t = a.tiles.single()
+            assertTrue(a.moreMenu(t).find(PlayerActivity.MORE_CATALOG) != null)
+            a.catalogNeedsModel = false
+            a.onMoreItem(t, PlayerActivity.MORE_CATALOG, View(a))
+            val until = System.currentTimeMillis() + 20_000
+            while (Catalog.looks(app, r.key) == null && System.currentTimeMillis() < until) idle(2)
+            idle(10)
+            val s = Catalog.stretches(app, r)!!
+            assertEquals("two stretches of action", 2, s.count { it.kind == CatalogMath.Kind.ACTION })
+            assertEquals(1, s.count { it.kind == CatalogMath.Kind.CLOSE_HIPS })
+            assertEquals(0, s.count { it.kind == CatalogMath.Kind.CLOSE_GENITALS })
+            val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+            assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Close-ups: 0 of the groin, 1 of the hips"))
+            // 🏷 The close-up becomes a clip in its categories, once.
+            d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle()
+            assertEquals(listOf(listOf("close-up", "hips")), Store.clips(r.key).map { it.tags })
+            assertEquals(0, a.saveCloseUps(r, s))
+            // ✂ Keep the action: an edit of the two stretches, opened to check.
+            a.showFound(t, r)!!.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+            assertEquals(VideoTile.Mode.EDIT, t.mode)
+            assertEquals(2, t.editParts.size)
+            assertTrue("the break between is gone", t.editParts[0].end < t.editParts[1].start)
+            assertEquals("Beach Day 2026 (action)", t.edit!!.name)
+            assertTrue("shown found next time", a.moreMenu(t).find(PlayerActivity.MORE_CATALOG) == null || Catalog.looks(app, r.key) != null)
+            shot(a, "70-catalog-keep-action")
+            a.finish()
+        } finally {
+            Catalog.detector = realDetector; Catalog.frames = realFrames
+        }
     }
 
     @Test fun autoFrameFillsTheTileAndGivesWayToAPinch() {

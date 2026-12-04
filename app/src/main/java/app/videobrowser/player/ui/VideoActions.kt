@@ -45,6 +45,9 @@ class VideoActions(
 ) {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    /** Told of videos really deleted or sent to Recently deleted (not ones Android was refused or failed on). */
+    val deletedListeners = java.util.concurrent.CopyOnWriteArrayList<(List<VideoRef>) -> Unit>()
+    private fun told(gone: List<VideoRef>) { if (gone.isNotEmpty()) deletedListeners.forEach { it(gone) } }
     private var waiting: List<VideoRef> = emptyList()
     /** 🗑 [waiting] are going to Recently deleted (Android's trash question), not deleted for good. */
     private var waitingTrash = false
@@ -177,6 +180,7 @@ class VideoActions(
                     if (activity.isDestroyed) {
                         if (done.isNotEmpty()) forget(done, copiesOf)
                         if (trashed.isNotEmpty()) { if (copiesOf != null) forget(trashed, copiesOf) else Store.toBin(trashed) }
+                        told(done + trashed)
                         return@post
                     }
                     when {
@@ -269,6 +273,7 @@ class VideoActions(
             // Close what shows them first: a closing player tile saves its place, which would bring
             // the saved record back (and, for a private video, outside the private area).
             onDeleted(done + trashed)
+            told(done + trashed)
             // ✂ A trimmed or cut file whose original this was: it takes the original's name now that the name is free.
             for (g in done + trashed) app.videobrowser.player.edits.Exports.takeName.remove(g.key)?.let { (made, name) ->
                 val n = Rename.fileName(Rename.baseName(name), made.name)
@@ -643,7 +648,7 @@ class VideoActions(
             }
             main.post {
                 if (activity.isDestroyed) return@post
-                if (gone.isNotEmpty()) { onDeleted(gone); vaultChanged() }
+                if (gone.isNotEmpty()) { onDeleted(gone); told(gone); vaultChanged() }
                 when {
                     ask.isEmpty() -> movedMessage(list.size)
                     askAgain -> askToRemove(ask)

@@ -53,6 +53,8 @@ android {
         }
         release {
             isMinifyEnabled = false
+            // Phones are ARM: the detector's native library for those two only (the emulators the tests use take the debug build).
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -95,6 +97,8 @@ dependencies {
     implementation("androidx.window:window:1.4.0")
     // 🗂 Shared folders on the home network (SMB 2/3: a NAS or a Windows PC's shared folder).
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+    // 🔎 Scene catalog: the body-region detector runs on the phone (ONNX Runtime). Its model is fetched on first use.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

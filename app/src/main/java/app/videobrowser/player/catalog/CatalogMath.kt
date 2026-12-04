@@ -21,6 +21,37 @@ object CatalogMath {
     private val NUDE = GENITALS + HIPS + setOf("FEMALE_BREAST_EXPOSED")
     private val FACES = setOf("FACE_FEMALE", "FACE_MALE")
 
+    /** The square the detector looks at, in pixels. */
+    const val SIZE = 320
+
+    /** Where a [srcW]×[srcH] frame sits once fitted into the square: its size there and the bars around it. */
+    data class Fit(val w: Int, val h: Int, val padX: Int, val padY: Int)
+
+    fun fit(srcW: Int, srcH: Int, size: Int = SIZE): Fit {
+        val k = min(size.toFloat() / max(1, srcW), size.toFloat() / max(1, srcH))
+        val w = max(1, Math.round(srcW * k)); val h = max(1, Math.round(srcH * k))
+        return Fit(w, h, (size - w) / 2, (size - h) / 2)
+    }
+
+    /** [r] (as parts of the square) as parts of the frame itself, the bars taken away. */
+    fun inFrame(r: Region, f: Fit, size: Int = SIZE): Region {
+        fun x(v: Float) = ((v * size - f.padX) / f.w).coerceIn(0f, 1f)
+        fun y(v: Float) = ((v * size - f.padY) / f.h).coerceIn(0f, 1f)
+        return r.copy(x1 = x(r.x1), y1 = y(r.y1), x2 = x(r.x2), y2 = y(r.y2))
+    }
+
+    /** How far apart the looks are: once a second, less often in long videos (at most about 2,400 looks). */
+    fun step(durationMs: Long): Long = maxOf(1000L, (durationMs / 2400 + 999) / 1000 * 1000)
+
+    /** A close-up's clip: where it is, and the categories it goes in. */
+    data class CloseUp(val startMs: Long, val endMs: Long, val tags: List<String>)
+
+    /** The close-ups as clips to save, each at least [minMs] long, none already saved at the same place. */
+    fun closeUpClips(stretches: List<Stretch>, existing: List<LongRange> = emptyList(), minMs: Long = 2000): List<CloseUp> =
+        stretches.filter { (it.kind == Kind.CLOSE_GENITALS || it.kind == Kind.CLOSE_HIPS) && it.lengthMs >= minMs }
+            .filter { s -> existing.none { kotlin.math.abs(it.first - s.startMs) < 1000 && kotlin.math.abs(it.last - s.endMs) < 1000 } }
+            .map { CloseUp(it.startMs, it.endMs, listOf("close-up", if (it.kind == Kind.CLOSE_GENITALS) "groin" else "hips")) }
+
     /** One region found in a frame: its label, how sure, and its box as parts of the frame (0..1). */
     data class Region(val label: String, val score: Float, val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
         val area: Float get() = max(0f, x2 - x1) * max(0f, y2 - y1)

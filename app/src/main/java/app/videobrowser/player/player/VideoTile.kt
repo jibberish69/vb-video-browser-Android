@@ -208,6 +208,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     val zoom = ZoomState()
     /** Pinched on this wall clip: a sideways drag pans it instead of skipping (a clip's own saved zoom doesn't count). */
     private var pinchedHere = false
+    /** 👉 Sideways swipes that skipped on (for tests: the next clip can be the same one again when there's only it). */
+    internal var skips = 0
     private var aspect = 16f / 9f
     private var aspectKnown = false
 
@@ -2368,7 +2370,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             player.setSeekParameters(jumpPrecision())
             seekOnBar(dragTarget)
         }
-        if (drag == Drag.SKIP && commit && WallMath.skips(dragTarget.toFloat(), width)) next()
+        if (drag == Drag.SKIP && commit && WallMath.skips(dragTarget.toFloat(), width)) { skips++; next() }
         if (drag == Drag.SEEK || drag == Drag.BRIGHTNESS || drag == Drag.VOLUME || drag == Drag.SKIP) hideBubbleSoon()
         if (commit) when (drag) {
             Drag.SEEK -> onGesture?.invoke(Gesture.SEEK)

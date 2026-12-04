@@ -111,13 +111,15 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
         Store.addListener(checkEdit)
         val generation = ++loadGeneration
         loading = Thread {
-            val result = runCatching { Exporter(applicationContext).preparePreview(e) }
+            // 🖥 A PC video's link may have run out while this was away: renewed first, and played as renewed.
+            val fresh = e.copy(parts = app.videobrowser.player.pc.PcLinks.renewParts(applicationContext, e.parts))
+            val result = runCatching { Exporter(applicationContext).preparePreview(fresh) }
             runOnUiThread {
                 if (generation != loadGeneration || isFinishing || isDestroyed) return@runOnUiThread
                 loading = null
                 if (readable() == null) { finish(); return@runOnUiThread }
                 result.onSuccess {
-                    previewEdit = e
+                    previewEdit = fresh
                     previewFactory = it
                     startPlayer()
                 }.onFailure { failed() }

@@ -199,6 +199,14 @@ object Help {
 • If VB Player isn't in that list, use ⋮ → <b>Open a link</b> in the library and paste a play link from Video Browser.<br>
 • Formats this phone can't play (often WMV) still need Video Browser, which converts them on the PC.
 """),
+        Topic("catalog", "🔎", "Find the action and close-ups", """
+• In the player, ⋯ → <b>🔎 Find the action and close-ups</b> looks through the video: a picture every second or so, checked on this phone for bodies.<br>
+• The first time, VB Player fetches the detector it uses (12 MB, once). No picture leaves the phone.<br>
+• When it's done you see how much is action, how much is breaks between, and the close-ups of the groin or hips it found.<br>
+• <b>✂ Keep the action</b> makes an edit with the breaks taken out. Check it, then ⋯ → Save the edit as a video file.<br>
+• <b>🏷 Save close-ups</b> saves each close-up as a clip in the categories <b>close-up</b> and <b>groin</b> or <b>hips</b>, so the Clips tab and the wall can show just those.<br>
+• It looks at bodies, not at what's happening, so it can miss things or mark a break as action. Keep the action is an edit you can still change before saving.
+"""),
         Topic("network", "📡", "Network videos (NAS, DLNA, shared folders)", """
 • Library ⋯ → <b>📡 Network videos</b> plays videos from the home network, without copying them to the phone.<br>
 • <b>📡 Media servers (DLNA)</b>: tap <b>🔎 Look for media servers</b>. A NAS, Plex, Jellyfin, Emby or Windows media sharing on the same Wi-Fi shows up; tap it, then its folders.<br>

@@ -1,5 +1,6 @@
 package app.videobrowser.player.player
 
+import app.videobrowser.player.catalog.CatalogMath.Kind as CatalogKind
 import androidx.media3.exoplayer.SeekParameters
 import android.content.Context
 import android.content.Intent
@@ -694,6 +695,106 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }, Toast.LENGTH_LONG).show()
     }
 
+    /* ---------- 🔎 the scene catalog ---------- */
+
+    private fun <D : android.app.Dialog> shown(d: D): D { app.videobrowser.player.ui.PrivacyDialogs.protect(d, this); d.show(); return d }
+
+    /** 🔎 What's in [tile]'s video: shown at once if it was scanned, else the detector is fetched (once) and the video scanned. */
+    internal fun findAction(tile: VideoTile) {
+        val ref = tile.ref ?: return
+        if (app.videobrowser.player.catalog.Catalog.looks(this, ref.key) != null) { showFound(tile, ref); return }
+        if (ref.durationMs <= 0) { Toast.makeText(this, "Play the video for a moment first, so VB Player knows how long it is", Toast.LENGTH_LONG).show(); return }
+        if (app.videobrowser.player.catalog.CatalogModel.ready(this) || !catalogNeedsModel) { scanVideo(tile, ref); return }
+        shown(androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("🔎 Find the action and close-ups")
+            .setMessage("VB Player looks at a picture every second or so and finds bodies in it, to mark the action, the breaks between, and close-ups of the hips or groin.\n\n" +
+                "It first fetches the detector it uses (12 MB, once). Everything is looked at on this phone; no picture leaves it.")
+            .setPositiveButton("Fetch and look") { _, _ -> fetchModelThen { scanVideo(tile, ref) } }
+            .setNegativeButton("Cancel", null)
+            .create())
+    }
+
+    /** For tests: the detector is a stand-in, nothing to fetch. */
+    internal var catalogNeedsModel = true
+
+    private fun fetchModelThen(then: () -> Unit) {
+        val d = shown(androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔎 Fetching the detector").setMessage("0 %").setCancelable(false)
+            .setNegativeButton("Stop", null).create())
+        var stop = false
+        d.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener { stop = true; d.dismiss() }
+        Thread {
+            val r = runCatching {
+                var told = 0
+                app.videobrowser.player.catalog.CatalogModel.download(this, { p ->
+                    val pc = (p * 100).toInt()
+                    if (pc != told) { told = pc; runOnUiThread { d.setMessage("$pc %") } }
+                }, { stop })
+            }
+            runOnUiThread {
+                if (d.isShowing) d.dismiss()
+                if (isDestroyed || stop) return@runOnUiThread
+                r.onSuccess { then() }.onFailure { Toast.makeText(this, "Couldn't fetch the detector: ${it.message}", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
+    private fun scanVideo(tile: VideoTile, ref: VideoRef) {
+        val d = shown(androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔎 Looking through the video")
+            .setMessage("Starting…").setPositiveButton("Hide", null).setNegativeButton("Stop") { _, _ -> app.videobrowser.player.catalog.Catalog.cancel() }.create())
+        app.videobrowser.player.catalog.Catalog.scan(this, ref) { scan ->
+            if (isDestroyed) return@scan
+            if (!scan.done) { if (d.isShowing) d.setMessage("${(scan.progress * 100).toInt()} % looked at. It goes on if you hide this."); return@scan }
+            if (d.isShowing) d.dismiss()
+            when {
+                scan.cancelled -> Unit
+                scan.failed != null -> Toast.makeText(this, "Couldn't look through it: ${scan.failed}", Toast.LENGTH_LONG).show()
+                tile.ref?.key == ref.key -> showFound(tile, ref)
+                else -> Toast.makeText(this, "🔎 Done: ⋯ → What's in this video shows it", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** 🔎 What was found: the action, the breaks and the close-ups, with what can be made of them. */
+    internal fun showFound(tile: VideoTile, ref: VideoRef): androidx.appcompat.app.AlertDialog? {
+        val s = app.videobrowser.player.catalog.Catalog.stretches(this, ref) ?: return null
+        fun total(k: CatalogKind) = s.filter { it.kind == k }.sumOf { it.lengthMs }
+        val action = s.filter { it.kind == CatalogKind.ACTION }
+        val groin = s.count { it.kind == CatalogKind.CLOSE_GENITALS }; val hips = s.count { it.kind == CatalogKind.CLOSE_HIPS }
+        val msg = if (action.isEmpty()) "No action found in this video." else
+            "Action: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.ACTION))} in ${action.size} part${if (action.size == 1) "" else "s"}\n" +
+            "Breaks between: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.BREAK))}\n" +
+            "Close-ups: $groin of the groin, $hips of the hips"
+        val b = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔎 What's in this video").setMessage(msg)
+        if (action.isNotEmpty()) b.setPositiveButton("✂ Keep the action") { _, _ -> keepAction(tile, ref, s) }
+        if (groin + hips > 0) b.setNeutralButton("🏷 Save close-ups") { _, _ -> saveCloseUps(ref, s) }
+        b.setNegativeButton("Close", null)
+        return shown(b.create())
+    }
+
+    /** ✂ An edit of just the action (the breaks taken out), opened to check before saving it. */
+    internal fun keepAction(tile: VideoTile, ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>) {
+        val keep = app.videobrowser.player.catalog.CatalogMath.keep(s, ref.durationMs)
+        if (keep.isEmpty()) return
+        if (clipPanel.tile === tile) hideClips()
+        val name = EditPlan.uniqueName(ref.name.substringBeforeLast('.'), takenEditNames(), "action")
+        val e = Edit(Store.newEditId(), name, keep.map { EditPart(ref, it.first, it.last) })
+        tile.openEdit(e, atMs = 0, draft = true)
+        onEdit(tile)
+        Toast.makeText(this, "✂ ${keep.size} part${if (keep.size == 1) "" else "s"} kept. Check it, then ⋯ → Save the edit as a video file", Toast.LENGTH_LONG).show()
+    }
+
+    /** 🏷 Each close-up as a clip in the categories close-up and groin or hips. */
+    internal fun saveCloseUps(ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>): Int {
+        val existing = Store.clips(ref.key).map { it.start..it.end }
+        val made = app.videobrowser.player.catalog.CatalogMath.closeUpClips(s, existing)
+        made.forEach { c ->
+            val clip = Store.addClip(ref, c.startMs, c.endMs, 1, 0, null)
+            Store.updateClip(ref.key, clip.copy(tags = c.tags))
+        }
+        Toast.makeText(this, if (made.isEmpty()) "Those close-ups are saved already" else "🏷 ${made.size} close-up${if (made.size == 1) "" else "s"} saved as clips: Clips → #close-up, or show them on the wall", Toast.LENGTH_LONG).show()
+        return made.size
+    }
+
     /** 🏷 / ▦ Choose what the wall shows: every clip, a category, or a playlist. */
     private fun chooseWallShow() {
         val tags = Store.allClips(private = isPrivate).flatMap { it.clip.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
@@ -1309,6 +1410,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }
 
         m.add(MORE_AUTOFRAME, "🎯", "Auto-frame: follow the action (test)", MoreMenu.onOff(tile.autoFrame))
+        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref != null) {
+            val found = app.videobrowser.player.catalog.Catalog.looks(this, tile.ref!!.key) != null
+            m.add(MORE_CATALOG, "🔎", if (found) "What's in this video: action, close-ups" else "Find the action and close-ups", if (found) "found" else null)
+        }
         if (grid.order.size > 1) m.add(MORE_AUTOFRAME_ALL, "🎯", if (grid.order.all { it.autoFrame }) "Auto-frame: off for every tile" else "Auto-frame every tile (test)")
 
         m.section("▶ Playback")
@@ -1415,6 +1520,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             MORE_GRID -> showSaveGrid()
             MORE_NIGHT -> setNightSound(!Prefs.nightSound)
             MORE_QUEUE -> showQueue()
+            MORE_CATALOG -> findAction(tile)
             MORE_AUTOFRAME -> setAutoFrame(listOf(tile), !tile.autoFrame)
             MORE_AUTOFRAME_ALL -> setAutoFrame(grid.order, !grid.order.all { it.autoFrame })
             MORE_PIN -> { tile.pinned = !tile.pinned; Toast.makeText(this, if (tile.pinned) "📌 This tile keeps its clip" else "This tile moves on again", Toast.LENGTH_SHORT).show() }
@@ -2428,6 +2534,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         internal const val MORE_WALL_SHOW = 75
         internal const val MORE_AUTOFRAME = 76
         internal const val MORE_AUTOFRAME_ALL = 77
+        internal const val MORE_CATALOG = 78
         /** 📉 How often the decoders are looked at. */
         private const val WATCH_MS = 2_000L
         /** 🔗 How often the videos in sync are brought together. */

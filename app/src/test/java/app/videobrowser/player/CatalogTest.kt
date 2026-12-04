@@ -66,6 +66,19 @@ class CatalogTest {
         assertTrue(s.none { it.kind == Kind.CLOSE_HIPS })
     }
 
+    @Test fun anUprightFrameIsFittedIntoTheSquareAndItsBoxesMappedBack() {
+        val f = CatalogMath.fit(1080, 1920)
+        assertEquals(180, f.w); assertEquals(320, f.h); assertEquals(70, f.padX); assertEquals(0, f.padY)
+        // A box covering the middle of the picture inside the square...
+        val inSquare = CatalogMath.Region("BUTTOCKS_EXPOSED", 0.9f, (70 + 45) / 320f, 0.25f, (70 + 135) / 320f, 0.75f)
+        val back = CatalogMath.inFrame(inSquare, f)
+        // ...is the middle half of the frame itself.
+        assertEquals(0.25f, back.x1, 1e-3f); assertEquals(0.75f, back.x2, 1e-3f)
+        assertEquals(0.25f, back.y1, 1e-3f); assertEquals(0.75f, back.y2, 1e-3f)
+        assertEquals(1000L, CatalogMath.step(20 * 60_000L))
+        assertEquals(2000L, CatalogMath.step(80 * 60_000L))
+    }
+
     @Test fun nothingSeenMeansNoStretches() {
         assertTrue(CatalogMath.stretches(emptyList(), 10_000).isEmpty())
         assertTrue(CatalogMath.keep(emptyList(), 10_000).isEmpty())
