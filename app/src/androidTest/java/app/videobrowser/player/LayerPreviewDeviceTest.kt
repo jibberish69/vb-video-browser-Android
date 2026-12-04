@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -294,15 +295,67 @@ class LayerPreviewDeviceTest {
         return Glyphs(white, bitmap.width, bitmap.height, top, bottom)
     }
 
-    private fun captionPixels(activity: LayerPreviewActivity): Glyphs? {
-        val surface = main { view(activity).videoSurfaceView as SurfaceView }
-        val bitmap = Bitmap.createBitmap(480, 270, Bitmap.Config.ARGB_8888)
+    private data class PreviewProbe(val glyphs: Glyphs, val surfaceWidth: Int, val surfaceHeight: Int, val videoBounds: Rect)
+
+    /**
+     * CompositionPlayer can letterbox its picture inside a portrait SurfaceView. Preserve
+     * that surface's aspect ratio while reading it, then locate the generated red video's
+     * actual bounds. Caption coordinates are relative to the video, not the phone window.
+     */
+    private fun captionPixels(activity: LayerPreviewActivity, evidence: String? = null): PreviewProbe? {
+        val (surface, surfaceWidth, surfaceHeight) = main {
+            val surface = view(activity).videoSurfaceView as SurfaceView
+            Triple(surface, surface.holder.surfaceFrame.width(), surface.holder.surfaceFrame.height())
+        }
+        if (surfaceWidth <= 0 || surfaceHeight <= 0) return null
+        val captureWidth = minOf(480, surfaceWidth)
+        val captureHeight = ((surfaceHeight.toLong() * captureWidth + surfaceWidth / 2) / surfaceWidth).toInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(captureWidth, captureHeight, Bitmap.Config.ARGB_8888)
         val copied = CountDownLatch(1)
         val status = AtomicInteger(-1)
         return try {
             PixelCopy.request(surface, bitmap, { status.set(it); copied.countDown() }, Handler(Looper.getMainLooper()))
-            if (!copied.await(3, TimeUnit.SECONDS) || status.get() != PixelCopy.SUCCESS) null else glyphs(bitmap)
+            if (!copied.await(3, TimeUnit.SECONDS) || status.get() != PixelCopy.SUCCESS) return null
+            evidence?.let { saveProbeBitmap("$it-surface", bitmap) }
+            val bounds = redVideoBounds(bitmap) ?: return null
+            // These three fixtures all render the same 16:9 solid-red source. Reject an
+            // incomplete/wrong picture instead of accepting any white pixels on the screen.
+            val ratio = bounds.width().toDouble() / bounds.height()
+            if (kotlin.math.abs(ratio - 16.0 / 9.0) > .035) return null
+            val picture = Bitmap.createBitmap(bitmap, bounds.left, bounds.top, bounds.width(), bounds.height())
+            val normalized = Bitmap.createScaledBitmap(picture, 480, 270, true)
+            try {
+                evidence?.let { saveProbeBitmap("$it-video", normalized) }
+                PreviewProbe(glyphs(normalized), surfaceWidth, surfaceHeight, bounds)
+            } finally {
+                if (normalized !== picture) normalized.recycle()
+                if (picture !== bitmap) picture.recycle()
+            }
         } finally { bitmap.recycle() }
+    }
+
+    private fun redVideoBounds(bitmap: Bitmap): Rect? {
+        var left = bitmap.width
+        var right = -1
+        var top = bitmap.height
+        var bottom = -1
+        var redPixels = 0
+        for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+            val p = bitmap.getPixel(x, y)
+            if (Color.red(p) > 120 && Color.green(p) < 80 && Color.blue(p) < 80) {
+                redPixels++
+                left = minOf(left, x); right = maxOf(right, x)
+                top = minOf(top, y); bottom = maxOf(bottom, y)
+            }
+        }
+        if (right < left || bottom < top) return null
+        val bounds = Rect(left, top, right + 1, bottom + 1)
+        return bounds.takeIf { redPixels > it.width() * it.height() / 2 }
+    }
+
+    private fun saveProbeBitmap(name: String, bitmap: Bitmap) {
+        val folder = requireNotNull(context.getExternalFilesDir("test-output")).apply { mkdirs() }
+        File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     /** Wait for a newly drawn frame near the requested source-independent output position. */
@@ -315,13 +368,17 @@ class LayerPreviewDeviceTest {
         frameToleranceUs: Long = 60_000L,
     ): Glyphs {
         val atMs = atUs / 1_000L
+        val evidence = "${activity.intent.getStringExtra(PlayerActivity.EXTRA_EDIT)}-$atMs"
         trace.clear()
         main {
             view(activity).useController = false
             requireNotNull(player(activity)).apply { pause(); seekTo(atMs) }
         }
-        var picture: Glyphs? = null
+        var picture: PreviewProbe? = null
+        var previous: Glyphs? = null
+        var stableFrames = 0
         waitFor("caption frame at ${atMs}ms with $expectedCues cue(s)", diagnostics = {
+            runCatching { captionPixels(activity, "$evidence-failed") }
             "pixels=$picture, draws=${trace.snapshot().takeLast(8)}, player=" + main {
                 player(activity)?.let { "${it.currentPosition}/${it.duration} state=${it.playbackState} ${it.playerError}" }
             }
@@ -331,10 +388,17 @@ class LayerPreviewDeviceTest {
                 draw.ids == schedule.activeAt(draw.timeUs).map { it.cueId } && draw.ids.size == expectedCues
             }
             picture = captionPixels(activity)
-            expectedDraw && picture?.let { if (expectedCues == 0) it.white <= 3 else it.white > 25 } == true &&
+            val measured = picture?.glyphs
+            val rendered = expectedDraw && measured?.let { if (expectedCues == 0) it.white <= 3 else it.white > 25 } == true &&
                 main { player(activity)?.let { it.playbackState == Player.STATE_READY && !it.playWhenReady } == true }
+            // An overlay callback precedes surface presentation. Require two matching paused
+            // captures so a just-drawn two-line caption cannot return the old one-line picture.
+            stableFrames = if (rendered && measured == previous) stableFrames + 1 else 0
+            previous = measured
+            rendered && stableFrames >= 1
         }
-        return requireNotNull(picture)
+        captionPixels(activity, evidence)
+        return requireNotNull(picture).glyphs
     }
 
     private fun exportCaptionEdit(edit: Edit): Pair<File, ExportResult> {
