@@ -4930,6 +4930,11 @@ class ScreensTest {
             assertTrue(ref.uri, ref.isRemote && ref.uri.startsWith("http://127.0.0.1:$port/net/") && ref.uri.endsWith("/${s.id}/Trip.mp4"))
             assertEquals("🗂 Videos", ref.folder)
             assertFalse("not a PC link to renew", PcBrowser.stale(app, ref))
+            // 🔌 Saved with a clip, then the bridge had to take another port: the saved link follows it.
+            Store.addClip(ref, 1_000, 5_000, 1, 0, null)
+            Shares.moveLinks(port, port + 1)
+            assertEquals(ref.uri.replace(":$port/", ":${port + 1}/"), Store.get(ref.key)!!.ref.uri)
+            assertEquals(1, Store.clips(ref.key).size)
             // 📡 A media server's video plays from its own link.
             val server = Dlna.Server("Living room NAS", "http://192.168.1.20:8200/ctl/ContentDir", "http://192.168.1.20:8200/rootDesc.xml")
             a.showServerForTest(server, listOf(

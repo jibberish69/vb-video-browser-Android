@@ -853,6 +853,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 if (isDestroyed || tile !in grid.order || tile.opens != asked) return@runOnUiThread
                 fresh.exceptionOrNull()?.message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
                 tile.open(fresh.getOrNull() ?: ref)
+                // Left meanwhile: it waits paused, unless it's the one kept playing for its sound.
+                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) && !(session != null && audible === tile)) tile.pause()
             }
         }.start()
     }

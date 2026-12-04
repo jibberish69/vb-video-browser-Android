@@ -141,14 +141,27 @@ object Shares {
         val app = c.applicationContext
         val b = bridge ?: Bridge(token(app)) { id, path -> source(app, id, path) }.also { bridge = it }
         if (!b.running) {
-            val port = b.start(sp(app).getInt("port", DEFAULT_PORT))
+            val wanted = sp(app).getInt("port", DEFAULT_PORT)
+            val port = b.start(wanted)
             sp(app).edit().putInt("port", port).apply()
+            // That port was taken: saved links (videos, clips, edits) follow the bridge to the new one.
+            if (port != wanted) moveLinks(wanted, port)
         }
         return b
     }
 
     private fun token(c: Context): String = sp(c).getString("token", null) ?: UUID.randomUUID().toString().replace("-", "").also {
         sp(c).edit().putString("token", it).apply()
+    }
+
+    /** Saved shared-folder videos' links, from the bridge's old port to its new one. */
+    internal fun moveLinks(from: Int, to: Int) {
+        val old = "http://127.0.0.1:$from/net/"
+        for (private in listOf(false, true)) runCatching {
+            app.videobrowser.player.data.Store.all(private).map { it.ref }.filter { it.uri.startsWith(old) }.forEach { r ->
+                app.videobrowser.player.data.Store.relocate(r, r.copy(uri = "http://127.0.0.1:$to/net/" + r.uri.removePrefix(old)), private)
+            }
+        }
     }
 
     /** Starts the bridge when VB Player starts, if there are shared folders (their videos may be in the library). */

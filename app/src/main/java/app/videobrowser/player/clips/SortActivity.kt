@@ -102,15 +102,20 @@ class SortActivity : VBActivity() {
         paintButtons()
     }
 
+    /** The clip on show was hidden or deleted meanwhile: on to the next at once. */
+    private val storeChanged: () -> Unit = { runOnUiThread { if (!isDestroyed && at < queue.size && clipAt(at) == null) show() } }
+
     override fun onStart() {
         super.onStart()
         if (isPrivate && !guard.start()) return
+        Store.addListener(storeChanged)
         show()
     }
 
     override fun onStop() {
         super.onStop()
         shows++ // a link still being renewed doesn't start the preview behind another app
+        Store.removeListener(storeChanged)
         preview.pause()
         if (isPrivate) guard.stop()
     }
@@ -133,6 +138,8 @@ class SortActivity : VBActivity() {
         val k = queue.getOrNull(i) ?: return null
         val video = k.substringBeforeLast('|')
         val id = k.substringAfterLast('|')
+        // Hidden since the queue was made: never shown or played outside the private area.
+        if (!isPrivate && Store.isPrivate(video)) return null
         val ref = Store.get(video)?.ref ?: return null
         val clip = Store.clips(video).firstOrNull { it.id == id } ?: return null
         return ClipRef(ref, clip)
