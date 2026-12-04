@@ -5244,6 +5244,10 @@ class ScreensTest {
             // ⬇ A saving job that waited: its PC video gets a fresh link before it's made.
             val renewed = PcLinks.renewParts(app, edit.parts)
             assertTrue("renewed for the job", renewed.single().video.uri.contains("/media/tok4/") && renewed.single().video.key == third.key)
+            // A second job that waited with the same old link: the one just fetched is used (the PC isn't asked again).
+            assertTrue("an older link than the newest is out of date", PcBrowser.stale(app, third))
+            assertEquals(renewed.single().video.uri, PcBrowser.latest(app, third).uri)
+            assertEquals(renewed.single().video.uri, PcLinks.renewParts(app, listOf(EditPart(third, 0, 5_000))).single().video.uri)
             idle()
             assertEquals("what was saved follows it", renewed.single().video.uri, Store.get(third.key)!!.ref.uri)
             PcBrowser.ageForTest(app, third, PcBrowser.LINK_MAX_AGE_MS + 60_000)

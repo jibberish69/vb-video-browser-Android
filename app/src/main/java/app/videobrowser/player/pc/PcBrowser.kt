@@ -184,7 +184,8 @@ object PcBrowser {
 
     private fun remember(c: Context, ref: VideoRef, path: String) {
         val all = paths(c)
-        all.put(ref.key, JSONObject().put("path", path).put("at", System.currentTimeMillis()))
+        // The link itself too: a job or screen still holding an older one for this video swaps to it (see [latest]).
+        all.put(ref.key, JSONObject().put("path", path).put("at", System.currentTimeMillis()).put("uri", ref.uri))
         // The last few hundred are plenty.
         if (all.length() > MAX_PATHS) {
             val oldest = all.keys().asSequence().sortedBy { all.optJSONObject(it)?.optLong("at") ?: 0 }.take(all.length() - MAX_PATHS).toList()
@@ -199,9 +200,23 @@ object PcBrowser {
     /** Whether [ref] is a PC video opened through here before (its path is known), on the PC signed in to. */
     fun knows(c: Context, ref: VideoRef) = ref.isRemote && ref.uri.startsWith(server(c)) && paths(c).has(ref.key)
 
-    /** Whether [ref]'s link is old enough to have run out. */
-    fun stale(c: Context, ref: VideoRef, now: Long = System.currentTimeMillis()) =
-        knows(c, ref) && now - (paths(c).optJSONObject(ref.key)?.optLong("at") ?: 0) > LINK_MAX_AGE_MS
+    /**
+     * Whether [ref]'s link has run out: it's old enough, or a newer one was fetched for the same video
+     * since (another job or screen renewed it, which restarted the clock for the newer link only).
+     */
+    fun stale(c: Context, ref: VideoRef, now: Long = System.currentTimeMillis()): Boolean {
+        if (!knows(c, ref)) return false
+        val o = paths(c).optJSONObject(ref.key) ?: return false
+        val newer = o.optString("uri").let { it.isNotEmpty() && it != ref.uri }
+        return newer || now - o.optLong("at") > LINK_MAX_AGE_MS
+    }
+
+    /** [ref] with the newest link fetched for it here, if that's another one (no network). */
+    fun latest(c: Context, ref: VideoRef): VideoRef {
+        if (!knows(c, ref)) return ref
+        val u = paths(c).optJSONObject(ref.key)?.optString("uri").orEmpty()
+        return if (u.isNotEmpty() && u != ref.uri) ref.copy(uri = u) else ref
+    }
 
     /** [ref] with a new link, if it's a PC video known here; else [ref] as it is. Throws when the PC can't be reached or the sign-in ran out. [andFollow] as for [toRef]. */
     fun fresh(c: Context, ref: VideoRef, andFollow: Boolean = true): VideoRef {

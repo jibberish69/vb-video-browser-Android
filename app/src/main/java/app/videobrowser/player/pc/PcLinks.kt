@@ -22,7 +22,11 @@ object PcLinks {
     fun renewParts(c: android.content.Context, parts: List<app.videobrowser.player.data.EditPart>): List<app.videobrowser.player.data.EditPart> {
         if (!PcBrowser.isSignedIn(c)) return parts
         val fresh = HashMap<String, VideoRef>()
-        parts.map { it.video }.filter { it.isRemote }.distinctBy { it.key }.filter { PcBrowser.stale(c, it) }.forEach { r ->
+        // A newer link already fetched for a video (by another job or screen) is used as it is, if it's still fresh.
+        parts.map { it.video }.filter { it.isRemote }.distinctBy { it.key }.forEach { r ->
+            PcBrowser.latest(c, r).takeIf { it.uri != r.uri && !PcBrowser.stale(c, it) }?.let { fresh[r.key] = it }
+        }
+        parts.map { it.video }.filter { it.isRemote && it.key !in fresh }.distinctBy { it.key }.filter { PcBrowser.stale(c, it) }.forEach { r ->
             runCatching { PcBrowser.fresh(c, r, andFollow = false) }.onSuccess { fresh[r.key] = it }
         }
         if (fresh.isEmpty()) return parts
