@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import app.videobrowser.player.R
+import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.util.color
 
@@ -48,22 +49,49 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     /** How loud it plays: silent when muted, else the part's own volume (0..2, played up to full). */
     private fun loudness(): Float = if (muted) 0f else (parts.getOrNull(player?.currentMediaItemIndex ?: 0)?.volume ?: 1f).coerceIn(0f, 1f)
 
-    /** 🔍 A part's zoom on the picture (as the job crops it); null: the whole picture. */
-    private fun applyZoom(z: app.videobrowser.player.data.Zoom?) {
-        val surface = view.videoSurfaceView ?: return
-        val k = if (z != null && z.isZoomed) z.s else 1f
-        // As the saved file frames it: the exporter's window (kept on the picture) is scaled up and
-        // moved so its middle is the preview's middle.
-        surface.pivotX = surface.width / 2f
-        surface.pivotY = surface.height / 2f
-        surface.scaleX = k; surface.scaleY = k
-        if (z == null || !z.isZoomed) { surface.translationX = 0f; surface.translationY = 0f; return }
-        val c = app.videobrowser.player.player.ExportPlan.crop(z)
-        val px = ((c[0] + c[1]) / 2f + 1f) / 2f // the window's middle, as a share from the left
-        val py = (1f - (c[2] + c[3]) / 2f) / 2f // and from the top
-        surface.translationX = (0.5f - px) * surface.width * k
-        surface.translationY = (0.5f - py) * surface.height * k
+    /**
+     * 🖼 The part's picture as the job makes it: the video's saved shape, turn and mirror, then the
+     * part's zoom, through the same effects the export uses ([lookEffects], [ExportPlan.crop]).
+     */
+    internal fun pictureEffects(part: app.videobrowser.player.data.EditPart): List<androidx.media3.common.Effect> {
+        val out = ArrayList<androidx.media3.common.Effect>(lookEffects(part.video.key))
+        part.zoom?.takeIf { it.isZoomed }?.let { z ->
+            val c = app.videobrowser.player.player.ExportPlan.crop(z)
+            out += androidx.media3.effect.Crop(c[0], c[1], c[2], c[3])
+        }
+        return out
     }
+
+    /** What the picture effects were last set for (so they're set again only when they change). */
+    private var shownLook: String? = null
+
+    /** Shows [part] as it will be saved (null: the video as it is). */
+    private fun applyZoom(part: app.videobrowser.player.data.EditPart?) {
+        val surface = view.videoSurfaceView
+        val look = part?.let { Store.look(it.video.key) }
+        val key = if (part == null) "" else "$look|${part.zoom?.takeIf { it.isZoomed }}"
+        if (key == shownLook) return
+        shownLook = key
+        val effects = part?.let { pictureEffects(it) }.orEmpty()
+        val p = player
+        val applied = p != null && runCatching { p.setVideoEffects(effects) }.isSuccess
+        // Without effects (not available here), the zoom alone, by scaling the view the same way.
+        val z = part?.zoom?.takeIf { it.isZoomed && !applied }
+        surface?.apply {
+            pivotX = width / 2f; pivotY = height / 2f
+            val k = z?.s ?: 1f
+            scaleX = k; scaleY = k
+            if (z == null) { translationX = 0f; translationY = 0f } else {
+                val c = app.videobrowser.player.player.ExportPlan.crop(z)
+                translationX = (0.5f - ((c[0] + c[1]) / 2f + 1f) / 2f) * width * k
+                translationY = (0.5f - (1f - (c[2] + c[3]) / 2f) / 2f) * height * k
+            }
+        }
+    }
+
+    /** For tests: what the picture effects were last set for. */
+    internal fun shownLookForTest() = shownLook
+
     private val sound = android.widget.TextView(context).apply {
         textSize = 16f
         setTextColor(android.graphics.Color.WHITE)
@@ -103,6 +131,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     private fun ensure(): ExoPlayer = player ?: ExoPlayer.Builder(context).build().also { p ->
         player = p
         view.player = p
+        shownLook = null // a new player has no effects set yet
         p.volume = loudness()
         p.addListener(object : Player.Listener {
             /** A part ending at the video's very end: the file ends before the watch sees B, so it starts again at A here. */
@@ -117,7 +146,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
 
             /** Each part of [playParts] at its own speed, as the job will make it (loops too). */
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                parts.getOrNull(p.currentMediaItemIndex)?.let { p.setPlaybackSpeed(speedOf(it)); p.volume = loudness(); applyZoom(it.zoom) }
+                parts.getOrNull(p.currentMediaItemIndex)?.let { p.setPlaybackSpeed(speedOf(it)); p.volume = loudness(); applyZoom(it) }
             }
         })
         main.post(watch)
@@ -194,7 +223,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
         p.repeatMode = Player.REPEAT_MODE_ALL
         p.setPlaybackSpeed(speedOf(parts.first()))
         p.volume = loudness()
-        view.post { applyZoom(parts.first().zoom) }
+        view.post { applyZoom(parts.first()) }
         p.prepare()
         p.play()
     }

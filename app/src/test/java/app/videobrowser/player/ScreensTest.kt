@@ -5723,6 +5723,17 @@ class ScreensTest {
         assertEquals(2f to 0f, preview.playingForTest())
         preview.muted = false
         assertEquals(2f to 0.5f, preview.playingForTest())
+        // 🖼 A video shown turned a quarter and mirrored, and a part zoomed in on it: the preview gets
+        // the export's own effects (the turn and mirror, then the crop), in that order.
+        Store.setLook(ref(0), Look(turn = 90, mirror = true))
+        val zoomed = EditPart(ref(0), 1_000, 5_000, zoom = Zoom(2f, 0.75f, 0.5f))
+        val fx = preview.pictureEffects(zoomed)
+        assertEquals(listOf("ScaleAndRotateTransformation", "ScaleAndRotateTransformation", "Crop"), fx.map { it.javaClass.simpleName })
+        val crop = fx.last()
+        preview.playParts(listOf(zoomed)); idle()
+        assertTrue("${preview.shownLookForTest()}", preview.shownLookForTest()!!.contains("turn=90") && preview.shownLookForTest()!!.contains("x=0.75"))
+        assertTrue("the crop the export makes", crop.javaClass.simpleName == "Crop")
+        Store.setLook(ref(0), Look())
         preview.release()
     }
 
