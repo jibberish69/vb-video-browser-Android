@@ -2,6 +2,7 @@ package app.videobrowser.player.net
 
 import android.content.Context
 import android.util.Base64
+import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.pcvault.VaultKey
 import jcifs.CIFSContext
@@ -145,7 +146,11 @@ object Shares {
             val port = b.start(wanted)
             sp(app).edit().putInt("port", port).apply()
             // That port was taken: saved links (videos, clips, edits) follow the bridge to the new one.
-            if (port != wanted) moveLinks(wanted, port)
+            if (port != wanted) {
+                // At VB Player's start the saved records may not be read yet: read first, so none is missed.
+                Store.init(app)
+                moveLinks(wanted, port)
+            }
         }
         return b
     }
