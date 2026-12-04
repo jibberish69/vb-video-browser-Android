@@ -704,39 +704,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val ref = tile.ref ?: return
         if (app.videobrowser.player.catalog.Catalog.looks(this, ref.key) != null) { showFound(tile, ref); return }
         if (ref.durationMs <= 0) { Toast.makeText(this, "Play the video for a moment first, so VB Player knows how long it is", Toast.LENGTH_LONG).show(); return }
-        if (app.videobrowser.player.catalog.CatalogModel.ready(this) || !catalogNeedsModel) { scanVideo(tile, ref); return }
-        shown(androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("🔎 Find the action and close-ups")
-            .setMessage("VB Player looks at a picture every second or so and finds bodies in it, to mark the action, the breaks between, and close-ups of the hips or groin.\n\n" +
-                "It first fetches the detector it uses (12 MB, once). Everything is looked at on this phone; no picture leaves it.")
-            .setPositiveButton("Fetch and look") { _, _ -> fetchModelThen { scanVideo(tile, ref) } }
-            .setNegativeButton("Cancel", null)
-            .create())
+        app.videobrowser.player.catalog.CatalogUi.withModel(this) { scanVideo(tile, ref) }
     }
 
     /** For tests: the detector is a stand-in, nothing to fetch. */
-    internal var catalogNeedsModel = true
-
-    private fun fetchModelThen(then: () -> Unit) {
-        val d = shown(androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔎 Fetching the detector").setMessage("0 %").setCancelable(false)
-            .setNegativeButton("Stop", null).create())
-        var stop = false
-        d.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener { stop = true; d.dismiss() }
-        Thread {
-            val r = runCatching {
-                var told = 0
-                app.videobrowser.player.catalog.CatalogModel.download(this, { p ->
-                    val pc = (p * 100).toInt()
-                    if (pc != told) { told = pc; runOnUiThread { d.setMessage("$pc %") } }
-                }, { stop })
-            }
-            runOnUiThread {
-                if (d.isShowing) d.dismiss()
-                if (isDestroyed || stop) return@runOnUiThread
-                r.onSuccess { then() }.onFailure { Toast.makeText(this, "Couldn't fetch the detector: ${it.message}", Toast.LENGTH_LONG).show() }
-            }
-        }.start()
-    }
+    internal var catalogNeedsModel: Boolean
+        get() = app.videobrowser.player.catalog.CatalogUi.needsModel
+        set(v) { app.videobrowser.player.catalog.CatalogUi.needsModel = v }
 
     private fun scanVideo(tile: VideoTile, ref: VideoRef) {
         val d = shown(androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔎 Looking through the video")
@@ -786,16 +760,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     /** 🏷 Each close-up as a clip in the categories close-up and groin or hips. */
-    internal fun saveCloseUps(ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>): Int {
-        val existing = Store.clips(ref.key).map { it.start..it.end }
-        val made = app.videobrowser.player.catalog.CatalogMath.closeUpClips(s, existing)
-        made.forEach { c ->
-            val clip = Store.addClip(ref, c.startMs, c.endMs, 1, 0, null)
-            Store.updateClip(ref.key, clip.copy(tags = c.tags))
-        }
-        Toast.makeText(this, if (made.isEmpty()) "Those close-ups are saved already" else "🏷 ${made.size} close-up${if (made.size == 1) "" else "s"} saved as clips: Clips → #close-up, or show them on the wall", Toast.LENGTH_LONG).show()
-        return made.size
-    }
+    internal fun saveCloseUps(ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>): Int =
+        app.videobrowser.player.catalog.CatalogUi.saveCloseUps(ref, s).also { app.videobrowser.player.catalog.CatalogUi.closeUpsSaved(this, it) }
 
     /** 🏷 / ▦ Choose what the wall shows: every clip, a category, or a playlist. */
     private fun chooseWallShow() {

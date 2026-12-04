@@ -35,6 +35,7 @@ import app.videobrowser.player.player.EditPlan as TimelineEditPlan
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.edits.ClipPreview
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
@@ -92,6 +93,7 @@ import app.videobrowser.player.pcvault.PcVaultSelection
 import app.videobrowser.player.pc.PcActivity
 import app.videobrowser.player.net.Dlna
 import app.videobrowser.player.catalog.Catalog
+import app.videobrowser.player.catalog.CatalogUi
 import app.videobrowser.player.catalog.CatalogMath
 import app.videobrowser.player.catalog.Detector
 import app.videobrowser.player.net.NetActivity
@@ -1930,6 +1932,47 @@ class ScreensTest {
             a.finish()
         } finally {
             Catalog.detector = realDetector; Catalog.frames = realFrames
+            CatalogUi.needsModel = true
+        }
+    }
+
+    @Test fun severalVideosAreLookedThroughOneAfterAnotherAndTheirCloseUpsSavedInOneTap() {
+        grant()
+        val (realDetector, realFrames) = Catalog.detector to Catalog.frames
+        // A stand-in: hips close up from 0:20 to 1:20 in every video, faces otherwise.
+        Catalog.detector = {
+            object : Detector {
+                override fun regions(frame: android.graphics.Bitmap, atMs: Long) =
+                    if (atMs in 20_000..80_000) listOf(CatalogMath.Region("BUTTOCKS_EXPOSED", 0.9f, 0.1f, 0.1f, 0.9f, 0.9f))
+                    else listOf(CatalogMath.Region("FACE_FEMALE", 0.9f, 0.4f, 0.1f, 0.6f, 0.3f))
+                override fun close() {}
+            }
+        }
+        Catalog.frames = { _, _ ->
+            object : Catalog.Frames {
+                override fun at(ms: Long): android.graphics.Bitmap = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+                override fun close() {}
+            }
+        }
+        CatalogUi.needsModel = false
+        try {
+            val refs = listOf(ref(0), ref(1))
+            refs.forEach { Catalog.forget(app, it.key) }
+            val home = open(Robolectric.buildActivity(MainActivity::class.java))
+            idle()
+            var done = false
+            CatalogUi.scanAll(home, refs) { done = true }
+            val until = System.currentTimeMillis() + 30_000
+            while (!done && System.currentTimeMillis() < until) idle(2)
+            assertTrue("both looked through", done && refs.all { Catalog.looks(app, it.key) != null })
+            val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+            assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("2 videos looked through: the action found in 2, 2 close-ups"))
+            d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+            assertTrue(refs.all { r -> Store.clips(r.key).map { it.tags } == listOf(listOf("close-up", "hips")) })
+            home.finish()
+        } finally {
+            Catalog.detector = realDetector; Catalog.frames = realFrames
+            CatalogUi.needsModel = true
         }
     }
 
@@ -4005,7 +4048,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Sort clips"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Clip wall: small tiles"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
@@ -5594,6 +5637,18 @@ class ScreensTest {
         assertTrue(items.all { item -> item.effects.audioProcessors.any { it is FadeSound } })
         val plain = Exporter(app).composition(e.copy(fadeMs = 0), 1280 to 720).sequences[0].editedMediaItems
         assertTrue(plain.none { item -> item.effects.videoEffects.any { it is FadeMatrix } })
+    }
+
+    @Test fun aPartsPreviewPlaysAtItsOwnSpeedAndVolume() {
+        grant()
+        val preview = ClipPreview(app)
+        preview.playParts(listOf(EditPart(ref(0), 1_000, 5_000, speed = 2f, volume = 0.5f)))
+        idle()
+        assertEquals(1_000L to 5_000L, preview.a to preview.b)
+        assertEquals(2f to 0f, preview.playingForTest())
+        preview.muted = false
+        assertEquals(2f to 0.5f, preview.playingForTest())
+        preview.release()
     }
 
     @Test fun theTimelineLetsClipsBeWatchedBeforeAddingAndTrimmedWhileWatching() {

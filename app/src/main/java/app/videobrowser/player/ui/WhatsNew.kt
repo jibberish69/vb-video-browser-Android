@@ -21,13 +21,10 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🔎", "Player ⋯ → 🔎 Find the action and close-ups: VB Player looks through the video on this phone, then ✂ keeps just the action (breaks taken out) or 🏷 saves the close-ups as clips."),
-        Line("📡", "Library ⋯ → 📡 Network videos: play videos from a NAS, Plex, Jellyfin or a PC's shared folder on the same Wi-Fi, without copying them. Clips and the wall work as usual."),
-        Line("👉", "Clip wall: swipe a tile sideways to skip its clip. ⋯ → 📌 Pin keeps a tile on its clip while the rest move on, and ⋯ → 🏷 Show a category or playlist switches what the wall plays without leaving it."),
-        Line("▦", "A playlist's wall remembers how many tiles it had and starts with that many next time."),
-        Line("🏷", "Clips → 🏷 Sort clips: the clips without a category play one at a time with a big button for each category. One tap sorts it and the next one plays; ⏭ skips, ↩ takes the last one back."),
-        Line("✂", "In the player, right after ✂ saving a clip, the quick categories appear under the clip tools: one tap puts one on the clip just saved."),
-        Line("🎯", "Experimental: ⋯ → 🎯 Auto-frame makes the picture fill the tile and follow faces and movement, handy for upright videos in a wide tile. Pinch to take over."),
+        Line("▦", "Clip wall: small tiles now show big ▶ ⏭ 🔊 ✕ buttons instead of a seek bar too small to use. The −/+ jumps are below when there's room."),
+        Line("🔎", "After 🔎 Find the action and close-ups, a band under the seek bar shows where they are: the action in orange, close-ups in pink."),
+        Line("📚", "Library: long-press several videos, then ⋯ → 🔎 Find the action and close-ups in these. They're looked through one after another, and every close-up can be saved as a clip in one tap."),
+        Line("🧩", "Timeline: a part's preview now plays at its own speed, volume and zoom, as it will be saved."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

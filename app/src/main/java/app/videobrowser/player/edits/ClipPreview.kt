@@ -43,7 +43,19 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     var loop = true
     /** 🔇 Previews start silent; the 🔇/🔊 button in the corner turns the sound on or off. */
     var muted = true
-        set(v) { field = v; player?.volume = if (v) 0f else 1f; paintSound() }
+        set(v) { field = v; player?.volume = loudness(); paintSound() }
+
+    /** How loud it plays: silent when muted, else the part's own volume (0..2, played up to full). */
+    private fun loudness(): Float = if (muted) 0f else (parts.getOrNull(player?.currentMediaItemIndex ?: 0)?.volume ?: 1f).coerceIn(0f, 1f)
+
+    /** 🔍 A part's zoom on the picture (as the job crops it); null: the whole picture. */
+    private fun applyZoom(z: app.videobrowser.player.data.Zoom?) {
+        val surface = view.videoSurfaceView ?: return
+        val k = if (z != null && z.isZoomed) z.s else 1f
+        surface.pivotX = (z?.x ?: 0.5f) * surface.width
+        surface.pivotY = (z?.y ?: 0.5f) * surface.height
+        surface.scaleX = k; surface.scaleY = k
+    }
     private val sound = android.widget.TextView(context).apply {
         textSize = 16f
         setTextColor(android.graphics.Color.WHITE)
@@ -73,7 +85,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     private val watch = object : Runnable {
         override fun run() {
             val p = player ?: return
-            if (p.isPlaying && b > a && p.currentPosition >= b) {
+            if (parts.isEmpty() && p.isPlaying && b > a && p.currentPosition >= b) {
                 if (loop) p.seekTo(a) else { p.pause(); p.seekTo(b) }
             }
             main.postDelayed(this, 40)
@@ -83,7 +95,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     private fun ensure(): ExoPlayer = player ?: ExoPlayer.Builder(context).build().also { p ->
         player = p
         view.player = p
-        p.volume = if (muted) 0f else 1f
+        p.volume = loudness()
         p.addListener(object : Player.Listener {
             /** A part ending at the video's very end: the file ends before the watch sees B, so it starts again at A here. */
             override fun onPlaybackStateChanged(state: Int) {
@@ -97,7 +109,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
 
             /** Each part of [playParts] at its own speed, as the job will make it (loops too). */
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                parts.getOrNull(p.currentMediaItemIndex)?.let { p.setPlaybackSpeed(speedOf(it)) }
+                parts.getOrNull(p.currentMediaItemIndex)?.let { p.setPlaybackSpeed(speedOf(it)); p.volume = loudness(); applyZoom(it.zoom) }
             }
         })
         main.post(watch)
@@ -117,6 +129,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
 
     /** Plays [video] from [from] to [to] (looping, unless [loop] is off). */
     fun play(video: VideoRef, from: Long, to: Long) {
+        if (parts.isNotEmpty()) { parts = emptyList(); uri = null; applyZoom(null) }
         a = from.coerceAtLeast(0); b = maxOf(to, a + 1)
         load(video, a)
         val p = ensure()
@@ -160,7 +173,8 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     fun playParts(parts: List<app.videobrowser.player.data.EditPart>) {
         if (parts.isEmpty()) return
         val p = ensure()
-        a = 0; b = 0
+        // One part: its own stretch is what's previewed (for the trim handles); several: none in particular.
+        if (parts.size == 1) { a = parts[0].start.coerceAtLeast(0); b = maxOf(parts[0].end, a + 1) } else { a = 0; b = 0 }
         uri = null
         this.parts = parts
         p.setMediaItems(parts.map { part ->
@@ -171,9 +185,14 @@ class ClipPreview(context: Context) : FrameLayout(context) {
         })
         p.repeatMode = Player.REPEAT_MODE_ALL
         p.setPlaybackSpeed(speedOf(parts.first()))
+        p.volume = loudness()
+        view.post { applyZoom(parts.first().zoom) }
         p.prepare()
         p.play()
     }
+
+    /** For tests: the speed and loudness playing now. */
+    internal fun playingForTest(): Pair<Float, Float> = (player?.playbackParameters?.speed ?: 1f) to (player?.volume ?: 1f)
 
     /** Which part of [playParts] is playing (0 when none). */
     fun partIndex(): Int = player?.currentMediaItemIndex ?: 0

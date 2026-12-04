@@ -690,7 +690,8 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private fun showPreview(p: EditPart) {
         previewBox.visibility = View.VISIBLE
         preview.loop = true
-        preview.play(p.video, p.start, p.end)
+        // As the job will make it: the part's own speed, volume and zoom.
+        preview.playParts(listOf(p))
     }
 
     private fun togglePreviewPlay() {

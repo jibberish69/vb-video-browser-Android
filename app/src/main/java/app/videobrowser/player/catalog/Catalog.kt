@@ -88,11 +88,12 @@ object Catalog {
                     frames(app, ref).use { f ->
                         val duration = ref.durationMs
                         val step = CatalogMath.step(duration)
-                        val n = (duration / step).toInt().coerceAtLeast(1)
+                        // Rounded up: a last partial interval is looked at too (just before the end).
+                        val n = ((duration + step - 1) / step).toInt().coerceAtLeast(1)
                         val out = ArrayList<CatalogMath.Look>(n)
                         for (i in 0 until n) {
                             if (scan.cancelled) return@execute
-                            val at = i * step
+                            val at = minOf(i * step, (duration - 200).coerceAtLeast(0))
                             f.at(at)?.let { frame -> out += CatalogMath.look(at, d.regions(frame, at)) }
                             scan.progress = (i + 1f) / n
                             val now = System.currentTimeMillis()

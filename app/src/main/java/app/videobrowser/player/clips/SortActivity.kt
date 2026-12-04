@@ -174,6 +174,7 @@ class SortActivity : VBActivity() {
         tools.findNamed("sort:undo")?.isEnabled = undo.isNotEmpty()
         doneBox.visibility = if (sorting) View.GONE else View.VISIBLE
         if (c == null) {
+            shows++ // a link still being renewed for the last clip doesn't start the preview here
             preview.pause()
             doneBox.text = if (queue.isEmpty()) "Every clip has a category already. 🎉\n\nClips you save without one show up here."
                 else "All sorted. 🎉\n\nThe chips on the Clips tab show each category's clips."

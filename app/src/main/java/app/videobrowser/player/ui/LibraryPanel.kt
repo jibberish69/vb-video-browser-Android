@@ -991,6 +991,7 @@ class LibraryPanel(
                 menu.add(0, MENU_MAIN_BATCH, 2, if (refs.size == 1) "✂ Set where it really starts and ends…" else "✂ Set start and end, one video after another…")
                 menu.add(0, MENU_SERIES, 2, "✂ Same trim for all (a series' intro and credits)…")
             }
+            if (!pickMode) menu.add(0, MENU_CATALOG, 2, if (refs.size == 1) "🔎 Find the action and close-ups" else "🔎 Find the action and close-ups in these")
             if (!pickMode) menu.add(0, MENU_PLAY_NEXT, 1, "⏭ Play next")
             if (!pickMode) menu.add(0, MENU_QUEUE, 1, "➕ Add to the queue")
             if (!pickMode && currentList() != null) {
@@ -1040,6 +1041,10 @@ class LibraryPanel(
             MENU_RENAME -> refs.singleOrNull()?.let { listener.onRename(it) }
             MENU_RENAME_ALL -> { val local = refs.filter { !it.isRemote }; selected.clear(); selectedRefs.clear(); paintSelection(); listener.onRenameAll(local) }
             MENU_TAGS -> askTags(refs)
+            MENU_CATALOG -> (context as? android.app.Activity)?.let { a ->
+                selected.clear(); selectedRefs.clear(); paintSelection()
+                app.videobrowser.player.catalog.CatalogUi.scanAll(a, refs)
+            }
             MENU_VAULT_FOLDER -> chooseVaultFolder(refs)
             MENU_SEND_PC -> { selected.clear(); selectedRefs.clear(); paintSelection(); listener.onSendToPc(refs) }
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
@@ -1578,6 +1583,7 @@ class LibraryPanel(
         const val MENU_SERIES = 19
         const val MENU_TAGS = 30
         const val MENU_VAULT_FOLDER = 33
+        const val MENU_CATALOG = 34
         const val MENU_SEND_PC = 32
         const val MENU_RENAME_ALL = 31
         const val MENU_PLAY_NEXT = 16

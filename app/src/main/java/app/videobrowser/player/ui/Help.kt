@@ -205,6 +205,8 @@ object Help {
 • When it's done you see how much is action, how much is breaks between, and the close-ups of the groin or hips it found.<br>
 • <b>✂ Keep the action</b> makes an edit with the breaks taken out. Check it, then ⋯ → Save the edit as a video file.<br>
 • <b>🏷 Save close-ups</b> saves each close-up as a clip in the categories <b>close-up</b> and <b>groin</b> or <b>hips</b>, so the Clips tab and the wall can show just those.<br>
+• Once a video has been looked through, a band under its seek bar shows where things are: the action in orange, close-ups in pink, breaks left bare.<br>
+• Several at once: in the library, long-press videos, then ⋯ → <b>🔎 Find the action and close-ups in these</b>. They're looked through one after another, then <b>🏷 Save all close-ups as clips</b> does every close-up found.<br>
 • It looks at bodies, not at what's happening, so it can miss things or mark a break as action. Keep the action is an edit you can still change before saving.
 """),
         Topic("network", "📡", "Network videos (NAS, DLNA, shared folders)", """
