@@ -4373,6 +4373,7 @@ class ScreensTest {
         // ✏ Renamed while it waits: the file gets the new name when it's saved.
         named(jobs, "jobs:rename1")!!.performClick(); idle()
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertEquals("the panic touch and screenshot rules reach it", "PanicCallback", d.window!!.callback.javaClass.simpleName)
         (d.window!!.decorView.findNamed("jobs:renameField") as android.widget.EditText).setText("Concert final cut")
         d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
         assertEquals("Concert final cut", Exports.waitingJobs().single().name)

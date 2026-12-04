@@ -260,7 +260,9 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                 if (Exports.current?.editId == j.editId) confirmCancel(j.editId, j.name) else Exports.cancel(this, j.editId)
             }
             .setNegativeButton("Keep", null)
-            .show()
+            .create()
+            // Its name can be a private one: kept out of screenshots, and the panic touch works over it.
+            .also { app.videobrowser.player.ui.PrivacyDialogs.protect(it, this); it.show() }
     }
 
     private fun paint() {
