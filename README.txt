@@ -103,6 +103,6 @@ and desktop companion. Follow clip captions are source-anchored editing data;
 older builds do not preserve that extension. Keep a current-format backup and
 read docs/4.12-CAPTIONS.md before importing a new edit into an older app.
 
-Validation status at this documentation checkpoint: root build/test, lint and
-device/CI results are pending. Test source and prepared tooling are not a claim
-that this version has passed those checks or that an APK has been verified.
+Validation is revision-specific. Read the accompanying VALIDATION-4.12.txt
+delivery report and the draft pull request checks for exact source/APK identity,
+observed results and remaining limitations. Test source alone is not test evidence.
