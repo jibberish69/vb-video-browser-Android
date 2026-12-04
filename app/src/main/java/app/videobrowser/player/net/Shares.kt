@@ -126,6 +126,11 @@ object Shares {
         }
     }
 
+    /** What the network screen reads with (tests put stand-ins here, so they never reach the network). */
+    @Volatile internal var browser: (Context, Share, String) -> List<Entry> = { c, s, path -> browse(c, s, path) }
+    @Volatile internal var discoverer: (Context) -> List<Dlna.Server> = { c -> Dlna.discover(c) }
+    @Volatile internal var serverBrowser: (Dlna.Server, String) -> List<Dlna.Entry> = { s, id -> Dlna.browse(s, id) }
+
     /* ---------- the bridge ---------- */
 
     private var bridge: Bridge? = null

@@ -488,9 +488,13 @@ object Store {
         changed()
     }
 
-    /** 🗑 Keeps only what's set aside for videos still in Recently deleted ([present]: their keys). */
-    fun keepInBinOnly(present: Set<String>) {
-        val gone = synchronized(this) { bin.keys.filter { it !in present } }
+    /**
+     * 🗑 Keeps only what's set aside for videos still in Recently deleted ([present]: their keys). Only
+     * what was set aside before [binnedBefore] (when the reads began) can go: a video deleted while
+     * they ran is in neither, yet still there to restore.
+     */
+    fun keepInBinOnly(present: Set<String>, binnedBefore: Long = Long.MAX_VALUE) {
+        val gone = synchronized(this) { bin.keys.filter { it !in present && (binAt[it] ?: 0L) < binnedBefore } }
         if (gone.isNotEmpty()) dropFromBin(gone)
     }
 

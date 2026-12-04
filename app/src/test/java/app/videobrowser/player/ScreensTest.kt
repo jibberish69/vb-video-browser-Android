@@ -4831,6 +4831,11 @@ class ScreensTest {
             override fun wrap(plain: ByteArray) = plain.copyOf()
             override fun unwrap(wrapped: ByteArray) = wrapped.copyOf()
         }
+        // Never the real network here: what the screen reads comes from stand-ins.
+        val (browser, discoverer, serverBrowser) = Triple(Shares.browser, Shares.discoverer, Shares.serverBrowser)
+        Shares.browser = { _, _, _ -> emptyList() }
+        Shares.discoverer = { _ -> emptyList() }
+        Shares.serverBrowser = { _, _ -> emptyList() }
         try {
             assertTrue("help explains it", Help.topic("network") != null)
             val a = open(Robolectric.buildActivity(NetActivity::class.java, NetActivity.intent(app)))
@@ -4880,6 +4885,7 @@ class ScreensTest {
             a.finish()
         } finally {
             VaultKey.wrap = VaultKey.Keystore
+            Shares.browser = browser; Shares.discoverer = discoverer; Shares.serverBrowser = serverBrowser
         }
     }
 
@@ -7041,6 +7047,21 @@ class ScreensTest {
         } finally {
             server.close()
         }
+    }
+
+    @Test fun aVideoDeletedWhileRecentlyDeletedIsReadKeepsWhatWasSavedForIt() {
+        grant()
+        seedHistory()
+        val r = ref(7)
+        assertTrue(Store.clips(r.key).isNotEmpty())
+        val readsBegan = System.currentTimeMillis() - 1
+        Store.toBin(listOf(r))
+        // Neither read saw it (it went meanwhile): what was set aside for it stays.
+        Store.keepInBinOnly(emptySet(), binnedBefore = readsBegan)
+        assertTrue(Store.inBin(r.key))
+        // Set aside before the reads and gone from both: it goes.
+        Store.keepInBinOnly(emptySet(), binnedBefore = System.currentTimeMillis() + 1)
+        assertFalse(Store.inBin(r.key))
     }
 
     @Test fun aLibraryReadThatFailsIsNotMistakenForAnEmptyLibrary() {

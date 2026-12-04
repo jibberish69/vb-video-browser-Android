@@ -43,6 +43,8 @@ jobs:
             **/gradle-wrapper.properties
 
       - name: Unit and screen tests, lint, build
+        # A hang fails here (and its results still upload) instead of the whole job being cancelled.
+        timeout-minutes: 40
         # Google's mirror of Maven Central first: see ci/maven-mirror.gradle.
         run: ./gradlew -I ci/maven-mirror.gradle testDebugUnitTest lintDebug assembleDebug assemblePreview assembleDebugAndroidTest --no-daemon --stacktrace
 
@@ -50,11 +52,12 @@ jobs:
         with:
           python-version: '3.12'
       - name: Prepare host for phone-to-PC acceptance test
+        timeout-minutes: 15
         run: |
           python -m pip install -r desktop/requirements.txt
           if ! command -v ffmpeg || ! command -v ffprobe; then
             sudo apt-get update -qq
-            sudo apt-get install -y ffmpeg
+            sudo apt-get install -y --no-install-recommends ffmpeg
           fi
 
       - name: Enable KVM for the emulator
@@ -84,6 +87,7 @@ jobs:
             out/
             app/build/screens/
             app/build/reports/
+            app/build/test-results/
       - name: Upload emulator-tested debug APK for a test device
         if: success()
         uses: actions/upload-artifact@v4

@@ -34,7 +34,7 @@ import java.util.concurrent.Executors
 class NetActivity : VBActivity() {
     private lateinit var body: LinearLayout
     private lateinit var title: android.widget.TextView
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-net").apply { isDaemon = true } }
     private var busy: String? = null
 
     /** Where the screen is: the start, a media server's folder, or a shared folder's. */
@@ -172,19 +172,19 @@ class NetActivity : VBActivity() {
     private fun lookForServers() {
         if (looking) return
         looking = true
-        run("Looking for media servers on the Wi-Fi…", { runCatching { Dlna.discover(this) }.getOrDefault(emptyList()) }) { found -> looking = false; servers = found; paint() }
+        run("Looking for media servers on the Wi-Fi…", { runCatching { Shares.discoverer(this) }.getOrDefault(emptyList()) }) { found -> looking = false; servers = found; paint() }
     }
 
     private fun openServer(s: Dlna.Server, trail: List<Pair<String, String>>) {
         place = Place.Server(s, trail); dlnaEntries = null; picked.clear()
-        run("Opening ${trail.last().second}…", { Dlna.browse(s, trail.last().first) }) { got ->
+        run("Opening ${trail.last().second}…", { Shares.serverBrowser(s, trail.last().first) }) { got ->
             if ((place as? Place.Server)?.trail == trail) { dlnaEntries = got; paint() }
         }
     }
 
     private fun openFolder(s: Shares.Share, path: String) {
         place = Place.Folder(s, path); shareEntries = null; picked.clear()
-        run("Opening ${path.substringAfterLast('/').ifEmpty { s.name }}…", { Shares.browse(this, s, path) }) { got ->
+        run("Opening ${path.substringAfterLast('/').ifEmpty { s.name }}…", { Shares.browser(this, s, path) }) { got ->
             if ((place as? Place.Folder)?.let { it.share.id == s.id && it.path == path } == true) { shareEntries = got; paint() }
         }
     }

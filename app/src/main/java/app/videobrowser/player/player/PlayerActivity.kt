@@ -1969,7 +1969,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 export.saveGrid(name, parts, sound, isPrivate)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+            .let { app.videobrowser.player.ui.PrivacyDialogs.protect(it, this) }
+            .also { it.show() }
     }
 
     private fun chooseSleep() {

@@ -101,6 +101,7 @@ class TrashActivity : VBActivity() {
     private fun load() {
         if (!Trash.supported()) { paint(); return }
         io.execute {
+            val since = System.currentTimeMillis()
             val read = if (Build.VERSION.SDK_INT >= 30) Trash.listOrNull(this) else emptyList()
             // Restored meanwhile from the phone's own gallery (not here): back in the library, so
             // what was set aside for them comes back too, rather than being dropped below. Both reads
@@ -116,7 +117,7 @@ class TrashActivity : VBActivity() {
                 // What was set aside for videos no longer here (deleted for good, or their 30 days up)
                 // goes: only when Android answered and VB Player sees every video, so none is missing by mistake.
                 if (returned.isNotEmpty()) Store.fromBin(returned)
-                if (complete) Store.keepInBinOnly(found.mapTo(HashSet()) { it.ref.key })
+                if (complete) Store.keepInBinOnly(found.mapTo(HashSet()) { it.ref.key }, binnedBefore = since)
                 paint()
             }
         }
