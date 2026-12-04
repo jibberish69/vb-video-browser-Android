@@ -61,7 +61,11 @@ object Catalog {
 
     /** The video's stretches (action, breaks, close-ups), if it was scanned. */
     fun stretches(c: Context, ref: VideoRef): List<CatalogMath.Stretch>? =
-        looks(c, ref.key)?.let { CatalogMath.stretches(it, ref.durationMs.coerceAtLeast((it.lastOrNull()?.atMs ?: 0) + 1000)) }
+        looks(c, ref.key)?.let { l ->
+            // At the interval the looks were really taken at (longer videos are looked at less often).
+            val step = if (l.size >= 2) (l[1].atMs - l[0].atMs).coerceAtLeast(1) else CatalogMath.step(ref.durationMs)
+            CatalogMath.stretches(l, ref.durationMs.coerceAtLeast((l.lastOrNull()?.atMs ?: 0) + step), stepMs = step)
+        }
 
     /** Forgets what was found (the video was deleted, or is to be scanned again). */
     fun forget(c: Context, key: String) { file(c, key).delete() }

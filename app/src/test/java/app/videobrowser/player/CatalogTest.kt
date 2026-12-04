@@ -79,6 +79,14 @@ class CatalogTest {
         assertEquals(2000L, CatalogMath.step(80 * 60_000L))
     }
 
+    @Test fun lookedAtEveryThreeSecondsTheActionRunsToTheEnd() {
+        // A long video, looked at every 3 s, action all the way: it runs to the very end, no break after it.
+        val looks = (0 until 40).map { Look(it * 3000L, 0.9f, 0f, 0f, false) }
+        val s = CatalogMath.stretches(looks, durationMs = 120_000, stepMs = 3000)
+        assertEquals(listOf(0L to 120_000L), s.filter { it.kind == Kind.ACTION }.map { it.startMs to it.endMs })
+        assertTrue(s.none { it.kind == Kind.BREAK })
+    }
+
     @Test fun nothingSeenMeansNoStretches() {
         assertTrue(CatalogMath.stretches(emptyList(), 10_000).isEmpty())
         assertTrue(CatalogMath.keep(emptyList(), 10_000).isEmpty())

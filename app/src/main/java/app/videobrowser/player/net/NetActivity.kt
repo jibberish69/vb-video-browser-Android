@@ -83,7 +83,20 @@ class NetActivity : VBActivity() {
         paint()
     }
 
-    override fun onResume() { super.onResume(); Secure.apply(this) }
+    /** A video hidden meanwhile (here or on another screen) leaves the rows at once. */
+    private val storeChanged: () -> Unit = { runOnUiThread { if (!isDestroyed) paint() } }
+
+    override fun onResume() {
+        super.onResume()
+        Secure.apply(this)
+        Store.addListener(storeChanged)
+        paint()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Store.removeListener(storeChanged)
+    }
 
     override fun onDestroy() { super.onDestroy(); io.shutdownNow() }
 
