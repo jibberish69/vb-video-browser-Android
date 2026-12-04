@@ -28,6 +28,15 @@ object Catalog {
         @Volatile var looks: List<CatalogMath.Look>? = null
         @Volatile var failed: String? = null
         val done get() = looks != null || failed != null
+        /** Everyone following this scan (a second screen asking for the same video joins in). Main thread only. */
+        internal val watchers = ArrayList<(Scan) -> Unit>()
+        /** Watchers already told it's done: each hears that once, however the posts land. */
+        private val toldDone = HashSet<(Scan) -> Unit>()
+        internal fun tell() { watchers.toList().forEach { tell(it) } }
+        internal fun tell(w: (Scan) -> Unit) {
+            if (done && !toldDone.add(w)) return
+            w(this)
+        }
     }
 
     @Volatile internal var detector: (Context) -> Detector = { OnnxDetector(CatalogModel.file(it)) }
@@ -79,9 +88,14 @@ object Catalog {
 
     /** One look per [stepMs] through [ref]; [onChange] runs on the main thread as it goes and when done. */
     fun scan(c: Context, ref: VideoRef, onChange: (Scan) -> Unit): Scan {
-        current?.takeIf { it.key == ref.key && !it.done && !it.cancelled }?.let { return it }
+        current?.takeIf { it.key == ref.key && !it.done && !it.cancelled }?.let { running ->
+            running.watchers += onChange
+            main.post { if (onChange in running.watchers) running.tell(onChange) }
+            return running
+        }
         current?.cancelled = true
         val scan = Scan(ref.key)
+        scan.watchers += onChange
         current = scan
         val app = c.applicationContext
         worker.execute {
@@ -100,7 +114,7 @@ object Catalog {
                             f.at(at)?.let { frame -> out += CatalogMath.look(at, d.regions(frame, at)) }
                             scan.progress = (i + 1f) / n
                             val now = System.currentTimeMillis()
-                            if (now - lastTold > 300) { lastTold = now; main.post { onChange(scan) } }
+                            if (now - lastTold > 300) { lastTold = now; main.post { scan.tell() } }
                         }
                         if (out.isEmpty()) throw IllegalStateException("No pictures could be read from this video")
                         save(app, ref.key, out)
@@ -111,7 +125,7 @@ object Catalog {
                 scan.failed = e.message ?: "The scan stopped"
             } finally {
                 scan.progress = 1f
-                main.post { onChange(scan) }
+                main.post { scan.tell() }
             }
         }
         return scan

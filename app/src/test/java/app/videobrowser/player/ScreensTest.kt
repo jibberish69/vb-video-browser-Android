@@ -1874,6 +1874,40 @@ class ScreensTest {
         a.finish()
     }
 
+    @Test fun aSecondScreenAskingForAVideoBeingScannedHearsItFinish() {
+        val (realDetector, realFrames) = Catalog.detector to Catalog.frames
+        Catalog.detector = {
+            object : Detector {
+                override fun regions(frame: android.graphics.Bitmap, atMs: Long) = emptyList<CatalogMath.Region>()
+                override fun close() {}
+            }
+        }
+        val gate = java.util.concurrent.CountDownLatch(1)
+        Catalog.frames = { _, _ ->
+            object : Catalog.Frames {
+                override fun at(ms: Long): android.graphics.Bitmap { gate.await(); return android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888) }
+                override fun close() {}
+            }
+        }
+        try {
+            val r = ref(1)
+            Catalog.forget(app, r.key)
+            var first = 0; var second = 0
+            val a = Catalog.scan(app, r) { if (it.done) first++ }
+            // The library asks for the same video while the player's scan is still going: it joins it.
+            val b = Catalog.scan(app, r) { if (it.done) second++ }
+            assertTrue("the same scan", a === b)
+            gate.countDown()
+            val until = System.currentTimeMillis() + 20_000
+            while ((first == 0 || second == 0) && System.currentTimeMillis() < until) idle(2)
+            assertEquals(1, first); assertEquals(1, second)
+            assertTrue(Catalog.looks(app, r.key) != null)
+        } finally {
+            gate.countDown()
+            Catalog.detector = realDetector; Catalog.frames = realFrames
+        }
+    }
+
     @Test fun theCatalogFindsTheActionKeepsItAndSavesCloseUpsAsClips() {
         grant()
         // The tests can't run the real detector: a stand-in sees hips close up from 0:20 to 1:20,
