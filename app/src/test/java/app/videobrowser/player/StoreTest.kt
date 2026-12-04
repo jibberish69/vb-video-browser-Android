@@ -208,10 +208,17 @@ class StoreTest {
         assertEquals(20_000L, t.pos)
         assertTrue(t.fav)
         assertEquals("the picture as shown", 90, t.look.turn)
+        // ✓ Watched to the end, then turned for good: the new file counts as watched too (a cut one doesn't).
+        Store.savePosition(v, 599_000, 600_000)
+        assertTrue(Store.get(v.key)!!.done > 0)
+        val cut = VideoRef("content://media/external/video/media/46", "Long (cut).mp4", 20_000, durationMs = 80_000)
+        Store.carryOver(v, cut, 100_000, 180_000)
+        assertEquals(0L, Store.get(cut.key)!!.done)
         // 🔄 Turned for good: the turn is in the file now, so not again on top.
         val turned = VideoRef("content://media/external/video/media/42", "Long (turned).mp4", 90_000, durationMs = 600_000)
         Store.carryOver(v, turned, turned = true)
         assertEquals(0, Store.get(turned.key)!!.look.turn)
+        assertEquals(Store.get(v.key)!!.done, Store.get(turned.key)!!.done)
         // 🔄 A video VB Player showed as it is, turned for good: no opposite turn on the new file.
         val plain = VideoRef("content://media/external/video/media/43", "Plain.mp4", 9_000, durationMs = 60_000)
         Store.addView(plain)

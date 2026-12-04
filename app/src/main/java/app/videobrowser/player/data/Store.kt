@@ -422,6 +422,8 @@ object Store {
             dst.playMs = maxOf(dst.playMs, src.playMs)
             km.map(kept, src.pos)?.let { dst.pos = it }
             dst.last = maxOf(dst.last, src.last)
+            // ✓ Watched to the end stays so for the whole video made anew (shrunk or turned); a cut one is a different video.
+            if (kept.size == 1 && kept[0].first <= 0 && kept[0].last == Long.MAX_VALUE) dst.done = maxOf(dst.done, src.done)
             if (isPrivate(to.key)) dst.vaultFolder = src.vaultFolder
             dst.sound = src.sound
             dst.speed = src.speed

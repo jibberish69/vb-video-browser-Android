@@ -52,9 +52,17 @@ class ClipPreview(context: Context) : FrameLayout(context) {
     private fun applyZoom(z: app.videobrowser.player.data.Zoom?) {
         val surface = view.videoSurfaceView ?: return
         val k = if (z != null && z.isZoomed) z.s else 1f
-        surface.pivotX = (z?.x ?: 0.5f) * surface.width
-        surface.pivotY = (z?.y ?: 0.5f) * surface.height
+        // As the saved file frames it: the exporter's window (kept on the picture) is scaled up and
+        // moved so its middle is the preview's middle.
+        surface.pivotX = surface.width / 2f
+        surface.pivotY = surface.height / 2f
         surface.scaleX = k; surface.scaleY = k
+        if (z == null || !z.isZoomed) { surface.translationX = 0f; surface.translationY = 0f; return }
+        val c = app.videobrowser.player.player.ExportPlan.crop(z)
+        val px = ((c[0] + c[1]) / 2f + 1f) / 2f // the window's middle, as a share from the left
+        val py = (1f - (c[2] + c[3]) / 2f) / 2f // and from the top
+        surface.translationX = (0.5f - px) * surface.width * k
+        surface.translationY = (0.5f - py) * surface.height * k
     }
     private val sound = android.widget.TextView(context).apply {
         textSize = 16f
