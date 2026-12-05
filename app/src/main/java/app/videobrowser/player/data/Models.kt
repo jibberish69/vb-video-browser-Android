@@ -72,8 +72,21 @@ data class EditPart(
     val end: Long,
     val speed: Float = 1f,
     val zoom: Zoom? = null,
+    /** 🔊 How loud this part is: 1 as it is, 0 silent, up to 2 (twice as loud). */
+    val volume: Float = 1f,
 ) {
     val length: Long get() = end - start
+}
+
+data class TimedCaption(val startMs: Long, val endMs: Long, val text: String)
+
+data class TimelineLayers(
+    val title: String = "",
+    val captions: List<TimedCaption> = emptyList(),
+    val music: String = "",
+    val musicVolume: Float = 0.3f,
+) {
+    val active: Boolean get() = title.isNotBlank() || captions.isNotEmpty() || music.isNotEmpty()
 }
 
 /**
@@ -91,6 +104,9 @@ data class Edit(
     val updated: Long = created,
     /** 🌗 How long each change from one part to the next fades through black (0: a straight cut). */
     val fadeMs: Long = 0,
+    /** 🔀 Parts blend one into the next over [fadeMs] instead (in the saved video; a fade while playing). */
+    val blend: Boolean = false,
+    val layers: TimelineLayers = TimelineLayers(),
 )
 
 /** Everything remembered about one video. */
@@ -101,6 +117,14 @@ class VideoRecord(
     var views: Int = 0,
     var fav: Boolean = false,
     var playMs: Long = 0,
+    /** When the video itself (not a clip loop or an edit of it) was last played to its end; 0: never. */
+    var done: Long = 0,
+    /** ⏱ The speed chosen for it (1: normal), to open at again; 0: none chosen, so the usual starting speed. */
+    var speed: Float = 0f,
+    /** 🏷 The video's own tags (its clips have theirs). */
+    var tags: List<String> = emptyList(),
+    /** 🧾 What was done to the file, newest last: "when|what" (trimmed, cut, turned, shrunk, renamed). */
+    val log: MutableList<String> = mutableListOf(),
     val clips: MutableList<Clip> = mutableListOf(),
     /** Opening this video plays its clips in a loop (set by "Loop the clips", cleared by playing it normally). */
     var loopClips: Boolean = false,
@@ -118,6 +142,9 @@ class VideoRecord(
     var sound: Int = 0,
     /** 📍 Moments marked in it (ms), in time order. */
     val marks: MutableList<Long> = mutableListOf(),
+    var vaultFolder: String = "",
+    /** ✂ Stretches marked to take out of it (ms), kept until they're applied or taken back. */
+    val removals: MutableList<LongRange> = mutableListOf(),
 ) {
     companion object {
         const val SUBS_OFF = "off"

@@ -1,5 +1,8 @@
 package app.videobrowser.player.edits
 
+import app.videobrowser.player.pc.PcLinks
+import app.videobrowser.player.util.Format
+import app.videobrowser.player.player.ClipNames
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -28,6 +31,7 @@ import app.videobrowser.player.player.Frames
 import app.videobrowser.player.player.LookMath
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.ui.PrivateActivity
+import app.videobrowser.player.util.CrashLog
 import java.io.File
 
 /**
@@ -98,15 +102,16 @@ class ExportService : Service() {
             stopAll()
             return
         }
-        val e = Store.edit(job.editId)
-        if (e == null) {
+        // 🧩 A grid isn't an edit: what it's made of came with it.
+        val saved = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: Store.edit(job.editId)
+        if (saved == null) {
             finish(job, null, "the edit was deleted")
             return
         }
         // A video in it may have been hidden while it waited: then it's saved privately. What it's
         // made from stays with it, for that check while it's made (the edit may be deleted meanwhile).
-        job.parts = e.parts
-        job.private = Exports.stillPrivate(job, e.parts)
+        job.parts = saved.parts
+        job.private = Exports.stillPrivate(job, saved.parts)
         working = true
         Exports.current = job
         Exports.changed()
@@ -115,34 +120,80 @@ class ExportService : Service() {
         val app = applicationContext
         // The first part's picture decides the file's size. Reading it can take a moment (a link to the PC).
         Thread {
-            val first = e.parts.first().video
+            // 🖥 A PC video's link may have run out while the job waited: renewed first.
+            val edit = saved.copy(parts = PcLinks.renewParts(app, saved.parts))
+            val first = edit.parts.first().video
             val filmed = Exporter.shownSize(app, first.uri).takeIf { it.first > 0 } ?: (first.width to first.height)
             // 🖼 As VB Player shows it (its shape forced, turned).
             val shown = LookMath.shownSize(filmed.first, filmed.second, Store.look(first.key))
             val o = job.options
             val size = ExportPlan.outputSize(shown.first, shown.second, o)
+            // ⬇ Same as source: copied as it is if it can be (the files are read for that here, off the main thread).
+            // ✂ Not a stretch cut out for good: joined copies start at keyframes, which would put some of what
+            // was removed back (and the original is replaced). That one is made anew, exact to the cut.
+            val copy = if (!edit.layers.active && job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE && job.made != Exports.Made.CUT) Copier.plan(app, edit.parts, edit.fadeMs) else null
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile
                 val out = madeFile(job)
-                if (o.gif) {
-                    val g = GifMaker(app)
-                    exporter = g
-                    g.start(e, size, o.quality, out, object : GifMaker.Listener {
-                        override fun onDone() = saveGif(job, e.parts, out)
-                        override fun onError(message: String) = finish(job, null, message)
-                    })
-                } else {
-                    val ex = Exporter(app)
-                    exporter = ex
-                    ex.start(e, size, out, object : Exporter.Listener {
-                        override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
-                        override fun onError(message: String) = finish(job, null, message)
-                    }, bitrate = ExportPlan.videoBitrate(size.first, size.second, o.quality))
+                when {
+                    // 🔄 Turned for good: copied as it is, only the file's turn changes.
+                    job.made == Exports.Made.TURN && job.original != null -> {
+                        val c = Copier(app)
+                        exporter = c
+                        c.startTurned(job.original!!, job.turn, out, object : Exporter.Listener {
+                            override fun onDone(result: ExportResult) = save(job, edit.parts, out, result)
+                            override fun onError(message: String) = finish(job, null, message)
+                        })
+                    }
+                    job.grid != null -> {
+                        val g = GridMaker(app)
+                        exporter = g
+                        g.start(edit.parts, job.sound, out, object : Exporter.Listener {
+                            override fun onDone(result: ExportResult) = save(job, edit.parts, out, result)
+                            override fun onError(message: String) = finish(job, null, message)
+                        })
+                    }
+                    o.gif && edit.layers.active -> finish(job, null, "Choose MP4 to include titles, captions and music")
+                    o.gif -> {
+                        val g = GifMaker(app)
+                        exporter = g
+                        g.start(edit, size, o.quality, out, object : GifMaker.Listener {
+                            override fun onDone() = saveGif(job, edit.parts, out)
+                            override fun onError(message: String) = finish(job, null, message)
+                        })
+                    }
+                    copy?.ok == true -> {
+                        val c = Copier(app)
+                        exporter = c
+                        c.start(copy, out, object : Exporter.Listener {
+                            override fun onDone(result: ExportResult) = save(job, edit.parts, out, result)
+                            override fun onError(message: String) {
+                                // This phone couldn't join them as they are: made anew at the videos' own size and quality.
+                                if (Exports.current !== job || exporter !== c) return
+                                CrashLog.note("export: copy failed ($message), making it anew")
+                                make(job, edit, size, out)
+                            }
+                        })
+                    }
+                    else -> make(job, edit, size, out)
                 }
                 main.removeCallbacks(tick)
                 main.post(tick)
             }
         }.start()
+    }
+
+    /** Makes the picture and sound anew ([Exporter]): at the chosen quality, or the videos' own ([ExportPlan.SOURCE]). */
+    private fun make(job: Exports.Job, e: app.videobrowser.player.data.Edit, size: Pair<Int, Int>, out: File) {
+        val o = job.options
+        val bitrate = if (o.quality == ExportPlan.SOURCE) ExportPlan.sourceBitrate(e.parts.map { it.video }.distinctBy { it.uri }, size.first, size.second)
+        else ExportPlan.videoBitrate(size.first, size.second, o.quality)
+        val ex = Exporter(applicationContext)
+        exporter = ex
+        ex.start(e, size, out, object : Exporter.Listener {
+            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+            override fun onError(message: String) = finish(job, null, message)
+        }, bitrate = bitrate)
     }
 
     private fun madeFile(job: Exports.Job) = File(cacheDir, job.madeName)
@@ -154,19 +205,24 @@ class ExportService : Service() {
         // Or hidden while it was being made: still saved privately, never published.
         job.private = Exports.stillPrivate(job, parts)
         val app = applicationContext
+        // ✏ Its name is fixed from here (Jobs stops offering to rename it).
+        job.named = true
+        main.post { Exports.changed() }
         Thread {
+            // A copied file's result may not carry its size: read from the file then.
+            val (w, h) = if (r.width > 0 && r.height > 0) r.width to r.height else Exporter.shownSize(app, android.net.Uri.fromFile(made).toString())
             val saved = runCatching {
                 val name = ExportPlan.fileName(job.name)
-                if (job.private) VideoFiles.keepPrivate(app, made, name, r.durationMs, r.width, r.height)
+                if (job.private) VideoFiles.keepPrivate(app, made, name, r.durationMs, w, h)
                 else try {
                     VideoFiles.publish(
-                        app, made, name, r.durationMs, r.width, r.height,
+                        app, made, name, r.durationMs, w, h,
                         staysPrivate = { Exports.stillPrivate(job, parts) }, cancelled = { job.cancelled },
                     )
                 } catch (_: VideoFiles.BecamePrivate) {
                     // A video in it was hidden while the file was being copied out: it stays in VB Player.
                     job.private = true
-                    VideoFiles.keepPrivate(app, made, name, r.durationMs, r.width, r.height)
+                    VideoFiles.keepPrivate(app, made, name, r.durationMs, w, h)
                 }
             }
             main.post {
@@ -179,6 +235,27 @@ class ExportService : Service() {
                 saved.onSuccess { ref ->
                     // A private one belongs to the private area, so it never shows anywhere else.
                     if (job.private) Store.setPrivate(listOf(ref), true)
+                    // 🗜 🔄 ✂ Its clips, marks and history go with the new file (a trimmed one's moved to its new start).
+                    job.original?.takeUnless { job.made == Exports.Made.SPLIT }?.let { o ->
+                        val part = parts.firstOrNull()
+                        val f = Format
+                        val what = when (job.made) {
+                            Exports.Made.TRIM -> part?.let { "✂ Trimmed to ${f.dur(it.start)}–${f.dur(it.end)} of “${o.name}”" }
+                            Exports.Made.CUT -> "✂ Cut down from ${f.dur(o.durationMs)} to ${f.dur(parts.sumOf { it.end - it.start })} (${parts.size} part${if (parts.size == 1) "" else "s"} kept)"
+                            Exports.Made.TURN -> "🔄 Turned ${job.turn}°"
+                            Exports.Made.SHRINK -> "🗜 Made smaller: ${f.size(o.size)} → ${f.size(ref.size)}"
+                            else -> null
+                        }
+                        // Made anew (not copied): the shape, turn and mirror VB Player showed are in the picture now.
+                        val baked = r.videoConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSCODED
+                        if ((job.made == Exports.Made.TRIM || job.made == Exports.Made.CUT) && part != null) {
+                            Store.carryOverKept(o, ref, parts.map { it.start..it.end }, baked = baked)
+                            // ✂ It is its own main part now: no "Main part" clip, and never asked where it starts and ends.
+                            Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
+                            if (Prefs.ready) Prefs.setMainPartAsked(ref.key)
+                        } else Store.carryOver(o, ref, turned = job.made == Exports.Made.TURN, baked = baked && job.made != Exports.Made.TURN)
+                        what?.let { Store.addLog(ref, it) }
+                    }
                     finish(job, ref, null)
                 }.onFailure {
                     made.delete()
@@ -197,6 +274,9 @@ class ExportService : Service() {
         exporter = null
         job.private = Exports.stillPrivate(job, parts)
         val app = applicationContext
+        // ✏ Its name is fixed from here, as a video's is (Jobs stops offering to rename it).
+        job.named = true
+        main.post { Exports.changed() }
         Thread {
             val name = ExportPlan.fileName(job.name).removeSuffix(".mp4") + ".gif"
             val saved: Result<Any> = runCatching {
@@ -231,7 +311,7 @@ class ExportService : Service() {
         exporter = null
         working = false
         if (Exports.current === job) Exports.current = null
-        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif)
+        Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif, original = job.original, made = job.made, source = job.source)
         Exports.changed()
         post(NOTE_DONE, doneNote(job, video, error, gif))
         startNext()

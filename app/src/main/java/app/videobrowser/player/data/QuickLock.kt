@@ -93,7 +93,12 @@ object QuickLock {
     fun feed(t: Long, x: Float, y: Float, z: Float) {
         val d = detector ?: return
         if (!d.sample(t, x, y, z)) return
-        val ctx = app ?: return
+        screens.firstOrNull()?.let { panic(it) }
+    }
+
+    fun panic(activity: Activity): Boolean {
+        if (activity !in screens) return false
+        val ctx = activity.applicationContext
         val open = screens.toList()
         Privacy.lock()
         manager?.unregisterListener(listener)
@@ -101,7 +106,8 @@ object QuickLock {
         detector = null
         screens.clear()
         open.forEach { it.finish() }
-        ctx.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        runCatching { ctx.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        return true
     }
 
     /** For tests. */

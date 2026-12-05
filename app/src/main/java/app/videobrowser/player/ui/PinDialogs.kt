@@ -112,7 +112,11 @@ object PinDialogs {
             .setView(box(context, a))
             .setPositiveButton("Open") { _, _ ->
                 if (Privacy.open(a.text.toString())) onOk()
-                else Toast.makeText(context, "Wrong PIN", Toast.LENGTH_SHORT).show()
+                else {
+                    // 🚨 Noted, for the owner to see next time the private area really opens.
+                    if (a.text.isNotEmpty() && app.videobrowser.player.data.Prefs.ready) app.videobrowser.player.data.Prefs.wrongPinTimes = app.videobrowser.player.data.Prefs.wrongPinTimes + System.currentTimeMillis()
+                    Toast.makeText(context, "Wrong PIN", Toast.LENGTH_SHORT).show()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()

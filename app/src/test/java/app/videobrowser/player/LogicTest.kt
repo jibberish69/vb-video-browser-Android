@@ -1,14 +1,20 @@
 package app.videobrowser.player
 
+import app.videobrowser.player.player.SmartLists as SL
+import app.videobrowser.player.player.CleanupMath as CM
 import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.player.BoostMath
+import app.videobrowser.player.player.FocusMath
+import app.videobrowser.player.player.WallMath
 import app.videobrowser.player.player.Box
 import app.videobrowser.player.player.FrameMath
 import app.videobrowser.player.player.LookMath
+import app.videobrowser.player.player.ClipNames
+import app.videobrowser.player.player.NudgeMath
 import app.videobrowser.player.player.ClipPlan
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.EditPlan.Mark
@@ -792,6 +798,8 @@ class LogicTest {
         val a = EditPart(v, 0, 1_000); val b = EditPart(w, 0, 2_000); val c = EditPart(v, 5_000, 6_000)
         // The same clip side by side is one block, however its video details read.
         assertEquals(listOf(a to 2, b to 1, a to 1), tm.blocks(listOf(a, a.copy(video = v.copy(durationMs = 9)), b, a)).map { it.part.copy(video = it.part.video.copy(durationMs = 0)) to it.repeat })
+        // The same clip at another volume is its own block.
+        assertEquals(listOf(1, 1, 2), tm.blocks(listOf(a, a.copy(volume = 0.5f), a, a)).map { it.repeat })
         var bl = tm.add(emptyList(), a)
         bl = tm.add(bl, b, 3)
         bl = tm.add(bl, b)
@@ -821,7 +829,7 @@ class LogicTest {
     }
 
     @Test fun exportOptionsSetTheSizeTheQualityAndAboutHowBig() {
-        val o = ExportPlan.Options()
+        val o = ExportPlan.Options(quality = ExportPlan.STANDARD)
         assertEquals(1920 to 1080, ExportPlan.outputSize(3840, 2160, o))
         assertEquals(3840 to 2160, ExportPlan.outputSize(3840, 2160, o.copy(size = 0)))
         assertEquals("never bigger than filmed", 1280 to 720, ExportPlan.outputSize(1280, 720, o.copy(size = 0)))
@@ -845,6 +853,183 @@ class LogicTest {
         assertEquals(50L * (360 * 202 / 2 + 800), ExportPlan.estimateBytes(5_000, 360, 202, g))
     }
 
+    @Test fun sameAsSourceIsTheDefaultAndCopiesWhatNeedsNoRedrawing() {
+        val o = ExportPlan.Options()
+        assertEquals("the default", ExportPlan.SOURCE, o.quality)
+        assertEquals("the videos' own size, even 4K", 3840 to 2160, ExportPlan.outputSize(3840, 2160, o))
+        assertEquals("upright too", 1080 to 1920, ExportPlan.outputSize(1080, 1920, o))
+        assertEquals("first in the list", ExportPlan.SOURCE, ExportPlan.qualities.first().first)
+        // A GIF is always small, whatever the quality says.
+        assertEquals(360 to 202, ExportPlan.outputSize(1920, 1080, o.copy(gif = true)))
+        // Copied as it is only when nothing is redrawn.
+        val v = VideoRef("content://media/1", "Beach.mp4", 60_000_000, durationMs = 60_000)
+        val w = VideoRef("content://media/2", "Park.mp4", 30_000_000, durationMs = 30_000)
+        val plain = listOf(EditPart(v, 1_000, 5_000), EditPart(w, 0, 3_000))
+        val none: (VideoRef) -> Boolean = { true }
+        assertTrue(ExportPlan.copyable(plain, 0, none))
+        assertTrue(!ExportPlan.copyable(emptyList(), 0, none))
+        assertTrue("a speed", !ExportPlan.copyable(listOf(EditPart(v, 0, 4_000, speed = 2f)), 0, none))
+        assertTrue("a zoom", !ExportPlan.copyable(listOf(EditPart(v, 0, 4_000, zoom = Zoom(2f, 0.5f, 0.5f))), 0, none))
+        assertTrue("not zoomed in is no zoom", ExportPlan.copyable(listOf(EditPart(v, 0, 4_000, zoom = Zoom(1f, 0.5f, 0.5f))), 0, none))
+        assertTrue("a turn or shape", !ExportPlan.copyable(plain, 0) { it.uri != w.uri })
+        assertTrue("fades between parts", !ExportPlan.copyable(plain, 500, none))
+        assertTrue("a fade with one part fades nothing", ExportPlan.copyable(plain.take(1), 500, none))
+        // About as big as the parts' shares of their files: 4 s of 1 MB/s, 3 s of 1 MB/s.
+        assertEquals(7_000_000L, ExportPlan.copyBytes(plain))
+        assertEquals("sizes not known", 0L, ExportPlan.copyBytes(listOf(EditPart(VideoRef("x", "x", 0), 0, 1_000))))
+        // Made anew at the videos' quality: the fullest of theirs (8 Mbit/s less the sound), at least High.
+        assertEquals(8_000_000 - ExportPlan.AUDIO_BITRATE, ExportPlan.sourceBitrate(listOf(v, w), 1280, 720))
+        assertEquals("never under High", ExportPlan.videoBitrate(3840, 2160, ExportPlan.HIGH), ExportPlan.sourceBitrate(listOf(v), 3840, 2160))
+        assertEquals("not known: High", ExportPlan.videoBitrate(1920, 1080, ExportPlan.HIGH), ExportPlan.sourceBitrate(emptyList(), 1920, 1080))
+        // How much earlier the parts start, said.
+        assertEquals("", ExportPlan.shiftSaid(30))
+        assertEquals("0.6 s", ExportPlan.shiftSaid(633))
+        assertEquals("1.0 s", ExportPlan.shiftSaid(1_000))
+    }
+
+    @Test fun aHighlightReelTakesAFewSecondsAroundEachMark() {
+        // 2 s before, 3 s after; marks out of order are put in order.
+        assertEquals(listOf(8_000L to 13_000L, 48_000L to 53_000L), EditPlan.highlights(listOf(50_000, 10_000), 600_000, 2_000, 3_000))
+        assertEquals("overlapping moments joined", listOf(8_000L to 16_000L), EditPlan.highlights(listOf(10_000, 13_000), 600_000, 2_000, 3_000))
+        assertEquals("touching ones too", listOf(8_000L to 18_000L), EditPlan.highlights(listOf(10_000, 15_000), 600_000, 2_000, 3_000))
+        assertEquals("not before the start", listOf(0L to 4_000L), EditPlan.highlights(listOf(1_000), 600_000, 2_000, 3_000))
+        assertEquals("not past the end", listOf(58_000L to 60_000L), EditPlan.highlights(listOf(60_000), 60_000, 2_000, 3_000))
+        assertEquals("length not known: as asked", listOf(98_000L to 103_000L), EditPlan.highlights(listOf(100_000), 0, 2_000, 3_000))
+        assertTrue(EditPlan.highlights(emptyList(), 60_000, 2_000, 3_000).isEmpty())
+    }
+
+    @Test fun aGridSavedAsOneVideoPutsEachInItsPlace() {
+        assertEquals("2 side by side", 2 to 1, ExportPlan.gridLayout(2))
+        assertEquals("3 in two rows", 2 to 2, ExportPlan.gridLayout(3))
+        assertEquals(2 to 2, ExportPlan.gridLayout(4))
+        assertEquals("wide places", 960 to 540, ExportPlan.gridCell(allUpright = false))
+        assertEquals("upright when all are", 540 to 960, ExportPlan.gridCell(allUpright = true))
+        // Top left corners, row by row, in Media3's −1..1 (y up).
+        assertEquals(-1f to 1f, ExportPlan.gridAnchor(0, 2, 2))
+        assertEquals(0f to 1f, ExportPlan.gridAnchor(1, 2, 2))
+        assertEquals(-1f to 0f, ExportPlan.gridAnchor(2, 2, 2))
+        assertEquals(0f to 0f, ExportPlan.gridAnchor(3, 2, 2))
+        assertEquals("one row", 0f to 1f, ExportPlan.gridAnchor(1, 2, 1))
+        // As long as asked, never past the shortest's end from where each is.
+        assertEquals(30_000L, ExportPlan.gridLength(listOf(0, 10_000), listOf(120_000, 60_000), 30_000))
+        assertEquals(20_000L, ExportPlan.gridLength(listOf(0, 40_000), listOf(120_000, 60_000), 30_000))
+        assertEquals(0L, ExportPlan.gridLength(listOf(70_000), listOf(60_000), 30_000))
+    }
+
+    @Test fun recentlyDeletedShowsNamesAsTheyWereAndDaysLeft() {
+        val t = app.videobrowser.player.data.Trash
+        assertEquals("Trip.mp4", t.originalName(".trashed-1735000000-Trip.mp4"))
+        assertEquals("as it is when not trashed", "Trip.mp4", t.originalName("Trip.mp4"))
+        assertEquals(".trashed-x-Trip.mp4", t.originalName(".trashed-x-Trip.mp4"))
+        val now = 1_000_000_000_000L
+        assertEquals(30, t.daysLeft(now + 30L * 86_400_000L, now))
+        assertEquals("part of a day is a day", 1, t.daysLeft(now + 3_600_000L, now))
+        assertEquals(0, t.daysLeft(now - 1, now))
+    }
+
+    @Test fun shrinkingOffersSmallerSizesOnlyWhenWorthIt() {
+        // A 4K video of 5 minutes at 40 Mbit/s (1.5 GB): both 1080p and 720p save plenty.
+        val big = ExportPlan.shrinkChoices(3840, 2160, 1_500_000_000L, 300_000)
+        assertEquals(listOf(1080, 720), big.map { it.first })
+        assertTrue("about 1080p Standard", big[0].second in 150_000_000L..250_000_000L)
+        assertTrue(big[1].second < big[0].second)
+        // Already 1080p: only 720p; already small for its size: nothing.
+        assertEquals(listOf(720), ExportPlan.shrinkChoices(1920, 1080, 600_000_000L, 300_000).map { it.first })
+        assertTrue("would save less than a fifth", ExportPlan.shrinkChoices(1920, 1080, 80_000_000L, 300_000).isEmpty())
+        assertTrue("720p has nothing smaller here", ExportPlan.shrinkChoices(1280, 720, 900_000_000L, 300_000).isEmpty())
+        assertTrue("unknown sizes", ExportPlan.shrinkChoices(0, 0, 1L, 1L).isEmpty())
+    }
+
+    @Test fun scenesStayInsideTheMainPart() {
+        val scenes = listOf(0L..30_000L, 30_000L..90_000L, 90_000L..170_000L, 170_000L..180_000L)
+        assertEquals(scenes, app.videobrowser.player.player.SceneMath.within(scenes, null))
+        assertEquals("the intro and the credits go; the edges are cut",
+            listOf(40_000L..90_000L, 90_000L..160_000L), app.videobrowser.player.player.SceneMath.within(scenes, 40_000L..160_000L))
+    }
+
+    @Test fun theMainPartIsGuessedFromSceneChangesNearTheEnds() {
+        val d = 1_200_000L // 20 minutes
+        // Changes at 0:20 and 1:05 (the intro), in the middle, and at 18:30 and 19:40 (the credits).
+        val cuts = listOf(20_000L, 65_000L, 400_000L, 800_000L, 1_110_000L, 1_180_000L)
+        assertEquals(65_000L to 1_110_000L, app.videobrowser.player.player.MainPartMath.suggest(cuts, d))
+        assertEquals("nothing to go by: all of it", 0L to d, app.videobrowser.player.player.MainPartMath.suggest(listOf(600_000L), d))
+        // A series: 45 s off the start, 1:20 off the end.
+        assertEquals(45_000L..1_120_000L, app.videobrowser.player.player.MainPartMath.series(d, 45_000, 80_000))
+        assertEquals("too short for that", null, app.videobrowser.player.player.MainPartMath.series(60_000, 45_000, 80_000))
+    }
+
+    @Test fun clipsGatherByCategoryAcrossVideos() {
+        val v1 = VideoRef("content://x/1", "B video.mp4", 1, durationMs = 60_000)
+        val v2 = VideoRef("content://x/2", "A video.mp4", 1, durationMs = 60_000)
+        fun clip(id: String, start: Long, tags: List<String>, on: Boolean = true) = Clip(id, start, start + 5_000, tags = tags, on = on)
+        val clips = listOf(
+            app.videobrowser.player.data.ClipRef(v1, clip("a", 10_000, listOf("goals"))),
+            app.videobrowser.player.data.ClipRef(v2, clip("b", 30_000, listOf("goals", "funny"))),
+            app.videobrowser.player.data.ClipRef(v2, clip("c", 5_000, listOf("goals"))),
+            app.videobrowser.player.data.ClipRef(v1, clip("d", 20_000, listOf("funny"), on = false)),
+            app.videobrowser.player.data.ClipRef(v1, clip("e", 40_000, emptyList())),
+        )
+        val cats = app.videobrowser.player.player.CategoryMath.byCategory(clips)
+        assertEquals(listOf("goals", "funny"), cats.map { it.first })
+        assertEquals("by video name, then time", listOf("c", "b", "a"), cats[0].second.map { it.clip.id })
+        assertEquals("the one that's off is left out", listOf("b"), cats[1].second.map { it.clip.id })
+        assertEquals(3, app.videobrowser.player.player.CategoryMath.parts(cats[0].second).size)
+    }
+
+    @Test fun aPartsVolumeMakesItsSoundQuieterOrLouderWithoutWrappingRound() {
+        fun at(v: Int, g: Float) = app.videobrowser.player.edits.LevelSound.scaled(v.toShort(), g).toInt()
+        assertEquals(1_000, at(1_000, 1f))
+        assertEquals(500, at(1_000, 0.5f))
+        assertEquals(0, at(1_000, 0f))
+        assertEquals("150 %", 1_500, at(1_000, 1.5f))
+        assertEquals("200 %", -2_000, at(-1_000, 2f))
+        assertEquals("held at the loudest", 32_767, at(30_000, 2f))
+        assertEquals(-32_768, at(-30_000, 2f))
+    }
+
+    @Test fun nudgeStepsAreShownSignedAndTypedInSeconds() {
+        assertEquals(listOf("−1 s", "−0.1", "+0.1", "+1 s"), NudgeMath.COARSE.mapIndexed { i, s -> NudgeMath.label(i, s) })
+        assertEquals("finer inside a clip", listOf("−0.5", "−0.05", "+0.05", "+0.5"), NudgeMath.FINE.mapIndexed { i, s -> NudgeMath.label(i, s) })
+        assertEquals(-3_000L, NudgeMath.signed(0, 3_000))
+        assertEquals(250L, NudgeMath.parse("0.25"))
+        assertEquals("the button's sign, whatever is typed", 1_500L, NudgeMath.parse("-1.5"))
+        assertEquals(2_000L, NudgeMath.parse("2 s"))
+        assertEquals(null, NudgeMath.parse("0"))
+        assertEquals(null, NudgeMath.parse("soon"))
+        assertEquals(listOf(3_000L, 100L, 100L, 1_000L), NudgeMath.decode(NudgeMath.encode(listOf(3_000L, 100L, 100L, 1_000L)), NudgeMath.COARSE))
+        assertEquals("unreadable: the usual", NudgeMath.COARSE, NudgeMath.decode("1,2", NudgeMath.COARSE))
+    }
+
+    @Test fun aClipWithoutANameIsCalledByResolutionLengthAndItsVideosFirstLetters() {
+        val v = app.videobrowser.player.data.VideoRef("content://x/1", "Concert - Front Row.mp4", 1, durationMs = 600_000, width = 1280, height = 720)
+        val c = app.videobrowser.player.data.Clip("c1", 30_000, 113_400)
+        assertEquals("720p 01:23 Conce", ClipNames.auto(v, c))
+        assertEquals("a name given wins", "Encore", ClipNames.shown(v, c.copy(name = "Encore")))
+        assertEquals("360p", ClipNames.resolution(640, 360))
+        assertEquals("480p", ClipNames.resolution(854, 480))
+        assertEquals("upright: by the shorter side", "1080p", ClipNames.resolution(1080, 1920))
+        assertEquals("4K", ClipNames.resolution(3840, 2160))
+        assertEquals("size unknown: left out", "", ClipNames.resolution(0, 0))
+        assertEquals("75:05", ClipNames.length(4_505_900))
+        assertEquals("short names stay whole", "Cat", ClipNames.short("Cat.mov"))
+    }
+
+    @Test fun blendedPartsOverlapAndCrossfade() {
+        val lens = listOf(4_000L, 3_000L, 2_000L)
+        // 1 s blends: each starts a second before the one before ends.
+        assertEquals(listOf(0L, 3_000L, 5_000L), EditPlan.blendStarts(lens, 1_000))
+        assertEquals("4 + 3 + 2 less two blends", 7_000L, EditPlan.blendTotal(lens, 1_000))
+        // The first: whole, then down over its last second; the second: up, then down.
+        assertEquals(1f, EditPlan.blendWeight(lens, 0, 0, 1_000))
+        assertEquals(0.5f, EditPlan.blendWeight(lens, 0, 3_500, 1_000), 0.001f)
+        assertEquals(0.5f, EditPlan.blendWeight(lens, 1, 500, 1_000), 0.001f)
+        assertEquals("the two add up to all of it", 1f, EditPlan.blendWeight(lens, 0, 3_250, 1_000) + EditPlan.blendWeight(lens, 1, 250, 1_000), 0.001f)
+        assertEquals("the last isn't faded at its end", 1f, EditPlan.blendWeight(lens, 2, 2_000, 1_000))
+        // A short part: its blends take at most half of it.
+        assertEquals(500L, EditPlan.blendOf(listOf(1_000L, 5_000L), 1, 2_000))
+        assertEquals("one part: nothing to blend", 0L, EditPlan.blendOf(listOf(3_000L), 1, 1_000))
+    }
+
     @Test fun fadesDarkenEachSideOfAChangeOfPart() {
         // Three parts of 4 s, 1 s fades: half a second each side of each change.
         assertEquals("the start isn't faded", 1f, EditPlan.fadeLevel(0, 3, 0, 4_000, 1_000))
@@ -857,6 +1042,64 @@ class LogicTest {
         assertEquals("one part: nothing to fade between", 1f, EditPlan.fadeLevel(0, 1, 3_999, 4_000, 1_000))
         // A short part: each fade takes at most half of it.
         assertEquals(250f / 300f, EditPlan.fadeLevel(1, 3, 250, 600, 1_000), 0.01f)
+    }
+
+    @Test fun smartListsSearchAndNumberedNames() {
+        val sl = SL
+        val day = 24L * 60 * 60 * 1000
+        val now = 100 * day
+        val short = VideoRef("content://media/external/video/media/1", "Trip.mp4", 10, durationMs = 5 * 60_000)
+        val long = short.copy(name = "Film.mp4", durationMs = 2 * 60 * 60_000L)
+        assertTrue(sl.keep("long", long, SL.Known(), now) && !sl.keep("long", short, SL.Known(), now))
+        assertTrue(sl.keep("never", short, SL.Known(views = 0), now) && !sl.keep("never", short, SL.Known(views = 2), now))
+        assertTrue(sl.keep("clips", short, SL.Known(clips = 1), now) && !sl.keep("clips", short, SL.Known(), now))
+        assertTrue(sl.keep("changed", short, SL.Known(lastChange = now - 3 * day), now))
+        assertTrue("a month ago isn't recent", !sl.keep("changed", short, SL.Known(lastChange = now - 30 * day), now))
+        // 🔎 Every word somewhere: the name, a tag, a clip's name or category.
+        assertTrue(sl.matches(listOf("trip", "goal"), "Trip.mp4", emptyList(), listOf("The goal", "funny")))
+        assertTrue(sl.matches(listOf("beach"), "Trip.mp4", listOf("Beach"), emptyList()))
+        assertTrue(!sl.matches(listOf("trip", "snow"), "Trip.mp4", listOf("Beach"), listOf("goal")))
+        val rm = app.videobrowser.player.player.RenameMath
+        assertEquals(listOf("Show 1", "Show 2", "Show 3"), rm.numbered(" Show ", 3))
+        assertEquals("padded so they sort", listOf("Show 01", "Show 12"), rm.numbered("Show", 12).let { listOf(it.first(), it.last()) })
+    }
+
+    @Test fun aStretchCutOutOfAVideoMovesWhatComesAfterIt() {
+        val km = app.videobrowser.player.player.KeptMath
+        val kept = km.without(20_000, 50_000, 100_000)
+        assertEquals(listOf(0L..20_000L, 50_000L..100_000L), kept)
+        assertEquals(5_000L, km.map(kept, 5_000))
+        assertEquals("left out", null, km.map(kept, 30_000))
+        assertEquals("30 s earlier", 40_000L, km.map(kept, 70_000))
+        assertEquals(30_000L to 45_000L, km.mapSpan(kept, 60_000, 75_000))
+        assertEquals("a clip across the cut doesn't survive it", null, km.mapSpan(kept, 10_000, 60_000))
+        // Cut from the very start, or to the very end: one part left; everything: none.
+        assertEquals(listOf(50_000L..100_000L), km.without(0, 50_000, 100_000))
+        assertEquals(listOf(0L..20_000L), km.without(20_000, 100_000, 100_000))
+        assertTrue(km.without(0, 100_000, 100_000).isEmpty())
+        assertTrue(km.whole(200, 99_800, 100_000) && !km.whole(5_000, 100_000, 100_000))
+        // Several at once: any order, overlapping ones as one.
+        assertEquals(listOf(0L..10_000L, 30_000L..60_000L, 70_000L..100_000L), km.withoutAll(listOf(60_000L..70_000L, 10_000L..25_000L, 20_000L..30_000L), 100_000))
+        assertEquals(30_000L, km.removedMs(listOf(60_000L..70_000L, 10_000L..25_000L, 20_000L..30_000L), 100_000))
+    }
+
+    @Test fun freeUpSpacePicksFinishedStaleAndBigVideos() {
+        val day = 24L * 60 * 60 * 1000
+        val now = 1_000 * day
+        fun v(n: String, size: Long, modified: Long = now - 200 * day) = VideoRef("content://media/external/video/media/$n", "$n.mp4", size, modified = modified)
+        val done = v("done", 300); val half = v("half", 500); val loved = v("loved", 900); val fresh = v("fresh", 700, now - day); val never = v("never", 100)
+        val seen = mapOf(
+            done.key to CM.Seen(views = 2, pos = 0, last = now - 2 * day, done = now - 2 * day),
+            never.key to CM.Seen(views = 3, pos = 0, last = now - 120 * day),
+            half.key to CM.Seen(views = 1, pos = 40_000, last = now - 100 * day),
+            loved.key to CM.Seen(views = 5, pos = 0, last = now - 300 * day, fav = true, done = now - 300 * day),
+        )
+        val all = listOf(done, half, loved, fresh, never, v("empty", -1))
+        fun names(k: CM.Kind) = CM.pick(all, { seen[it.key] }, k, now).map { it.name.removeSuffix(".mp4") }
+        assertEquals("played to the end (clip loops alone don't count), favourites kept out", listOf("done"), names(CM.Kind.WATCHED))
+        assertEquals("not opened in three months; a new file isn't stale", listOf("half", "never"), names(CM.Kind.STALE))
+        assertEquals("biggest first, sizes known", listOf("loved", "fresh", "half", "done", "never"), names(CM.Kind.BIGGEST))
+        assertEquals(800L, CM.total(listOf(done, half, v("empty", -1))))
     }
 
     @Test fun aTimelinesClipIsTrimmedInPlace() {
@@ -1064,5 +1307,66 @@ class LogicTest {
         val two = one + app.videobrowser.player.data.EditPart(w, 10_000, 50_000)
         val kept = ep.keep(two, EditPlan.Mark(0, 200_000), EditPlan.Mark(1, 20_000))
         assertEquals(listOf(200_000L to 240_000L, 10_000L to 20_000L), kept.map { it.start to it.end })
+    }
+
+    @Test fun autoFrameFindsWhatMovesFacesFirstAndGlides() {
+        val w = 40; val h = 30
+        fun picture(bx: Int, by: Int) = IntArray(w * h) { i -> val x = i % w; val y = i / w; if (x in bx until bx + 6 && y in by until by + 6) 230 else 40 }
+        // A bright square that moved: the spot is where it is now.
+        val before = picture(5, 5); val now = picture(28, 18)
+        val spot = FocusMath.subject(now, before, w, h)!!
+        assertTrue("across: ${spot.x}", spot.x > 0.6f)
+        assertTrue("down: ${spot.y}", spot.y > 0.5f)
+        // A flat picture: nothing to go by.
+        assertEquals(null, FocusMath.subject(IntArray(w * h) { 90 }, null, w, h))
+        // Faces: between them, the bigger counting more, a little below the eyes.
+        val f = FocusMath.faces(listOf(Triple(20f, 10f, 10f), Triple(80f, 10f, 30f)), 100, 100)!!
+        assertEquals(0.65f, f.x, 0.001f)
+        assertEquals(0.2f, f.y, 0.001f)
+        assertEquals(null, FocusMath.faces(emptyList(), 100, 100))
+        // Aiming: an unsure guess moves only part of the way; gliding gets there and stops.
+        assertEquals(0.535f, FocusMath.aim(0.5f, 0.6f, 0f), 0.0001f)
+        assertEquals(0.6f, FocusMath.aim(0.5f, 0.6f, 1f), 0.0001f)
+        var x = 0.2f
+        repeat(200) { x = FocusMath.glide(x, 0.8f) }
+        assertEquals(0.8f, x, 0.0001f)
+        assertEquals(100, FocusMath.grey(intArrayOf(0xff646464.toInt()))[0])
+    }
+
+    @Test fun aWallSwipeSkipsPastAQuarterAndAPlaylistWallStartsWithItsRememberedTiles() {
+        assertFalse(WallMath.skips(-99f, 400))
+        assertTrue(WallMath.skips(-100f, 400))
+        assertTrue(WallMath.skips(150f, 400))
+        assertFalse(WallMath.skips(500f, 0))
+        assertEquals(6, WallMath.startTiles(6, 4, 20, 12))
+        assertEquals(4, WallMath.startTiles(0, 4, 20, 12))
+        assertEquals(3, WallMath.startTiles(6, 4, 3, 12))
+        assertEquals(12, WallMath.startTiles(30, 4, 40, 12))
+    }
+
+    @Test fun twoUprightVideosShareAPlaceSideBySideWhenThatShowsMore() {
+        val tall = 9f / 16f
+        val wide = 16f / 9f
+        val TM = app.videobrowser.player.player.TileMath
+        // Each upright one joins the first upright one still on its own.
+        assertEquals(listOf(listOf(0, 2), listOf(1), listOf(3, 4)), TM.pairs(listOf(tall, wide, tall, tall, tall)))
+        assertEquals(listOf(listOf(0), listOf(1), listOf(2)), TM.pairs(listOf(0f, wide, tall)))
+        // A wide screen with four videos, two of them upright: three places, the two upright side by side in one.
+        val aspects = listOf(tall, wide, tall, wide)
+        val boxes = TM.layoutPaired(aspects, 2340, 1080, 0.5f, 0, false)
+        assertEquals(boxes[0].top, boxes[2].top)
+        assertEquals(boxes[0].bottom, boxes[2].bottom)
+        assertEquals(boxes[0].right, boxes[2].left)
+        val plain = TM.layout(4, 2340, 1080, 0.5f, 0, false)
+        assertTrue(aspects.indices.sumOf { TM.shownArea(boxes[it], aspects[it]) } >= TM.PAIR_MIN_SHARE * aspects.indices.sumOf { TM.shownArea(plain[it], aspects[it]) })
+        // Four upright on a wide screen: two places, two side by side in each, far more picture.
+        val four = TM.layoutPaired(List(4) { tall }, 2340, 1080, 0.5f, 0, false)
+        assertEquals(listOf(0, 0, 0, 0), four.map { it.top })
+        assertTrue(four.sumOf { TM.shownArea(it, tall) } > 3 * TM.layout(4, 2340, 1080, 0.5f, 0, false).sumOf { TM.shownArea(it, tall) })
+        // Shapes not known yet, or only one upright: the usual grid.
+        assertEquals(plain, TM.layoutPaired(listOf(0f, 0f, 0f, 0f), 2340, 1080, 0.5f, 0, false))
+        assertEquals(plain, TM.layoutPaired(listOf(tall, wide, wide, wide), 2340, 1080, 0.5f, 0, false))
+        // Two videos keep their own split.
+        assertEquals(TM.layout(2, 1080, 2340, 0.5f, 0, false), TM.layoutPaired(listOf(tall, tall), 1080, 2340, 0.5f, 0, false))
     }
 }

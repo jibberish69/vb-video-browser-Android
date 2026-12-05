@@ -14,7 +14,33 @@ import app.videobrowser.player.player.ExportPlan
  * went. The work itself runs in [ExportService]. Use from the main thread.
  */
 object Exports {
-    class Job(val editId: String, val name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options()) {
+    class Job(
+        val editId: String, name: String, private: Boolean, val options: ExportPlan.Options = ExportPlan.Options(),
+        /** 🧩 Videos saved side by side as one ([GridMaker]), not an edit; [sound]: which one's sound. */
+        grid: List<EditPart>? = null, val sound: Int = 0,
+        /** What kind of file: an edit's, or one made from a single video ([original]). */
+        val made: Made = Made.EDIT,
+        /** 🗜 🔄 ✂ Made from this one video (not an edit): the part of it to make the file from. */
+        source: List<EditPart>? = null,
+        /** 🗜 🔄 ✂ The video it's made from: "Replace the original" once it's saved. */
+        original: VideoRef? = null,
+        /** 🔄 Degrees to turn it, clockwise. */
+        val turn: Int = 0,
+    ) {
+        /** What it's made from, followed when a video in it is renamed or moved before it starts. */
+        @Volatile var grid: List<EditPart>? = grid
+            internal set
+        @Volatile var source: List<EditPart>? = source
+            internal set
+        @Volatile var original: VideoRef? = original
+            internal set
+
+        /** ✏ The name its file gets: can be changed while it waits or is being made (read when it's saved). */
+        @Volatile var name: String = name
+            internal set
+        /** Set once its file is being put in place under [name]: no renaming from then on. */
+        @Volatile var named = false
+            internal set
         /** Saved privately. Once private, it stays so (see [stillPrivate]). */
         var private = private
             internal set
@@ -41,7 +67,37 @@ object Exports {
      * A finished export: the new video, or why there isn't one ([CANCELLED] if it was stopped).
      * [gif]: a 🖼 GIF, saved in Pictures/VB Player (or, private, in 📷 Pictures), with no video.
      */
-    data class Done(val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?, val at: Long = System.currentTimeMillis(), val gif: Boolean = false)
+    data class Done(
+        val editId: String, val name: String, val private: Boolean, val video: VideoRef?, val error: String?, val at: Long = System.currentTimeMillis(), val gif: Boolean = false,
+        /** 🗜 🔄 ✂ Made from this video: it can be replaced by the new one. */
+        val original: VideoRef? = null, val made: Made = Made.EDIT,
+        /** ✂ The parts of [original] the new file is made of. */
+        val source: List<EditPart>? = null,
+    )
+
+    /** What a job makes: an edit's video, a grid, or a new file of one video (smaller, turned or trimmed). */
+    enum class Made { EDIT, GRID, SHRINK, TURN, TRIM, CUT, SPLIT }
+
+    /**
+     * ✂ Jobs whose original is replaced as soon as the new file is saved (asked for when they were
+     * started): the first screen to see one done sends the original to 🗑 Recently deleted.
+     */
+    val autoReplace = HashSet<String>()
+
+    /** Finished replacements wait independently of the limited history until a suitable screen handles them. */
+    internal val pendingReplace = java.util.concurrent.CopyOnWriteArrayList<Done>()
+
+    /** ✂ A new file is taking its original's place: every player hears (whichever screen sends the original off). */
+    private val swapListeners = java.util.concurrent.CopyOnWriteArrayList<(VideoRef, VideoRef, Done) -> Unit>()
+    fun addSwapListener(l: (VideoRef, VideoRef, Done) -> Unit) { swapListeners += l }
+    fun removeSwapListener(l: (VideoRef, VideoRef, Done) -> Unit) { swapListeners -= l }
+    internal fun announceSwap(old: VideoRef, new: VideoRef, done: Done) = swapListeners.forEach { it(old, new, done) }
+
+    /** ✂ Once an original is gone, the file that replaced it takes its name: by the original's key, the new file and the name. */
+    val takeName = HashMap<String, Pair<VideoRef, String>>()
+
+    /** ⬇ Jobs: finished files whose originals were replaced (their button goes). */
+    val replaced = HashSet<String>()
 
     const val CANCELLED = "cancelled"
 
@@ -55,7 +111,13 @@ object Exports {
     var last: Done? = null
         internal set(v) {
             field = v
-            if (v != null) { done.addFirst(v); while (done.size > HISTORY) done.removeLast() }
+            if (v != null) {
+                done.addFirst(v); while (done.size > HISTORY) done.removeLast()
+                if (v.editId in autoReplace) {
+                    pendingReplace.removeAll { it.editId == v.editId }
+                    pendingReplace += v
+                }
+            }
         }
     private val done = ArrayDeque<Done>()
     private const val HISTORY = 30
@@ -79,14 +141,65 @@ object Exports {
             val e = Store.edit(j.editId)
             if ((e != null && Store.isPrivateEdit(e)) || stillPrivate(j, j.parts)) { j.private = true; any = true }
         }
+        // Both copies must follow privacy changes; a replacement may have outlived the history.
+        fun privateDone(d: Done): Done = if (!d.private &&
+            (d.video?.let { Store.isPrivateNow(it) } == true || d.original?.let { Store.isPrivateNow(it) } == true)) {
+            any = true
+            d.copy(private = true)
+        } else d
+        for (i in done.indices) {
+            done[i] = privateDone(done[i])
+        }
+        for (i in pendingReplace.indices) pendingReplace[i] = privateDone(pendingReplace[i])
         return any
     }
 
     /** How many are being made or waiting. */
     fun active(): Int = waiting.size + (if (current != null) 1 else 0)
 
+    /**
+     * ✏ 🔒 A saved file renamed or moved (into the private area, or back to the gallery): its row in
+     * ⬇ Jobs follows it, under its new name and place.
+     */
+    fun relocate(from: VideoRef, to: VideoRef, nowPrivate: Boolean) {
+        var any = false
+        // Waiting ones: made from the video where it is now (and private from now on if it went there).
+        fun moved(v: VideoRef) = v.key == from.key || v.uri == from.uri
+        fun follow(parts: List<EditPart>?) = parts?.map { p -> if (moved(p.video)) p.copy(video = to) else p }
+        for (j in waiting) {
+            if (j.grid?.any { moved(it.video) } != true && j.source?.any { moved(it.video) } != true && j.original?.let(::moved) != true) continue
+            j.grid = follow(j.grid)
+            j.source = follow(j.source)
+            if (j.original?.let(::moved) == true) j.original = to
+            if (nowPrivate) j.private = true
+            any = true
+        }
+        // The one being made: its inputs are in use as they are, but what was saved for the video it's
+        // made from is now under the new reference (its clips and history go with the new file from there).
+        current?.let { j -> if (j.original?.let(::moved) == true) { j.original = to; any = true } }
+        fun followDone(value: Done): Done {
+            var d = value
+            // The video it was made from, wherever its own file is: ↩ Replace the original deletes it where it is now.
+            if (d.original?.let(::moved) == true) {
+                d = d.copy(original = to, private = d.private || nowPrivate)
+                any = true
+            }
+            if (d.video?.let(::moved) == true) {
+                d = d.copy(video = to, name = to.name.substringBeforeLast('.'), private = nowPrivate)
+                any = true
+            }
+            return d
+        }
+        for (i in done.indices) done[i] = followDone(done[i])
+        for (i in pendingReplace.indices) pendingReplace[i] = followDone(pendingReplace[i])
+        if (any) changed()
+    }
+
     /** ⬇ Jobs → Clear the finished list. */
     fun clearHistory() { done.clear(); changed() }
+
+    /** 🧹 ⬇ Jobs: only the ones that didn't save (cancelled or failed) go; the saved ones stay listed. */
+    fun clearUnsaved() { done.removeAll { it.error != null }; changed() }
 
     /** ⏹ Cancel all: the waiting ones, then the one being made. */
     fun cancelAll(context: Context) {
@@ -104,7 +217,39 @@ object Exports {
 
     fun isWaiting(editId: String) = waiting.any { it.editId == editId }
 
-    internal fun next(): Job? = waiting.removeFirstOrNull()
+    fun saveNext(editId: String, privateScreen: Boolean) {
+        val job = waiting.firstOrNull { it.editId == editId } ?: return
+        if (job.private && (!privateScreen || !app.videobrowser.player.data.Privacy.unlocked || app.videobrowser.player.data.Privacy.decoy)) return
+        waiting.remove(job)
+        waiting.addFirst(job)
+        changed()
+    }
+
+    internal fun next(): Job? = if (paused) null else waiting.removeFirstOrNull()
+
+    /** Pause between files: the current export finishes, and waiting jobs keep their order. */
+    @Volatile var paused = false
+        private set
+
+    fun pause() { paused = true; changed() }
+
+    fun resume(context: Context) {
+        paused = false
+        changed()
+        if (waiting.isNotEmpty() && current == null)
+            ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+    }
+
+    /** One place earlier, with the same private-screen check as Save next. */
+    fun moveUp(editId: String, privateScreen: Boolean = false) {
+        val i = waiting.indexOfFirst { it.editId == editId }
+        if (i <= 0) return
+        val job = waiting[i]
+        if (job.private && (!privateScreen || !app.videobrowser.player.data.Privacy.unlocked || app.videobrowser.player.data.Privacy.decoy)) return
+        waiting.removeAt(i)
+        waiting.add(i - 1, job)
+        changed()
+    }
 
     /**
      * Whether a job's video must be saved privately: if it was when asked for, or if any video in
@@ -122,7 +267,52 @@ object Exports {
         ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
     }
 
+    /** 🧩 Saves 2–4 videos side by side as one ([parts], playing at once), with [sound]'s sound. */
+    fun startGrid(context: Context, name: String, parts: List<EditPart>, sound: Int, private: Boolean): Job {
+        val job = Job("grid-" + Store.newEditId(), name, private || parts.any { Store.isPrivateNow(it.video) }, ExportPlan.Options(), grid = parts, sound = sound)
+        job.parts = parts
+        waiting.addLast(job)
+        changed()
+        ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+        return job
+    }
+
+    /**
+     * 🗜 🔄 ✂ Makes a new file of [original]: from [part] of it, smaller ([Made.SHRINK], at [options]),
+     * turned [turn] degrees ([Made.TURN], copied as it is) or trimmed ([Made.TRIM], copied as it is).
+     */
+    fun startFile(context: Context, made: Made, name: String, original: VideoRef, part: EditPart, options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0): Job =
+        startFile(context, made, name, original, listOf(part), options, turn)
+
+    /** As above, from several [parts] of [original] one after another ([Made.CUT]: a stretch taken out). [replace]: the original goes once it's saved. */
+    fun startFile(context: Context, made: Made, name: String, original: VideoRef, parts: List<EditPart>, options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0, replace: Boolean = false): Job {
+        val job = Job("file-" + Store.newEditId(), name, Store.isPrivateNow(original), options, made = made, source = parts, original = original.takeUnless { made == Made.SPLIT }, turn = turn)
+        job.parts = parts
+        if (replace) autoReplace += job.editId
+        waiting.addLast(job)
+        changed()
+        ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+        return job
+    }
+
     /** Stops the export of this edit (or takes it off the waiting list). */
+    /** ✏ ⬇ Jobs: a new name for the file a waiting (or running) job will save. False if it's done already or the name is blank. */
+    fun rename(editId: String, name: String): Boolean {
+        val n = name.trim().takeIf { it.isNotEmpty() } ?: return false
+        val j = (waiting + listOfNotNull(current)).firstOrNull { it.editId == editId } ?: return false
+        // Its file is being copied in under the old name already: it keeps that.
+        if (j.named) return false
+        j.name = n
+        changed()
+        return true
+    }
+
+    /**
+     * 🧩 ⬇ Jobs: what a job will be made from, in order: its grid or video part, the parts it has
+     * started with, or (still waiting) its edit as saved now.
+     */
+    fun partsOf(j: Job): List<EditPart> = j.grid ?: j.source ?: j.parts.takeIf { it.isNotEmpty() } ?: Store.edit(j.editId)?.parts.orEmpty()
+
     fun cancel(context: Context, editId: String) {
         if (waiting.removeAll { it.editId == editId }) changed()
         // Names the attempt: if it finishes and the next starts before this arrives, the next one goes on.
@@ -137,6 +327,11 @@ object Exports {
         current = null
         last = null
         done.clear()
+        autoReplace.clear()
+        takeName.clear()
+        pendingReplace.clear()
+        paused = false
+        swapListeners.clear()
         listeners.clear()
     }
 }

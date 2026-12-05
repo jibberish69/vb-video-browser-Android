@@ -426,4 +426,7 @@ object Vault {
 
     /** For tests: no move going. */
     fun resetForTest() { current = null }
+
+    /** For tests: a move under way (or done) as if started. */
+    internal fun currentForTest(j: Job?) { current = j }
 }

@@ -1,5 +1,10 @@
 package app.videobrowser.player.clips
 
+import app.videobrowser.player.player.ClipNames
+import app.videobrowser.player.player.MainBatch
+import app.videobrowser.player.player.NudgeMath
+import app.videobrowser.player.player.EditPlan
+import app.videobrowser.player.data.Prefs
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
@@ -11,6 +16,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.SeekParameters
 import app.videobrowser.player.R
@@ -20,6 +27,7 @@ import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.Format
+import app.videobrowser.player.util.undoBar
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
@@ -41,8 +49,37 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     var tile: VideoTile? = null
         private set
     private var videoKey: String? = null
+    private var videoUri: String? = null
+    private var videoOpen = -1
     private var a = -1L
     private var b = -1L
+    private val markHistory = ClipSelection.History()
+    private var lockLength = false
+    private var dragOriginal: ClipSelection.Range? = null
+
+    private fun selection() = ClipSelection.Range(a, b)
+
+    private data class SelectionSession(val tile: VideoTile, val key: String, val uri: String, val open: Int)
+
+    private fun selectionAllowed(t: VideoTile): Boolean {
+        val ref = t.ref ?: return false
+        if (t.mode != VideoTile.Mode.NORMAL) return false
+        if (activity.privatePlayer()) return app.videobrowser.player.data.Privacy.unlocked && !app.videobrowser.player.data.Privacy.decoy
+        val uri = android.net.Uri.parse(ref.uri)
+        return uri.authority != "${context.packageName}.files" && !Store.isPrivate(ref.key) &&
+            !Store.isPrivateUri(ref.uri) && !Store.isPrivateNow(ref) &&
+            !app.videobrowser.player.edits.VideoFiles.isPrivateFile(context, ref.uri)
+    }
+
+    private fun selectionSession(): SelectionSession? {
+        val t = tile?.takeIf { selectionAllowed(it) } ?: return null
+        val ref = t.ref ?: return null
+        return SelectionSession(t, ref.key, ref.uri, t.opens)
+    }
+
+    private fun current(session: SelectionSession): VideoTile? = tile?.takeIf {
+        it === session.tile && it.ref?.key == session.key && it.ref?.uri == session.uri && it.opens == session.open && selectionAllowed(it)
+    }
 
     /** Which of A and B are set. */
     fun marksSet() = (a >= 0) to (b >= 0)
@@ -59,6 +96,143 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val list = LinearLayout(context)
     /** ✂ Marking a new clip, and ▤ the saved clips (tabs). */
     private val markBox = LinearLayout(context)
+    private val mainBox = LinearLayout(context)
+    /** ✂ Going through several videos: which one this is. */
+    private val mainCount = context.text("", 12f, R.color.muted)
+    private lateinit var mainTrim: View
+    private lateinit var slowButton: com.google.android.material.button.MaterialButton
+    private var slow = 1f
+    /** ✂ Stretches marked to remove from this video, until ✂ Apply: kept with the video, so they're there next time. */
+    private var removals: List<LongRange> = emptyList()
+        set(v) {
+            field = v
+            if (!loadingRemovals) tile?.ref?.let { Store.setRemovals(it, v) }
+        }
+    private var loadingRemovals = false
+    /** ✂ Marking what goes rather than clips: A–B's main button marks it to remove. */
+    private var removeMode = false
+    private lateinit var saveButton: com.google.android.material.button.MaterialButton
+    private lateinit var removeButton: com.google.android.material.button.MaterialButton
+    private lateinit var modeButton: com.google.android.material.button.MaterialButton
+    private val removeBox = LinearLayout(context)
+    private val removeLabel = context.text("", 13f, R.color.text, bold = true)
+    /** ✨ Scenes are being found to place A and B by. */
+    private var suggesting = false
+
+    /** ✨ A after the intro and B before the credits, from the scene changes (found first if need be). */
+    private fun suggestMainPart() {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        val d = t.duration().takeIf { it > 1_000 } ?: ref.durationMs
+        val cuts = SceneFinder.known(ref.uri, d)
+        if (cuts != null) { applySuggestion(cuts, d); return }
+        suggesting = true
+        findScenes()
+    }
+
+    private fun applySuggestion(cuts: List<Long>, d: Long) {
+        suggesting = false
+        val (sa, sb) = app.videobrowser.player.player.MainPartMath.suggest(cuts, d)
+        a = sa; b = sb; target = 'A'
+        Toast.makeText(context, if (sa == 0L && sb == d) "No clear intro or credits found: drag A and B yourself" else "✨ ${Format.dur(sa)}–${Format.dur(sb)}: check both ends, then ✓ Keep", Toast.LENGTH_LONG).show()
+        tile?.player?.seekTo(sa)
+        paint()
+    }
+    private lateinit var categoryButton: TextView
+    /** 🗂 Tags given to each clip saved from here on (until changed). */
+    internal var nextTags: Set<String> = emptySet()
+        private set
+
+    private fun knownTags() = (Store.allTags(private = false) + Store.allTags(private = true)).map { it.first }.distinct()
+        .let { all -> if (activity.privatePlayer()) all else Store.allTags(private = false).map { it.first } }
+
+    private fun chooseCategory() {
+        app.videobrowser.player.ui.TagDialog.show(context, "🗂 Category for the clips you save next", knownTags(), nextTags) { chosen ->
+            nextTags = chosen
+            categoryButton.text = if (chosen.isEmpty()) "🗂 Category: none" else "🗂 " + chosen.joinToString(" ") { "#$it" }
+        }
+    }
+
+    private val justSavedBox = LinearLayout(context)
+    private val justSavedChips = com.google.android.material.chip.ChipGroup(context).apply { isSingleLine = true }
+    /** The clip the quick chips tag: its video's key and its id. */
+    private var justSaved: Pair<String, String>? = null
+
+    /** 🏷 The quick chips for the clip just saved (ticked as it has them); gone for another video. */
+    private fun paintJustSaved() {
+        val (key, id) = justSaved ?: return run { justSavedBox.visibility = GONE }
+        val clip = Store.clips(key).firstOrNull { it.id == id }
+        if (clip == null || tile?.ref?.key != key) { justSaved = null; justSavedBox.visibility = GONE; return }
+        justSavedBox.visibility = VISIBLE
+        justSavedChips.removeAllViews()
+        val quick = Prefs.quickTags.map { it.lowercase(java.util.Locale.ROOT) }.distinct()
+        (clip.tags.filter { it !in quick } + quick).forEach { t ->
+            justSavedChips.addView(com.google.android.material.chip.Chip(context).apply {
+                text = t
+                isCheckable = true
+                isChecked = t in clip.tags
+                named("clip:justSaved:$t")
+                setOnCheckedChangeListener { _, on ->
+                    val now = Store.clips(key).firstOrNull { it.id == id } ?: return@setOnCheckedChangeListener
+                    Store.updateClip(key, now.copy(tags = if (on) (now.tags + t).distinct() else now.tags - t))
+                }
+            })
+        }
+    }
+
+    /** A clip just saved gets the category chosen. */
+    private fun categorize(key: String, c: Clip): Clip =
+        if (nextTags.isEmpty()) c else c.copy(tags = (c.tags + nextTags).distinct()).also { Store.updateClip(key, it) }
+    private val nudgeButtons = ArrayList<TextView>()
+
+    /** Inside a clip (the strip closed up on part of the video): the finer steps. */
+    private fun fine() = trim.zoomed
+    private fun steps() = Prefs.nudgeSteps(fine())
+
+    private fun paintNudges() {
+        val s = steps()
+        nudgeButtons.forEachIndexed { i, b ->
+            b.text = NudgeMath.label(i, s[i])
+            b.contentDescription = "Move the mark ${NudgeMath.label(i, s[i])}. Hold to change the step"
+        }
+    }
+
+    /** Hold a nudge button: how far it moves the mark (in seconds), for whole videos or inside a clip. */
+    private fun askStep(slot: Int) {
+        val fine = fine()
+        val now = Prefs.nudgeSteps(fine)
+        val field = android.widget.EditText(context).apply {
+            setText(java.math.BigDecimal(now[slot]).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            selectAll()
+            named("clip:stepField")
+        }
+        AlertDialog.Builder(context)
+            .setTitle((if (slot < 2) "Back" else "On") + " by how many seconds?")
+            .setMessage(if (fine) "Inside a clip (the strip closed up on it)." else "On the whole video.")
+            .setView(android.widget.FrameLayout(context).apply { setPadding(dp(20), 0, dp(20), 0); addView(field) })
+            .setPositiveButton("Set") { _, _ ->
+                val v = NudgeMath.parse(field.text.toString())
+                if (v == null) { Toast.makeText(context, "Type seconds, like 0.25 or 3", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                Prefs.setNudgeSteps(fine, now.toMutableList().also { it[slot] = v })
+                paintNudges()
+            }
+            .setNeutralButton("Back to the usual") { _, _ -> Prefs.setNudgeSteps(fine, null); paintNudges() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+    private lateinit var buildTab: TextView
+    private val buildBox = LinearLayout(context)
+    private var building = false
+    /** ✂ Asking for the video's main part (A and B start at its very start and end). */
+    internal var askingMain = false
+        private set
+    private lateinit var compactToggle: TextView
+    private lateinit var compactRow: LinearLayout
+    private lateinit var tabs: LinearLayout
+    private lateinit var compactA: TextView
+    private lateinit var compactB: TextView
+    private var compact = false
     private val savedBox = LinearLayout(context)
     private lateinit var markTab: TextView
     private lateinit var savedTab: TextView
@@ -103,22 +277,66 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(header, lp(0, WRAP, 1f))
+            compactToggle = context.pill("Compact") {
+                if (compact) showTab(false) else showCompact()
+                Prefs.compactClips = compact
+            }.named("clip:compact")
+            addView(compactToggle)
             addView(context.iconButton(R.drawable.ic_help, "What the buttons do") { activity.clipTips(force = true) }.named("clip:help"))
             addView(context.iconButton(R.drawable.ic_close, "Close the clip tools") { activity.hideClips() })
         }
         addView(top, lp(MATCH, WRAP))
+        compactRow = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            compactA = context.pill("A") { setMark('A') }.apply { contentDescription = "Set start at playhead" }
+            compactB = context.pill("B") { setMark('B') }.apply { contentDescription = "Set end at playhead" }
+            addView(compactA, lp(0, WRAP, 1f))
+            addView(compactB, lp(0, WRAP, 1f))
+            addView(context.iconButton(R.drawable.ic_repeat, "Preview marked range") { preview() })
+            addView(context.pill("Save") { save() })
+        }
+        addView(compactRow, lp(MATCH, WRAP))
+        // 🏷 The clip just saved: its quick categories, under the compact bar or above the full tools.
+        addView(justSavedBox, lp(MATCH, WRAP).apply { bottomMargin = dp(2) })
 
         // Two tabs: ✂ marking a new clip, and ▤ the clips saved (each with its own short timeline).
-        markTab = context.pill("✂ Mark a clip") { showTab(false) }.apply { named("clips:tab:mark") }
-        savedTab = context.pill("▤ Saved clips") { showTab(true) }.apply { named("clips:tab:saved") }
-        addView(LinearLayout(context).apply {
+        markTab = context.pill("✂ Mark") { showTab(false) }.apply { named("clips:tab:mark") }
+        savedTab = context.pill("▤ Saved") { showTab(true) }.apply { named("clips:tab:saved") }
+        buildTab = context.pill("🧩 Build") { showBuild() }.apply { named("clips:tab:build") }
+        tabs = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(markTab, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
-            addView(savedTab, lp(0, WRAP, 1f))
-        }, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
+            addView(savedTab, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            addView(buildTab, lp(0, WRAP, 1f))
+        }
+        addView(tabs, lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
 
         markBox.orientation = VERTICAL
+        // ✂ The first time a video opens: where it really starts and ends.
+        mainBox.apply {
+            orientation = VERTICAL
+            visibility = GONE
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(context.color(R.color.surface))
+            addView(context.text("✂ Where does it really start and end?", 15f, R.color.text, bold = true))
+            addView(context.text("Drag A past the intro and B to before the credits. ✂ Trim really cuts the video file down to that and replaces the original; ✓ Clip only keeps the file and saves the clip “${ClipNames.MAIN}”.", 13f, R.color.muted))
+            mainTrim = context.pill("✂ Trim the video", primary = true) { trimMainPart() }.named("clip:mainTrim")
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                addView(mainTrim, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+                addView(context.pill("✓ Clip only") { keepMainPart() }.named("clip:mainKeep"), lp(0, WRAP, 1f))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                addView(context.pill("▶ Preview") { previewCut() }.apply { contentDescription = "Play the first and last seconds of what stays" }.named("clip:mainPreview"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+                addView(context.pill("✨ Suggest") { suggestMainPart() }.named("clip:mainSuggest"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+                addView(context.pill("Skip") { skipMainPart() }.named("clip:mainSkip"), lp(WRAP, WRAP))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(2) })
+            addView(mainCount, lp(MATCH, WRAP))
+            named("clip:main")
+        }
+        markBox.addView(mainBox, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         aLabel = mark('A')
         bLabel = mark('B')
         val marks = LinearLayout(context).apply {
@@ -158,8 +376,15 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(targetLabel, lp(0, WRAP, 1f))
-            for ((label, ms) in listOf("−1 s" to -1000L, "−0.1" to -100L, "+0.1" to 100L, "+1 s" to 1000L)) {
-                addView(context.barButton(label, "Move the mark $label") { nudge(ms) }.apply { textSize = 14f })
+            // Four steps back and on: hold one to change it; finer inside a clip (the strip closed up).
+            for (slot in 0..3) {
+                val b = context.barButton("", "Move the mark") { nudge(NudgeMath.signed(slot, steps()[slot])) }.apply {
+                    textSize = 14f
+                    setOnLongClickListener { askStep(slot); true }
+                    named("clip:nudge$slot")
+                }
+                nudgeButtons += b
+                addView(b)
             }
         }
         zoomButton = context.barButton("🔍", "Close up on the clip in the strip (again: the whole video)") { toggleZoom() }.apply { textSize = 14f; named("clip:zoom") }
@@ -170,10 +395,52 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val actions = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
-            addView(context.pill("★ Save clip", primary = true) { save() }.named("clip:save"), lp(0, WRAP, 1f))
+            addView(context.pill("🔁 Loop A–B") { preview() }, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            // 🐢 The loop in slow motion: tap through ½×, ¼× and back to normal.
+            slowButton = context.pill("🐢 1×") { cycleSlow() }.apply { contentDescription = "Slow motion for the loop" }.named("clip:slow")
+            addView(slowButton, lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            saveButton = context.pill(if (Prefs.clipStars) "★ Save clip" else "✓ Save clip", primary = true) { save() }.named("clip:save")
+            addView(saveButton, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
+            // ✂ Or the opposite: A–B is the part that goes.
+            removeButton = context.pill("✂ Remove") { removePart() }.apply { contentDescription = "Mark A–B to remove" }.named("clip:remove")
+            addView(removeButton, lp(WRAP, WRAP))
         }
         markBox.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        // 🎬 / ✂ What A–B marks: clips to keep, or parts to take out (its main button swaps).
+        modeButton = context.pill("Marking: 🎬 clips") { setRemoveMode(!removeMode) }.apply {
+            contentDescription = "Switch between marking clips and marking parts to remove"
+        }.named("clip:mode")
+        markBox.addView(modeButton, lp(WRAP, WRAP).apply { topMargin = dp(4) })
+        // ✂ What's marked to go: applied together, as one new file.
+        removeBox.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = GONE
+            addView(removeLabel, lp(0, WRAP, 1f))
+            addView(context.pill("↩") { removals = removals.dropLast(1); paint() }.apply { contentDescription = "Take back the last part marked to remove" }.named("clip:removeUndo"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+            addView(context.pill("✂ Apply…", primary = true) { applyRemovals() }.named("clip:removeApply"))
+        }
+        markBox.addView(removeBox, lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        // 🗂 The category (tags) the next clips saved get, so scenes are sorted as they're marked.
+        categoryButton = context.pill("🗂 Category: none") { chooseCategory() }.named("clip:category")
+        markBox.addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            categoryButton.maxLines = 1
+            categoryButton.ellipsize = android.text.TextUtils.TruncateAt.END
+            addView(categoryButton, lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
+            addView(context.pill("Selection tools") { selectionTools() }.named("clip:selectionTools"))
+        }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        // 🏷 Right after a save: the quick categories, one tap each, for the clip just saved.
+        justSavedBox.apply {
+            orientation = VERTICAL
+            visibility = GONE
+            addView(context.text("🏷 Category for the clip just saved", 12f, R.color.muted), lp(MATCH, WRAP))
+            addView(android.widget.HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(justSavedChips)
+            }, lp(MATCH, WRAP))
+            named("clip:justSaved")
+        }
         val extras = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -203,7 +470,12 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         list.orientation = VERTICAL
         savedBox.addView(ScrollView(context).apply { addView(list) }, lp(MATCH, 0, 1f))
         addView(savedBox, lp(MATCH, 0, 1f))
-        showTab(false)
+
+        // 🧩 Build: the timeline (the 🧩 Timeline tab's) above this video's clips, to add, repeat and order.
+        buildBox.orientation = VERTICAL
+        buildBox.visibility = GONE
+        addView(buildBox, lp(MATCH, 0, 1f))
+        if (Prefs.compactClips) showCompact() else showTab(false)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -220,12 +492,199 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         named("clip:time$which")
     }
 
+    /** Extra selection actions stay in one sheet instead of crowding the video. */
+    private fun selectionTools() {
+        val session = selectionSession() ?: return
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions += "Play the selection once" to { previewSelectionOnce() }
+        actions += "Export selection as a new video…" to { exportSelection(session) }
+        actions += "Save clip and select the next range" to { saveAndAdvance(session) }
+        actions += "Divide selection into equal clips…" to { divideSelection(session) }
+        actions += "Set exact selection length…" to { chooseSelectionLength(session) }
+        actions += "Move the whole selection…" to { moveSelection(session) }
+        actions += (if (lockLength) "Unlock selection length" else "Lock length while moving A or B") to {
+            if (lockLength || ready()) {
+                lockLength = !lockLength
+                paintMarks()
+            }
+        }
+        actions += "Snap $target to the previous bookmark or scene" to { snapSelection(session, false) }
+        actions += "Snap $target to the next bookmark or scene" to { snapSelection(session, true) }
+        actions += "Select between bookmarks around the playhead" to { selectBetweenBookmarks(session) }
+        if (markHistory.canUndo) actions += "Undo mark change" to { restoreMarks(markHistory.undo()) }
+        if (markHistory.canRedo) actions += "Redo mark change" to { restoreMarks(markHistory.redo()) }
+        if (a >= 0 || b >= 0) actions += "Clear A and B" to {
+            stopPreview(); a = -1; b = -1; lockLength = false; paint()
+        }
+        val range = selection()
+        val title = if (range.valid) "Selection · ${Format.exact(range.length)}" else "Selection tools"
+        app.videobrowser.player.ui.PrivacyDialogs.protect(AlertDialog.Builder(context)
+            .setTitle(title)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                if (current(session) != null) actions[which].second()
+            }
+            .setNegativeButton("Close", null).show(), context)
+    }
+
+    private fun restoreMarks(range: ClipSelection.Range?) {
+        range ?: return
+        if (selectionSession() == null) return
+        stopPreview()
+        a = range.start; b = range.end
+        paint()
+        if (a >= 0) tile?.let { show(it, a, true) }
+    }
+
+    private fun useSelection(session: SelectionSession, range: ClipSelection.Range?): Boolean {
+        val t = current(session) ?: return false
+        if (range == null) return false
+        stopPreview()
+        a = range.start; b = range.end
+        show(t, if (target == 'A') a else b, true)
+        paint()
+        return true
+    }
+
+    private fun selectionNumber(
+        session: SelectionSession, title: String, hint: String, initial: String,
+        integer: Boolean = false, onApply: (String) -> String?,
+    ) {
+        val input = android.widget.EditText(context).apply {
+            setText(initial); selectAll(); setSingleLine()
+            inputType = if (integer) android.text.InputType.TYPE_CLASS_NUMBER else android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            named("selection:value")
+        }
+        val problem = context.text("", 13f, R.color.accent).named("selection:problem")
+        val box = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(context.text(hint, 13f, R.color.muted), lp(MATCH, WRAP))
+            addView(input, lp(MATCH, WRAP))
+            addView(problem, lp(MATCH, WRAP))
+        }
+        val dialog = AlertDialog.Builder(context).setTitle(title).setView(box)
+            .setPositiveButton("Apply", null).setNegativeButton("Cancel", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (current(session) == null) { dialog.dismiss(); return@setOnClickListener }
+                val error = onApply(input.text.toString().trim())
+                if (error == null) dialog.dismiss() else problem.text = error
+            }
+        }
+        dialog.show()
+        app.videobrowser.player.ui.PrivacyDialogs.protect(dialog, context)
+    }
+
+    private fun chooseSelectionLength(session: SelectionSession) {
+        if (!ready()) return
+        app.videobrowser.player.ui.PrivacyDialogs.protect(AlertDialog.Builder(context)
+            .setTitle("Which end stays fixed?")
+            .setItems(arrayOf("Keep A fixed; move B", "Keep B fixed; move A")) { _, which ->
+                if (current(session) == null) return@setItems
+                selectionNumber(session, "Selection length", "Seconds or a timecode, such as 5.25 or 1:20.500.", Format.exact(b - a)) { typed ->
+                    val length = Format.parseTime(typed)
+                    val duration = current(session)?.let { lengthOf(it) } ?: 0L
+                    val result = length?.let { ClipSelection.resize(selection(), it, which == 0, duration) }
+                    if (useSelection(session, result)) null else "Use at least 0.2 seconds and keep both ends inside the video."
+                }
+            }.setNegativeButton("Cancel", null).show(), context)
+    }
+
+    private fun moveSelection(session: SelectionSession) {
+        if (!ready()) return
+        selectionNumber(session, "Move the selection", "Seconds: positive moves later; a minus sign moves earlier. The selection stops at either video edge.", "1.0") { typed ->
+            val negative = typed.startsWith('-')
+            val magnitude = Format.parseTime(typed.removePrefix("-").removePrefix("+"))
+            val duration = current(session)?.let { lengthOf(it) } ?: 0L
+            val result = magnitude?.let { ClipSelection.shift(selection(), if (negative) -it else it, duration) }
+            if (useSelection(session, result)) null else "Enter a time such as -0.25 or 2. The video duration must be known."
+        }
+    }
+
+    private fun snapSelection(session: SelectionSession, forward: Boolean) {
+        if (!ready()) return
+        val t = current(session) ?: return
+        val duration = lengthOf(t)
+        val cues = Store.marks(session.key) + SceneFinder.known(session.uri, duration).orEmpty()
+        if (!useSelection(session, ClipSelection.snap(selection(), target, forward, cues, duration, lockLength))) {
+            Toast.makeText(context, "No cue in that direction can keep a valid selection inside the video.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun selectBetweenBookmarks(session: SelectionSession) {
+        val t = current(session) ?: return
+        val range = ClipSelection.betweenBookmarks(t.position(), lengthOf(t), Store.marks(session.key))
+        if (!useSelection(session, range)) Toast.makeText(context, "Add bookmarks with Mark this moment, then place the playhead between them.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun saveAndAdvance(session: SelectionSession) {
+        if (!ready()) return
+        val t = current(session) ?: return
+        val ref = t.ref ?: return
+        val range = selection()
+        stopPreview()
+        val saved = categorize(ref.key, Store.addClip(ref, a, b, repeat, rating, t.currentZoom()))
+        justSaved = ref.key to saved.id
+        val next = ClipSelection.next(range, lengthOf(t))
+        if (next != null) useSelection(session, next) else { a = -1; b = -1; paint() }
+        Toast.makeText(context, if (next != null) "Clip saved. The next adjacent range is selected." else "Clip saved. The end of the video has been reached.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun divideSelection(session: SelectionSession) {
+        if (!ready()) return
+        selectionNumber(session, "Divide into saved clips", "Choose 2–50 equal clips. Each must be at least 0.2 seconds. The video file stays as it is.", "2", integer = true) { typed ->
+            val ranges = typed.toIntOrNull()?.let { ClipSelection.divide(selection(), it) }.orEmpty()
+            val t = current(session)
+            val ref = t?.ref
+            if (ranges.isEmpty() || ref == null) "Choose 2–50 clips of at least 0.2 seconds each."
+            else {
+                val have = Store.clips(ref.key).map { it.start to it.end }.toSet()
+                val newRanges = ranges.filter { (it.start to it.end) !in have }
+                newRanges.forEach { categorize(ref.key, Store.addClip(ref, it.start, it.end, repeat, rating, t.currentZoom())) }
+                paintList()
+                Toast.makeText(context, "${newRanges.size} clips saved; ${ranges.size - newRanges.size} existing ranges kept.", Toast.LENGTH_SHORT).show()
+                null
+            }
+        }
+    }
+
+    private fun exportSelection(session: SelectionSession) {
+        if (!ready()) return
+        val t = current(session) ?: return
+        val ref = t.ref ?: return
+        val taken = Store.edits(private = activity.privatePlayer()).map { it.name }
+        val name = EditPlan.uniqueName(ref.name.substringBeforeLast('.') + " selection", taken, "Selection")
+        val part = app.videobrowser.player.data.EditPart(ref, a, b, zoom = t.currentZoom())
+        val edit = app.videobrowser.player.data.Edit(Store.newEditId(), name,
+            List(repeat.coerceIn(1, 100)) { part }, loop = false)
+        activity.saveEditAsVideo(edit, unsaved = true)
+    }
+
+    private fun previewSelectionOnce() {
+        val session = selectionSession() ?: return
+        if (!ready()) return
+        val t = session.tile
+        stopPreview(); t.stopLoop()
+        previewTile = t; previewUri = session.uri; previewKey = session.key
+        previewOpen = t.opens
+        previewA = a; previewB = b; previewStage = 3
+        t.player.addListener(previewListener)
+        t.player.setSeekParameters(SeekParameters.EXACT)
+        t.player.seekTo(a)
+        if (slow != 1f) t.setSpeed(slow)
+        t.player.play()
+        postDelayed(previewWatch, 50)
+    }
+
     /** ✏ Typing A and B (as 2:48.8); the picture goes to A to show it. */
     private fun typeMarks() {
-        val t = tile ?: return
+        val session = selectionSession() ?: return
+        val t = session.tile
         val p = t.position()
         val d = t.duration()
         ClipTimes.ask(context, "✏ Clip times", if (a >= 0) a else p, if (b >= 0) b else -1, d) { s, e ->
+            if (current(session) == null) return@ask
+            stopPreview()
             a = s; b = e
             tile?.player?.seekTo(s)
             paint()
@@ -236,25 +695,43 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     fun marks() = a to b
 
     fun bind(t: VideoTile) {
-        if (tile !== t || videoKey != t.ref?.key) {
+        if (tile !== t || videoKey != t.ref?.key || videoUri != t.ref?.uri || videoOpen != t.opens) {
             a = -1; b = -1; target = 'A'
+            markHistory.reset()
+            lockLength = false
+            dragOriginal = null
             trim.zoomTo(null)
         }
         // 🎬 Another video: its scenes if they're known, else none yet.
-        if (tile !== t || videoKey != t.ref?.key) {
+        val other = tile !== t || videoKey != t.ref?.key || videoUri != t.ref?.uri || videoOpen != t.opens
+        if (other) stopPreview()
+        // The new video is bound first: its scenes are cut to its own Main part.
+        tile = t
+        videoKey = t.ref?.key
+        videoUri = t.ref?.uri
+        videoOpen = t.opens
+        if (other) {
+            // ✂ What was marked to remove from it before (kept with the video).
+            removalsLoad(t.ref?.key)
             scenes = emptyList(); sceneChips.removeAllViews(); sceneStrip.visibility = GONE; saveScenes.visibility = GONE
             sceneLabel.text = ""; sceneButton.text = "🎬 Find scenes"; trim.setScenes(emptyList())
             t.ref?.let { r -> SceneFinder.known(r.uri, t.duration())?.let { showScenes(it, t.duration()) } }
         }
-        tile = t
-        videoKey = t.ref?.key
         trim.setVideo(t.ref?.uri, t.duration())
         paint()
+        if (building) paintBuild()
         removeCallbacks(tick)
         post(tick)
     }
 
     fun unbind() {
+        stopPreview()
+        dragOriginal = null
+        if (activity.privatePlayer()) { markHistory.reset(); a = -1; b = -1; lockLength = false }
+        // 🐢 Slow motion was for marking: the video plays on at its usual speed.
+        if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: Prefs.defaultSpeed) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
+        // Closed without an answer: asked again next time this video opens.
+        if (askingMain) endMainPart()
         tile = null
         removeCallbacks(tick)
         trim.release()
@@ -263,14 +740,197 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     /** ✂ Mark a clip, or ▤ the saved clips. */
-    fun showTab(saved: Boolean) {
-        showingSaved = saved
-        (markBox.parent as? View)?.visibility = if (saved) GONE else VISIBLE
-        savedBox.visibility = if (saved) VISIBLE else GONE
-        markTab.alpha = if (saved) 0.55f else 1f
-        savedTab.alpha = if (saved) 1f else 0.55f
+    private fun showCompact() {
+        compact = true
+        showingSaved = false
+        building = false
+        compactRow.visibility = VISIBLE
+        tabs.visibility = GONE
+        (markBox.parent as? View)?.visibility = GONE
+        savedBox.visibility = GONE
+        buildBox.visibility = GONE
+        compactToggle.text = "Full tools"
         requestLayout()
     }
+
+    fun showTab(saved: Boolean) {
+        compact = false
+        compactRow.visibility = GONE
+        tabs.visibility = VISIBLE
+        compactToggle.text = "Compact"
+        showingSaved = saved
+        building = false
+        (markBox.parent as? View)?.visibility = if (saved) GONE else VISIBLE
+        savedBox.visibility = if (saved) VISIBLE else GONE
+        buildBox.visibility = GONE
+        markTab.alpha = if (saved) 0.55f else 1f
+        savedTab.alpha = if (saved) 1f else 0.55f
+        buildTab.alpha = 0.55f
+        requestLayout()
+    }
+
+    /* ---------- 🧩 Build: a timeline from the clips ---------- */
+
+
+    /** The timeline being built: the 🧩 Timeline tab's current one (made on the first ＋). */
+    private fun buildEdit(): app.videobrowser.player.data.Edit? {
+        val private = activity.privatePlayer()
+        val id = if (private) Prefs.privateTimelineEdit else Prefs.timelineEdit
+        // One whose videos were hidden since is private now: never shown (or changed) outside the private area.
+        return id.takeIf { it.isNotEmpty() }?.let { Store.edit(it) }?.takeIf { Store.isPrivateEdit(it) == private }
+    }
+
+    private fun saveBuild(parts: List<app.videobrowser.player.data.EditPart>) {
+        val private = activity.privatePlayer()
+        val e = buildEdit()?.copy(parts = parts, updated = System.currentTimeMillis()) ?: run {
+            val taken = (Store.edits(false) + Store.edits(true)).map { it.name }
+            val base = tile?.ref?.name?.substringBeforeLast('.')?.ifBlank { null } ?: "Clips"
+            app.videobrowser.player.data.Edit(Store.newEditId(), EditPlan.uniqueName(base, taken, "timeline"), parts, loop = false)
+        }
+        val saved = Store.saveEdit(e)
+        if (private) Prefs.privateTimelineEdit = saved.id else Prefs.timelineEdit = saved.id
+    }
+
+    fun showBuild() {
+        building = true
+        showingSaved = true
+        (markBox.parent as? View)?.visibility = GONE
+        savedBox.visibility = GONE
+        buildBox.visibility = VISIBLE
+        markTab.alpha = 0.55f
+        savedTab.alpha = 0.55f
+        buildTab.alpha = 1f
+        paintBuild()
+        requestLayout()
+    }
+
+    private fun paintBuild() {
+        buildBox.removeAllViews()
+        val c0 = context
+        val e = buildEdit()
+        val parts = e?.parts.orEmpty()
+        val ref = tile?.ref
+        // The timeline: one block per part, in order (repeats and any order allowed).
+        buildBox.addView(LinearLayout(c0).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(c0.text(if (e == null) "🧩 A new timeline" else "🧩 ${e.name} · ${parts.size} part${if (parts.size == 1) "" else "s"} · ${Format.dur(EditPlan.totalMs(parts))}", 14f, R.color.text, bold = true).named("build:title"), lp(0, WRAP, 1f))
+            if (parts.isNotEmpty()) {
+                addView(c0.barButton("▶", "Play the timeline, cuts and all") { e?.let { activity.playTimeline(it.id) } }.named("build:play"))
+                addView(c0.barButton("⬇", "Save the timeline as a video file") { e?.let { activity.saveEditAsVideo(it) } }.named("build:save"))
+                addView(c0.barButton("🧩", "Open it in the Timeline tab (clips of other videos too)") { e?.let { activity.openTimeline(it.id) } }.named("build:open"))
+            }
+        }, lp(MATCH, WRAP))
+        val strip = LinearLayout(c0).apply { orientation = HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+        if (parts.isEmpty()) strip.addView(c0.text("Empty: ＋ a clip below to start. Add a clip more than once to repeat it, in any order.", 13f, R.color.muted).named("build:empty"))
+        parts.forEachIndexed { i, p ->
+            val name = Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end }?.let { ClipNames.shown(p.video, it) }
+                ?: (ClipNames.resolution(p.video.width, p.video.height) + " " + ClipNames.length(p.length) + " " + ClipNames.short(p.video.name)).trim()
+            val marks = (if (p.speed != 1f) " ⏩${p.speed}×" else "") + (if (p.volume == 0f) " 🔇" else if (p.volume != 1f) " 🔊${(p.volume * 100).toInt()}%" else "")
+            strip.addView(c0.text("${i + 1}. $name$marks", 13f, R.color.text).apply {
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setBackgroundColor(c0.color(if (i % 2 == 0) R.color.surface else R.color.bg))
+                setOnClickListener { v -> blockMenu(v, i) }
+                contentDescription = "Part ${i + 1}: $name. Tap to duplicate, move or remove it; hold and drag to move it"
+                named("build:part$i")
+                // ✋ Hold and drag a block onto another to move it there.
+                setOnLongClickListener { v ->
+                    if (android.os.Build.VERSION.SDK_INT >= 24) v.startDragAndDrop(null, android.view.View.DragShadowBuilder(v), i, 0)
+                    else @Suppress("DEPRECATION") v.startDrag(null, android.view.View.DragShadowBuilder(v), i, 0)
+                    true
+                }
+                setOnDragListener { v, ev ->
+                    when (ev.action) {
+                        android.view.DragEvent.ACTION_DRAG_ENTERED -> v.alpha = 0.5f
+                        android.view.DragEvent.ACTION_DRAG_EXITED, android.view.DragEvent.ACTION_DRAG_ENDED -> v.alpha = 1f
+                        android.view.DragEvent.ACTION_DROP -> { v.alpha = 1f; (ev.localState as? Int)?.let { from -> moveBuild(from, i) } }
+                    }
+                    true
+                }
+            }, lp(WRAP, WRAP).apply { marginEnd = dp(4) })
+        }
+        buildBox.addView(android.widget.HorizontalScrollView(c0).apply { isHorizontalScrollBarEnabled = false; addView(strip) }, lp(MATCH, WRAP))
+        // This video's clips (the ones turned on), each to add at the end.
+        val clips = ref?.let { r -> Store.clips(r.key).filter { it.on }.sortedBy { it.start } }.orEmpty()
+        buildBox.addView(c0.text(if (clips.isEmpty()) "No clips of this video to add yet: ✂ Mark one first." else "This video's clips: ＋ adds one at the end", 13f, R.color.muted)
+            .apply { setPadding(0, dp(6), 0, dp(2)) }, lp(MATCH, WRAP))
+        val rows = LinearLayout(c0).apply { orientation = VERTICAL }
+        clips.forEachIndexed { k, c ->
+            rows.addView(LinearLayout(c0).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(c0.text("${ClipNames.shown(ref!!, c)} · ${Format.dur(c.start)}–${Format.dur(c.end)}", 14f, R.color.text), lp(0, WRAP, 1f))
+                addView(c0.pill("＋") {
+                    val part = app.videobrowser.player.data.EditPart(ref, c.start, maxOf(c.end, c.start + EditPlan.MIN_PART_MS), zoom = c.zoom)
+                    saveBuild(buildEdit()?.parts.orEmpty() + part)
+                    paintBuild()
+                }.named("build:add$k"))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        }
+        buildBox.addView(ScrollView(c0).apply { addView(rows) }, lp(MATCH, 0, 1f))
+    }
+
+    /** ✋ The block at [from] dropped on the one at [to]: it takes that place, the rest shift. */
+    internal fun moveBuild(from: Int, to: Int) {
+        val parts = buildEdit()?.parts.orEmpty().toMutableList()
+        if (from == to || from !in parts.indices || to !in parts.indices) return
+        parts.add(to, parts.removeAt(from))
+        saveBuild(parts)
+        paintBuild()
+    }
+
+    /** A block in the timeline: ⧉ again right after it, earlier, later, or out. */
+    private fun blockMenu(anchor: View, i: Int) {
+        android.widget.PopupMenu(context, anchor).apply {
+            menu.add(0, 1, 0, "⧉ Duplicate")
+            menu.add(0, 2, 1, "◀ Move earlier")
+            menu.add(0, 3, 2, "▶ Move later")
+            menu.add(0, 5, 3, "⏩ Speed…")
+            menu.add(0, 6, 3, "🔊 Volume…")
+            menu.add(0, 4, 4, "✕ Remove")
+            setOnMenuItemClickListener {
+                val parts = buildEdit()?.parts.orEmpty().toMutableList()
+                if (i !in parts.indices) return@setOnMenuItemClickListener true
+                when (it.itemId) {
+                    5 -> { choosePart("⏩ Speed of part ${i + 1}", SPEEDS.map { v -> "$v×" }, SPEEDS.indexOf(parts[i].speed)) { k -> setPart(i) { p -> p.copy(speed = SPEEDS[k]) } }; return@setOnMenuItemClickListener true }
+                    6 -> { choosePart("🔊 Volume of part ${i + 1}", VOLUMES.map { v -> if (v == 0f) "🔇 Silent" else "${(v * 100).toInt()} %" }, VOLUMES.indexOf(parts[i].volume)) { k -> setPart(i) { p -> p.copy(volume = VOLUMES[k]) } }; return@setOnMenuItemClickListener true }
+                    1 -> parts.add(i + 1, parts[i])
+                    2 -> if (i > 0) parts.add(i - 1, parts.removeAt(i))
+                    3 -> if (i < parts.size - 1) parts.add(i + 1, parts.removeAt(i))
+                    4 -> {
+                        val gone = parts.removeAt(i)
+                        undoBar("Part ${i + 1} removed") {
+                            val now = buildEdit()?.parts.orEmpty().toMutableList()
+                            now.add(i.coerceAtMost(now.size), gone)
+                            saveBuild(now); paintBuild()
+                        }
+                    }
+                }
+                saveBuild(parts)
+                paintBuild()
+                true
+            }
+            show()
+        }
+    }
+
+    private fun choosePart(title: String, labels: List<String>, checked: Int, onPick: (Int) -> Unit) {
+        AlertDialog.Builder(context).setTitle(title)
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { d, k -> onPick(k); d.dismiss() }
+            .show()
+    }
+
+    /** ⏩ 🔊 One part of the timeline changed (its speed or how loud it is). */
+    internal fun setPart(i: Int, change: (app.videobrowser.player.data.EditPart) -> app.videobrowser.player.data.EditPart) {
+        val parts = buildEdit()?.parts.orEmpty().toMutableList()
+        if (i !in parts.indices) return
+        parts[i] = change(parts[i])
+        saveBuild(parts)
+        paintBuild()
+    }
+
+    /** For tests: the timeline being built. */
+    internal fun buildForTest() = buildEdit()
 
     /** For tests: the saved clips' timelines, top to bottom. */
     internal fun clipBars(): List<TrimBar> = rowBars.toList()
@@ -282,10 +942,16 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     override fun onMark(which: Char, ms: Long, done: Boolean) {
         val t = tile ?: return
-        if (which == 'A') a = ms else b = ms
+        stopPreview()
+        if (dragOriginal == null) dragOriginal = selection()
+        val before = dragOriginal!!
+        val shifted = if (lockLength && before.valid) ClipSelection.shift(before, ms - if (which == 'A') before.start else before.end, lengthOf(t)) else null
+        if (shifted != null) { a = shifted.start; b = shifted.end }
+        else if (which == 'A') a = ms else b = ms
         target = which
-        show(t, ms, done)
-        paintMarks()
+        show(t, if (which == 'A') a else b, done)
+        paintMarks(recordHistory = done)
+        if (done) dragOriginal = null
     }
 
     override fun onScrub(ms: Long, done: Boolean) {
@@ -310,6 +976,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         if (trim.zoomed) trim.zoomTo(null) else trim.zoomTo(app.videobrowser.player.player.TrimMath.zoomWindow(a, b, t.position(), t.duration()))
         zoomButton.setTextColor(if (trim.zoomed) context.color(R.color.gold) else Color.WHITE)
+        paintNudges()
     }
 
     /** The tile may have switched video (＋ replaces the last one). */
@@ -317,13 +984,19 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         // Marks work on a whole video; a tile that became a clips loop (Play next) has clipped media.
         if (t.mode != VideoTile.Mode.NORMAL) { activity.hideClips(); return }
-        if (videoKey != t.ref?.key) bind(t)
+        if (videoKey != t.ref?.key || videoUri != t.ref?.uri || videoOpen != t.opens) bind(t)
     }
 
     private fun setMark(which: Char) {
         val t = tile ?: return
+        stopPreview()
         buzz()
         val p = t.position()
+        if (lockLength && selection().valid) {
+            ClipSelection.shift(selection(), p - if (which == 'A') a else b, lengthOf(t))?.let {
+                a = it.start; b = it.end; target = which; paint(); return
+            }
+        }
         if (which == 'A') {
             a = p
             if (b in 0..a) b = -1
@@ -338,6 +1011,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun quick() {
         val t = tile ?: return
+        stopPreview()
         a = t.position()
         val d = t.duration()
         val len = app.videobrowser.player.data.Prefs.quickClipSecs * 1000L
@@ -348,6 +1022,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun nudge(ms: Long) {
         val t = tile ?: return
+        stopPreview()
+        if (lockLength && selection().valid) {
+            ClipSelection.shift(selection(), ms, lengthOf(t))?.let {
+                a = it.start; b = it.end
+                show(t, if (target == 'A') a else b, true)
+                paint(); return
+            }
+        }
         val d = t.duration().takeIf { it > 0 } ?: Long.MAX_VALUE
         val v: Long
         if (target == 'A') {
@@ -378,14 +1060,253 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         if (!ready()) return
         t.startLoop(a, b, -1, "A–B")
+        if (slow != 1f) t.setSpeed(slow)
+    }
+
+    /** 🐢 1× → ½× → ¼× → 1×, on the video at once (and on the next loop started). */
+    private fun cycleSlow() {
+        slow = when (slow) { 1f -> 0.5f; 0.5f -> 0.25f; else -> 1f }
+        slowButton.text = "🐢 " + when (slow) { 0.5f -> "½×"; 0.25f -> "¼×"; else -> "1×" }
+        tile?.setSpeed(slow)
+    }
+
+    /** ✂ A at the very start, B at the very end, and the question above them. */
+    fun askMainPart() {
+        val t = tile ?: return
+        // The player's length (the library's while the player doesn't know it yet).
+        val d = t.duration().takeIf { it > 1_000 } ?: t.ref?.durationMs?.takeIf { it > 0 } ?: return
+        showTab(false)
+        a = 0; b = d; target = 'A'
+        askingMain = true
+        mainCount.text = if (MainBatch.active) "Video ${MainBatch.total - MainBatch.left} of ${MainBatch.total}" else ""
+        mainCount.visibility = if (MainBatch.active) VISIBLE else GONE
+        mainBox.visibility = VISIBLE
+        // A video on the PC can only be clipped, not changed.
+        mainTrim.visibility = if (t.ref?.isRemote == true) GONE else VISIBLE
+        // ✨ Its scenes are known already: A and B start at the likely intro's end and credits' start.
+        t.ref?.let { r -> SceneFinder.known(r.uri, d) }?.let { cuts ->
+            val (sa, sb) = app.videobrowser.player.player.MainPartMath.suggest(cuts, d)
+            a = sa; b = sb
+        }
+        trim.zoomTo(null)
+        paint()
+    }
+
+    private fun endMainPart() {
+        askingMain = false
+        mainBox.visibility = GONE
+    }
+
+    /**
+     * ✂ The video file itself is cut down to A–B and takes the original's place (which waits in 🗑
+     * Recently deleted where Android has one). Asked about once; always for a video that would be gone for good.
+     */
+    private fun trimMainPart() {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        if (!ready()) return
+        if (app.videobrowser.player.player.KeptMath.whole(a, b, lengthOf(t))) {
+            Toast.makeText(context, "A and B are the whole video: nothing to trim. Drag them in first, or Skip.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val recoverable = app.videobrowser.player.data.Trash.supported() && ref.uri.startsWith("content://media/") && !Store.isPrivate(ref.key)
+        if (Prefs.trimExplained && recoverable) { keepMainPart(file = true); return }
+        AlertDialog.Builder(context)
+            .setTitle("✂ Trim the video to ${Format.dur(a)}–${Format.dur(b)}?")
+            .setMessage("A new file of just that part is made (copied as it is: quick, and exactly as good), and it takes the original's place. Clips and marks inside it go with it. " +
+                if (recoverable) "The full video waits 30 days in 🗑 Recently deleted (⋮ in the library) in case you want it back. You won't be asked again."
+                else "The full video is then deleted for good: it can't be brought back.")
+            .setPositiveButton("✂ Trim") { _, _ -> if (recoverable) Prefs.trimExplained = true; keepMainPart(file = true) }
+            .setNeutralButton("✓ Clip only") { _, _ -> keepMainPart() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Preview follows playback position, so buffering and speed do not shorten either end. */
+    private var previewStage = 0 // 0: off, 1: opening seconds, 2: closing seconds, 3: whole selection once
+    private var previewA = 0L
+    private var previewB = 0L
+    private var previewTile: VideoTile? = null
+    private var previewUri: String? = null
+    private var previewKey: String? = null
+    private var previewOpen = -1
+
+    private fun previewOwner(): VideoTile? = previewTile?.takeIf {
+        it === tile && selectionAllowed(it) && it.ref?.key == previewKey && it.ref?.uri == previewUri && it.opens == previewOpen
+    }
+
+    private val previewListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(state: Int) {
+            if (previewStage != 0 && state == Player.STATE_ENDED) finishPreview()
+        }
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // At the source end, repeat can wrap to zero between polls without ever exposing B.
+            if (previewStage != 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) finishPreview()
+        }
+    }
+
+    private val previewWatch: Runnable = object : Runnable {
+        override fun run() {
+            if (previewStage == 0) return
+            val t = previewOwner() ?: run { stopPreview(); return }
+            val p = t.player.currentPosition
+            val lead = minOf(PREVIEW_MS, (previewB - previewA) / 2)
+            val tail = (previewB - lead).coerceAtLeast(previewA)
+            when (previewStage) {
+                1 -> if (p >= previewA + lead || p < previewA - 500) {
+                    previewStage = 2
+                    t.player.seekTo(tail)
+                    t.player.play()
+                }
+                2 -> if (p >= previewB || p < tail - 500) { finishPreview(); return }
+                3 -> if (p >= previewB || p < previewA - 500) { finishPreview(); return }
+            }
+            postDelayed(this, 50)
+        }
+    }
+
+    private fun stopPreview() {
+        previewStage = 0
+        removeCallbacks(previewWatch)
+        previewTile?.player?.removeListener(previewListener)
+        previewTile = null; previewUri = null; previewKey = null; previewOpen = -1
+    }
+
+    private fun finishPreview() {
+        val t = previewOwner()
+        val end = (previewB - 1).coerceAtLeast(previewA)
+        stopPreview()
+        // Never seek or pause a different video that the queue opened while the preview ended.
+        if (t != null) { t.player.pause(); t.player.seekTo(end) }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopPreview()
+        super.onDetachedFromWindow()
+    }
+
+    private fun previewCut() {
+        val t = tile ?: return
+        if (!ready()) return
+        stopPreview()
+        t.stopLoop()
+        previewTile = t; previewUri = t.ref?.uri; previewKey = t.ref?.key
+        previewOpen = t.opens
+        previewA = a; previewB = b; previewStage = 1
+        t.player.addListener(previewListener)
+        t.player.setSeekParameters(SeekParameters.EXACT)
+        t.player.seekTo(a)
+        t.player.play()
+        Toast.makeText(context, "▶ The start of what stays, then its end", Toast.LENGTH_SHORT).show()
+        postDelayed(previewWatch, 50)
+    }
+
+    /** The player's length for a video (the library's while the player doesn't know it yet). */
+    private fun lengthOf(t: VideoTile) = t.duration().takeIf { it > 0 } ?: t.ref?.durationMs ?: 0L
+
+    private fun removalsLoad(key: String?) {
+        // Straight into the field: loading isn't a change to save back.
+        val saved = key?.let { Store.removals(it) }.orEmpty()
+        val d = tile?.let { lengthOf(it) } ?: 0L
+        removalsField(if (d > 0) saved.filter { it.first < d } else saved)
+    }
+
+    private fun removalsField(v: List<LongRange>) {
+        loadingRemovals = true
+        try { removals = v } finally { loadingRemovals = false }
+    }
+
+    /** ✂ On: A–B's main button marks it to remove (✓ Save clip moves aside); off: clips as usual. */
+    fun setRemoveMode(on: Boolean) {
+        removeMode = on
+        modeButton.text = if (on) "Marking: ✂ parts to remove" else "Marking: 🎬 clips"
+        removeButton.text = if (on) "✂ Mark A–B to remove" else "✂ Remove"
+        saveButton.text = if (on) "✓ Clip" else if (Prefs.clipStars) "★ Save clip" else "✓ Save clip"
+        (saveButton.layoutParams as? LinearLayout.LayoutParams)?.let { it.weight = if (on) 0f else 1f; it.width = if (on) WRAP else 0 }
+        (removeButton.layoutParams as? LinearLayout.LayoutParams)?.let { it.weight = if (on) 1f else 0f; it.width = if (on) 0 else WRAP }
+        removeButton.backgroundTintList = if (on) android.content.res.ColorStateList.valueOf(context.color(R.color.accent)) else null
+        saveButton.requestLayout()
+    }
+
+    internal fun removalsForTest() = removals
+
+    /** ✂ A–B is a part that goes: added to the stretches to remove (shaded on the strip); ✂ Apply then takes them all out in one go. */
+    private fun removePart() {
+        val t = tile ?: return
+        if (!ready()) return
+        val d = lengthOf(t)
+        val next = removals + listOf(a..b)
+        if (app.videobrowser.player.player.KeptMath.withoutAll(next, d).isEmpty()) {
+            Toast.makeText(context, "That would remove everything", Toast.LENGTH_SHORT).show()
+            return
+        }
+        removals = next
+        a = -1; b = -1; target = 'A'
+        paint()
+    }
+
+    /** ✂ The stretches marked go: out of the file for good (the default), or only left out when playing (an edit). */
+    private fun applyRemovals() {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        val gone = removals
+        if (gone.isEmpty()) return
+        val d = lengthOf(t)
+        val total = app.videobrowser.player.player.KeptMath.removedMs(gone, d)
+        val recoverable = app.videobrowser.player.data.Trash.supported() && ref.uri.startsWith("content://media/") && !Store.isPrivate(ref.key)
+        val b2 = AlertDialog.Builder(context)
+            .setTitle(if (gone.size == 1) "✂ Remove ${Format.dur(gone[0].first)}–${Format.dur(gone[0].last)}?" else "✂ Remove ${gone.size} parts (${Format.dur(total)})?")
+            .setNeutralButton("🎬 Only skip") { _, _ -> if (activity.cutAsEdit(t, gone)) removals = emptyList() }
+            .setNegativeButton("Cancel", null)
+        if (ref.isRemote) b2.setMessage("🎬 Only skip: the video plays on without ${if (gone.size == 1) "that stretch" else "those stretches"}, as an edit. (A video on the PC can't be changed from here.)")
+        else b2.setMessage("✂ From the file: one new file without ${if (gone.size == 1) "that stretch" else "those stretches"}, made anew at the video's own size and quality so the cuts are exact (slower than a trim), takes the original's place" +
+                (if (recoverable) " (the full video waits 30 days in 🗑 Recently deleted)" else " (the full video is then deleted for good)") +
+                ". Clips and marks outside ${if (gone.size == 1) "it" else "them"} go with it.\n\n🎬 Only skip: the file stays as it is, and the video plays on without ${if (gone.size == 1) "it" else "them"}, as an edit.")
+            .setPositiveButton("✂ From the file") { _, _ ->
+                if (activity.cutAndReplace(ref, gone, d)) { removals = emptyList(); paint() }
+            }
+        b2.show()
+    }
+
+    /** ✓ Kept as the "Main part" clip; the strip closes up on it, for the scenes and clips inside it. [file]: and the file is really cut down to it. */
+    private fun keepMainPart(file: Boolean = false) {
+        val t = tile ?: return
+        val ref = t.ref ?: return
+        if (!ready()) return
+        if (file) activity.trimAndReplace(ref, a, b)
+        // One Main part per video: a new one takes the old one's place.
+        Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
+        val c = Store.addClip(ref, a, b, 1, 0, null)
+        Store.updateClip(ref.key, c.copy(name = ClipNames.MAIN))
+        Prefs.setMainPartAsked(ref.key)
+        endMainPart()
+        if (MainBatch.active) { a = -1; b = -1; target = 'A'; activity.nextInMainBatch(t); return }
+        if (!file) Toast.makeText(context, "✓ ${ClipNames.MAIN}: ${Format.dur(c.start)}–${Format.dur(c.end)}. Now mark clips inside it, or 🎬 Find scenes.", Toast.LENGTH_LONG).show()
+        trim.zoomTo(c.start..c.end)
+        a = -1; b = -1; target = 'A'
+        t.player.seekTo(c.start)
+        // Scenes found before this: cut again to the part just kept, so none is saved from outside it.
+        if (scenes.isNotEmpty()) SceneFinder.known(ref.uri, t.duration())?.let { showScenes(it, t.duration()) }
+        paint()
+    }
+
+    /** Not for this video (never asked again for it). */
+    private fun skipMainPart() {
+        tile?.ref?.let { Prefs.setMainPartAsked(it.key) }
+        endMainPart()
+        a = -1; b = -1; target = 'A'
+        val t = tile
+        if (MainBatch.active && t != null) { activity.nextInMainBatch(t); return }
+        activity.hideClips()
     }
 
     private fun save() {
         val t = tile ?: return
         val ref = t.ref ?: return
         if (!ready()) return
-        Store.addClip(ref, a, b, repeat, rating, t.currentZoom())
-        Toast.makeText(context, "Clip saved (${Format.precise(a)}–${Format.precise(b)})", Toast.LENGTH_SHORT).show()
+        val saved = categorize(ref.key, Store.addClip(ref, a, b, repeat, rating, t.currentZoom()))
+        justSaved = ref.key to saved.id
+        Toast.makeText(context, "Clip saved (${Format.precise(a)}–${Format.precise(b)})" + if (nextTags.isEmpty()) "" else " in " + nextTags.joinToString(" ") { "#$it" }, Toast.LENGTH_SHORT).show()
         a = -1; b = -1; target = 'A'
         paint()
     }
@@ -414,12 +1335,15 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         sceneButton.text = "🎬 Find scenes"
         val cuts = scan.cuts
-        if (cuts == null) { sceneLabel.text = "Couldn't look through this video"; return }
+        if (cuts == null) { sceneLabel.text = "Couldn't look through this video"; suggesting = false; return }
         showScenes(cuts, scan.durationMs)
+        if (suggesting && askingMain) applySuggestion(cuts, scan.durationMs)
     }
 
     private fun showScenes(cuts: List<Long>, durationMs: Long) {
-        scenes = app.videobrowser.player.player.SceneMath.scenes(cuts, durationMs)
+        // ✂ Within the video's Main part, when it has one (no intro or credits).
+        val main = tile?.ref?.let { r -> Store.clips(r.key).firstOrNull { it.name == ClipNames.MAIN } }?.let { it.start..it.end }
+        scenes = app.videobrowser.player.player.SceneMath.within(app.videobrowser.player.player.SceneMath.scenes(cuts, durationMs), main)
         trim.setScenes(cuts)
         sceneLabel.text = if (scenes.size <= 1) "One scene: no clear changes" else "${scenes.size} scenes · tap one for A–B"
         sceneChips.removeAllViews()
@@ -433,6 +1357,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     /** 🎬 A scene tapped: A and B around it, the picture at its start, the strip close up on it. */
     internal fun pickScene(r: LongRange) {
+        stopPreview()
         a = r.first; b = r.last; target = 'A'
         tile?.player?.seekTo(r.first)
         val whole = maxOf(tile?.duration() ?: 0, r.last)
@@ -448,7 +1373,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         var n = 0
         for (r in scenes) {
             if (r.last - r.first < app.videobrowser.player.player.ClipPlan.MIN_CLIP_MS || (r.first to r.last) in have) continue
-            Store.addClip(ref, r.first, r.last, repeat, rating, null)
+            categorize(ref.key, Store.addClip(ref, r.first, r.last, repeat, rating, null))
             n++
         }
         Toast.makeText(context, if (n == 0) "They're all saved already" else "Saved $n clip${if (n == 1) "" else "s"}: ▤ Saved clips", Toast.LENGTH_SHORT).show()
@@ -458,6 +1383,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     /** For tests: the scenes showing. */
     internal fun scenesForTest() = scenes
 
+    /** For tests: A and B as if dragged there. */
+    internal fun setMarksForTest(a: Long, b: Long) { this.a = a; this.b = b; paint() }
+
     private fun cycleRepeat() {
         val opts = intArrayOf(1, 2, 3, 5, 10)
         repeat = opts[(opts.indexOf(repeat) + 1) % opts.size]
@@ -466,6 +1394,9 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private fun paintStars() {
         starsRow.removeAllViews()
+        // ★ Only while ratings are on (⚙ Settings → Clips).
+        starsRow.visibility = if (Prefs.clipStars) VISIBLE else GONE
+        if (!Prefs.clipStars) return
         for (i in 1..5) {
             starsRow.addView(context.barButton(if (i <= rating) "★" else "☆", "$i stars") {
                 rating = if (rating == i) 0 else i
@@ -482,19 +1413,29 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         paintMarks()
         paintStars()
         paintList()
+        paintJustSaved()
     }
 
     /** A, B, which one moves, and the strip. */
-    private fun paintMarks() {
+    private fun paintMarks(recordHistory: Boolean = true) {
+        if (recordHistory) markHistory.record(selection())
+        paintNudges()
         val t = tile
         header.text = "✂ Clips · " + (t?.ref?.name ?: "")
-        aLabel.text = "A " + (if (a >= 0) Format.precise(a) else "–")
-        bLabel.text = "B " + (if (b >= 0) Format.precise(b) else "–")
+        compactA.text = if (a >= 0) "A  ${Format.dur(a)}" else "Set A"
+        compactB.text = if (b >= 0) "B  ${Format.dur(b)}" else "Set B"
+        aLabel.text = "A " + (if (a >= 0) Format.exact(a) else "–")
+        bLabel.text = "B " + (if (b >= 0) Format.exact(b) else "–")
         val accent = context.color(R.color.accent)
         aLabel.setTextColor(if (target == 'A') accent else context.color(R.color.text))
         bLabel.setTextColor(if (target == 'B') accent else context.color(R.color.text))
-        targetLabel.text = "Move $target" + if (a >= 0 && b > a) String.format(java.util.Locale.US, " · %.1f s long", (b - a) / 1000.0) else ""
+        targetLabel.text = (if (lockLength) "Move A+B" else "Move $target") + if (a >= 0 && b > a) String.format(java.util.Locale.US, " · %.3f s", (b - a) / 1000.0) else ""
         repeatButton.text = "${repeat}×"
+        trim.moveTogether = lockLength && selection().valid
+        trim.setRemoved(removals)
+        removeBox.visibility = if (removals.isEmpty()) GONE else VISIBLE
+        if (removals.isNotEmpty()) removeLabel.text = "✂ ${removals.size} part${if (removals.size == 1) "" else "s"} to remove · " +
+            Format.dur(app.videobrowser.player.player.KeptMath.removedMs(removals, tile?.let { lengthOf(it) } ?: 0L)) + ". Mark more, or apply."
         trim.setMarks(a, b, videoKey?.let { k -> Store.clips(k).filter { it.on }.map { it.start to it.end } } ?: emptyList())
     }
 
@@ -505,7 +1446,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val key = videoKey ?: return
         val clips = Store.clips(key).sortedBy { it.start }
         listTitle.text = if (clips.isEmpty()) "No clips saved for this video yet." else "${clips.size} saved · drag A and B to fine-tune"
-        if (::savedTab.isInitialized) savedTab.text = "▤ Saved clips (${clips.size})"
+        if (::savedTab.isInitialized) savedTab.text = "▤ Saved (${clips.size})"
+        if (building) paintBuild()
         loopAll.visibility = if (clips.any { it.on }) VISIBLE else GONE
         saveAll.visibility = loopAll.visibility
         clips.forEachIndexed { i, c -> list.addView(clipRow(i + 1, key, c)) }
@@ -514,8 +1456,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
 
     private fun rowText(n: Int, c: Clip, start: Long, end: Long) =
-        "$n. " + (if (c.name.isNotBlank()) "${c.name} · " else "") + "${Format.precise(start)}–${Format.precise(end)} · " + String.format(java.util.Locale.US, "%.1f s", (end - start) / 1000.0) + "  " +
-            Format.stars(c.rating) + (if (c.repeat > 1) "  ${c.repeat}×" else "") +
+        "$n. " + (tile?.ref?.let { ClipNames.shown(it, c.copy(start = start, end = end)) + " · " } ?: if (c.name.isNotBlank()) "${c.name} · " else "") +
+            "${Format.precise(start)}–${Format.precise(end)}" +
+            (if (c.tags.isEmpty()) "" else "  " + c.tags.joinToString(" ") { "#$it" }) +
+            (if (Prefs.clipStars) "  " + Format.stars(c.rating) else "") + (if (c.repeat > 1) "  ${c.repeat}×" else "") +
             (c.zoom?.let { "  🔍" + String.format(java.util.Locale.US, "%.1f×", it.s) } ?: "") +
             (if (!c.on) "  (off)" else "")
 
@@ -524,16 +1468,25 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val c0 = context
         var cur = c
         val label = c0.text(rowText(n, c, c.start, c.end), 14f, if (c.on) R.color.text else R.color.muted)
-        val label2 = c.name.ifBlank { Format.dur(c.start) + "–" + Format.dur(c.end) }
+        val label2 = tile?.ref?.let { ClipNames.shown(it, c) } ?: c.name.ifBlank { Format.dur(c.start) + "–" + Format.dur(c.end) }
         val buttons = LinearLayout(c0).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            // ☑ In or out of the loops, the wall and videos made from the clips.
+            addView(c0.barButton(if (c.on) "☑" else "☐", if (c.on) "In: tap to leave this clip out" else "Out: tap to use this clip") {
+                Store.updateClip(key, cur.copy(on = !cur.on)); paintList()
+            }.apply { textSize = 18f; named("clip:use$n") })
             addView(label, lp(0, WRAP, 1f))
             addView(c0.iconButton(R.drawable.ic_play, "Play this clip") { playClip(cur, cur.repeat, label2) })
             addView(c0.iconButton(R.drawable.ic_repeat, "Repeat this clip") { playClip(cur, -1, label2) })
-            addView(c0.barButton("★", "Change the stars") {
+            if (Prefs.clipStars) addView(c0.barButton("★", "Change the stars") {
                 Store.updateClip(key, cur.copy(rating = (cur.rating + 1) % 6)); paintList()
             }.apply { setTextColor(context.color(R.color.gold)) })
+            else {
+                // ⚙ Stars off: the tools instead, ⬇ save it as a file and 🎬 edit it.
+                addView(c0.barButton("⬇", "Save this clip as a video file") { tile?.ref?.let { activity.saveClipAsVideo(it, cur) } }.named("clip:rowSave$n"))
+                addView(c0.barButton("🎬", "Edit this clip: cut, keep or split parts") { tile?.let { activity.editClip(it, cur) } }.named("clip:rowEdit$n"))
+            }
             addView(c0.iconButton(R.drawable.ic_more, "More") { v -> rowMenu(v, key, cur) })
         }
         lateinit var bar: TrimBar
@@ -602,9 +1555,11 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             menu.add(0, 1, 1, "Set A and B from this clip (to trim it)")
             menu.add(0, 2, 2, if (c.on) "Turn off (leave out of loops, the wall and My clips)" else "Turn on")
             menu.add(0, 9, 0, "✏ Rename…")
+            menu.add(0, 10, 0, "🗂 Category (tags)…")
             menu.add(0, 5, 1, "✏ Edit start and end times…")
             menu.add(0, 6, 2, "⬇ Save this clip as a video file…")
             menu.add(0, 7, 2, "🎬 Edit this clip: cut, keep or split parts…")
+            if (tile?.ref?.let { !it.isRemote } == true) menu.add(0, 8, 2, "✂ Trim the video file to this clip…")
             menu.add(0, 3, 3, "Use the current zoom")
             menu.add(0, 4, 4, "🗑 Delete")
             setOnMenuItemClickListener {
@@ -619,13 +1574,20 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
                     }
                     2 -> { Store.updateClip(key, c.copy(on = !c.on)); paintList() }
                     9 -> renameClip(key, c)
+                    10 -> app.videobrowser.player.ui.TagDialog.show(context, "🗂 Category for this clip", knownTags(), c.tags.toSet()) { chosen ->
+                        Store.updateClip(key, c.copy(tags = chosen.toList())); paintList()
+                    }
                     5 -> editTimes(key, c)
                     6 -> tile?.ref?.let { activity.saveClipAsVideo(it, c) }
                     7 -> tile?.let { activity.editClip(it, c) }
+                    8 -> tile?.ref?.let { activity.trimFile(it, c.start, c.end) }
                     3 -> tile?.let { t -> Store.updateClip(key, c.copy(zoom = t.currentZoom().takeIf { z -> z.isZoomed })); paintList() }
                     4 -> AlertDialog.Builder(context)
                         .setMessage("Delete the clip ${Format.clipTitle(c)}?")
-                        .setPositiveButton("Delete") { _, _ -> Store.deleteClip(key, c.id); paintList() }
+                        .setPositiveButton("Delete") { _, _ ->
+                            Store.deleteClip(key, c.id); paintList()
+                            tile?.ref?.let { r -> undoBar("Clip deleted") { Store.putClip(r, c); paintList() } }
+                        }
                         .setNegativeButton("Keep", null)
                         .show()
                 }
@@ -633,5 +1595,11 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             }
             show()
         }
+    }
+
+    private companion object {
+        const val PREVIEW_MS = 3_000L
+        val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
+        val VOLUMES = listOf(0f, 0.25f, 0.5f, 0.75f, 1f, 1.5f, 2f)
     }
 }

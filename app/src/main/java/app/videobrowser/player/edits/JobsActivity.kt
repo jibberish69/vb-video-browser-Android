@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -38,6 +39,13 @@ import app.videobrowser.player.util.text
 class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     private val isPrivate by lazy { intent.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false) }
     private val guard = Privacy.Guard(this)
+    /** ↩ Replace the original: deleted (to 🗑 Recently deleted) through Android's own question when needed. */
+    private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }, onVaultChanged = { paint() }) { gone ->
+        val keys = gone.mapTo(HashSet()) { it.key }
+        Exports.history().filter { it.original?.key in keys }.forEach { Exports.replaced += it.editId }
+        paint()
+    }
+    @Suppress("unused") private val autoReplace = AutoReplace(this, actions, { isPrivate })
     private lateinit var list: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private val changed = { paint() }
@@ -45,7 +53,12 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     private val storeChanged = { if (Exports.refreshPrivacy()) paint() }
     // The time left changes even between progress steps.
     private val tick = object : Runnable {
-        override fun run() { if (Exports.current != null) paint(); main.postDelayed(this, 2000) }
+        override fun run() {
+            val now = Exports.current
+            // ▶ While a preview plays, only the progress moves (a whole repaint would restart its picture).
+            if (now != null) { if (previewJob == null) paint() else { nowBar?.let { b -> if (now.progress >= 0) { b.isIndeterminate = false; b.progress = now.progress } }; nowStatus?.text = status(now) } }
+            main.postDelayed(this, 2000)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,6 +106,7 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         Exports.removeListener(changed)
         Store.removeListener(storeChanged)
         main.removeCallbacks(tick)
+        stopPreview()
         if (isPrivate) guard.stop()
     }
 
@@ -107,6 +121,171 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         setBackgroundColor(color(R.color.surface))
     }
 
+    /** Whether this job's name and parts may show here (a private one only in the private area). */
+    private fun canSee(j: Exports.Job) = !j.private || isPrivate
+
+    /** Jobs whose list of parts is open (tap the timeline to open or close it). */
+    private val opened = HashSet<String>()
+
+    /** ▶ The job being previewed (its parts played in turn, in its card), and which of its parts (-1: all). */
+    private var previewJob: String? = null
+    private var previewPart = -1
+    private var jobPreview: ClipPreview? = null
+    private var nowBar: ProgressBar? = null
+    private var nowStatus: android.widget.TextView? = null
+
+    /** PC videos given a new link here, used for later previews too (a job keeps the links it was given). */
+    private val renewedLinks = HashMap<String, app.videobrowser.player.data.VideoRef>()
+    /** Which preview was asked for last: a renewed link arriving late only plays if it's still that one. */
+    private var previewGen = 0
+
+    private fun preview(j: Exports.Job, part: Int = -1) {
+        val all = Exports.partsOf(j)
+        if (!canSee(j) || all.isEmpty()) return
+        previewJob = j.editId
+        previewPart = part
+        val gen = ++previewGen
+        val v = jobPreview ?: ClipPreview(this).apply { named("jobs:preview") }.also { jobPreview = it }
+        val asked = (if (part in all.indices) listOf(all[part]) else all)
+            .map { p -> renewedLinks[p.video.key]?.takeIf { p.video.isRemote && it.uri != p.video.uri }?.let { p.copy(video = it) } ?: p }
+        val pc = app.videobrowser.player.pc.PcBrowser
+        val stale = pc.isSignedIn(this) && asked.any { it.video.isRemote && pc.stale(this, it.video) }
+        if (!stale) { v.playParts(asked); paint(); return }
+        // A PC video whose link ran out gets a new one first, off the main thread.
+        val ctx = applicationContext
+        Thread {
+            val fresh = runCatching { app.videobrowser.player.pc.PcLinks.renewParts(ctx, asked) }.getOrDefault(asked)
+            runOnUiThread {
+                fresh.zip(asked).forEach { (f, a) -> if (f.video.uri != a.video.uri) renewedLinks[f.video.key] = f.video }
+                if (gen != previewGen || isDestroyed || isFinishing || previewJob != j.editId) return@runOnUiThread
+                v.playParts(fresh)
+            }
+        }.apply { isDaemon = true; name = "vb-job-preview-link" }.start()
+        paint()
+    }
+
+    private fun stopPreview() {
+        previewGen++
+        previewJob = null
+        previewPart = -1
+        jobPreview?.release()
+        (jobPreview?.parent as? ViewGroup)?.removeView(jobPreview)
+    }
+
+    internal fun previewJobForTest() = previewJob
+
+    /**
+     * 🧩 What [j] is made of, as a strip: one block per part, as long as it plays, with how many
+     * parts and how long in all. Tap it for the list of parts. A private job outside the private
+     * area shows 🔓 instead, which opens the private area's ⬇ Jobs.
+     */
+    private fun timeline(box: LinearLayout, j: Exports.Job, row: Int) {
+        if (!canSee(j)) {
+            if (!Privacy.decoy) box.addView(pill("🔓 Show its name and timeline") {
+                app.videobrowser.player.ui.Unlock.open(this) { startActivity(intent(this, private = true)); finish() }
+            }.named("jobs:unlock$row"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+            return
+        }
+        val parts = Exports.partsOf(j)
+        if (parts.isEmpty()) return
+        val grid = j.grid != null
+        val lengths = parts.map { app.videobrowser.player.player.EditPlan.playMs(it).coerceAtLeast(1) }
+        val total = if (grid) lengths.min() else lengths.sum()
+        val strip = LinearLayout(this).apply {
+            orientation = if (grid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            named("jobs:timeline$row")
+            setOnClickListener { if (!opened.remove(j.editId)) opened += j.editId; paint() }
+            parts.forEachIndexed { k, p ->
+                // 🖼 Each part as a picture of where it starts, as wide as it plays.
+                addView(android.widget.ImageView(this@JobsActivity).apply {
+                    scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(color(if (k % 2 == 0) R.color.accent else R.color.muted))
+                    if (k < MAX_PICTURES) app.videobrowser.player.ui.ThumbLoader.load(this, p.video, p.start)
+                }, if (grid) lp(MATCH, dp(5)).apply { bottomMargin = dp(2) } else lp(0, dp(36), lengths[k].toFloat()).apply { if (k > 0) marginStart = dp(2) })
+            }
+        }
+        box.addView(strip, lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        val what = when {
+            grid -> "${parts.size} videos side by side · ${app.videobrowser.player.util.Format.dur(total)}"
+            parts.size == 1 -> "1 part · ${app.videobrowser.player.util.Format.dur(total)}"
+            else -> "${parts.size} parts · ${app.videobrowser.player.util.Format.dur(total)} in all"
+        }
+        val open = j.editId in opened
+        box.addView(text(what + if (open) "  ▲" else "  ▼ tap for the parts", 12f, R.color.muted).apply {
+            setOnClickListener { strip.performClick() }
+        }.named("jobs:summary$row"), lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        // ▶ See what it will make before it's made: its parts, one after another, here in its card.
+        val showing = previewJob == j.editId
+        box.addView(pill(if (showing) "⏹ Stop the preview" else if (grid) "▶ Preview (each video in turn)" else "▶ Preview") {
+            if (showing) { stopPreview(); paint() } else preview(j)
+        }.named("jobs:preview$row"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
+        if (showing) jobPreview?.let { v ->
+            (v.parent as? ViewGroup)?.removeView(v)
+            box.addView(v, lp(MATCH, minOf(resources.displayMetrics.widthPixels * 9 / 16, dp(200))).apply { topMargin = dp(4) })
+            if (previewPart >= 0) box.addView(text("Part ${previewPart + 1} of ${parts.size}", 12f, R.color.muted), lp(MATCH, WRAP))
+        }
+        if (open) parts.forEachIndexed { k, p ->
+            val speed = if (p.speed != 1f) " · ${p.speed}×" else ""
+            box.addView(text("▶ ${k + 1}. ${p.video.name}  ${app.videobrowser.player.util.Format.dur(p.start)}–${app.videobrowser.player.util.Format.dur(p.end)} (${app.videobrowser.player.util.Format.dur(lengths[k])})$speed", 13f, R.color.text).apply {
+                contentDescription = "Preview part ${k + 1}"
+                setPadding(0, dp(6), 0, dp(6))
+                setOnClickListener { preview(j, k) }
+            }.named("jobs:part$row:$k"), lp(MATCH, WRAP))
+        }
+    }
+
+    /** ✏ 🔒 🔓 🗑 What can be done with a saved file, rename first. */
+    internal fun fileMenu(d: Exports.Done, file: app.videobrowser.player.data.VideoRef, anchor: View) =
+        android.widget.PopupMenu(this, anchor).apply {
+            menu.add(0, 1, 0, "✏ Rename…")
+            if (VideoFiles.isPrivateFile(this@JobsActivity, file.uri)) menu.add(0, 2, 1, "🔓 Move to the phone's gallery (Movies)…")
+            else if (!d.private) menu.add(0, 3, 1, "🔒 Move into the private area…")
+            // ↗ Only a video in the phone's gallery, never a private one.
+            val shareable = !d.private && !isPrivate && file.uri.startsWith("content://media/") && !app.videobrowser.player.data.Store.isPrivateNow(file)
+            if (shareable) menu.add(0, 5, 1, "↗ Share…")
+            menu.add(0, 4, 2, "🗑 Delete…")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    5 -> runCatching {
+                        startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("video/*")
+                            .putExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri.parse(file.uri)).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share “${file.name}”"))
+                    }
+                    1 -> actions.rename(file)
+                    2 -> actions.confirmPutBack(listOf(file))
+                    3 -> actions.confirmHide(listOf(file)) { paint() }
+                    4 -> actions.confirmDelete(listOf(file))
+                }
+                true
+            }
+            show()
+        }
+
+    /** ✏ A new name for the file [j] saves (while it waits, or while it's being made). */
+    internal fun rename(j: Exports.Job): AlertDialog {
+        val field = android.widget.EditText(this).apply {
+            setText(j.name)
+            setSelection(0, j.name.length)
+            isSingleLine = true
+            named("jobs:renameField")
+        }
+        val box = android.widget.FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) }
+        return AlertDialog.Builder(this)
+            .setTitle("✏ Name the saved file")
+            .setView(box)
+            .setPositiveButton("Rename") { _, _ ->
+                if (!Exports.rename(j.editId, field.text.toString())) {
+                    android.widget.Toast.makeText(this, "Not renamed: it's saved already, or the name was empty", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("✕ Cancel this save") { _, _ ->
+                if (Exports.current?.editId == j.editId) confirmCancel(j.editId, j.name) else Exports.cancel(this, j.editId)
+            }
+            .setNegativeButton("Keep", null)
+            .create()
+            // Its name can be a private one: kept out of screenshots, and the panic touch works over it.
+            .also { app.videobrowser.player.ui.PrivacyDialogs.protect(it, this); it.show() }
+    }
+
     private fun paint() {
         Exports.refreshPrivacy()
         list.removeAllViews()
@@ -115,6 +294,8 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         val now = Exports.current?.takeUnless { decoy && it.private }
         val waiting = Exports.waitingJobs().filterNot { decoy && it.private }
         val done = Exports.history().filterNot { decoy && it.private }
+        // ▶ A preview stops once its job is made, cancelled or can't be seen here.
+        previewJob?.let { id -> if (listOfNotNull(now).plus(waiting).none { it.editId == id && canSee(it) }) stopPreview() }
         if (now == null && waiting.isEmpty() && done.isEmpty()) {
             list.addView(text(
                 "Nothing being saved.\n\nSave clips or an edit as a video file: ⬇ in the clip tools, the Clips tab's ⬇ Save as one video, or an edit's ⋯ → ⬇ Save as a video file. It shows here while it's made, with ⏹ Cancel.",
@@ -130,19 +311,35 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                     max = 100
                     isIndeterminate = now.progress < 0
                     if (now.progress >= 0) progress = now.progress
+                    nowBar = this
                 }, lp(MATCH, WRAP).apply { topMargin = dp(8) })
-                addView(text(status(now), 13f, R.color.muted).apply { named("jobs:status") })
-                addView(pill("⏹ Cancel") { confirmCancel(now.editId, shown(now.name, now.private)) }.named("jobs:cancel0"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+                addView(text(status(now), 13f, R.color.muted).apply { named("jobs:status"); nowStatus = this })
+                timeline(this, now, 0)
+                addView(LinearLayout(this@JobsActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(pill("⏹ Cancel") { confirmCancel(now.editId, shown(now.name, now.private)) }.named("jobs:cancel0"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+                    if (canSee(now) && !now.named) addView(pill("✏ Rename") { rename(now) }.named("jobs:rename0"))
+                }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
             }, lp(MATCH, WRAP))
         }
         if (waiting.isNotEmpty()) {
-            heading("WAITING (${waiting.size})")
+            heading(if (Exports.paused) "WAITING (${waiting.size}) · PAUSED" else "WAITING (${waiting.size})")
+            list.addView(pill(if (Exports.paused) "▶ Resume the queue" else "⏸ Pause the queue", primary = Exports.paused) {
+                if (Exports.paused) Exports.resume(this) else Exports.pause()
+            }.named("jobs:pause"), lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
             waiting.forEachIndexed { i, j ->
                 list.addView(card().apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(text("${i + 1}. " + shown(j.name, j.private), 15f, R.color.text), lp(0, WRAP, 1f))
-                    addView(pill("✕ Cancel") { Exports.cancel(this@JobsActivity, j.editId) }.named("jobs:cancel${i + 1}"))
+                    addView(LinearLayout(this@JobsActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(text("${i + 1}. " + shown(j.name, j.private), 15f, R.color.text).named("jobs:name${i + 1}"), lp(0, WRAP, 1f))
+                        if (i > 0 && canSee(j)) addView(pill("⬆") { Exports.moveUp(j.editId, isPrivate) }
+                            .apply { contentDescription = "Make this one sooner" }.named("jobs:up${i + 1}"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                        if (canSee(j)) addView(pill("✏") { rename(j) }.named("jobs:rename${i + 1}"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                        addView(pill("✕ Cancel") { Exports.cancel(this@JobsActivity, j.editId) }.named("jobs:cancel${i + 1}"))
+                    }, lp(MATCH, WRAP))
+                    if (i > 0 && canSee(j)) addView(pill("Save next") { Exports.saveNext(j.editId, isPrivate) }.named("jobs:next${i + 1}"))
+                    timeline(this, j, i + 1)
                 }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
             }
         }
@@ -157,10 +354,17 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         }
         if (done.isNotEmpty()) {
             heading("DONE")
-            for (d in done) {
+            list.addView(text("Hold a saved video to rename it or move it.", 12f, R.color.muted), lp(MATCH, WRAP).apply { bottomMargin = dp(4) })
+            for ((k, d) in done.withIndex()) {
                 list.addView(card().apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
+                    // ✏ 🔒 Hold a saved file: rename it (first), move it, or delete it.
+                    val file = d.video
+                    if (file != null && !d.gif && (!d.private || isPrivate)) {
+                        setOnLongClickListener { v -> fileMenu(d, file, v); true }
+                        named("jobs:done$k")
+                    }
                     val (glyph, what) = when {
                         d.error == Exports.CANCELLED -> "⏹" to "Cancelled"
                         d.error != null -> "⚠" to "Didn't save: ${d.error}"
@@ -173,6 +377,20 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                         orientation = LinearLayout.VERTICAL
                         addView(text("$glyph " + shown(d.name, d.private), 15f, R.color.text))
                         addView(text(what + " · " + ago(d.at), 13f, if (d.error != null && d.error != Exports.CANCELLED) R.color.accent else R.color.muted))
+                        // 🗜 🔄 ✂ A new file of one video: the old one can go now.
+                        val o = d.original
+                        if (o != null && d.video != null && d.editId !in Exports.replaced && (!d.private || isPrivate)) {
+                            addView(pill("↩ Replace the original") { replace(d, o) }.named("jobs:replace"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
+                        }
+                        // ✂ Watch it and mark what to take out (kept with it until applied).
+                        val f = d.video
+                        if (f != null && !d.gif && (!d.private || isPrivate)) {
+                            val marked = Store.removals(f.key).size
+                            addView(pill(if (marked > 0) "✂ $marked part${if (marked == 1) "" else "s"} marked to remove" else "✂ Mark parts to remove") {
+                                startActivity(PlayerActivity.intent(this@JobsActivity, listOf(f)).putExtra(PlayerActivity.EXTRA_MARK_REMOVE, true)
+                                    .apply { if (d.private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) })
+                            }.named("jobs:remove$k"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
+                        }
                     }, lp(0, WRAP, 1f))
                     val v = d.video
                     // A private one plays only in the private area.
@@ -183,7 +401,11 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
                     }
                 }, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
             }
-            list.addView(pill("Clear this list") { Exports.clearHistory() }.named("jobs:clear"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+            list.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(pill("Clear this list") { Exports.clearHistory() }.named("jobs:clear"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+                if (done.any { it.error != null }) addView(pill("🧹 Only the cancelled and failed") { Exports.clearUnsaved() }.named("jobs:clearUnsaved"))
+            }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
         }
     }
 
@@ -216,7 +438,22 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
     }
 
     companion object {
+        /** At most this many part pictures per job (the rest stay plain blocks). */
+        private const val MAX_PICTURES = 24
+
         fun intent(context: Context, private: Boolean = false): Intent =
             Intent(context, JobsActivity::class.java).apply { if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) }
+    }
+
+    /** ↩ Deletes the video [d] was made from, but only while the new file is still there. */
+    private fun replace(d: Exports.Done, original: app.videobrowser.player.data.VideoRef) {
+        val made = d.video ?: return
+        if (!VideoFiles.stillThere(this, made.uri)) {
+            Exports.replaced += d.editId
+            android.widget.Toast.makeText(this, "“${made.name}” isn't there any more, so the original stays.", android.widget.Toast.LENGTH_LONG).show()
+            paint()
+            return
+        }
+        actions.confirmDelete(listOf(original))
     }
 }

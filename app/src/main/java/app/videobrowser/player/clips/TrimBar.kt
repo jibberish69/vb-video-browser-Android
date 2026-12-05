@@ -16,6 +16,7 @@ import android.view.MotionEvent
 import android.view.View
 import app.videobrowser.player.R
 import app.videobrowser.player.player.TrimMath
+import app.videobrowser.player.util.buzz
 import app.videobrowser.player.util.color
 import app.videobrowser.player.util.dp
 
@@ -53,6 +54,8 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
     private var windowEnd = 0L
     var zoomed = false
         private set
+    /** The owner moves both handles as one range, so the old opposite handle is not a limit. */
+    var moveTogether = false
 
     private var uri: String? = null
     private var frames: Array<Bitmap?> = emptyArray()
@@ -76,7 +79,7 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
 
     private val stripH = dp(stripDp).toFloat()
     private val pad = dp(14).toFloat()
-    private val handleW = dp(14).toFloat()
+    private val handleW = dp(20).toFloat()
     private val reach = dp(26).toFloat()
     private val strip = RectF()
     private val src = Rect()
@@ -113,6 +116,11 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
 
     /** 🎬 The scene changes found, shown as ticks across the top of the strip. */
     fun setScenes(cuts: List<Long>) { scenes = cuts; invalidate() }
+
+    /** ✂ Stretches marked to be removed: shaded red on the strip. */
+    private var removed: List<LongRange> = emptyList()
+    private val removedPaint = Paint().apply { color = 0x99D32F2F.toInt() }
+    fun setRemoved(r: List<LongRange>) { removed = r; invalidate() }
 
     /** 🔍 Close up on [range] (or, with null, the whole video again). */
     fun zoomTo(range: LongRange?) {
@@ -262,6 +270,10 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
             if (rr < strip.right) c.drawRect(rr, strip.top, strip.right, strip.bottom, dim)
             if (xa != null && xb != null && rr > l) c.drawRect(l, strip.top + 1, rr, strip.bottom - 1, border)
         }
+        for (g in removed) {
+            val l = x(g.first).coerceIn(strip.left, strip.right); val rr = x(g.last).coerceIn(strip.left, strip.right)
+            if (rr > l) c.drawRect(l, strip.top, rr, strip.bottom, removedPaint)
+        }
         // 🎬 Scene changes: a tick down from the top of the strip.
         for (t in scenes) {
             val xs = x(t)
@@ -342,10 +354,24 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
 
     override fun performClick(): Boolean = super.performClick()
 
-    private fun move(ms: Long, done: Boolean) {
+    /** 🎬 The scene change a handle last snapped to (a buzz once on reaching it). */
+    private var snappedTo = -1L
+
+    /** A handle within a finger's wobble of a scene change goes right onto it, with a light buzz. */
+    private fun snap(ms: Long): Long {
+        if (scenes.isEmpty() || strip.width() <= 0) { snappedTo = -1; return ms }
+        val within = ((windowEnd - windowStart) * dp(9) / strip.width()).toLong()
+        val cut = scenes.minByOrNull { kotlin.math.abs(it - ms) }?.takeIf { kotlin.math.abs(it - ms) <= within }
+        if (cut == null) { snappedTo = -1; return ms }
+        if (cut != snappedTo) { snappedTo = cut; buzz() }
+        return cut
+    }
+
+    private fun move(msRaw: Long, done: Boolean) {
+        val ms = if (dragging == 'A' || dragging == 'B') snap(msRaw) else msRaw
         when (dragging) {
-            'A' -> { a = TrimMath.clampA(ms, b, duration); listener.onMark('A', a, done) }
-            'B' -> { b = TrimMath.clampB(ms, a, duration); listener.onMark('B', b, done) }
+            'A' -> { a = if (moveTogether) ms.coerceIn(0, duration) else TrimMath.clampA(ms, b, duration); listener.onMark('A', a, done) }
+            'B' -> { b = if (moveTogether) ms.coerceIn(0, duration) else TrimMath.clampB(ms, a, duration); listener.onMark('B', b, done) }
             'S' -> { playhead = ms; listener.onScrub(ms, done) }
         }
         invalidate()

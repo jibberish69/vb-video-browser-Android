@@ -16,8 +16,20 @@ class VBApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        app.videobrowser.player.pcvault.PcRemoteCut.discardInterruptedImports(this)
+        // 📱 Side by side on a wide screen: the library on the left, the player on the right.
+        app.videobrowser.player.data.Prefs.init(this)
+        app.videobrowser.player.ui.SideBySide.apply(this)
+        // 🗂 Shared-folder videos in the library and clips play through a link on this phone: ready before they're asked for.
+        app.videobrowser.player.net.Shares.startIfUsed(this)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         // 🧩 A video hidden or deleted: the home-screen widget never goes on showing it.
+        Privacy.lockHook = { app.videobrowser.player.ui.LibraryPanel.forgetPrivate() }
+        app.videobrowser.player.data.Store.relocateHook = { from, to, private ->
+            app.videobrowser.player.player.PlayQueue.relocate(from, to, private)
+            app.videobrowser.player.player.MainBatch.relocate(from, to)
+            app.videobrowser.player.edits.Exports.relocate(from, to, private)
+        }
         app.videobrowser.player.data.Store.privacyHook = {
             app.videobrowser.player.ui.ContinueWidget.update(this)
             app.videobrowser.player.ui.Shortcuts.update(this)

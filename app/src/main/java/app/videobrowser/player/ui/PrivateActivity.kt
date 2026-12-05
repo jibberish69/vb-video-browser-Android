@@ -1,6 +1,10 @@
 package app.videobrowser.player.ui
 
 import android.content.Intent
+import androidx.lifecycle.Lifecycle
+import app.videobrowser.player.pcvault.PcRemoteCutJobs
+import app.videobrowser.player.pcvault.PcVaultActivity
+import app.videobrowser.player.pcvault.PcVaultSelection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -39,9 +43,21 @@ import app.videobrowser.player.util.text
 class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     private val guard = Privacy.Guard(this)
     private lateinit var library: LibraryPanel
+    private var seenImports = PcRemoteCutJobs.importGeneration
+    private val importsChanged = {
+        val now = PcRemoteCutJobs.importGeneration
+        if (now != seenImports && Privacy.unlocked && !Privacy.decoy && !isFinishing) {
+            seenImports = now
+            library.reload()
+        }
+    }
+    private var preparingPcSelection = false
     private var waitingForFilesAccess = false
     private var reportNextScan = false
     private val actions = VideoActions(this, beforeSystemPrompt = { guard.expectReturn() }, onVaultChanged = { library.reload() }) { library.removeDeleted(it) }
+    /** 🔄 Saving a turned copy, kept private. */
+    private val export = app.videobrowser.player.edits.ExportStarter(this) { guard.expectReturn() }
+    @Suppress("unused") private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions, { true })
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) {
@@ -90,7 +106,9 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onStart() {
         super.onStart()
-        guard.start()
+        if (!guard.start()) return
+        PcRemoteCutJobs.observe(importsChanged)
+        importsChanged()
     }
 
     override fun onPause() {
@@ -100,6 +118,18 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onResume() {
         super.onResume()
+        // 🚨 Wrong PINs typed since the private area last really opened (never told under the decoy PIN).
+        if (!Privacy.decoy) {
+            val fresh = Prefs.wrongPinTimes.filter { it > Prefs.wrongPinSeen }
+            if (fresh.isNotEmpty()) {
+                Prefs.wrongPinSeen = System.currentTimeMillis()
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("🚨 Wrong PIN tried ${fresh.size} time${if (fresh.size == 1) "" else "s"}")
+                    .setMessage("Someone typed a wrong PIN at the private area's lock since you were last here:\n\n" + fresh.takeLast(8).joinToString("\n") { "• " + app.videobrowser.player.util.Format.date(it) + " " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it)) })
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
         Walkthroughs.attach(this)
         library.postDelayed({ privateTips() }, 900)
         // Back from Android's "All files access" screen.
@@ -111,6 +141,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     override fun onStop() {
+        PcRemoteCutJobs.remove(importsChanged)
         super.onStop()
         Store.flush()
         guard.stop()
@@ -127,6 +158,9 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
         startActivity(PlayerActivity.intent(this, refs).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
     }
 
+    override fun onPlayWhole(ref: VideoRef) =
+        startActivity(PlayerActivity.intent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_WHOLE, true).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
+
     override fun onPlayList(refs: List<VideoRef>, name: String) {
         startActivity(PlayerActivity.listIntent(this, refs, name).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
     }
@@ -136,6 +170,11 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     /** ▤ A private video's clips: pick one to start its clips playlist at (or the whole video). */
+    override fun onTrimFiles(trims: List<Triple<VideoRef, Long, Long>>) =
+        export.saveFilesParts(trims.map { (v, s, e) -> Triple(v, Rename.baseName(v.name) + " (trimmed)", listOf(app.videobrowser.player.data.EditPart(v, s, e))) }, app.videobrowser.player.edits.Exports.Made.TRIM)
+
+    override fun onTurnFile(ref: VideoRef) { app.videobrowser.player.edits.FileTools.askTurn(this, export, ref) }
+
     override fun onClipsOf(ref: VideoRef) {
         ClipChooser.show(this, ref, onWhole = {
             startActivity(PlayerActivity.intent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_WHOLE, true).putExtra(PlayerActivity.EXTRA_PRIVATE, true))
@@ -151,7 +190,29 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     override fun onMoveIntoVault(refs: List<VideoRef>) = actions.moveIntoVault(refs)
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
+    override fun onSendToPc(refs: List<VideoRef>) {
+        if (preparingPcSelection || Privacy.decoy || !Privacy.unlocked) return
+        preparingPcSelection = true
+        val selected = refs.filterNot { it.isRemote }
+        Thread({
+            val result = runCatching { PcVaultActivity.intent(applicationContext, selected) }
+            runOnUiThread {
+                preparingPcSelection = false
+                val next = result.getOrNull()
+                if (isFinishing || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                    !Privacy.unlocked || Privacy.decoy) {
+                    PcVaultSelection.discard(this, next?.getStringExtra(PcVaultActivity.EXTRA_SELECTION))
+                } else if (next != null) {
+                    startActivity(next)
+                } else {
+                    Toast.makeText(this, "Couldn't prepare the selected videos. Check the phone's free space and try again.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }, "pcvault-selection").start()
+    }
+
     override fun onRename(ref: VideoRef) = actions.rename(ref)
+    override fun onRenameAll(refs: List<VideoRef>) = actions.renameAll(refs)
 
     /** 💡 What's where in the private area: when ? is tapped ([force]), or once if tips are on. */
     private fun privateTips(force: Boolean = false) {
@@ -198,6 +259,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 9, 4, "📷 Pictures (${app.videobrowser.player.data.Privacy.shown(app.videobrowser.player.data.PrivatePictures.list(this@PrivateActivity)).size})")
             menu.add(0, 10, 4, "⬇ Private jobs (saving videos)")
             menu.add(0, 11, 4, "💾 Storage: space used, duplicates")
+            // 🎭 Not in a decoy session: there is nothing to send, and no key to show.
+            if (!Privacy.decoy) menu.add(0, 12, 4, "🖥 PC vault: key, send videos")
             menu.add(0, 5, 5, "Change the PIN")
             menu.add(0, 6, 6, "🔒 Lock now")
             menu.add(0, 8, 8, "❓ Help")
@@ -210,6 +273,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                     7 -> startActivity(app.videobrowser.player.edits.EditsActivity.intent(this@PrivateActivity, private = true))
                     9 -> startActivity(PicturesActivity.intent(this@PrivateActivity))
                     11 -> startActivity(VaultStorageActivity.intent(this@PrivateActivity))
+                    12 -> onSendToPc(library.shownVideos())
                     10 -> startActivity(app.videobrowser.player.edits.JobsActivity.intent(this@PrivateActivity, private = true))
                     // The current PIN first, even in here: open with the 🎭 decoy PIN, nobody may set a real one.
                     5 -> PinDialogs.changePin(this@PrivateActivity)
@@ -218,7 +282,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                 }
                 true
             }
-            show()
+            showActionSheet(this@PrivateActivity, "Private library tools", menu)
         }
     }
 

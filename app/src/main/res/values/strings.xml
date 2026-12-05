@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="gallery_access_explanation">To show the videos on this phone, VB Player needs permission to see them.</string>
     <string name="app_name">VB Player</string>
     <string name="widget_title">▶ Continue watching</string>
     <string name="widget_empty">Videos you stop part way show here.</string>

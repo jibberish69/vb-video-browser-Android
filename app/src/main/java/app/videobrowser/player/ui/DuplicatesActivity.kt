@@ -96,7 +96,8 @@ class DuplicatesActivity : VBActivity() {
     private fun keptOf(g: List<VideoRef>): VideoRef = g.firstOrNull { it.uri == kept[g.first().uri] } ?: g.first()
 
     private fun paint() {
-        val gs = groups ?: return
+        // Hidden since they were found: never shown here; a group left with one video isn't a duplicate.
+        val gs = groups?.map { g -> g.filter { !Store.isPrivateNow(it) } }?.filter { it.size > 1 } ?: return
         list.removeAllViews()
         if (gs.isEmpty()) {
             list.addView(text("No video is kept twice. 👍", 16f, R.color.text).apply { setPadding(0, dp(30), 0, 0) }.named("dupes:none"))
@@ -138,9 +139,14 @@ class DuplicatesActivity : VBActivity() {
         super.onResume()
         Secure.apply(this) // the setting may have changed meanwhile
         Walkthroughs.attach(this)
+        Store.addListener(storeChanged)
+        paint()
     }
 
+    private val storeChanged = { runOnUiThread { if (!isDestroyed) paint() } }
+
     override fun onPause() {
+        Store.removeListener(storeChanged)
         Walkthroughs.detach(this)
         super.onPause()
     }

@@ -479,6 +479,297 @@ class DeviceTest {
         return out to got[0]!!
     }
 
+    /** Copies [plan] as it is (⬇ Same as source) with the copier itself, and waits for it. */
+    private fun copyNow(plan: app.videobrowser.player.edits.Copier.Plan): Pair<File, androidx.media3.transformer.ExportResult> {
+        val out = File(ctx.cacheDir, "test-copy.mp4").also { made += it }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val got = arrayOfNulls<androidx.media3.transformer.ExportResult>(1)
+        val error = arrayOfNulls<String>(1)
+        val copier = main { app.videobrowser.player.edits.Copier(ctx) }
+        main {
+            copier.start(plan, out, object : Exporter.Listener {
+                override fun onDone(result: androidx.media3.transformer.ExportResult) { got[0] = result; done.countDown() }
+                override fun onError(message: String) { error[0] = message; done.countDown() }
+            })
+        }
+        assertTrue("copy finished in time", done.await(120, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, error[0])
+        return out to got[0]!!
+    }
+
+    /** FFmpeg's "green" (#008000), as ci/device-tests.sh makes the scenes video: not Android's #00FF00. */
+    private val FFMPEG_GREEN = Color.rgb(0, 128, 0)
+
+    /** The colour in the middle of [file]'s picture at [ms]. */
+    private fun colourIn(file: File, ms: Long): Int {
+        val m = android.media.MediaMetadataRetriever()
+        return try {
+            m.setDataSource(file.path)
+            val b = m.getFrameAtTime(ms * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!
+            b.getPixel(b.width / 2, b.height / 2)
+        } finally {
+            m.release()
+        }
+    }
+
+    @Test fun aTimelineSavedAsTheSourceIsCopiedFromKeyframes() {
+        // Made by ci/device-tests.sh: red, green, blue, 3 s each, a keyframe every second, no sound.
+        val f = File("/sdcard/Movies/vbtest-scenes.mp4")
+        assertTrue("the scenes test video is there", f.canRead() && f.length() > 0)
+        val v = VideoRef(Uri.fromFile(f).toString(), f.name, f.length(), durationMs = 9_000)
+        // Green from 3.5 s to 5.5 s, then blue from 6.4 s to 8 s.
+        val plan = app.videobrowser.player.edits.Copier.plan(ctx, listOf(EditPart(v, 3_500, 5_500), EditPart(v, 6_400, 8_000)), 0)
+        log("copy plan: ok ${plan.ok} ${plan.why ?: ""}, starts ${plan.pieces.map { it.startUs }} us, earlier by ${plan.shiftMs} ms, sound ${plan.sound}")
+        assertTrue(plan.why ?: "", plan.ok)
+        assertEquals("each part from the keyframe at or before its start", listOf(3_000_000L, 6_000_000L), plan.pieces.map { it.startUs })
+        assertEquals("the furthest moved", 500L, plan.shiftMs)
+        val t0 = SystemClock.uptimeMillis()
+        val (out, r) = copyNow(plan)
+        log("copy: ${r.durationMs} ms of video in ${SystemClock.uptimeMillis() - t0} ms, video ${r.videoConversionProcess} (encoder ${r.videoEncoderName}), ${r.fileSizeBytes} bytes")
+        assertEquals("copied, not made anew", androidx.media3.transformer.ExportResult.CONVERSION_PROCESS_TRANSMUXED, r.videoConversionProcess)
+        assertEquals("3 to 5.5 s, then 6 to 8 s", 4_500.0, r.durationMs.toDouble(), 200.0)
+        val seen = listOf(200L, 2_300L, 2_800L, 4_300L).map { hex(colourIn(out, it)) }
+        log("copy colours at 0.2, 2.3, 2.8, 4.3 s: $seen")
+        assertTrue("green from its keyframe: $seen", near(colourIn(out, 200), FFMPEG_GREEN) && near(colourIn(out, 2_300), FFMPEG_GREEN))
+        assertTrue("then blue: $seen", near(colourIn(out, 2_800), Color.BLUE) && near(colourIn(out, 4_300), Color.BLUE))
+    }
+
+    @Test fun oneClipSavedAsTheSourceKeepsItsExactStart() {
+        val f = File("/sdcard/Movies/vbtest-scenes.mp4")
+        assertTrue("the scenes test video is there", f.canRead() && f.length() > 0)
+        val v = VideoRef(Uri.fromFile(f).toString(), f.name, f.length(), durationMs = 9_000)
+        // 2.5 s to 4.5 s: half a second of red, then green. One part keeps its start (no keyframe there).
+        val plan = app.videobrowser.player.edits.Copier.plan(ctx, listOf(EditPart(v, 2_500, 4_500)), 0)
+        assertTrue(plan.why ?: "", plan.ok)
+        assertEquals(listOf(2_500_000L), plan.pieces.map { it.startUs })
+        assertEquals(0L, plan.shiftMs)
+        val (out, r) = copyNow(plan)
+        log("one clip copied: ${r.durationMs} ms, video ${r.videoConversionProcess}, optimization ${r.optimizationResult}, encoder ${r.videoEncoderName}")
+        assertEquals("2 s", 2_000.0, r.durationMs.toDouble(), 600.0)
+        val seen = listOf(150L, 1_000L).map { hex(colourIn(out, it)) }
+        log("one clip colours at 0.15 and 1 s: $seen")
+        assertTrue("red at its start (2.65 s of the video): $seen", near(colourIn(out, 150), Color.RED))
+        assertTrue("green after 3 s of the video: $seen", near(colourIn(out, 1_000), FFMPEG_GREEN))
+    }
+
+    @Test fun exportedTitleAndTimedCaptionAppearAtTheirOwnTimesWithAMusicTrack() {
+        val red = video("red.mp4")
+        val layers = app.videobrowser.player.data.TimelineLayers(
+            title = "OPENING", captions = listOf(app.videobrowser.player.data.TimedCaption(3100, 4200, "CAPTION")),
+            music = video("green.mp4").uri, musicVolume = .5f,
+        )
+        val edit = Edit("layers", "Layers", listOf(EditPart(red, 0, 5000, volume = 0f)), layers = layers)
+        val (out, result) = exportNow(edit, 480 to 270)
+        assertTrue("the music was encoded", result.audioMimeType != null)
+        assertEquals(5000.0, result.durationMs.toDouble(), 300.0)
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(out.path)
+            fun whites(ms: Long, top: Boolean): Int {
+                val frame = requireNotNull(retriever.getFrameAtTime(ms * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST))
+                try {
+                    val start = if (top) 0 else frame.height / 2
+                    val end = if (top) frame.height / 2 else frame.height
+                    var count = 0
+                    for (y in start until end) for (x in 0 until frame.width) {
+                        val p = frame.getPixel(x, y)
+                        if (Color.red(p) > 175 && Color.green(p) > 175 && Color.blue(p) > 175) count++
+                    }
+                    return count
+                } finally { frame.recycle() }
+            }
+            assertTrue("opening title above the picture", whites(500, true) > 15)
+            assertTrue("caption after the title", whites(3500, false) > 15)
+            assertEquals("title ends", 0, whites(3500, true))
+            assertEquals("caption ends", 0, whites(4650, false))
+        } finally { retriever.release() }
+    }
+
+    @Test fun theGridIsSavedAsOneVideoWithEachInItsPlace() {
+        val vs = listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4").map { video(it) }
+        val parts = vs.map { EditPart(it, 1_000, 3_000) }
+        val out = File(ctx.cacheDir, "test-grid.mp4").also { made += it }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val got = arrayOfNulls<androidx.media3.transformer.ExportResult>(1)
+        val error = arrayOfNulls<String>(1)
+        val maker = main { app.videobrowser.player.edits.GridMaker(ctx) }
+        main {
+            maker.start(parts, 2, out, object : Exporter.Listener {
+                override fun onDone(result: androidx.media3.transformer.ExportResult) { got[0] = result; done.countDown() }
+                override fun onError(message: String) { error[0] = message; done.countDown() }
+            })
+        }
+        assertTrue("grid finished in time", done.await(180, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, error[0])
+        val r = got[0]!!
+        log("grid: ${r.durationMs} ms, ${r.width}x${r.height}, video ${r.videoEncoderName}, audio ${r.audioEncoderName}")
+        assertEquals("2 s", 2_000.0, r.durationMs.toDouble(), 300.0)
+        val m = android.media.MediaMetadataRetriever()
+        try {
+            m.setDataSource(out.path)
+            assertEquals("1920", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
+            assertEquals("1080", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT))
+            assertEquals("with the third one's sound", "yes", m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            val b = m.getFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)!!
+            fun at(x: Float, y: Float) = b.getPixel((b.width * x).toInt(), (b.height * y).toInt())
+            val seen = listOf(at(0.25f, 0.25f), at(0.75f, 0.25f), at(0.25f, 0.75f), at(0.75f, 0.75f))
+            log("grid quarters: ${seen.map { hex(it) }}")
+            listOf("red.mp4", "green.mp4", "blue.mp4", "yellow.mp4").forEachIndexed { i, name ->
+                assertTrue("$name in its place: ${seen.map { hex(it) }}", near(seen[i], colors.getValue(name)))
+            }
+        } finally {
+            m.release()
+        }
+    }
+
+    @Test fun aVideoTurnedForGoodIsCopiedWithItsNewTurn() {
+        val red = video("red.mp4")
+        val out = File(ctx.cacheDir, "test-turned.mp4").also { made += it }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val got = arrayOfNulls<androidx.media3.transformer.ExportResult>(1)
+        val error = arrayOfNulls<String>(1)
+        val copier = main { app.videobrowser.player.edits.Copier(ctx) }
+        main {
+            copier.startTurned(red, 90, out, object : Exporter.Listener {
+                override fun onDone(result: androidx.media3.transformer.ExportResult) { got[0] = result; done.countDown() }
+                override fun onError(message: String) { error[0] = message; done.countDown() }
+            })
+        }
+        assertTrue("turned in time", done.await(120, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, error[0])
+        val r = got[0]!!
+        val m = android.media.MediaMetadataRetriever()
+        try {
+            m.setDataSource(out.path)
+            val rot = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            log("turned: video ${r.videoConversionProcess}, rotation $rot, ${r.fileSizeBytes} bytes from ${red.size}")
+            assertEquals("copied, not made anew", androidx.media3.transformer.ExportResult.CONVERSION_PROCESS_TRANSMUXED, r.videoConversionProcess)
+            assertEquals("a quarter turn to the right", "90", rot)
+        } finally {
+            m.release()
+        }
+    }
+
+    @Test fun aQueuedVideoPlaysWhenTheOneBeforeEnds() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        main { app.videobrowser.player.player.PlayQueue.clear(false); app.videobrowser.player.player.PlayQueue.add(listOf(green), private = false, next = true) }
+        val a = player(PlayerActivity.intent(ctx, listOf(red)))
+        waitFor("playing", 20_000) { a.tiles.size == 1 && playing(a.tiles[0]) }
+        val t = a.tiles[0]
+        main { t.player.seekTo(maxOf(0L, t.player.duration - 1_000)) }
+        try {
+            waitFor("the queued one playing", 30_000) { t.ref?.key == green.key && playing(t) }
+        } catch (e: AssertionError) {
+            val state = main {
+                "tile ${t.ref?.name} mode ${t.mode} state ${t.player.playbackState} repeat ${t.player.repeatMode} at ${t.player.currentPosition}/${t.player.duration} " +
+                    "playing ${t.player.isPlaying}; waiting ${app.videobrowser.player.player.PlayQueue.size(false)}; hasQueue ${a.hasQueue()}"
+            }
+            log("queue: $state")
+            throw AssertionError("${e.message}: $state")
+        }
+        log("queue: now ${main { t.ref?.name }}, waiting ${main { app.videobrowser.player.player.PlayQueue.size(false) }}")
+        assertEquals(0, main { app.videobrowser.player.player.PlayQueue.size(false) })
+    }
+
+    @Test fun nightSoundWorksOnAVideosSound() {
+        if (Build.VERSION.SDK_INT < 28) return
+        main { app.videobrowser.player.data.Prefs.nightSound = true }
+        try {
+            val a = player(PlayerActivity.intent(ctx, listOf(video("red.mp4"))))
+            waitFor("playing", 20_000) { a.tiles.size == 1 && playing(a.tiles[0]) }
+            try {
+                waitFor("night sound on", 10_000) { a.tiles[0].nightActive() }
+            } catch (e: AssertionError) {
+                val why = main { "session ${a.tiles[0].player.audioSessionId}, ${a.tiles[0].nightError}" }
+                log("night sound: $why")
+                throw AssertionError("${e.message}: $why")
+            }
+            log("night sound: on, session ${main { a.tiles[0].player.audioSessionId }}")
+        } finally {
+            main { app.videobrowser.player.data.Prefs.nightSound = false }
+        }
+    }
+
+    @Test fun onAWideScreenTheLibraryAndThePlayerShareIt() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val ui = inst.uiAutomation
+        fun shell(cmd: String) = ui.executeShellCommand(cmd).use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().readText() }
+        // The test emulator never turns its screen (it stays 320×640 however it's asked), so it's
+        // given a wide screen instead, as a tablet or a phone held sideways has.
+        shell("wm size 1280x720")
+        try {
+            val s = ActivityScenario.launch(MainActivity::class.java)
+            scenarios += s
+            var home: MainActivity? = null
+            s.onActivity { home = it }
+            try {
+                waitFor("the library on a wide screen", 20_000) { home!!.resources.configuration.screenWidthDp > home!!.resources.configuration.screenHeightDp || home!!.window.decorView.width > home!!.window.decorView.height }
+            } catch (e: AssertionError) {
+                val state = main { "config ${home!!.resources.configuration.screenWidthDp}x${home!!.resources.configuration.screenHeightDp} dp, window ${home!!.window.decorView.width}x${home!!.window.decorView.height}, rotation ${home!!.display?.rotation}" } +
+                    "; " + shell("wm size").trim() + "; " + shell("dumpsys window displays").lineSequence().filter { "mRotation" in it || "mDisplayRotation" in it || "rotation=" in it }.take(3).joinToString(" | ") { it.trim() }
+                log("side by side: $state")
+                throw AssertionError("${e.message}: $state")
+            }
+            val application = ctx.applicationContext as android.app.Application
+            val got = java.util.concurrent.atomic.AtomicReference<PlayerActivity?>()
+            val watch = object : android.app.Application.ActivityLifecycleCallbacks {
+                override fun onActivityResumed(activity: Activity) { if (activity is PlayerActivity) got.compareAndSet(null, activity) }
+                override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) {}
+                override fun onActivityStarted(activity: Activity) {}
+                override fun onActivityPaused(activity: Activity) {}
+                override fun onActivityStopped(activity: Activity) {}
+                override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
+                override fun onActivityDestroyed(activity: Activity) {}
+            }
+            application.registerActivityLifecycleCallbacks(watch)
+            try {
+                // As a tap on a tile does: the player opened from the library.
+                main { home!!.startActivity(PlayerActivity.intent(home!!, listOf(video("red.mp4")))) }
+                waitFor("the player open", 30_000) { got.get() != null }
+            } finally {
+                application.unregisterActivityLifecycleCallbacks(watch)
+            }
+            val p = got.get()!!.also { opened += it }
+            waitFor("it plays", 20_000) { p.tiles.size == 1 && playing(p.tiles[0]) }
+            val screen = main { p.windowManager.maximumWindowMetrics.bounds.width() }
+            if (app.videobrowser.player.ui.SideBySide.supported(ctx)) {
+                waitFor("the player beside the library", 10_000) { app.videobrowser.player.ui.SideBySide.isBeside(p) }
+                val (pw, hw) = main { p.window.decorView.width to home!!.window.decorView.width }
+                log("side by side: library $hw px, player $pw px of $screen px")
+                assertTrue("the player has the right part: $pw of $screen", pw in (screen * 0.45).toInt()..(screen * 0.75).toInt())
+                assertTrue("the library stays on the left: $hw of $screen", hw in (screen * 0.25).toInt()..(screen * 0.55).toInt())
+                assertTrue("the library is still showing", main { !home!!.isFinishing } && s.state.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+                // Back closes the player: the library has the whole screen again.
+                main { p.finish() }
+                waitFor("the library fills the screen", 10_000) { home!!.window.decorView.width >= screen * 0.9 }
+            } else {
+                // No side-by-side on this phone: the player covers the screen, as before.
+                log("side by side: not available on this device; the player covers the screen")
+                assertTrue("not embedded", !app.videobrowser.player.ui.SideBySide.isBeside(p))
+                assertTrue("whole width", main { p.window.decorView.width } >= screen * 0.9)
+            }
+        } finally {
+            shell("wm size reset")
+        }
+    }
+
+    @Test fun partsBlendedOneIntoTheNextMixInTheSavedFile() {
+        val red = video("red.mp4")
+        val green = video("green.mp4")
+        // 2 s of red, then 2 s of green, blended over 1 s: 3 s in all, both at once from 1 s to 2 s.
+        val e = Edit(Store.newEditId(), "Blended", listOf(EditPart(red, 1_000, 3_000), EditPart(green, 1_000, 3_000)), fadeMs = 1_000, blend = true)
+        val (out, r) = exportNow(e, ExportPlan.outputSize(320, 180))
+        log("blend: ${r.durationMs} ms, ${r.width}x${r.height}")
+        assertEquals("2 + 2 less the 1 s blend", 3_000.0, r.durationMs.toDouble(), 300.0)
+        val seen = listOf(400L, 1_500L, 2_600L).map { hex(colourIn(out, it)) }
+        log("blend colours at 0.4, 1.5, 2.6 s: $seen")
+        val mid = colourIn(out, 1_500)
+        assertTrue("red first: $seen", near(colourIn(out, 400), colors.getValue("red.mp4")))
+        assertTrue("half and half in the middle of the blend: $seen", near(mid, Color.rgb(128, 64, 0)))
+        assertTrue("then green: $seen", near(colourIn(out, 2_600), colors.getValue("green.mp4")))
+    }
+
     @Test fun anEditIsSavedAsAVideoFile() {
         val red = video("red.mp4")
         val green = video("green.mp4")
@@ -607,6 +898,9 @@ class DeviceTest {
         val a = player(PlayerActivity.editIntent(ctx, e.id))
         val t = main { a.tiles.single() }
         waitFor("edit playing") { t.player.isPlaying }
+        // A slow emulator can be well into the first part before looking starts: from just before its clear middle.
+        main { t.player.seekTo(0, 500) }
+        Thread.sleep(100)
         data class Snap(val part: Int, val pos: Long, val dark: Float)
         val snaps = mutableListOf<Snap>()
         val end = SystemClock.uptimeMillis() + 15_000
@@ -1230,6 +1524,29 @@ class DeviceTest {
         waitFor("error message") { t.messageText() != null }
         log("message: ${main { t.messageText() }}")
         assertTrue(main { t.messageText()!! }.contains("can't play"))
+    }
+
+    @Test fun aDeletedVideoWaitsInRecentlyDeletedAndComesBack() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val uri = phoneVideo("red.mp4")
+        // The same row by its number: the library lists it under external/, it was put in through external_primary/.
+        val id = android.content.ContentUris.parseId(uri)
+        val ref = app.videobrowser.player.data.MediaRepo.load(ctx).single { it.mediaId == id }
+        main { Store.addMark(ref, 1_500); Store.toBin(listOf(ref)) }
+        // VB Player made it, so it goes to Recently deleted without Android asking.
+        assertTrue(app.videobrowser.player.data.Trash.setDirect(ctx, uri, true))
+        assertTrue("out of the library", app.videobrowser.player.data.MediaRepo.load(ctx).none { it.mediaId == id })
+        val bin = app.videobrowser.player.data.Trash.list(ctx)
+        val item = bin.singleOrNull { it.ref.mediaId == id } ?: throw AssertionError("not in Recently deleted: ${bin.map { it.ref.uri }}")
+        log("recently deleted: ${item.ref.name}, ${app.videobrowser.player.data.Trash.daysLeft(item.expiresAt)} days left")
+        assertEquals("its own name, not Android's .trashed one", "vbtest_red.mp4", item.ref.name)
+        assertEquals(ref.key, item.ref.key)
+        assertTrue(app.videobrowser.player.data.Trash.daysLeft(item.expiresAt) in 29..31)
+        // Restored: back in the library, with its mark.
+        assertTrue(app.videobrowser.player.data.Trash.setDirect(ctx, uri, false))
+        main { Store.fromBin(listOf(item.ref)) }
+        assertTrue(app.videobrowser.player.data.MediaRepo.load(ctx).any { it.mediaId == id })
+        assertEquals(listOf(1_500L), main { Store.marks(ref.key) })
     }
 
     /** A test video put into the phone's media index, the way a camera or download would. */

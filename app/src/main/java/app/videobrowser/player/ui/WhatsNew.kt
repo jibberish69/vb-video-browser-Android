@@ -21,16 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("📃", "Playlists: long-press videos, then ⋯ → Add to a playlist. Each has a chip above your videos; ▶ plays them whole, one after another, or 🔀 shuffled."),
-        Line("🔎", "Filters next to sort: only short or long videos, wide or upright ones, HD or 4K, or the ones you haven't started. ✕ on the 🔎 chip shows them all."),
-        Line("🤏", "Pinch the videos with two fingers for bigger or smaller tiles."),
-        Line("📍", "Marks: ⋯ → Mark this moment. They show as ticks on the bar; ⋯ → Marks jumps to one."),
-        Line("🙈", "Hold a folder's chip (WhatsApp, Downloads…) to leave it out of the library. ⚙ Settings → Library brings it back."),
-        Line("🧹", "⋮ → Find videos kept twice: the same video saved more than once, to delete the extra copies."),
-        Line("📊", "⋮ → Watch stats: today, this week, in all, and what you watch most."),
-        Line("🧩", "A Continue watching widget for the home screen (hold the home screen → Widgets → VB Player)."),
-        Line("🎓", "Tutorial mode (⚙ Settings → Help and tips): a 🎓 button opens How do I…?, step-by-step guides that show you each tap."),
-        Line("🏠", "Hold VB Player's icon for ▶ Continue, ▦ Clip wall and ✂ Clips. ⚙ Settings: 🎨 an accent from your wallpaper (Android 12+) and 📳 a light buzz on taps."),
+        Line("⏭", "Skip the breaks: once a video has been looked through (🔎), it can play straight through the action, jumping over the breaks between. Turn it on in ⋯ → What's in this video, or in Settings."),
+        Line("🎯", "Keep only the close-ups: an edit of just the groin and hips close-ups, next to ✂ Keep the action."),
+        Line("🔎", "What's in this video is now one short list of what you can do with what was found."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

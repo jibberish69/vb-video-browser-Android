@@ -10,7 +10,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.ScheduledBackup
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
@@ -32,6 +34,62 @@ class SettingsActivity : VBActivity() {
     private lateinit var jumps: LinearLayout
     private lateinit var nothing: android.widget.TextView
     private var query = ""
+    private var backupInterval = 1
+    private val backupTree = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                ScheduledBackup.configure(this, uri, backupInterval)
+            }.getOrDefault(false)
+            android.widget.Toast.makeText(this, if (ok) "Backup scheduled" else "Could not schedule a backup in that folder", android.widget.Toast.LENGTH_LONG).show()
+            build()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("backupInterval", backupInterval)
+    }
+
+    /** 💾 Writes the backup to the file picked (the private area's too only while it's unlocked). */
+    private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val text = Store.backupText(Privacy.unlocked && !Privacy.decoy)
+        val ok = runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray()) } }.isSuccess
+        android.widget.Toast.makeText(this, if (ok) "💾 Backup saved" else "The backup couldn't be saved there", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private val openBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        // Off the main thread, and no more than a backup can sensibly be (a video picked by mistake is refused, not read whole).
+        Thread {
+            val text = runCatching {
+                contentResolver.openInputStream(uri)!!.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > MAX_BACKUP_BYTES) return@use null
+                    }
+                    out.toString("UTF-8")
+                }
+            }.getOrNull()
+            runOnUiThread { if (!isDestroyed) restoreFrom(text) }
+        }.start()
+    }
+
+    /** 📂 Adds a backup's contents to what's here (nothing is taken away). */
+    internal fun restoreFrom(text: String?) {
+        val got = text?.let { Store.restore(it) }
+        android.widget.Toast.makeText(
+            this,
+            if (got == null) "That file isn't a VB Player backup"
+            else "📂 Restored: ${got.videos} videos' clips and history, ${got.edits} new edits, ${got.playlists} new playlists",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        if (got != null) { Store.flush(); build() }
+    }
 
     /** One setting on the screen: its view, its words (to search), and the heading it's under. */
     private class Block(val view: android.view.View, val words: String, val header: android.view.View?)
@@ -41,6 +99,7 @@ class SettingsActivity : VBActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        backupInterval = savedInstanceState?.getInt("backupInterval", 1) ?: 1
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)
@@ -122,6 +181,14 @@ class SettingsActivity : VBActivity() {
         fun speeds(a: FloatArray) = a.map { if (it == 0f) "Off" else app.videobrowser.player.util.Format.speed(it) }
 
         section("👆 Gestures")
+        for (right in listOf(true, false)) {
+            val choices = Prefs.libraryActions
+            choice("Swipe ${if (right) "right" else "left"} on a video name", choices.map { it.second },
+                choices.indexOfFirst { it.first == Prefs.swipeAction(right) }.coerceAtLeast(0)) {
+                Prefs.setSwipeAction(right, choices[it].first)
+            }
+        }
+        toggle("Three-finger panic lock", "Touch a private screen with three fingers to lock the vault immediately and go Home.", Prefs.panicTouch) { Prefs.panicTouch = it }
         toggle("Vibrate on taps", "A light buzz for double-tap jumps, A and B, marks, picking videos and pinching the library.", Prefs.haptics) { Prefs.haptics = it }
         choice("Double-tap the left side: jump back", Prefs.jumpChoices.map(::secs), Prefs.jumpChoices.indexOf(Prefs.skipBackSecs).coerceAtLeast(0)) {
             Prefs.skipBackSecs = Prefs.jumpChoices[it]
@@ -140,6 +207,11 @@ class SettingsActivity : VBActivity() {
         toggle("Swipe up/down on the left: brightness", "For the player only; the phone's own brightness stays as it is", Prefs.swipeBrightness) { Prefs.swipeBrightness = it }
         toggle("Swipe up/down on the right: volume", null, Prefs.swipeVolume) { Prefs.swipeVolume = it }
         toggle("Swiping the volume past the top boosts it", "Up to 200 %, for quiet videos (also ⋯ → 🔊 Volume boost in the player)", Prefs.swipeBoost) { Prefs.swipeBoost = it }
+        toggle("📱 Side by side on wide screens", "On a tablet, or the phone held sideways, a video picked in the library plays on the right with the list still on the left (from the next video you open)", Prefs.sideBySide) {
+            Prefs.sideBySide = it
+            SideBySide.apply(this)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 28) toggle("🌙 Night sound", "Evens the sound out: quiet talking louder, loud bangs softer, for late at night or the phone's speaker (also ⋯ in the player)", Prefs.nightSound) { Prefs.nightSound = it }
         toggle("Swipe left/right: move back or ahead", "Across the whole video moves up to 2 minutes; it lands where you let go", Prefs.swipeSeek) { Prefs.swipeSeek = it }
         note("When a video is zoomed in, swiping moves the picture instead.")
         choice("Pinch zoom goes up to", Prefs.zoomChoices.map { "${it.toInt()}×" }, Prefs.zoomChoices.indexOfFirst { it == Prefs.maxZoom }.coerceAtLeast(1)) {
@@ -212,13 +284,24 @@ class SettingsActivity : VBActivity() {
         }
         val turns = listOf("auto" to "Turns with the phone", "video" to "Follows the video", "landscape" to "Always sideways", "portrait" to "Always upright")
         choice("The player's screen", turns.map { it.second }, turns.indexOfFirst { it.first == Prefs.orientation }.coerceAtLeast(0)) { Prefs.orientation = turns[it].first }
+        toggle("🖐 One-hand mode", "The library's search and tools move to the bottom, and the player's bottom row gains ← Back and ♥, all in thumb's reach", Prefs.oneHand) {
+            Prefs.oneHand = it
+            // Open screens are laid out again.
+            app.videobrowser.player.util.Looks.layoutChanged()
+        }
+        toggle("⏱ Remember each video's speed", "A video opens at the speed you last played it at", Prefs.rememberSpeed) { Prefs.rememberSpeed = it }
         toggle("Show the time left", "Instead of the length (or tap the time in the player)", Prefs.showRemaining) { Prefs.showRemaining = it }
         toggle("Kids' lock also pins the screen", "⋯ → 🧒 Lock the screen in the player. With this on, Android's screen pinning keeps Home and Recents closed too (Android asks the first time, and shows how to unpin)", Prefs.kidsPin) { Prefs.kidsPin = it }
         toggle("Videos grow when the controls drop away", "Fills the tiles, cropping a little off the edges; they shrink back when you touch", Prefs.enlargeIdle) { Prefs.enlargeIdle = it }
         toggle("Fill the tiles", "Crops the edges so there are no black bars", Prefs.fill) { Prefs.fill = it }
+        toggle("📱📱 Two upright videos share a place", "Upright (phone) videos pair up side by side in one place of the grid instead of each sitting in a wide box with black sides. A new upright one moves next to one that's on its own.", Prefs.pairUpright) { Prefs.pairUpright = it }
+        toggle("👉 Swipe a wall tile to skip its clip", "On the clip wall, a sideways swipe on a tile plays its next clip. Off: a sideways swipe moves within the clip, as on any video.", Prefs.wallSwipeSkip) { Prefs.wallSwipeSkip = it }
         toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu). Five or more always make a grid.", Prefs.gridUpright) { Prefs.gridUpright = it }
 
         section("✂ Clips")
+        toggle("⏭ Skip the breaks", "Videos looked through with 🔎 Find the action play straight through it, jumping over the breaks between (4 seconds or more). A break you seek into plays.", Prefs.skipBreaks) { Prefs.skipBreaks = it }
+        toggle("✂ Ask where a video really starts and ends", "The first time a video (a minute or longer) opens on its own: drag past the intro and the credits, kept as its “Main part” clip", Prefs.askMainPart) { Prefs.askMainPart = it }
+        toggle("★ Star ratings for clips", "Off: each clip shows ⬇ Save as a video and 🎬 edit buttons instead of stars", Prefs.clipStars) { Prefs.clipStars = it; Shortcuts.update(this) }
         choice("⚡ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
             Prefs.quickClipSecs = Prefs.quickChoices[it]
         }
@@ -247,7 +330,7 @@ class SettingsActivity : VBActivity() {
             }, "open the private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
             toggle("Show 🔒 Private next to Favorites", "Off: no button, only your PIN typed in Search opens it", Prefs.showPrivateButton) { Prefs.showPrivateButton = it }
             if (Unlock.fingerprintReady(this)) {
-                toggle("Unlock with fingerprint", "Long-press the empty search box, then touch the sensor. The PIN still works.", Prefs.fingerprint) { on ->
+                toggle("Unlock with face or fingerprint", "On: your face first (or a fingerprint), the PIN only if that fails. Long-press the empty search box to unlock straight away.", Prefs.fingerprint) { on ->
                     if (on) { turnOnFingerprint(); build() } else Prefs.fingerprint = false
                 }
             }
@@ -298,6 +381,28 @@ class SettingsActivity : VBActivity() {
         add(pill("✨ What's new") { WhatsNew.show(this) {} }, "whats new update version", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("❓ Help and tutorials") { Help.show(this) }, "help how to tutorials practice welcome", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
+        section("💾 Backup")
+        val interval = ScheduledBackup.days(this)
+        add(pill("Scheduled backup · " + when (interval) { 1 -> "Daily"; 7 -> "Weekly"; else -> "Off" }) {
+            AlertDialog.Builder(this).setTitle("Back up the public library")
+                .setItems(arrayOf("Daily · choose folder", "Weekly · choose folder", "Off")) { _, index ->
+                    if (index == 2) { ScheduledBackup.disable(this); build() }
+                    else { backupInterval = if (index == 0) 1 else 7; backupTree.launch(null) }
+                }.show()
+        }.named("settings:scheduledBackup"), "scheduled backup daily weekly folder")
+        note("Each dated JSON contains public clips, edits, playlists and watch history. Private records and video files are excluded. Android chooses the time within each interval. " + ScheduledBackup.last(this).orEmpty())
+        val withPrivate = Privacy.unlocked && !Privacy.decoy
+        val n = Store.backupCount(withPrivate)
+        add(text("Your clips, marks, categories, timelines, edits, playlists, favorites and history, in one file you keep (Drive, the PC, anywhere). " +
+            "Not the videos themselves: after a new phone or a reinstall, copy the videos over and Restore finds them by name and size. " +
+            (if (withPrivate) "The private area is unlocked, so its clips and names are included: keep the file somewhere safe."
+            else "The private area's aren't included unless it's unlocked first."), 13f, R.color.muted), "backup restore save file", lp(MATCH, WRAP))
+        add(pill("💾 Save a backup (${n.videos} videos, ${n.edits} edits)") {
+            saveBackup.launch("VB Player backup ${java.time.LocalDate.now()}.json")
+        }.named("settings:backup"), "backup save file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("📂 Restore a backup…") { openBackup.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }.named("settings:restore"),
+            "backup restore file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
         section("🕘 History and reset")
         add(pill("Clear watch history") {
             AlertDialog.Builder(this)
@@ -310,7 +415,13 @@ class SettingsActivity : VBActivity() {
             AlertDialog.Builder(this)
                 .setTitle("Reset settings to defaults?")
                 .setMessage("Gestures, playback, subtitles, screen and clip settings go back to how VB Player came. Your videos, clips, edits, favorites and history stay, and so do the private area, its PIN and the privacy settings.")
-                .setPositiveButton("Reset") { _, _ -> Prefs.resetSettings(); build() }
+                .setPositiveButton("Reset") { _, _ ->
+                    Prefs.resetSettings()
+                    // What those settings switch on outside this screen follows at once.
+                    SideBySide.apply(this)
+                    app.videobrowser.player.util.Looks.layoutChanged()
+                    build()
+                }
                 .setNegativeButton("Cancel", null)
                 .show()
         }, "reset settings to defaults", lp(WRAP, WRAP).apply { topMargin = dp(8) })
@@ -326,10 +437,10 @@ class SettingsActivity : VBActivity() {
      */
     private fun turnOnFingerprint() {
         PinDialogs.confirmPin(
-            this, "Turn on fingerprint unlock",
-            "Enter the private area's PIN first. Then anyone whose fingerprint is set up on this phone can open the private area.",
+            this, "Turn on face or fingerprint unlock",
+            "Enter the private area's PIN first. Then anyone whose face or fingerprint is set up on this phone can open the private area.",
         ) {
-            Unlock.fingerprint(this, "Turn on fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
+            Unlock.fingerprint(this, "Turn on face or fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
         }
     }
 
@@ -381,5 +492,10 @@ class SettingsActivity : VBActivity() {
             setOnClickListener { sw.toggle() }
         }
         add(row, label + " " + (hint ?: ""))
+    }
+
+    internal companion object {
+        /** A backup is text about the videos, not the videos: far below this. */
+        const val MAX_BACKUP_BYTES = 32 * 1024 * 1024
     }
 }

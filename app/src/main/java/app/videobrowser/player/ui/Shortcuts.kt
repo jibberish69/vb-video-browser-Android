@@ -41,7 +41,7 @@ object Shortcuts {
                 ShortcutInfoCompat.Builder(app, WALL)
                     .setShortLabel("Clip wall").setLongLabel("▦ Clip wall")
                     .setIcon(IconCompat.createWithResource(app, R.drawable.ic_shortcut_grid))
-                    .setIntent(PlayerActivity.wallIntent(app, Prefs.clipMinStars, "", inOrder = false).setAction(ACTION))
+                    .setIntent(PlayerActivity.wallIntent(app, Prefs.clipMinStarsNow, "", inOrder = false).setAction(ACTION))
                     .setRank(1).build(),
                 ShortcutInfoCompat.Builder(app, CLIPS)
                     .setShortLabel("Clips").setLongLabel("✂ My clips")

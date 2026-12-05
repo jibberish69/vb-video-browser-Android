@@ -1,12 +1,12 @@
 name: VB Player build and emulator tests
 
-# Started by hand only (Actions → VB Player build and emulator tests → Run workflow), so a
-# private repository's included Actions minutes aren't used up by every push. The unit, screen
-# and lint checks run on every change before it's pushed; this adds the emulator tests on demand.
-# To run it on every push again (free in a public repository), put back:
-#   push:
-#     branches: [main]
+# Every pull request and every push to main runs the unit, screen and lint checks and then the
+# emulator tests (free in a public repository). It can also be started by hand: Actions → VB Player
+# build and emulator tests → Run workflow.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 # A newer push to the same branch replaces a run still in progress.
@@ -43,7 +43,22 @@ jobs:
             **/gradle-wrapper.properties
 
       - name: Unit and screen tests, lint, build
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
+        # A hang fails here (and its results still upload) instead of the whole job being cancelled.
+        timeout-minutes: 40
+        # Google's mirror of Maven Central first: see ci/maven-mirror.gradle.
+        run: ./gradlew -I ci/maven-mirror.gradle testDebugUnitTest lintDebug assembleDebug assemblePreview assembleDebugAndroidTest --no-daemon --stacktrace
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare host for phone-to-PC acceptance test
+        timeout-minutes: 15
+        run: |
+          python -m pip install -r desktop/requirements.txt
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
 
       - name: Enable KVM for the emulator
         run: |
@@ -61,7 +76,7 @@ jobs:
           disk-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash ci/device-tests.sh
+          script: bash ci/device-tests.sh && bash ci/pc-vault-device-test.sh && bash ci/preview-install-test.sh
 
       - name: Upload results
         if: always()
@@ -72,3 +87,18 @@ jobs:
             out/
             app/build/screens/
             app/build/reports/
+            app/build/test-results/
+      - name: Upload emulator-tested debug APK for a test device
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VB-Player-PC-vault-debug-test-device
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Upload side-by-side preview APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VB-Player-Preview
+          path: app/build/outputs/apk/preview/app-preview.apk
+          if-no-files-found: error

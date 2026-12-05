@@ -24,12 +24,21 @@ class FineSeekBar(context: Context) : SeekBar(context) {
         set(v) { if (!field.contentEquals(v)) { field = v; invalidate() } }
     private val markPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFD54F.toInt() }
 
+    /** 🔎 Where the scene catalog found the action and close-ups: (from, to, colour), as shares of the bar, drawn as a band under it. */
+    var spans: List<Triple<Float, Float, Int>> = emptyList()
+        set(v) { if (field != v) { field = v; invalidate() } }
+    private val spanPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
-        if (marks.isEmpty()) return
+        if (marks.isEmpty() && spans.isEmpty()) return
         val d = resources.displayMetrics.density
         val track = (width - paddingLeft - paddingRight).toFloat()
         val cy = height / 2f
+        for ((a, b, colour) in spans) {
+            spanPaint.color = colour
+            canvas.drawRoundRect(paddingLeft + track * a, cy + 5 * d, paddingLeft + track * b, cy + 8 * d, 1.5f * d, 1.5f * d, spanPaint)
+        }
         for (m in marks) {
             val x = paddingLeft + track * m
             canvas.drawRoundRect(x - 1.5f * d, cy - 6 * d, x + 1.5f * d, cy + 6 * d, 1.5f * d, 1.5f * d, markPaint)

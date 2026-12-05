@@ -166,6 +166,220 @@ class StoreTest {
         assertEquals("the kept copy's own address", kept.uri, r.ref.uri)
     }
 
+    @Test fun aVideoInRecentlyDeletedKeepsItsClipsMarksAndHistoryForRestore() {
+        val v = VideoRef("content://media/external/video/media/30", "Trip.mp4", 9_000, durationMs = 120_000)
+        Store.addView(v); Store.savePosition(v, 40_000, 120_000); Store.setFavorite(v, true)
+        Store.addMark(v, 30_000)
+        val clip = Store.addClip(v, 1_000, 3_000, 1, 3, null)
+        Store.toBin(listOf(v))
+        assertNull("gone from the library's saved data", Store.get(v.key))
+        assertTrue(Store.inBin(v.key))
+        // Kept in the saved file meanwhile.
+        val back = Store.Codec.decodeBin(Store.Codec.encode(emptyMap(), bin = mapOf(v.key to app.videobrowser.player.data.VideoRecord(v, pos = 40_000, fav = true, marks = mutableListOf(30_000L)))))
+        assertEquals(listOf(30_000L), back[v.key]!!.marks)
+        assertTrue(back[v.key]!!.fav)
+        // Restored: all of it back.
+        Store.fromBin(listOf(v))
+        val r = Store.get(v.key)!!
+        assertEquals(listOf(30_000L), r.marks)
+        assertEquals(listOf(clip.id), r.clips.map { it.id })
+        assertTrue(r.fav)
+        assertEquals(40_000L, r.pos)
+        assertTrue(!Store.inBin(v.key))
+        // No longer in Recently deleted (its 30 days up): what was kept goes.
+        Store.toBin(listOf(v))
+        Store.keepInBinOnly(emptySet())
+        assertTrue(!Store.inBin(v.key))
+    }
+
+    @Test fun aNewFileOfAVideoGetsItsClipsMarksAndHistory() {
+        val v = VideoRef("content://media/external/video/media/40", "Long.mp4", 90_000, durationMs = 600_000)
+        Store.addView(v); Store.savePosition(v, 120_000, 600_000); Store.setFavorite(v, true)
+        Store.addMark(v, 50_000); Store.addMark(v, 150_000)
+        Store.addClip(v, 110_000, 130_000, 1, 3, null)
+        Store.addClip(v, 10_000, 20_000, 1, 3, null)
+        Store.setLook(v, app.videobrowser.player.data.Look(turn = 90))
+        // ✂ Trimmed to 1:40–3:00: what's inside, moved to the new start.
+        val trimmed = VideoRef("content://media/external/video/media/41", "Long (trimmed).mp4", 20_000, durationMs = 80_000)
+        Store.carryOver(v, trimmed, 100_000, 180_000)
+        val t = Store.get(trimmed.key)!!
+        assertEquals(listOf(10_000L to 30_000L), t.clips.map { it.start to it.end })
+        assertEquals(listOf(50_000L), t.marks)
+        assertEquals(20_000L, t.pos)
+        assertTrue(t.fav)
+        assertEquals("the picture as shown", 90, t.look.turn)
+        // ✓ Watched to the end, then turned for good: the new file counts as watched too (a cut one doesn't).
+        Store.savePosition(v, 599_000, 600_000)
+        assertTrue(Store.get(v.key)!!.done > 0)
+        val cut = VideoRef("content://media/external/video/media/46", "Long (cut).mp4", 20_000, durationMs = 80_000)
+        Store.carryOver(v, cut, 100_000, 180_000)
+        assertEquals(0L, Store.get(cut.key)!!.done)
+        // 🔄 Turned for good: the turn is in the file now, so not again on top.
+        val turned = VideoRef("content://media/external/video/media/42", "Long (turned).mp4", 90_000, durationMs = 600_000)
+        Store.carryOver(v, turned, turned = true)
+        assertEquals(0, Store.get(turned.key)!!.look.turn)
+        assertEquals(Store.get(v.key)!!.done, Store.get(turned.key)!!.done)
+        // 🔄 A video VB Player showed as it is, turned for good: no opposite turn on the new file.
+        val plain = VideoRef("content://media/external/video/media/43", "Plain.mp4", 9_000, durationMs = 60_000)
+        Store.addView(plain)
+        val plainTurned = VideoRef("content://media/external/video/media/44", "Plain (turned).mp4", 9_000, durationMs = 60_000)
+        Store.carryOver(plain, plainTurned, turned = true)
+        assertTrue(Store.get(plainTurned.key)!!.look.isPlain)
+        // 🗜 Made anew as shown (turned and mirrored in the picture): nothing applied again.
+        Store.setLook(v, app.videobrowser.player.data.Look(turn = 90, mirror = true))
+        val shrunk = VideoRef("content://media/external/video/media/45", "Long (720p).mp4", 30_000, durationMs = 600_000)
+        Store.carryOver(v, shrunk, baked = true)
+        assertTrue(Store.get(shrunk.key)!!.look.isPlain)
+        assertEquals(2, Store.get(turned.key)!!.clips.size)
+        assertEquals("the original keeps its own", 2, Store.get(v.key)!!.clips.size)
+    }
+
+    @Test fun aVideosSpeedTagsAndHistoryAreKeptAndGoWithATrimmedFile() {
+        val v = VideoRef("content://media/external/video/media/80", "Lecture.mp4", 80_000, durationMs = 600_000)
+        Store.setSpeed(v, 1.5f)
+        Store.setTags(v, listOf("School", " maths ", "school"))
+        Store.addLog(v, "✏ Renamed from “Old.mp4”", at = 1_000)
+        assertEquals(1.5f, Store.speed(v.key))
+        assertEquals("none chosen: the usual starting speed", null, Store.speed("nothing|1"))
+        assertEquals(listOf("School", "maths"), Store.tags(v.key))
+        // 🕘 Clearing watch history leaves tags, the chosen speed and the file's history.
+        Store.clearHistory()
+        assertEquals(1.5f, Store.speed(v.key))
+        assertEquals(listOf("School", "maths"), Store.tags(v.key))
+        assertEquals(listOf("maths" to 1, "School" to 1), Store.videoTags(private = false))
+        // 🎭 A private video's tags never show under the decoy PIN.
+        Store.setPrivate(listOf(v), true)
+        assertEquals(2, Store.videoTags(private = true).size)
+        app.videobrowser.player.data.Privacy.unlock(decoy = true)
+        assertTrue(Store.videoTags(private = true).isEmpty())
+        app.videobrowser.player.data.Privacy.unlock()
+        app.videobrowser.player.data.Privacy.lock()
+        Store.setPrivate(listOf(v), false)
+        // Saved and read back.
+        val text = Store.backupText(withPrivate = false)
+        Store.resetForTest()
+        Store.restore(text)
+        assertEquals(1.5f, Store.speed(v.key))
+        assertEquals(listOf(1_000L to "✏ Renamed from “Old.mp4”"), Store.log(v.key))
+        // ✂ A trimmed file carries them on.
+        val cut = VideoRef("content://media/external/video/media/81", "Lecture (trimmed).mp4", 60_000, durationMs = 500_000)
+        Store.carryOver(v, cut, 50_000, 550_000)
+        assertEquals(listOf("School", "maths"), Store.tags(cut.key))
+        assertEquals(1.5f, Store.speed(cut.key))
+        assertEquals(1, Store.log(cut.key).size)
+    }
+
+    @Test fun aBackupFromAnotherPhoneFindsItsVideosHereByNameAndSize() {
+        val there = VideoRef("content://media/external/video/media/900", "Holiday.mp4", 77_000, durationMs = 60_000)
+        Store.addClip(there, 1_000, 5_000, 1, 0, null)
+        val backup = Store.backupText(withPrivate = false)
+        Store.resetForTest()
+        val here = there.copy(uri = "content://media/external/video/media/12", mediaId = 12)
+        Store.syncWithLibrary(listOf(here))
+        Store.restore(backup)
+        assertEquals("the clip plays this phone's file", here.uri, Store.get(here.key)!!.ref.uri)
+    }
+
+    @Test fun aVideoWithAStretchCutOutKeepsItsClipsAndMarksWhereTheyAreNow() {
+        val v = VideoRef("content://media/external/video/media/70", "Film.mp4", 70_000, durationMs = 100_000)
+        Store.addClip(v, 5_000, 10_000, 1, 0, null)
+        Store.addClip(v, 60_000, 70_000, 1, 0, null)
+        Store.addClip(v, 25_000, 30_000, 1, 0, null)
+        Store.addMark(v, 30_000); Store.addMark(v, 80_000)
+        Store.savePosition(v, 55_000, 100_000)
+        val cut = VideoRef("content://media/external/video/media/71", "Film (cut).mp4", 50_000, durationMs = 70_000)
+        Store.carryOverKept(v, cut, listOf(0L..20_000L, 50_000L..100_000L))
+        val r = Store.get(cut.key)!!
+        assertEquals(listOf(5_000L to 10_000L, 30_000L to 40_000L), r.clips.map { it.start to it.end }.sortedBy { it.first })
+        assertEquals(listOf(50_000L), r.marks)
+        assertEquals(25_000L, r.pos)
+    }
+
+    @Test fun aVideoIsWatchedToTheEndOnlyWhenReallyPlayedThere() {
+        val short = VideoRef("content://media/external/video/media/60", "Short.mp4", 1_000, durationMs = 8_000)
+        Store.savePosition(short, 0, 8_000)
+        assertEquals("opened and left: not watched", 0L, Store.get(short.key)!!.done)
+        Store.savePosition(short, 7_500, 8_000)
+        assertTrue(Store.get(short.key)!!.done > 0)
+        val long = VideoRef("content://media/external/video/media/61", "Long.mp4", 2_000, durationMs = 600_000)
+        Store.savePosition(long, 300_000, 600_000)
+        assertEquals(0L, Store.get(long.key)!!.done)
+        Store.savePosition(long, 595_000, 600_000)
+        assertTrue(Store.get(long.key)!!.done > 0)
+        // Kept for its favourite, and one waiting in Recently deleted: clearing history clears "watched" too.
+        Store.setFavorite(long, true); Store.setFavorite(short, true)
+        Store.toBin(listOf(short))
+        Store.clearHistory()
+        Store.fromBin(listOf(short))
+        assertEquals(0L, Store.get(long.key)!!.done)
+        assertEquals(0L, Store.get(short.key)!!.done)
+    }
+
+    @Test fun clearingWatchHistoryAlsoClearsVideosInRecentlyDeleted() {
+        val v = VideoRef("content://media/external/video/media/50", "Watched.mp4", 9_000, durationMs = 60_000)
+        Store.addView(v); Store.savePosition(v, 30_000, 60_000); Store.setFavorite(v, true)
+        Store.addClip(v, 1_000, 5_000, 0, 0, null)
+        Store.toBin(listOf(v))
+        Store.clearHistory()
+        Store.fromBin(listOf(v))
+        val back = Store.get(v.key)!!
+        assertEquals("no views come back", 0, back.views)
+        assertEquals("no place to resume", 0L, back.pos)
+        assertTrue("its favorite stays", back.fav)
+        assertEquals("its clips stay", 1, back.clips.size)
+    }
+
+    @Test fun aBackupBringsEverythingBackWithoutTakingAnythingAway() {
+        val v = VideoRef("content://media/external/video/media/60", "Trip.mp4", 9_000, durationMs = 60_000)
+        val secret = VideoRef("content://media/external/video/media/61", "Secret.mp4", 8_000, durationMs = 60_000)
+        Store.addView(v); Store.setFavorite(v, true)
+        val clip = Store.addClip(v, 1_000, 5_000, 1, 0, null)
+        Store.updateClip(v.key, clip.copy(tags = listOf("goals")))
+        Store.addMark(v, 30_000)
+        Store.addClip(secret, 2_000, 4_000, 1, 0, null)
+        Store.setPrivate(listOf(secret), true)
+        val edit = Store.saveEdit(Edit(Store.newEditId(), "Cut", listOf(EditPart(v, 0, 4_000))))
+        val public = Store.backupText(withPrivate = false)
+        assertTrue("nothing private in it unless unlocked", !public.contains("Secret.mp4"))
+        val all = Store.backupText(withPrivate = true)
+        assertTrue(all.contains("Secret.mp4"))
+        // A new phone: nothing saved; then one clip made before the restore.
+        Store.resetForTest()
+        val later = Store.addClip(v, 40_000, 45_000, 1, 0, null)
+        val got = Store.restore(all)!!
+        assertEquals(2, got.videos)
+        assertEquals(1, got.edits)
+        val clips = Store.clips(v.key)
+        assertEquals("the backup's clip and the one made since", setOf(clip.id, later.id), clips.map { it.id }.toSet())
+        assertEquals(listOf("goals"), clips.first { it.id == clip.id }.tags)
+        assertEquals(listOf(30_000L), Store.marks(v.key))
+        assertTrue(Store.isFavorite(v.key))
+        assertTrue("still private", Store.isPrivate(secret.key))
+        assertEquals("Cut", Store.edit(edit.id)!!.name)
+        // Restored twice: nothing doubled.
+        Store.restore(all)
+        assertEquals(2, Store.clips(v.key).size)
+        assertEquals(1, Store.get(v.key)!!.views)
+        assertEquals("not a backup", null, Store.restore("hello"))
+    }
+
+    @Test fun aPartsVolumeIsKeptAndMeansItCantBeCopiedAsItIs() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Loud and quiet", listOf(EditPart(ref, 0, 4_000, volume = 0f), EditPart(ref, 9_000, 12_000, volume = 1.5f), EditPart(ref, 20_000, 22_000))))
+        val back = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), edits = listOf(e))).single()
+        assertEquals(listOf(0f, 1.5f, 1f), back.parts.map { it.volume })
+        assertTrue("made anew: its sound changes", !app.videobrowser.player.player.ExportPlan.copyable(back.parts.take(1), 0) { true })
+        assertTrue(app.videobrowser.player.player.ExportPlan.copyable(back.parts.drop(2), 0) { true })
+    }
+
+    @Test fun aBlendIsKeptWithTheEdit() {
+        val e = Store.saveEdit(Edit(Store.newEditId(), "Blended", listOf(EditPart(ref, 0, 4_000), EditPart(ref, 9_000, 12_000)), fadeMs = 1_000, blend = true))
+        val back = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), edits = listOf(e))).single()
+        assertTrue(back.blend)
+        assertEquals(1_000L, back.fadeMs)
+        val plain = Store.Codec.decodeEdits(Store.Codec.encode(emptyMap(), edits = listOf(e.copy(blend = false)))).single()
+        assertTrue("through black, as before", !plain.blend)
+    }
+
     @Test fun keyFollowsNameAndSize() {
         assertEquals("beach day.mp4|123456", ref.key)
         assertEquals(ref.key, ref.copy(uri = "content://other/9").key)

@@ -1,5 +1,6 @@
 package app.videobrowser.player.ui
 
+import app.videobrowser.player.data.Prefs
 import android.content.Context
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -48,9 +49,8 @@ object ClipChooser {
         row("🔁 All ${clips.size} clips, round and round", "chooser:all") { onClip(clips.first()) }
         clips.forEachIndexed { i, c ->
             row(
-                "▶ ${i + 1}.  " + (if (c.name.isNotBlank()) "${c.name} · " else "") + "${Format.precise(c.start)}–${Format.precise(c.end)} · " +
-                    String.format(java.util.Locale.US, "%.1f s", c.length / 1000.0) +
-                    (if (c.rating > 0) "  " + Format.stars(c.rating) else ""),
+                "▶ ${i + 1}.  " + app.videobrowser.player.player.ClipNames.shown(video, c) + " · ${Format.precise(c.start)}–${Format.precise(c.end)}" +
+                    (if (Prefs.clipStars && c.rating > 0) "  " + Format.stars(c.rating) else ""),
                 "chooser:clip$i",
             ) { onClip(c) }
         }

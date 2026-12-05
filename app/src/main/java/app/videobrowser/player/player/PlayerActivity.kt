@@ -1,5 +1,6 @@
 package app.videobrowser.player.player
 
+import app.videobrowser.player.catalog.CatalogMath.Kind as CatalogKind
 import androidx.media3.exoplayer.SeekParameters
 import android.content.Context
 import android.content.Intent
@@ -35,11 +36,14 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.PrivatePictures
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.edits.EditsActivity
 import app.videobrowser.player.edits.EditPanel
 import app.videobrowser.player.ui.Help
 import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.R
+import app.videobrowser.player.util.slideUp
 import app.videobrowser.player.util.buzz
+import app.videobrowser.player.util.color
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.barButton
@@ -60,6 +64,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private lateinit var editPanel: EditPanel
     /** 🧒 Over everything while the screen is locked for kids. */
     private lateinit var kidsLock: KidsLock
+    private lateinit var playerColumn: LinearLayout
+    private var miniControls: LinearLayout? = null
+    private var miniPlay: android.widget.ImageView? = null
     private lateinit var pickerBox: FrameLayout
     /** ⋯ Everything for a video, in groups. */
     private lateinit var morePanel: MorePanel
@@ -72,6 +79,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private var wall: WallQueue<ClipRef>? = null
     /** "▶ Play these in order" (My clips): one tile that moves on from each clip, whatever the wall's repeat setting. */
     private var wallInOrder = false
+    /** What the wall shows: ★ at least, the search words, 🏷 one category, ▦ one playlist (its id). */
+    private var wallMinStars = 0
+    private var wallQuery = ""
+    private var wallTag = ""
+    private var wallPlaylist: String? = null
     private var rotationLocked = false
     /** ＋ Play next: the tile the picked video is queued on (else the picker adds or replaces a tile). */
     private var pickFor: VideoTile? = null
@@ -123,12 +135,94 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** Opened from the private area: private videos only, no screenshots, locks when you leave. */
     private val isPrivate by lazy { intent.getBooleanExtra(EXTRA_PRIVATE, false) }
+
+    /** For the clip tools: the private area's player (its timelines are the private ones). */
+    internal fun privatePlayer() = isPrivate
     private val guard = Privacy.Guard(this)
     private val export = app.videobrowser.player.edits.ExportStarter(this) { if (isPrivate) guard.expectReturn() }
 
     /** Delete and info. A deleted video's tile closes, and it leaves any clips loop it was queued in. */
     private val actions = app.videobrowser.player.ui.VideoActions(this, beforeSystemPrompt = { if (isPrivate) guard.expectReturn() }) { gone ->
         onVideosDeleted(gone)
+    }
+
+    /** ✂ A trimmed or cut file takes its original's place: tiles playing the original go on in the new file, at the same moment. */
+    @Suppress("unused") private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions, { isPrivate })
+    private val swapped: (VideoRef, VideoRef, app.videobrowser.player.edits.Exports.Done) -> Unit = { old, new, done ->
+        val kept = done.source?.map { it.start..it.end }
+        var here = false
+        if (::grid.isInitialized && !isDestroyed && (isPrivate || !done.private)) grid.order.toList().forEach { t ->
+            if (t.mode == VideoTile.Mode.NORMAL && t.ref?.key == old.key) {
+                val at = kept?.let { app.videobrowser.player.player.KeptMath.map(it, t.position()) } ?: 0L
+                if (clipPanel.tile === t) hideClips()
+                t.open(new, startMs = at)
+                here = true
+            }
+        }
+        if (here) {
+            val inBin = app.videobrowser.player.data.Trash.supported() && old.uri.startsWith("content://media/") && !done.private
+            Toast.makeText(this, "✂ The new video took its place." + if (inBin) " The full one waits 30 days in 🗑 Recently deleted (⋮ in the library)." else "", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** ✏ A video's file was renamed or moved by any screen (a replacement taking its final name): tiles showing it follow. */
+    private val relocated: (VideoRef, VideoRef) -> Unit = { old, now ->
+        // (Not when nothing about the file changed: a video only hidden or shown again.)
+        // Only a tile playing that very video on its own: a clips loop or an edit under way is left as it is
+        // (those follow through this screen's own rename, which knows where they are in their list).
+        if (::grid.isInitialized && !isDestroyed && (old.name != now.name || old.uri != now.uri)) {
+            grid.order.forEach { t -> if (t.mode == VideoTile.Mode.NORMAL && t.ref?.key == old.key) t.renamed(old, now) }
+        }
+    }
+
+    /** ✂ ⬇ What's being made of the videos showing: each tile says so (waiting, or how far along). */
+    private val jobsChanged = { runOnUiThread { paintJobNotes() } }
+    private fun paintJobNotes() {
+        if (!::grid.isInitialized || isDestroyed) return
+        val ex = app.videobrowser.player.edits.Exports
+        grid.order.forEach { t ->
+            val key = t.ref?.key
+            val cur = ex.current?.takeIf { key != null && it.original?.key == key && it.editId in ex.autoReplace }
+            val waits = ex.waitingJobs().any { key != null && it.original?.key == key && it.editId in ex.autoReplace }
+            t.setJobNote(when {
+                cur != null -> "✂ " + (if (cur.made == app.videobrowser.player.edits.Exports.Made.CUT) "Cutting" else "Trimming") + (if (cur.progress in 0..100) " ${cur.progress}%" else "…")
+                waits -> "✂ Waiting its turn"
+                else -> null
+            })
+        }
+    }
+
+    /** ✂ Really trims [video] to [start]..[end]: a new file, copied as it is, that takes the original's place when it's done. */
+    fun trimAndReplace(video: VideoRef, start: Long, end: Long) =
+        export.saveFileParts(app.videobrowser.player.edits.Exports.Made.TRIM, app.videobrowser.player.ui.Rename.baseName(video.name) + " (trimmed)", video, listOf(EditPart(video, start, end)), replace = true)
+
+    /** ✂ Really takes [a]..[b] out of [video]: a new file of what's before and after, in the original's place when it's done. False: nothing would be left. */
+    fun cutAndReplace(video: VideoRef, a: Long, b: Long, durationMs: Long): Boolean = cutAndReplace(video, listOf(a..b), durationMs)
+
+    /** As above, for several stretches at once: one new file, made once. */
+    fun cutAndReplace(video: VideoRef, gone: List<LongRange>, durationMs: Long): Boolean {
+        val kept = app.videobrowser.player.player.KeptMath.withoutAll(gone, durationMs)
+        if (kept.isEmpty()) return false
+        export.saveFileParts(app.videobrowser.player.edits.Exports.Made.CUT, app.videobrowser.player.ui.Rename.baseName(video.name) + " (cut)", video, kept.map { EditPart(video, it.first, it.last) }, replace = true)
+        return true
+    }
+
+    /** For tests: A and B in the clip tools, as if dragged there. */
+    internal fun setClipMarksForTest(a: Long, b: Long) = clipPanel.setMarksForTest(a, b)
+    internal fun clipPanelForTest() = clipPanel
+
+    /** 🎬 [a]..[b] left out when playing, nothing changed in the file: the video becomes an edit of itself without it. */
+    fun cutAsEdit(tile: VideoTile, a: Long, b: Long): Boolean = cutAsEdit(tile, listOf(a..b))
+
+    fun cutAsEdit(tile: VideoTile, gone: List<LongRange>): Boolean {
+        val r = tile.ref ?: return false
+        val kept = app.videobrowser.player.player.KeptMath.withoutAll(gone, tile.duration().takeIf { it > 1_000 } ?: r.durationMs)
+        if (kept.isEmpty()) return false
+        if (clipPanel.tile === tile) hideClips()
+        val e = Edit(Store.newEditId(), EditPlan.defaultName(r, takenEditNames()), kept.map { EditPart(r, it.first, it.last) })
+        tile.openEdit(e, atMs = (kept.first().last - kept.first().first - 2_000).coerceAtLeast(0).takeIf { kept.size > 1 } ?: 0, draft = true)
+        onEdit(tile)
+        return true
     }
 
     /** ✏ A video was renamed: the tiles showing it carry its new name. */
@@ -159,6 +253,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // ⚙ Screenshots allowed or blocked may have changed while this player was away (Settings).
         if (isPrivate) guard.create() else app.videobrowser.player.ui.Secure.apply(this)
         if (!isPrivate) app.videobrowser.player.ui.Walkthroughs.attach(this)
+        // 🌙 Night sound may have been turned on or off in ⚙ Settings meanwhile.
+        if (::grid.isInitialized) grid.order.forEach { it.applyNight() }
     }
 
     override fun onPause() {
@@ -185,6 +281,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             addView(clipPanel, lp(MATCH, WRAP))
             addView(editPanel, lp(MATCH, WRAP))
         }
+        playerColumn = column
         root.addView(column, flp(MATCH, MATCH))
         struggleBar = buildStruggleBar()
         root.addView(struggleBar, flp(MATCH, WRAP, android.view.Gravity.TOP))
@@ -218,6 +315,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 when {
                     // Locked for kids: Back does nothing (but show how to unlock).
                     kidsLock.locked -> kidsLock.showHint()
+                    miniControls != null -> closeMini()
                     morePanel.showing -> morePanel.hide()
                     pickerBox.visibility == View.VISIBLE -> hidePicker()
                     clipPanel.visibility == View.VISIBLE -> hideClips()
@@ -227,6 +325,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             }
         })
 
+        PlayQueue.addListener(queueChanged)
+        app.videobrowser.player.edits.Exports.addSwapListener(swapped)
+        Store.addRelocateListener(relocated)
+        app.videobrowser.player.edits.Exports.addListener(jobsChanged)
         if (privateRefused()) {
             // The private area is locked, or open with the 🎭 decoy PIN: open nothing (not even for the
             // moment before the lock closes this), whatever asked for it or was on screen before.
@@ -242,6 +344,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             finish()
             return
         }
+        if (savedInstanceState?.getBoolean("miniLibrary") == true) openMini()
         if (intent.getBooleanExtra(EXTRA_PRACTICE, false) && !isPrivate) startPractice()
         else root.postDelayed({ firstTips() }, 900)
     }
@@ -285,6 +388,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("miniLibrary", miniControls != null)
         outState.putBoolean(STATE_KIDS_LOCK, ::kidsLock.isInitialized && kidsLock.locked)
         if (wall != null) return // a clip wall starts afresh
         val tiles = grid.order.mapNotNull { it.saveState() }
@@ -351,10 +455,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private fun privateRefused() = isPrivate && (!Privacy.unlocked || Privacy.decoy)
 
     private fun allowed(ref: VideoRef): Boolean {
-        if (isPrivate) return true
+        if (isPrivate) return Privacy.unlocked && !Privacy.decoy
         val u = Uri.parse(ref.uri)
         val shared = u.scheme == "content" && u.authority == "$packageName.files"
-        return !shared && !Store.isPrivate(ref.key) && !Store.isPrivateUri(ref.uri) &&
+        // isPrivateNow follows a video moved or renamed since this reference was made (a queued one, say).
+        return !shared && !Store.isPrivate(ref.key) && !Store.isPrivateUri(ref.uri) && !Store.isPrivateNow(ref) &&
             !app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, ref.uri)
     }
 
@@ -391,6 +496,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             val e = Store.edit(id) ?: return false
             // A private edit only plays from the private area.
             if (Store.isPrivateEdit(e) && !isPrivate) return false
+            if (e.layers.active || (e.blend && e.fadeMs > 0 && e.parts.size > 1)) {
+                if (e.parts.any { !allowed(it.video) }) return false
+                startActivity(Intent(this, app.videobrowser.player.edits.LayerPreviewActivity::class.java)
+                    .putExtra(EXTRA_EDIT, e.id).putExtra(EXTRA_PRIVATE, isPrivate).putExtra(EXTRA_EDIT_AT, i.getLongExtra(EXTRA_EDIT_AT, 0L)))
+                finish()
+                return true
+            }
             addTile().openEdit(e, i.getLongExtra(EXTRA_EDIT_AT, 0L).coerceIn(0L, maxOf(0L, EditPlan.totalMs(e.parts) - 1)))
             paintAllSound()
             return true
@@ -426,6 +538,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             return true
         }
         openRefs(refs, whole = i.getBooleanExtra(EXTRA_WHOLE, false))
+        // ✂ Opened to mark what to take out (a finished job's ✂): the clip tools, marking parts to remove.
+        if (i.getBooleanExtra(EXTRA_MARK_REMOVE, false)) root.post {
+            val t = tiles.firstOrNull() ?: return@post
+            if (isDestroyed || t.mode != VideoTile.Mode.NORMAL) return@post
+            onClips(t)
+            clipPanel.setRemoveMode(true)
+        }
         return true
     }
 
@@ -499,27 +618,185 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** [tag]: 🏷 only clips with this tag, kept apart from [query]'s words (a tag may have spaces: "best of"). */
     private fun startWall(minStars: Int, query: String, inOrder: Boolean, tag: String = ""): Boolean {
-        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
-        val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
-            (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
-            else Store.allClips(private = isPrivate)
-        val clips = pool.filter { c ->
-            c.clip.rating >= minStars && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
-                (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
-            }
-        }.let { list -> if (inOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
+        wallMinStars = minStars; wallQuery = query; wallTag = tag; wallInOrder = inOrder
+        // ▦ From the Wall tab, one playlist: only its videos' clips.
+        wallPlaylist = intent.getStringExtra(EXTRA_PLAYLIST)
+        val clips = wallClips()
         if (clips.isEmpty()) {
             Toast.makeText(this, "No clips to show yet. Save some with ✂ in the player.", Toast.LENGTH_LONG).show()
             return false
         }
         val q = WallQueue(clips, { it.video.key }, shuffle = !inOrder)
         wall = q
-        wallInOrder = inOrder
-        val n = if (inOrder) 1 else minOf(Prefs.wallTiles.coerceIn(1, TileMath.MAX_TILES), clips.size)
+        // ▦ A playlist's wall starts with as many tiles as it had when last left.
+        val n = if (inOrder) 1 else WallMath.startTiles(wallPlaylist?.let { Prefs.wallTilesFor(it) } ?: 0, Prefs.wallTiles, clips.size, TileMath.MAX_TILES)
         for (c in q.firstPicks(n)) addTile().openWall(c)
         paintAllSound()
         return true
+    }
+
+    /** The clips the wall plays now: as asked when it began, or 🏷 / ▦ as chosen since. */
+    private fun wallClips(): List<ClipRef> {
+        val words = wallQuery.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
+        val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
+            (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
+            else Store.allClips(private = isPrivate)
+        val inList = wallPlaylist?.let { id -> Store.playlist(id)?.videos?.map { it.key }?.toSet() ?: emptySet() }
+        val tag = wallTag
+        return pool.filter { c ->
+            (inList == null || c.video.key in inList) && c.video.key !in wallGone &&
+            // ★ A shortcut made while ratings were on asks for stars: only counted while they still are.
+            c.clip.rating >= (if (Prefs.clipStars) wallMinStars else 0) && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
+                (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
+            }
+        }.let { list -> if (wallInOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
+    }
+
+    /**
+     * 🏷 / ▦ While the wall plays: another category ([tag], "" for every one) or playlist ([playlist],
+     * null for every clip). Each tile not 📌 pinned moves on to one of those clips.
+     */
+    internal fun showOnWall(tag: String, playlist: String?) {
+        if (wall == null) return
+        val was = Triple(wallTag, wallPlaylist, wall)
+        rememberWallTiles()
+        wallTag = tag; wallPlaylist = playlist
+        val clips = wallClips()
+        if (clips.isEmpty()) {
+            wallTag = was.first; wallPlaylist = was.second
+            Toast.makeText(this, "No clips there", Toast.LENGTH_SHORT).show()
+            return
+        }
+        wall = WallQueue(clips, { it.video.key }, shuffle = !wallInOrder)
+        grid.order.filter { !it.pinned }.forEach { t -> nextClip(t)?.let { t.openWall(it) } ?: onClose(t) }
+        Toast.makeText(this, wallLabel(), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun wallLabel(): String = listOfNotNull(
+        wallPlaylist?.let { Store.playlist(it)?.name }?.let { "📃 $it" },
+        wallTag.takeIf { it.isNotEmpty() }?.let { "#$it" },
+    ).joinToString(" · ").ifEmpty { "✂ Every clip" }
+
+    /** ▦ A playlist's wall: how many tiles it has, for next time. */
+    private fun rememberWallTiles() {
+        val id = wallPlaylist ?: return
+        if (wall != null && !wallInOrder && grid.order.isNotEmpty()) Prefs.setWallTilesFor(id, grid.order.size)
+    }
+
+    /** 🎯 Auto-framing on or off for [tiles] (experimental: it looks at the picture about once a second). */
+    private fun setAutoFrame(tiles: List<VideoTile>, on: Boolean) {
+        tiles.forEach { it.autoFrame = on }
+        val remote = on && tiles.any { it.ref?.isRemote == true }
+        Toast.makeText(this, when {
+            !on -> "Auto-frame off: pinch to zoom as usual"
+            remote -> "🎯 Auto-frame on. PC videos fill the tile, centred: following the action needs a video on the phone"
+            else -> "🎯 Auto-frame on: the picture fills the tile and follows faces and movement. Pinch to take over"
+        }, Toast.LENGTH_LONG).show()
+    }
+
+    /* ---------- 🔎 the scene catalog ---------- */
+
+    private fun <D : android.app.Dialog> shown(d: D): D { app.videobrowser.player.ui.PrivacyDialogs.protect(d, this); d.show(); return d }
+
+    /** 🔎 What's in [tile]'s video: shown at once if it was scanned, else the detector is fetched (once) and the video scanned. */
+    internal fun findAction(tile: VideoTile) {
+        val ref = tile.ref ?: return
+        if (app.videobrowser.player.catalog.Catalog.looks(this, ref.key) != null) { showFound(tile, ref); return }
+        if (ref.durationMs <= 0) { Toast.makeText(this, "Play the video for a moment first, so VB Player knows how long it is", Toast.LENGTH_LONG).show(); return }
+        app.videobrowser.player.catalog.CatalogUi.withModel(this) { scanVideo(tile, ref) }
+    }
+
+    /** For tests: the detector is a stand-in, nothing to fetch. */
+    internal var catalogNeedsModel: Boolean
+        get() = app.videobrowser.player.catalog.CatalogUi.needsModel
+        set(v) { app.videobrowser.player.catalog.CatalogUi.needsModel = v }
+
+    private fun scanVideo(tile: VideoTile, ref: VideoRef) {
+        val d = shown(androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔎 Looking through the video")
+            .setMessage("Starting…").setPositiveButton("Hide", null).setNegativeButton("Stop") { _, _ -> app.videobrowser.player.catalog.Catalog.cancel() }.create())
+        app.videobrowser.player.catalog.Catalog.scan(this, ref) { scan ->
+            if (isDestroyed) return@scan
+            if (!scan.done) { if (d.isShowing) d.setMessage("${(scan.progress * 100).toInt()} % looked at. It goes on if you hide this."); return@scan }
+            if (d.isShowing) d.dismiss()
+            // 🔎 The band under the bar shows what was found at once.
+            grid.order.filter { it.ref?.key == ref.key }.forEach { it.paintMarks() }
+            when {
+                scan.cancelled -> Unit
+                scan.failed != null -> Toast.makeText(this, "Couldn't look through it: ${scan.failed}", Toast.LENGTH_LONG).show()
+                tile.ref?.key == ref.key -> showFound(tile, ref)
+                else -> Toast.makeText(this, "🔎 Done: ⋯ → What's in this video shows it", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** 🔎 What was found: the action, the breaks and the close-ups, with what can be made of them. */
+    internal fun showFound(tile: VideoTile, ref: VideoRef): androidx.appcompat.app.AlertDialog? {
+        val s = app.videobrowser.player.catalog.Catalog.stretches(this, ref) ?: return null
+        fun total(k: CatalogKind) = s.filter { it.kind == k }.sumOf { it.lengthMs }
+        val action = s.filter { it.kind == CatalogKind.ACTION }
+        val groin = s.count { it.kind == CatalogKind.CLOSE_GENITALS }; val hips = s.count { it.kind == CatalogKind.CLOSE_HIPS }
+        val summary = if (action.isEmpty()) "No action found in this video." else
+            "Action: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.ACTION))} in ${action.size} part${if (action.size == 1) "" else "s"}\n" +
+            "Breaks between: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.BREAK))}\n" +
+            "Close-ups: $groin of the groin, $hips of the hips"
+        // What can be done with it, as a list (one tap each), under what was found.
+        val choices = ArrayList<Pair<String, () -> Unit>>()
+        if (action.isNotEmpty()) choices += "✂ Keep the action (the breaks taken out)" to { keepAction(tile, ref, s) }
+        if (groin + hips > 0) {
+            choices += "🎯 Keep only the close-ups" to { keepAction(tile, ref, s, closeUps = true) }
+            choices += "🏷 Save the close-ups as clips" to { saveCloseUps(ref, s); Unit }
+        }
+        if (s.any { it.kind == CatalogKind.BREAK }) choices += "⏭ Skip the breaks while watching: ${if (Prefs.skipBreaks) "on" else "off"}" to {
+            Prefs.skipBreaks = !Prefs.skipBreaks
+            Toast.makeText(this, if (Prefs.skipBreaks) "⏭ Breaks are skipped as videos play (where they were looked through)" else "⏭ Breaks play as they are", Toast.LENGTH_SHORT).show()
+        }
+        val head = android.widget.TextView(this).apply {
+            text = "🔎 What's in this video\n\n$summary"
+            textSize = 16f
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p, p, p / 2)
+        }
+        val b = androidx.appcompat.app.AlertDialog.Builder(this).setCustomTitle(head)
+        if (choices.isNotEmpty()) b.setItems(choices.map { it.first }.toTypedArray()) { _, i -> choices[i].second() }
+        b.setNegativeButton("Close", null)
+        return shown(b.create())
+    }
+
+    /**
+     * ✂ An edit of just the action (the breaks taken out), or 🎯 [closeUps] only the close-ups,
+     * opened to check before saving it.
+     */
+    internal fun keepAction(tile: VideoTile, ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>, closeUps: Boolean = false) {
+        val kinds = if (closeUps) app.videobrowser.player.catalog.CatalogMath.CLOSE_UPS else setOf(CatalogKind.ACTION)
+        val keep = app.videobrowser.player.catalog.CatalogMath.keep(s, ref.durationMs, kinds = kinds)
+        if (keep.isEmpty()) return
+        if (clipPanel.tile === tile) hideClips()
+        val name = EditPlan.uniqueName(ref.name.substringBeforeLast('.'), takenEditNames(), if (closeUps) "close-ups" else "action")
+        val e = Edit(Store.newEditId(), name, keep.map { EditPart(ref, it.first, it.last) })
+        tile.openEdit(e, atMs = 0, draft = true)
+        onEdit(tile)
+        Toast.makeText(this, "✂ ${keep.size} part${if (keep.size == 1) "" else "s"} kept. Check it, then ⋯ → Save the edit as a video file", Toast.LENGTH_LONG).show()
+    }
+
+    /** 🏷 Each close-up as a clip in the categories close-up and groin or hips. */
+    internal fun saveCloseUps(ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>): Int =
+        app.videobrowser.player.catalog.CatalogUi.saveCloseUps(ref, s).also { app.videobrowser.player.catalog.CatalogUi.closeUpsSaved(this, it) }
+
+    /** 🏷 / ▦ Choose what the wall shows: every clip, a category, or a playlist. */
+    private fun chooseWallShow() {
+        val tags = Store.allClips(private = isPrivate).flatMap { it.clip.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
+        val lists = Store.playlists(private = isPrivate).filter { p -> p.videos.any { Store.loopableClips(it.key).isNotEmpty() } }
+        val labels = ArrayList<String>(); val picks = ArrayList<Pair<String, String?>>()
+        labels += "✂ Every clip"; picks += "" to null
+        tags.forEach { (t, n) -> labels += "🏷 #$t ($n)"; picks += t to null }
+        lists.forEach { p -> labels += "📃 ${p.name}"; picks += "" to p.id }
+        val d = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Show on the wall (now: ${wallLabel()})")
+            .setItems(labels.toTypedArray()) { _, i -> picks[i].let { (t, p) -> showOnWall(t, p) } }
+            .create()
+        app.videobrowser.player.ui.PrivacyDialogs.protect(d, this)
+        d.show()
     }
 
     override fun wallRepeats() = Prefs.wallRepeat && !wallInOrder
@@ -536,6 +813,94 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     /* ---------- Host ---------- */
 
     override fun tileCount() = grid.order.size
+
+    /** ⏭ This screen's queue: the private area's own in a private player. */
+    override fun hasQueue() = PlayQueue.list(isPrivate).any { allowed(it) }
+
+    override fun nextInQueue(tile: VideoTile): VideoRef? {
+        while (true) {
+            val next = PlayQueue.take(isPrivate) ?: return null
+            // Hidden since it was queued: not here.
+            if (!allowed(next)) continue
+            // 🖥 A PC video that waited past its play link: a new link first (off the main thread), then it opens.
+            if (next.isRemote && app.videobrowser.player.pc.PcBrowser.isSignedIn(this) && app.videobrowser.player.pc.PcBrowser.stale(this, next)) {
+                renewThenOpen(tile, next)
+                return null
+            }
+            return next
+        }
+    }
+
+    private fun renewThenOpen(tile: VideoTile, ref: VideoRef) {
+        // Something else opened in the tile meanwhile: that stays, and the queued video waits for nothing.
+        val asked = tile.opens
+        Thread {
+            val fresh = runCatching { app.videobrowser.player.pc.PcBrowser.fresh(this, ref, andFollow = false) }
+            runOnUiThread {
+                fresh.getOrNull()?.let { app.videobrowser.player.pc.PcBrowser.follow(it) }
+                if (isDestroyed || tile !in grid.order || tile.opens != asked) return@runOnUiThread
+                fresh.exceptionOrNull()?.message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                tile.open(fresh.getOrNull() ?: ref)
+                // Left meanwhile: it waits paused, unless it's the one kept playing for its sound.
+                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) && !(session != null && audible === tile)) tile.pause()
+            }
+        }.start()
+    }
+
+    private val queueChanged = { if (::grid.isInitialized) grid.order.forEach { it.refreshRepeat() } }
+
+    /** ⏭ ⋯ → Queue: what plays after the videos now, in order; ⬆ moves one up, ✕ takes one off. */
+    internal fun showQueue(): androidx.appcompat.app.AlertDialog {
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(8), 0) }
+        fun paint() {
+            list.removeAllViews()
+            val q = PlayQueue.list(isPrivate)
+            if (q.isEmpty()) list.addView(text("Nothing waiting. In the library, long-press videos → ⋯ → ⏭ Play next or ➕ Add to the queue.", 14f, R.color.muted).named("queue:empty"))
+            q.forEachIndexed { i, v ->
+                if (!allowed(v)) return@forEachIndexed
+                list.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    addView(text("${i + 1}. ${v.name}", 15f, R.color.text).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) }.named("queue:item$i"), lp(0, WRAP, 1f))
+                    // By the video shown, not its place when this was drawn (playback may have taken one meanwhile).
+                    fun now() = PlayQueue.list(isPrivate).indexOfFirst { it.key == v.key }
+                    addView(iconButton(R.drawable.ic_play, "Play ${v.name} now") {
+                        val pos = now()
+                        val tile = audible ?: grid.order.firstOrNull()
+                        if (pos >= 0 && tile != null && allowed(v)) {
+                            PlayQueue.remove(isPrivate, pos)
+                            dialog.dismiss()
+                            playChosen(tile, v)
+                        }
+                    })
+                    if (i < q.lastIndex) addView(pill("⬇") {
+                        val index = now()
+                        if (index >= 0) PlayQueue.moveUp(isPrivate, index + 1)
+                    }.apply { contentDescription = "Move ${v.name} down" })
+                    if (i > 0) addView(pill("⬆") { now().takeIf { it > 0 }?.let { PlayQueue.moveUp(isPrivate, it) }; paint() }.named("queue:up$i"))
+                    addView(iconButton(R.drawable.ic_close, "Take ${v.name} out of the queue") { now().takeIf { it >= 0 }?.let { PlayQueue.remove(isPrivate, it) }; paint() }.named("queue:del$i"))
+                }, lp(MATCH, WRAP))
+            }
+            if (q.isNotEmpty()) list.addView(pill("Clear the queue") { PlayQueue.clear(isPrivate); paint() }.named("queue:clear"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+        }
+        paint()
+        dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("⏭ Up next")
+            .setView(android.widget.ScrollView(this).apply { addView(list) })
+            .setNegativeButton("Close", null)
+            .create()
+        app.videobrowser.player.ui.PrivacyDialogs.protect(dialog, this)
+        dialog.show()
+        // The list follows the queue while it's open (a video ending takes the next one).
+        val follow = { runOnUiThread { if (dialog.isShowing) paint() } }
+        PlayQueue.addListener(follow)
+        // And what's hidden meanwhile (from the library beside it) leaves the list at once.
+        val hidden: () -> Unit = { follow() }
+        Store.addListener(hidden)
+        dialog.setOnDismissListener { PlayQueue.removeListener(follow); Store.removeListener(hidden) }
+        return dialog
+    }
     override fun isFirst(tile: VideoTile) = grid.order.firstOrNull() === tile
     override fun isAudible(tile: VideoTile) = audible === tile
 
@@ -567,12 +932,14 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     /** ⚙ Screen: "video" turns the screen to match a single video's shape. */
     override fun onVideoAspect(tile: VideoTile, aspect: Float) {
         if (Prefs.orientation != "video" || rotationLocked || grid.order.size != 1) return
+        // 📱 Beside the library: turning the screen would undo the side-by-side view.
+        if (app.videobrowser.player.ui.SideBySide.isBeside(this)) return
         val want = if (aspect >= 1f) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         if (requestedOrientation != want) requestedOrientation = want
     }
 
     private fun applyOrientation() {
-        requestedOrientation = when (Prefs.orientation) {
+        requestedOrientation = if (app.videobrowser.player.ui.SideBySide.isBeside(this)) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED else when (Prefs.orientation) {
             "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -646,7 +1013,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     override fun onBack() = finish()
 
     /** ＋ Add: pick one video or several (on a clip wall too: each gets a tile, playing its clips). */
-    override fun onAdd(tile: VideoTile) = showPicker()
+    override fun onAdd(tile: VideoTile) {
+        if (miniControls != null) closeMini()
+        showPicker()
+    }
 
     /** ▦ On a clip wall: one more tile, with another clip from the wall. */
     private fun addClipTile() {
@@ -714,17 +1084,67 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** ＋ Play next: pick a video to play after this tile's (as its clips, if it has any). */
     fun pickNext(tile: VideoTile) {
+        if (miniControls != null) closeMini()
         pickFor = tile
         showPicker()
     }
 
     override fun onClips(tile: VideoTile) {
         if (tile.mode != VideoTile.Mode.NORMAL) return
+        if (miniControls != null) closeMini()
         if (editPanel.visibility == View.VISIBLE) hideEdit()
         clipPanel.bind(tile)
-        clipPanel.visibility = View.VISIBLE
+        if (clipPanel.visibility != View.VISIBLE) clipPanel.slideUp()
         setControls(true)
         root.post { clipTips() }
+    }
+
+    /**
+     * ✂ The first time a video opens on its own: the clip tools ask where it really starts and
+     * ends (past the intro, before the credits), kept as its "Main part" clip.
+     */
+    override fun onVideoReady(tile: VideoTile) {
+        if (tile.mode == VideoTile.Mode.NORMAL) tile.ref?.let { r ->
+            // ⏱ At the speed it was last played at.
+            if (Prefs.rememberSpeed) Store.speed(r.key)?.takeIf { it != tile.player.playbackParameters.speed }?.let { tile.setSpeed(it) }
+            // ⏭ Its Main part is known (kept as a clip, the file untouched): the intro can be skipped in one tap.
+            val main = Store.clips(r.key).firstOrNull { it.name == app.videobrowser.player.player.ClipNames.MAIN }
+            if (main != null && main.start >= 3_000 && tile.loop == null && tile.position() < main.start - 1_000) {
+                // Only while the tile still shows this video (it may be given another meanwhile).
+                tile.offer("⏭ Skip intro") { if (tile.ref?.key == r.key && tile.mode == VideoTile.Mode.NORMAL) tile.player.seekTo(main.start) }
+            } else tile.dropOfferNow()
+        }
+        // Browsing in the mini player must not put the full clip tools into its 104 dp video row.
+        if (miniControls != null || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
+        val r = tile.ref ?: return
+        // ✂ Picked in the library to be gone through one after another: asked whatever the setting.
+        if (MainBatch.active && MainBatch.private == isPrivate && !r.isRemote && !kidsLock.locked) {
+            MainBatch.owner = this
+            if (editPanel.visibility == View.VISIBLE) hideEdit()
+            onClips(tile)
+            clipPanel.askMainPart()
+            return
+        }
+        if (!Prefs.askMainPart) return
+        if (r.isRemote || Prefs.mainPartAsked(r.key) || (tile.duration().takeIf { it > 1_000 } ?: r.durationMs) < MAIN_PART_MIN_MS) return
+        if (Store.clips(r.key).any { it.name == app.videobrowser.player.player.ClipNames.MAIN }) return
+        if (clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE || kidsLock.locked) return
+        onClips(tile)
+        clipPanel.askMainPart()
+    }
+
+    /** ✂ The next video picked to set its Main part (or done: back to the library). */
+    internal fun nextInMainBatch(tile: VideoTile) {
+        // Hidden since it was picked: never opened in this player (as with the queue).
+        var next = MainBatch.next()
+        while (next != null && !allowed(next)) next = MainBatch.next()
+        if (next == null) {
+            Toast.makeText(this, "✓ That was the last one", Toast.LENGTH_SHORT).show()
+            hideClips()
+            return
+        }
+        hideClips()
+        tile.open(next)
     }
 
     /** 💡 The clip tools' buttons: from their ? ([force]), or once if tips are on. */
@@ -752,9 +1172,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     override fun onEdit(tile: VideoTile) {
         if (tile.mode != VideoTile.Mode.EDIT) return
+        if (miniControls != null) closeMini()
         if (clipPanel.visibility == View.VISIBLE) hideClips()
         editPanel.bind(tile)
-        editPanel.visibility = View.VISIBLE
+        if (editPanel.visibility != View.VISIBLE) editPanel.slideUp()
         setControls(true)
         root.post { editTips() }
     }
@@ -786,6 +1207,17 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val e = tile.edit ?: return
         export.ask(e, unsaved = tile.editDraft)
     }
+
+    /** ⬇ A saved edit or timeline (🧩 Build in the clip tools) as a video file. */
+    internal fun saveEditAsVideo(e: Edit, unsaved: Boolean = false) { export.ask(e, unsaved) }
+
+    /** ▶ A timeline played as it will be saved (in a player of its own; Back returns here). */
+    internal fun playTimeline(editId: String) =
+        startActivity(editIntent(this, editId).apply { if (isPrivate) putExtra(EXTRA_PRIVATE, true) })
+
+    /** 🧩 The Timeline tab, on [editId]. */
+    internal fun openTimeline(editId: String) =
+        startActivity(app.videobrowser.player.edits.TimelineActivity.intent(this, private = isPrivate, editId = editId))
 
     private fun takenEditNames() = (Store.edits(false) + Store.edits(true)).map { it.name }
 
@@ -838,6 +1270,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     /** ⬇ One saved clip as a video file of its own. */
+    /** ✂ A copy of the file with just [start]..[end] (from a clip's ⋯). */
+    fun trimFile(video: VideoRef, start: Long, end: Long) = app.videobrowser.player.edits.FileTools.askTrim(this, export, video, start, end)
+
     fun saveClipAsVideo(video: VideoRef, clip: app.videobrowser.player.data.Clip) = saveClipList(listOf(video to clip.copy(on = true)), listOf(video))
 
     private fun saveClipList(clips: List<Pair<VideoRef, app.videobrowser.player.data.Clip>>, videos: List<VideoRef>) {
@@ -847,8 +1282,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             return
         }
         val first = parts.first().video
-        val name = if (videos.distinctBy { it.key }.size > 1) EditPlan.uniqueName(first.name.substringBeforeLast('.') + " and more", takenEditNames(), "clips")
-            else EditPlan.defaultName(first, takenEditNames(), "clips")
+        val name = when {
+            videos.distinctBy { it.key }.size > 1 -> EditPlan.uniqueName(first.name.substringBeforeLast('.') + " and more", takenEditNames(), "clips")
+            // ✂ One clip: its name ("720p 01:23 Beach" if it has none of its own).
+            clips.size == 1 -> EditPlan.freeName(ClipNames.shown(clips[0].first, clips[0].second), takenEditNames(), "clip")
+            else -> EditPlan.defaultName(first, takenEditNames(), "clips")
+        }
         export.ask(Edit(Store.newEditId(), name, parts), unsaved = true)
     }
 
@@ -914,6 +1353,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 m.add(8, "", "Only this video", icon = R.drawable.ic_solo)
                 m.add(11, "✕", "Close this video")
             }
+            if (gridTiles().size in 2..4) m.add(MORE_GRID, "🧩", "Save the grid as one video…")
         }
         val videosFirst = many || wall != null
         if (videosFirst) videosOnScreen()
@@ -921,6 +1361,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         m.section("✂ Clips and edits")
         if (tile.mode == VideoTile.Mode.NORMAL) m.add(1, "✂", "Clips: mark A and B")
         if (tile.mode == VideoTile.Mode.NORMAL) m.add(29, "🎬", "Cut out boring parts (make an edit)")
+        if (tile.mode == VideoTile.Mode.NORMAL && !privateRefused()) {
+            tile.ref?.let { video ->
+                val count = Store.edits(isPrivate, video.uri).size
+                if (count > 0) m.add(MORE_SAVED_EDITS, "🎬", "Saved edits using this video", count.toString())
+            }
+        }
         val hasClips = tile.ref?.let { r -> Store.loopableClips(r.key).isNotEmpty() } == true
         if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(18, "🔁", "Loop this video's clips")
         if (tile.mode == VideoTile.Mode.CLIPS) {
@@ -945,10 +1391,20 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if (!tile.editDraft) m.add(31, "⬇", "Save the edit as a video file…")
         }
         if (tile.mode != VideoTile.Mode.WALL) m.add(19, "⏬", if (inEdit) "Add a video to this edit…" else "Play next (after this one)…")
+        PlayQueue.size(isPrivate).let { n -> if (n > 0 || tile.mode == VideoTile.Mode.NORMAL) m.add(MORE_QUEUE, "⏭", "Up next (the queue)…", if (n > 0) "$n" else null) }
         if (tile.mode == VideoTile.Mode.WALL) {
             m.add(2, "⏭", "Next clip")
             if (!wallInOrder) m.add(21, "🔁", "Repeat each clip until ⏭", MoreMenu.onOff(Prefs.wallRepeat))
+            m.add(MORE_PIN, "📌", if (tile.pinned) "Unpin this tile" else "Pin this tile (keeps its clip)")
+            m.add(MORE_WALL_SHOW, "🏷", "Show a category or playlist…", wallLabel())
         }
+
+        m.add(MORE_AUTOFRAME, "🎯", "Auto-frame: follow the action (test)", MoreMenu.onOff(tile.autoFrame))
+        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref != null) {
+            val found = app.videobrowser.player.catalog.Catalog.looks(this, tile.ref!!.key) != null
+            m.add(MORE_CATALOG, "🔎", if (found) "What's in this video: action, close-ups" else "Find the action and close-ups", if (found) "found" else null)
+        }
+        if (grid.order.size > 1) m.add(MORE_AUTOFRAME_ALL, "🎯", if (grid.order.all { it.autoFrame }) "Auto-frame: off for every tile" else "Auto-frame every tile (test)")
 
         m.section("▶ Playback")
         m.add(3, "⏱", if (inEdit) "This part's speed" else "Speed", app.videobrowser.player.util.Format.speed(speed))
@@ -967,6 +1423,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }
         if (tile.soundTracks().size > 1) m.add(33, "🔈", "Sound track…")
         m.add(36, "🔊", "Volume boost…", if (tile.boost > 100) "${tile.boost} %" else "Off")
+        if (android.os.Build.VERSION.SDK_INT >= 28) m.add(MORE_NIGHT, "🌙", "Night sound (quiet talk louder, bangs softer)", MoreMenu.onOff(Prefs.nightSound))
         m.add(23, "🌙", "Sleep timer…", if (sleepAt > 0) "${((sleepAt - android.os.SystemClock.uptimeMillis()) / 60_000 + 1)} min left" else "Off")
 
         m.section("🖼 Picture")
@@ -995,6 +1452,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(39, "✏", "Rename…")
         if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(17, "🗑", "Delete from the phone…")
 
+        if (!isPrivate && !many && tile.mode == VideoTile.Mode.NORMAL) m.add(80, "▣", "Mini player and library")
+        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(81, "✂", "Split into separate files…")
         m.section("❓ Help")
         m.add(41, "💡", "What the buttons do")
         m.add(12, "❓", "Help and tutorials")
@@ -1024,6 +1483,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val back = tile.backSecs()
         val ahead = tile.fwdSecs()
         when (id) {
+            80 -> openMini()
+            81 -> splitVideo(tile)
             1 -> onClips(tile)
             2 -> tile.next()
             3 -> chooseSpeed(tile, anchor)
@@ -1046,6 +1507,20 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             44 -> pickClip(tile)
             47 -> Toast.makeText(this, tile.markHere()?.let { tile.buzz(); "📍 Marked ${app.videobrowser.player.util.Format.dur(it)}" } ?: "There's a mark there already", Toast.LENGTH_SHORT).show()
             48 -> showMarks(tile)
+            MORE_GRID -> showSaveGrid()
+            MORE_NIGHT -> setNightSound(!Prefs.nightSound)
+            MORE_QUEUE -> showQueue()
+            MORE_CATALOG -> findAction(tile)
+            MORE_AUTOFRAME -> setAutoFrame(listOf(tile), !tile.autoFrame)
+            MORE_AUTOFRAME_ALL -> setAutoFrame(grid.order, !grid.order.all { it.autoFrame })
+            MORE_PIN -> { tile.pinned = !tile.pinned; Toast.makeText(this, if (tile.pinned) "📌 This tile keeps its clip" else "This tile moves on again", Toast.LENGTH_SHORT).show() }
+            MORE_WALL_SHOW -> chooseWallShow()
+            MORE_SAVED_EDITS -> tile.ref?.let { video ->
+                if (tile.mode == VideoTile.Mode.NORMAL && !privateRefused() && allowed(video)) {
+                    leavingForOwnScreen = true
+                    startActivity(EditsActivity.intent(this, isPrivate, video.uri))
+                }
+            }
             42 -> saveClipsAsVideo(tile.videosInPlay())
             in MORE_OPEN_IN until MORE_OPEN_IN + 10 -> {
                 val a = app.videobrowser.player.data.TrustedApps.installed(this).getOrNull(id - MORE_OPEN_IN)?.first
@@ -1465,7 +1940,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             speeds.forEachIndexed { i, s -> menu.add(0, i, i, (if (s == now) "✓ " else "") + app.videobrowser.player.util.Format.speed(s)) }
             setOnMenuItemClickListener {
                 // In an edit, the speed belongs to the part playing (and is kept in the edit).
-                if (tile.mode == VideoTile.Mode.EDIT) tile.setPartSpeed(speeds[it.itemId]) else tile.setSpeed(speeds[it.itemId])
+                if (tile.mode == VideoTile.Mode.EDIT) tile.setPartSpeed(speeds[it.itemId]) else {
+                    tile.setSpeed(speeds[it.itemId])
+                    // ⏱ Remembered for this video (not for a loop of clips, which is many videos').
+                    if (Prefs.rememberSpeed && tile.mode == VideoTile.Mode.NORMAL) tile.ref?.let { r -> Store.setSpeed(r, speeds[it.itemId]) }
+                }
                 true
             }
             show()
@@ -1493,6 +1972,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                     lp(WRAP, WRAP).apply { marginEnd = dp(6) })
                 addView(pill("＋ Here", primary = true) { tile.markHere(); paint() }.named("marks:add"))
             }, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            // ✨ A few seconds around each mark, one after another, as a timeline.
+            val ref = tile.ref
+            if (ref != null && tile.marks().isNotEmpty()) list.addView(pill("✨ Highlight reel from the marks") {
+                dialog.dismiss()
+                tile.pause()
+                app.videobrowser.player.edits.Highlights.ask(this, ref, isPrivate)
+            }.named("marks:reel"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
             tile.marks().forEachIndexed { i, ms ->
                 list.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -1513,6 +1999,75 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             .setNegativeButton("Close", null)
             .show()
         return dialog
+    }
+
+    /** 🌙 Night sound on or off, for every video (kept for next time). */
+    internal fun setNightSound(on: Boolean) {
+        Prefs.nightSound = on
+        grid.order.forEach { it.applyNight() }
+        Toast.makeText(this, if (on) "🌙 Night sound on: talking louder, loud bits softer" else "Night sound off", Toast.LENGTH_SHORT).show()
+    }
+
+    /** 🧩 The tiles a grid can be saved from: whole videos (not clips, edits or a wall), in their places. */
+    private fun gridTiles(): List<VideoTile> =
+        if (wall != null) emptyList() else grid.order.filter { it.mode == VideoTile.Mode.NORMAL && it.ref != null }
+
+    /**
+     * 🧩 Save the grid as one video: from where each video is now, for as long as chosen (never past
+     * the shortest one's end), side by side, with one of their sounds.
+     */
+    internal fun showSaveGrid(): androidx.appcompat.app.AlertDialog? {
+        val tiles = gridTiles().take(4)
+        if (tiles.size < 2) return null
+        tiles.forEach { it.pause() }
+        val starts = tiles.map { it.player.currentPosition.coerceAtLeast(0) }
+        val durations = tiles.map { t -> t.player.duration.takeIf { it > 0 } ?: t.ref!!.durationMs }
+        val most = app.videobrowser.player.player.ExportPlan.gridLength(starts, durations, Long.MAX_VALUE)
+        if (most < app.videobrowser.player.player.EditPlan.MIN_PART_MS) {
+            Toast.makeText(this, "A video here is at its end: move them back a little first", Toast.LENGTH_LONG).show()
+            return null
+        }
+        val lengths = listOf(10_000L, 30_000L, 60_000L, 300_000L).filter { it < most } + most
+        var length = lengths.first { it >= minOf(30_000L, most) }
+        var sound = tiles.indexOfFirst { isAudible(it) }.coerceAtLeast(0)
+        val c = this
+        val body = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(6), dp(22), 0) }
+        val lengthRow = com.google.android.material.chip.ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        val soundRow = com.google.android.material.chip.ChipGroup(c).apply { isSingleSelection = true; isSelectionRequired = true }
+        lengths.forEach { ms ->
+            lengthRow.addView(com.google.android.material.chip.Chip(c).apply {
+                text = if (ms == most) "To the shortest's end (${app.videobrowser.player.util.Format.dur(ms)})" else app.videobrowser.player.util.Format.dur(ms)
+                isCheckable = true; isChecked = ms == length; named("grid:len$ms")
+                setOnClickListener { length = ms }
+            })
+        }
+        tiles.forEachIndexed { i, t ->
+            soundRow.addView(com.google.android.material.chip.Chip(c).apply {
+                text = "🔈 ${i + 1}. ${t.ref!!.name.substringBeforeLast('.').take(24)}"
+                isCheckable = true; isChecked = i == sound; named("grid:sound$i")
+                setOnClickListener { sound = i }
+            })
+        }
+        body.addView(text("How long, from where each video is now", 13f, R.color.muted, bold = true))
+        body.addView(lengthRow, lp(MATCH, WRAP))
+        body.addView(text("Whose sound", 13f, R.color.muted, bold = true), lp(MATCH, WRAP).apply { topMargin = dp(6) })
+        body.addView(soundRow, lp(MATCH, WRAP))
+        val (cols, rows) = app.videobrowser.player.player.ExportPlan.gridLayout(tiles.size)
+        body.addView(text("The ${tiles.size} videos side by side (${if (rows == 1) "in a row" else "two by two"}), each fitted in its place, all playing at once: made anew as an MP4, " +
+            (if (isPrivate) "kept in the private area." else "in Movies/${app.videobrowser.player.edits.VideoFiles.FOLDER}."), 13f, R.color.muted),
+            lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        return androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("🧩 Save the grid as one video")
+            .setView(android.widget.ScrollView(c).apply { addView(body) })
+            .setPositiveButton("Save") { _, _ ->
+                val parts = tiles.mapIndexed { i, t -> app.videobrowser.player.data.EditPart(t.ref!!, starts[i], starts[i] + length) }
+                val name = "🧩 " + tiles.joinToString(" + ") { it.ref!!.name.substringBeforeLast('.').take(20) }
+                export.saveGrid(name, parts, sound, isPrivate)
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+            .let { app.videobrowser.player.ui.PrivacyDialogs.protect(it, this) }
+            .also { it.show() }
     }
 
     private fun chooseSleep() {
@@ -1606,6 +2161,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         leftPip = !isInPictureInPictureMode
         // In the small window: just the pictures.
         if (isInPictureInPictureMode) {
+            if (miniControls != null) closeMini()
             if (pickerBox.visibility == View.VISIBLE) hidePicker()
             if (clipPanel.visibility == View.VISIBLE) hideClips()
             if (editPanel.visibility == View.VISIBLE) hideEdit()
@@ -1620,12 +2176,85 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /* ---------- adding a video while others play ---------- */
 
+    private fun openMini() {
+        val tile = grid.order.singleOrNull() ?: return
+        if (miniControls != null || isPrivate || tile.mode != VideoTile.Mode.NORMAL || tile.ref?.let(::allowed) != true) return
+        if (clipPanel.visibility == View.VISIBLE) hideClips()
+        if (editPanel.visibility == View.VISIBLE) hideEdit()
+        if (morePanel.showing) morePanel.hide()
+        val barHeight = dp(104)
+        val controls = LinearLayout(this).apply {
+            named("mini:controls")
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(color(R.color.surface))
+            miniPlay = iconButton(R.drawable.ic_pause, "Pause mini player") { tile.togglePlay(); refreshMini() }.named("mini:play")
+            addView(miniPlay)
+            addView(iconButton(R.drawable.ic_solo, "Expand mini player") { closeMini() }.named("mini:expand"))
+            addView(iconButton(R.drawable.ic_close, "Close player and return to library") { finish() }.named("mini:close"))
+        }
+        miniControls = controls
+        showPicker()
+        picker?.pickLimit = 1
+        picker?.setPickHint("Browse videos · tap one to play")
+        pickerBox.layoutParams = flp(MATCH, MATCH).apply { bottomMargin = barHeight }
+        val side = dp(142)
+        playerColumn.layoutParams = flp(MATCH, barHeight, android.view.Gravity.BOTTOM).apply { rightMargin = side }
+        root.addView(controls, root.indexOfChild(kidsLock), flp(side, barHeight, android.view.Gravity.BOTTOM or android.view.Gravity.RIGHT))
+        setControls(false)
+        refreshMini()
+    }
+
+    private fun refreshMini() {
+        val playing = grid.order.firstOrNull()?.player?.playWhenReady == true
+        miniPlay?.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        miniPlay?.contentDescription = if (playing) "Pause mini player" else "Play mini player"
+    }
+
+    private fun closeMini() {
+        miniControls?.let { root.removeView(it) }
+        miniControls = null
+        miniPlay = null
+        pickerBox.layoutParams = flp(MATCH, MATCH)
+        playerColumn.layoutParams = flp(MATCH, MATCH)
+        hidePicker()
+        setControls(true)
+    }
+
+    private fun playChosen(tile: VideoTile, ref: VideoRef) {
+        if (!allowed(ref)) return
+        val play = intent(this, listOf(ref)).putExtra(EXTRA_PRIVATE, isPrivate)
+        val open: (Intent) -> Unit = { refreshed ->
+            val video = androidx.core.content.IntentCompat.getParcelableArrayListExtra(refreshed, EXTRA_REFS, VideoRef::class.java)?.firstOrNull()
+            if (!isFinishing && !isDestroyed && tile in grid.order && video != null && allowed(video)) openAdded(tile, video)
+        }
+        if (app.videobrowser.player.pc.PcLinks.needed(this, play)) app.videobrowser.player.pc.PcLinks.renewThen(this, play, open) else open(play)
+    }
+
+    private fun splitVideo(tile: VideoTile) {
+        val ref = tile.ref?.takeIf { !it.isRemote && allowed(it) } ?: return
+        val duration = tile.duration().takeIf { it > 0 } ?: ref.durationMs
+        val marks = Store.marks(ref.key).filter { it in 1 until duration }
+        val at = if (marks.isEmpty()) listOf(tile.position()) else marks
+        val parts = SplitFiles.parts(ref, duration, at)
+        if (parts.isEmpty()) {
+            Toast.makeText(this, "Move the playhead away from the ends, or add marks at the cuts.", Toast.LENGTH_LONG).show()
+            return
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Split into ${parts.size} MP4 files?")
+            .setMessage("Cut at ${if (marks.isEmpty()) "the playhead" else "the saved marks"}. Each section is saved separately. The original stays in place.")
+            .setPositiveButton("Save files") { _, _ -> if (allowed(ref)) export.split(ref, parts) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun showPicker() {
         app.videobrowser.player.util.CrashLog.note("player: picker opened")
         val p = picker ?: LibraryPanel(this, pickMode = true, privateMode = isPrivate, listener = object : LibraryPanel.Listener {
-            override fun onPlay(refs: List<VideoRef>) = pickedSeveral(refs)
+            override fun onPlay(refs: List<VideoRef>) {
+                if (miniControls != null) refs.firstOrNull()?.let { picked(it) } else pickedSeveral(refs)
+            }
             override fun onPick(ref: VideoRef) = picked(ref)
-            override fun onBack() = hidePicker()
+            override fun onBack() { if (miniControls != null) closeMini() else hidePicker() }
             override fun onRequestAccess() = askAccess.launch(MediaRepo.permissions())
         }).also {
             picker = it
@@ -1655,6 +2284,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     private fun picked(ref: VideoRef) {
+        if (miniControls != null) {
+            grid.order.singleOrNull()?.let { playChosen(it, ref) }
+            return
+        }
         app.videobrowser.player.util.CrashLog.note("player: picked a video (${Uri.parse(ref.uri).scheme}) with ${grid.order.size} showing")
         val queueOn = pickFor?.takeIf { it in grid.order }
         hidePicker()
@@ -1734,7 +2367,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     private fun scheduleHide() {
         root.removeCallbacks(hide)
-        val busy = pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE ||
+        val busy = miniControls != null || pickerBox.visibility == View.VISIBLE || clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE ||
             morePanel.showing || practice != null || app.videobrowser.player.ui.Tips.showing(this) ||
             // A walkthrough points at the buttons: they stay up.
             (app.videobrowser.player.ui.Walkthroughs.active != null && !isPrivate)
@@ -1742,6 +2375,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     override fun onPlayingChanged() {
+        if (miniControls != null) refreshMini()
         val any = grid.order.any { it.isPlaying() }
         if (any) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1840,6 +2474,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // 🧩 Where the videos were left: the home-screen widget carries on from there.
         if (!isPrivate) { app.videobrowser.player.ui.ContinueWidget.update(this); app.videobrowser.player.ui.Shortcuts.update(this) }
         if (isPrivate) guard.stop()
+        rememberWallTiles()
         if (::root.isInitialized) { root.removeCallbacks(syncTick); root.removeCallbacks(watchDecoders) }
         // 🎧 ⚙ Keep playing the sound: the video with sound plays on (sound only); the others pause.
         // Not when the small window was closed: that's stopping the video.
@@ -1855,6 +2490,13 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private val privacyWatch: () -> Unit = { root.post { if (!isFinishing && !isDestroyed) closeNowPrivate() } }
 
     override fun onDestroy() {
+        // ✂ Left in the middle of a batch: the rest aren't asked about later, out of the blue.
+        // (Only its own: a player replaced beside the library closes after the next batch has started.)
+        if (isFinishing && MainBatch.owner === this) MainBatch.stop()
+        PlayQueue.removeListener(queueChanged)
+        app.videobrowser.player.edits.Exports.removeSwapListener(swapped)
+        Store.removeRelocateListener(relocated)
+        app.videobrowser.player.edits.Exports.removeListener(jobsChanged)
         Store.removeListener(privacyWatch)
         root.removeCallbacks(syncTick)
         root.removeCallbacks(watchDecoders)
@@ -1871,6 +2513,18 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         private const val MAX_WALL_SKIPS = 200
         /** ⋯ ids for 🔐 Open in a trusted app (one per app). */
         private const val MORE_OPEN_IN = 50
+        /** ✂ Shorter videos aren't asked where they really start and end. */
+        internal const val MAIN_PART_MIN_MS = 60_000L
+        // Clear of MORE_OPEN_IN's range (one id per installed companion app, up to 10).
+        internal const val MORE_GRID = 70
+        internal const val MORE_NIGHT = 71
+        internal const val MORE_QUEUE = 72
+        internal const val MORE_SAVED_EDITS = 73
+        internal const val MORE_PIN = 74
+        internal const val MORE_WALL_SHOW = 75
+        internal const val MORE_AUTOFRAME = 76
+        internal const val MORE_AUTOFRAME_ALL = 77
+        internal const val MORE_CATALOG = 78
         /** 📉 How often the decoders are looked at. */
         private const val WATCH_MS = 2_000L
         /** 🔗 How often the videos in sync are brought together. */
@@ -1884,6 +2538,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         const val EXTRA_IN_ORDER = "inOrder"
         /** 🏷 The wall plays only clips with this tag. */
         const val EXTRA_TAG = "tag"
+        /** ▦ A wall of one playlist's clips only (its id). */
+        const val EXTRA_PLAYLIST = "wallPlaylist"
         const val EXTRA_ALL_CLIPS = "allClips"
         const val EXTRA_LOOP_START = "loopStart"
         const val EXTRA_LOOP_END = "loopEnd"
@@ -1898,6 +2554,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         /** ▤ The saved clip (its id) a clips loop starts at. */
         const val EXTRA_START_CLIP = "startClip"
         const val EXTRA_WHOLE = "whole"
+        /** ✂ Opens the clip tools marking parts to remove. */
+        const val EXTRA_MARK_REMOVE = "markRemove"
         const val EXTRA_EDIT = "edit"
         const val EXTRA_EDIT_AT = "editAt"
         const val EXTRA_PRACTICE = "practice"

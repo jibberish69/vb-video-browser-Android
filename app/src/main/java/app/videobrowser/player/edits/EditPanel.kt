@@ -420,6 +420,7 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
         val t = tile ?: return
         val p = t.editParts.getOrNull(i) ?: return
         PopupMenu(context, anchor).apply {
+            if (i > 0) menu.add(0, 7, 0, "▶ Preview the join into this part")
             menu.add(0, 1, 1, "▶ Play from here")
             menu.add(0, 2, 2, "⬆ Earlier")
             menu.add(0, 3, 3, "⬇ Later")
@@ -428,6 +429,10 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
             menu.add(0, 6, 6, "🗑 Remove this part")
             setOnMenuItemClickListener {
                 when (it.itemId) {
+                    7 -> EditPlan.leadIntoPart(t.editParts, i)?.let { from ->
+                        t.seekEdit(from, exact = true)
+                        t.player.play()
+                    }
                     1 -> { t.seekEdit(Mark(i, p.start)); t.player.play() }
                     2 -> movePart(i, -1)
                     3 -> movePart(i, 1)

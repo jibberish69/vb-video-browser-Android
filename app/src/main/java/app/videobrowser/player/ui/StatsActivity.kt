@@ -142,9 +142,15 @@ class StatsActivity : VBActivity() {
         super.onResume()
         Secure.apply(this) // the setting may have changed meanwhile
         Walkthroughs.attach(this)
+        // A video hidden meanwhile leaves the list.
+        Store.addListener(storeChanged)
+        paint()
     }
 
+    private val storeChanged = { runOnUiThread { if (!isDestroyed) paint() } }
+
     override fun onPause() {
+        Store.removeListener(storeChanged)
         Walkthroughs.detach(this)
         super.onPause()
     }

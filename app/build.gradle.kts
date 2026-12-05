@@ -18,13 +18,16 @@ val signingProps = Properties().apply {
 android {
     namespace = "app.videobrowser.player"
     compileSdk = 35
+    buildFeatures.buildConfig = true
+    // 🗂 Shared folders' sign-in (jcifs-ng) needs BouncyCastle's hashes, not its post-quantum tables.
+    packaging.resources.excludes += "org/bouncycastle/pqc/**"
 
     defaultConfig {
         applicationId = "app.videobrowser.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "3.0.2"
+        versionCode = 68
+        versionName = "4.13.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -40,8 +43,18 @@ android {
     }
 
     buildTypes {
+        create("preview") {
+            applicationIdSuffix = ".preview47"
+            // Coexists with the signed release and 4.6 Preview, whose debug key may differ.
+            // Each package has its own vault, UID, and key.
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += "release"
+        }
         release {
             isMinifyEnabled = false
+            // Phones are ARM: the detector's native library for those two only (the emulators the tests use take the debug build).
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -80,6 +93,12 @@ dependencies {
     // 🎧 Sound in the background, with notification, lock-screen and headset controls.
     implementation("androidx.media3:media3-session:1.9.4")
     implementation("androidx.biometric:biometric:1.1.0")
+    // 📱 Side by side: the library and the player share a wide screen (activity embedding).
+    implementation("androidx.window:window:1.4.0")
+    // 🗂 Shared folders on the home network (SMB 2/3: a NAS or a Windows PC's shared folder).
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+    // 🔎 Scene catalog: the body-region detector runs on the phone (ONNX Runtime). Its model is fetched on first use.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

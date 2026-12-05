@@ -41,7 +41,20 @@ object Prefs {
         get() = sp.getInt("wallTiles", 4)
         set(v) = sp.edit().putInt("wallTiles", v).apply()
 
+    /** ▦ How many tiles one playlist's wall had when last left (0: none yet, the usual [wallTiles]). */
+    fun wallTilesFor(playlist: String): Int = sp.getInt("wallTiles:$playlist", 0)
+    fun setWallTilesFor(playlist: String, n: Int) = sp.edit().putInt("wallTiles:$playlist", n).apply()
+
+    /** 👉 On the clip wall, a sideways swipe on a tile skips to its next clip (instead of moving in the clip). */
+    var wallSwipeSkip: Boolean
+        get() = sp.getBoolean("wallSwipeSkip", true)
+        set(v) = sp.edit().putBoolean("wallSwipeSkip", v).apply()
+
     /** Four videos on an upright screen: 2×2 grid instead of four rows. */
+    /** 📱📱 Two upright videos share one place in the grid, side by side, when that shows more picture. */
+    var pairUpright: Boolean
+        get() = sp.getBoolean("pairUpright", true)
+        set(v) = sp.edit().putBoolean("pairUpright", v).apply()
     var gridUpright: Boolean
         get() = sp.getBoolean("gridUpright", false)
         set(v) = sp.edit().putBoolean("gridUpright", v).apply()
@@ -89,6 +102,73 @@ object Prefs {
         }
         set(v) = sp.edit().putString("libraryFilters", listOf(v.length, v.shape, v.quality, v.watched).joinToString("|")).apply()
 
+    /** ✂ Trimming a video for good was explained and agreed to once (not asked again where the original can be brought back). */
+    var trimExplained: Boolean
+        get() = sp.getBoolean("trimExplained", false)
+        set(v) = sp.edit().putBoolean("trimExplained", v).apply()
+
+    /** ⏱ Each video opens at the speed it was last played at. */
+    var rememberSpeed: Boolean
+        get() = sp.getBoolean("rememberSpeed", true)
+        set(v) = sp.edit().putBoolean("rememberSpeed", v).apply()
+
+    /** 🚨 When a wrong PIN was typed at the private area's lock (the last twenty, newest last). */
+    var wrongPinTimes: List<Long>
+        get() = (sp.getString("wrongPinTimes", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }
+        set(v) = sp.edit().putString("wrongPinTimes", v.takeLast(20).joinToString(",")).apply()
+
+    /** 🚨 Wrong PINs up to this moment have been shown to the owner. */
+    var wrongPinSeen: Long
+        get() = sp.getLong("wrongPinSeen", 0)
+        set(v) = sp.edit().putLong("wrongPinSeen", v).apply()
+
+    /** 🧮 Bytes freed so far by trims and cuts that replaced their originals. */
+    var savedBytes: Long
+        get() = sp.getLong("savedBytes", 0)
+        set(v) = sp.edit().putLong("savedBytes", v).apply()
+
+    /** 🖐 One-hand mode: the library's search and tools, and the player's Back and ♥, sit at the bottom in thumb's reach. */
+    var oneHand: Boolean
+        get() = sp.getBoolean("oneHand", false)
+        set(v) = sp.edit().putBoolean("oneHand", v).apply()
+
+    /** ⚡ The categories offered first for clips, in order: one tap each (edited in the tag dialog's ✎ Quick list). */
+    var quickTags: List<String>
+        get() = sp.getString("quickTags", null)?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: DEFAULT_QUICK_TAGS
+        set(v) = sp.edit().putString("quickTags", v.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")).apply()
+
+    /** ★ Star ratings for clips (off: clip rows offer ⬇ save and 🎬 edit tools instead). */
+    var clipStars: Boolean
+        get() = sp.getBoolean("clipStars", false)
+        set(v) = sp.edit().putBoolean("clipStars", v).apply()
+
+    /** The stars a clip needs to show, while ★ ratings are on. */
+    val clipMinStarsNow: Int get() = if (clipStars) clipMinStars else 0
+
+    /** ✂ The first time a video opens: set where it really starts and ends (its "Main part" clip). */
+    var askMainPart: Boolean
+        get() = sp.getBoolean("askMainPart", true)
+        set(v) = sp.edit().putBoolean("askMainPart", v).apply()
+
+    /** ✂ Videos already asked about (kept, or skipped for good), by key. */
+    fun mainPartAsked(key: String): Boolean = key in sp.getStringSet("mainAsked", emptySet()).orEmpty()
+
+    fun setMainPartAsked(key: String) {
+        val now = sp.getStringSet("mainAsked", emptySet()).orEmpty().toMutableSet()
+        if (now.add(key)) sp.edit().putStringSet("mainAsked", now).apply()
+    }
+
+    /** ✂ The nudge buttons' steps (ms), for whole videos ([fine] false) or inside a clip. */
+    fun nudgeSteps(fine: Boolean): List<Long> = app.videobrowser.player.player.NudgeMath.decode(
+        sp.getString(if (fine) "nudgeFine" else "nudgeCoarse", null),
+        if (fine) app.videobrowser.player.player.NudgeMath.FINE else app.videobrowser.player.player.NudgeMath.COARSE,
+    )
+
+    fun setNudgeSteps(fine: Boolean, steps: List<Long>?) {
+        val key = if (fine) "nudgeFine" else "nudgeCoarse"
+        sp.edit().apply { if (steps == null) remove(key) else putString(key, app.videobrowser.player.player.NudgeMath.encode(steps)) }.apply()
+    }
+
     var clipMinStars: Int
         get() = sp.getInt("clipMinStars", 0)
         set(v) = sp.edit().putInt("clipMinStars", v).apply()
@@ -120,9 +200,12 @@ object Prefs {
         get() = sp.getBoolean("showPrivateButton", true)
         set(v) = sp.edit().putBoolean("showPrivateButton", v).apply()
 
-    /** Private area: open with a fingerprint (the PIN still works). */
+    /**
+     * Private area: open with your face (or a fingerprint) first, the PIN only if that fails. On
+     * unless turned off in ⚙ Settings.
+     */
     var fingerprint: Boolean
-        get() = sp.getBoolean("fingerprint", false)
+        get() = sp.getBoolean("fingerprint", true)
         set(v) = sp.edit().putBoolean("fingerprint", v).apply()
 
     /** Private area: look through the whole phone for hidden videos (needs All files access). */
@@ -135,6 +218,16 @@ object Prefs {
     var tutorialMode: Boolean
         get() = sp.getBoolean("tutorialMode", false)
         set(v) = sp.edit().putBoolean("tutorialMode", v).apply()
+
+    /** 📱 Side by side: on a wide screen the player opens beside the library instead of over it. */
+    var sideBySide: Boolean
+        get() = sp.getBoolean("sideBySide", true)
+        set(v) = sp.edit().putBoolean("sideBySide", v).apply()
+
+    /** 🌙 Night sound: quiet talking louder, loud bangs softer (every video, until turned off). */
+    var nightSound: Boolean
+        get() = sp.getBoolean("nightSound", false)
+        set(v) = sp.edit().putBoolean("nightSound", v).apply()
 
     /** 📳 A light buzz for jumps, A and B, marks, picking videos. */
     var haptics: Boolean
@@ -155,7 +248,30 @@ object Prefs {
         get() = sp.getBoolean("wallRepeat", true)
         set(v) = sp.edit().putBoolean("wallRepeat", v).apply()
 
+    /** ⏭ While a video plays, jump over the breaks the scene catalog found between the action. */
+    var skipBreaks: Boolean
+        get() = sp.getBoolean("skipBreaks", false)
+        set(v) = sp.edit().putBoolean("skipBreaks", v).apply()
+
     /* ---------- gestures ---------- */
+
+    val libraryActions = listOf("favorite" to "Favorite", "queue" to "Add to queue", "next" to "Play next", "menu" to "Quick actions", "off" to "Off")
+
+    fun swipeAction(right: Boolean): String = if (right) sp.getString("librarySwipeRight", "favorite") ?: "favorite"
+        else sp.getString("librarySwipeLeft", "queue") ?: "queue"
+
+    fun setSwipeAction(right: Boolean, action: String) {
+        require(libraryActions.any { it.first == action })
+        sp.edit().putString(if (right) "librarySwipeRight" else "librarySwipeLeft", action).apply()
+    }
+
+    var panicTouch: Boolean
+        get() = sp.getBoolean("panicTouch", true)
+        set(v) = sp.edit().putBoolean("panicTouch", v).apply()
+
+    var compactClips: Boolean
+        get() = sp.getBoolean("compactClips", false)
+        set(v) = sp.edit().putBoolean("compactClips", v).apply()
 
     val jumpChoices = intArrayOf(0, 3, 5, 10, 15, 20, 30, 60, 90)
 
@@ -311,10 +427,11 @@ object Prefs {
 
     /** ⚙ Everything the Settings screen sets about gestures, playback, subtitles, the screen and clips. */
     private val settingKeys = listOf(
-        "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
+        "librarySwipeRight", "librarySwipeLeft", "compactClips", "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
-        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "wallTiles", "quickClipSecs", "wallRepeat",
+        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
+        "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
     )
 
     /**
@@ -322,7 +439,10 @@ object Prefs {
      * private area, watch history and screenshot blocking), and so does everything saved.
      */
     fun resetSettings() {
-        sp.edit().apply { settingKeys.forEach { remove(it) } }.apply()
+        sp.edit().apply {
+            settingKeys.forEach { remove(it) }
+            sp.all.keys.filter { it.startsWith("wallTiles:") }.forEach { remove(it) }
+        }.apply()
     }
 
     /** 💡 A tip on each screen, the first time it's used. */
@@ -350,9 +470,17 @@ object Prefs {
     var exportSize: Int
         get() = sp.getInt("exportSize", 1080)
         set(v) = sp.edit().putInt("exportSize", v).apply()
-    var exportQuality: Int
-        get() = sp.getInt("exportQuality", app.videobrowser.player.player.ExportPlan.STANDARD)
-        set(v) = sp.edit().putInt("exportQuality", v).apply()
+
+    /** 🧩 How much of the timeline screen's lower part the clips to add take (0.2..0.9), dragged on its divider. */
+    var timelineShelf: Float
+        get() = sp.getFloat("timelineShelf", 0.6f).coerceIn(TIMELINE_SHELF_MIN, TIMELINE_SHELF_MAX)
+        set(v) = sp.edit().putFloat("timelineShelf", v.coerceIn(TIMELINE_SHELF_MIN, TIMELINE_SHELF_MAX)).apply()
+    val DEFAULT_QUICK_TAGS = listOf(
+        "bj", "anal", "missionary", "doggy", "cowgirl", "reverse cowgirl", "spooning", "standing", "69",
+        "handjob", "eating out", "titjob", "facial", "creampie", "solo", "kissing", "foreplay", "threesome",
+    )
+    const val TIMELINE_SHELF_MIN = 0.2f
+    const val TIMELINE_SHELF_MAX = 0.9f
 
     /** 🧩 The timeline last built (an edit's id), in the main library and in private mode. */
     var timelineEdit: String

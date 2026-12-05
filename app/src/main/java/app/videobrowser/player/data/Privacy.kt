@@ -98,7 +98,11 @@ object Privacy {
 
     fun unlock(decoy: Boolean = false) { unlocked = true; leftAt = 0L; this.decoy = decoy }
 
+    /** Run when the private area locks (what the screens keep ready of it is dropped). */
+    @Volatile var lockHook: (() -> Unit)? = null
+
     fun lock() {
+        lockHook?.let { runCatching { it() } }
         unlocked = false
         leftAt = 0L
         decoy = false

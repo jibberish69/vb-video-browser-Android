@@ -48,6 +48,7 @@ object Store {
             runCatching { Codec.decodeEdits(text) }.getOrNull()?.forEach { edits[it.id] = it }
             runCatching { Codec.decodePlaylists(text) }.getOrNull()?.forEach { playlists[it.id] = it }
             runCatching { Codec.decodeDays(text) }.getOrNull()?.let { days.putAll(it) }
+            runCatching { Codec.decodeBin(text) }.getOrNull()?.let { bin.putAll(it) }
         }
     }
 
@@ -56,6 +57,9 @@ object Store {
      * then. One, set by the app as it starts (set again, not added to, so nothing old is kept).
      */
     @Volatile var privacyHook: (() -> Unit)? = null
+
+    /** ⏭ A video moved or renamed ([relocate]): told on the main thread (the play queue follows it). */
+    @Volatile var relocateHook: ((from: VideoRef, to: VideoRef, private: Boolean) -> Unit)? = null
     private fun privacyChanged() = main.post { privacyHook?.let { runCatching { it() } } }
 
     fun addListener(l: () -> Unit) { listeners += l }
@@ -75,7 +79,7 @@ object Store {
 
     private fun writeNow() {
         val target = file ?: return
-        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days) }
+        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin) }
         writer.execute {
             runCatching {
                 val tmp = File(target.parentFile, "$FILE.tmp")
@@ -112,6 +116,7 @@ object Store {
      * the clip wall and the lists still play it.
      */
     fun syncWithLibrary(videos: List<VideoRef>) {
+        lastLibrary = videos
         var any = false
         synchronized(this) {
             val byKey = videos.associateBy { it.key }
@@ -147,6 +152,9 @@ object Store {
         if (any) changed()
     }
 
+    /** The library as last read: what a restored backup's videos are matched against (by name and size). */
+    @Volatile private var lastLibrary: List<VideoRef>? = null
+
     fun position(key: String): Long = get(key)?.pos ?: 0
 
     /** ⚙ Privacy → Don't keep watch history: no resume points, views or play time. */
@@ -159,7 +167,10 @@ object Store {
         if (!keepHistory() || builtIn(ref)) return
         val r = touch(ref)
         // Near the end counts as finished, so the next play starts at the beginning.
-        r.pos = if (durationMs > 0 && pos > durationMs - 10_000) 0 else pos
+        val finished = durationMs > 0 && pos > durationMs - 10_000
+        r.pos = if (finished) 0 else pos
+        // Watched to the end: really played up to it (opening a ten-second video and leaving isn't that).
+        if (finished && pos > 0 && pos >= durationMs * 9 / 10) r.done = System.currentTimeMillis()
         if (durationMs > 0 && r.ref.durationMs <= 0) r.ref = r.ref.copy(durationMs = durationMs)
         changed()
     }
@@ -191,6 +202,48 @@ object Store {
     fun dayTotals(): Map<String, Long> = HashMap(days)
 
     fun isFavorite(key: String) = get(key)?.fav == true
+
+    /** ⏱ The speed [ref] plays at next time it opens. */
+    fun setSpeed(ref: VideoRef, speed: Float) {
+        if (!keepHistory() || builtIn(ref)) return
+        val r = touch(ref)
+        if (r.speed == speed) return
+        r.speed = speed
+        changed()
+    }
+    /** The speed chosen for the video, or null when none was (it starts at the usual speed). */
+    fun speed(key: String): Float? = get(key)?.speed?.takeIf { it > 0f }
+
+    /** 🏷 A video's own tags, and every tag videos carry (most used first), for this area. */
+    fun tags(key: String): List<String> = get(key)?.tags ?: emptyList()
+    fun setTags(ref: VideoRef, tags: Collection<String>) {
+        touch(ref).tags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        changed()
+    }
+    fun videoTags(private: Boolean): List<Pair<String, Int>> = synchronized(this) {
+        // 🎭 Under the decoy PIN the private area looks empty: no tags of its videos, no counts.
+        if (private && Privacy.decoy) return emptyList()
+        records.values.filter { (it.ref.key in privateKeys) == private }.flatMap { it.tags }
+            .groupingBy { it }.eachCount().toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase() })
+    }
+
+    /** 🧾 Notes what was done to [ref]'s file (kept short: the last twenty). */
+    fun addLog(ref: VideoRef, what: String, at: Long = System.currentTimeMillis()) {
+        synchronized(this) {
+            val l = touch(ref).log
+            l += "$at|$what"
+            while (l.size > 20) l.removeAt(0)
+        }
+        changed()
+    }
+    fun log(key: String): List<Pair<Long, String>> = synchronized(this) {
+        records[key]?.log?.mapNotNull { s -> val i = s.indexOf('|'); if (i <= 0) null else (s.substring(0, i).toLongOrNull() ?: return@mapNotNull null) to s.substring(i + 1) } ?: emptyList()
+    }
+
+    /** ✏ A video's file was renamed or moved: screens showing it follow (besides [relocateHook]). */
+    private val relocateListeners = java.util.concurrent.CopyOnWriteArrayList<(VideoRef, VideoRef) -> Unit>()
+    fun addRelocateListener(l: (VideoRef, VideoRef) -> Unit) { relocateListeners += l }
+    fun removeRelocateListener(l: (VideoRef, VideoRef) -> Unit) { relocateListeners -= l }
 
     fun setFavorite(ref: VideoRef, fav: Boolean) {
         touch(ref).fav = fav
@@ -261,6 +314,32 @@ object Store {
         return c
     }
 
+    /** ↩ A clip put back as it was (a delete undone); nothing if the video has one with its id. */
+    fun putClip(ref: VideoRef, clip: Clip) {
+        synchronized(this) {
+            val list = touch(ref).clips
+            if (list.any { it.id == clip.id }) return
+            list += clip
+        }
+        changed()
+    }
+
+    /* ---------- ✂ parts marked to remove ---------- */
+
+    @Synchronized
+    fun removals(key: String): List<LongRange> = records[key]?.removals?.toList().orEmpty()
+
+    /** ✂ The stretches of [ref] marked to remove (kept, like marks, until applied or taken back). */
+    fun setRemovals(ref: VideoRef, parts: List<LongRange>) {
+        if (builtIn(ref)) return
+        synchronized(this) {
+            if (parts.isEmpty() && records[ref.key] == null) return
+            val r = touch(ref)
+            r.removals.clear(); r.removals.addAll(parts.filter { it.last > it.first && it.first >= 0 })
+        }
+        changed()
+    }
+
     /* ---------- 📍 marks ---------- */
 
     @Synchronized
@@ -316,6 +395,109 @@ object Store {
         }
         changed()
         privacyChanged()
+    }
+
+    /**
+     * 🗜 🔄 ✂ A new file made from [from]: what was saved for it goes with the new one ([to]), its
+     * times moved back by [offsetMs] and only what's within [offsetMs]..[endMs] (a trimmed file);
+     * [turned]: 🔄 the file itself now has the turn asked for, so the picture's own turn comes off
+     * (never an opposite one added); [baked]: the picture was made anew as VB Player shows it
+     * (shape, turn and mirror are in the file), so none of them applies again.
+     */
+    fun carryOver(from: VideoRef, to: VideoRef, offsetMs: Long = 0, endMs: Long = Long.MAX_VALUE, turned: Boolean = false, baked: Boolean = false) =
+        carryOverKept(from, to, listOf(offsetMs..endMs), turned, baked)
+
+    /** As [carryOver], for a file made of several [kept] parts of the video (a stretch cut out): times move to where they are now. */
+    fun carryOverKept(from: VideoRef, to: VideoRef, kept: List<LongRange>, turned: Boolean = false, baked: Boolean = false) {
+        val km = app.videobrowser.player.player.KeptMath
+        synchronized(this) {
+            val src = records[from.key] ?: return
+            val dst = touch(to)
+            for (c in src.clips) km.mapSpan(kept, c.start, c.end)?.let { (s, e) ->
+                dst.clips += c.copy(id = UUID.randomUUID().toString().substring(0, 8), start = s, end = e)
+            }
+            for (m in src.marks) km.map(kept, m)?.let { at -> MarkMath.add(dst.marks, at)?.let { dst.marks.clear(); dst.marks.addAll(it) } }
+            dst.fav = dst.fav || src.fav
+            dst.views = maxOf(dst.views, src.views)
+            dst.playMs = maxOf(dst.playMs, src.playMs)
+            km.map(kept, src.pos)?.let { dst.pos = it }
+            dst.last = maxOf(dst.last, src.last)
+            // ✓ Watched to the end stays so for the whole video made anew (shrunk or turned); a cut one is a different video.
+            if (kept.size == 1 && kept[0].first <= 0 && kept[0].last == Long.MAX_VALUE) dst.done = maxOf(dst.done, src.done)
+            if (isPrivate(to.key)) dst.vaultFolder = src.vaultFolder
+            dst.sound = src.sound
+            dst.speed = src.speed
+            dst.tags = (dst.tags + src.tags).distinctBy { it.lowercase() }
+            src.log.filter { it !in dst.log }.let { dst.log.addAll(it) }
+            dst.look = when {
+                baked -> Look()
+                turned -> src.look.copy(turn = 0)
+                else -> src.look
+            }
+        }
+        changed()
+    }
+
+    /* ---------- 🗑 Recently deleted ---------- */
+
+    /**
+     * 🗑 What was saved for videos now in Android's Recently deleted, by key: their clips, marks,
+     * history and favorite come back when they're restored. (Edits and playlists let them go, as
+     * for any deleted video.)
+     */
+    private val bin = LinkedHashMap<String, VideoRecord>()
+    /** 🗑 When each was set aside (this run only): a library read that started earlier can't tell it was restored. */
+    private val binAt = HashMap<String, Long>()
+
+    /** 🗑 [refs] went to Recently deleted: what was saved for them is set aside, and they're forgotten. */
+    fun toBin(refs: Collection<VideoRef>) {
+        val now = System.currentTimeMillis()
+        synchronized(this) { for (r in refs) records[r.key]?.let { bin[r.key] = it; binAt[r.key] = now } }
+        forget(refs)
+    }
+
+    /** 🗑 [refs] were restored: what was set aside for them comes back (joined with anything saved since). */
+    fun fromBin(refs: Collection<VideoRef>) {
+        synchronized(this) {
+            for (r in refs) {
+                binAt.remove(r.key)
+                val kept = bin.remove(r.key) ?: continue
+                kept.ref = r
+                val now = records[r.key]
+                if (now == null) records[r.key] = kept else absorb(now, kept)
+            }
+        }
+        changed()
+    }
+
+    /**
+     * 🗑 Videos back in the library (restored from the phone's own trash or gallery) get what was set
+     * aside for them, without opening Recently deleted. [readSince]: when the library read started, so a
+     * read already under way when a video was deleted doesn't bring its record straight back.
+     */
+    fun restoredToLibrary(videos: List<VideoRef>, readSince: Long) {
+        val back = synchronized(this) { videos.filter { it.key in bin && (binAt[it.key] ?: 0L) < readSince } }
+        if (back.isNotEmpty()) fromBin(back)
+    }
+
+    /** 🗑 Whether something is set aside for [key] in the bin. */
+    @Synchronized
+    fun inBin(key: String) = key in bin
+
+    /** 🗑 Deleted for good (or no longer in Recently deleted): what was set aside for these goes too. */
+    fun dropFromBin(keys: Collection<String>) {
+        synchronized(this) { keys.forEach { bin.remove(it); binAt.remove(it) } }
+        changed()
+    }
+
+    /**
+     * 🗑 Keeps only what's set aside for videos still in Recently deleted ([present]: their keys). Only
+     * what was set aside before [binnedBefore] (when the reads began) can go: a video deleted while
+     * they ran is in neither, yet still there to restore.
+     */
+    fun keepInBinOnly(present: Set<String>, binnedBefore: Long = Long.MAX_VALUE) {
+        val gone = synchronized(this) { bin.keys.filter { it !in present && (binAt[it] ?: 0L) < binnedBefore } }
+        if (gone.isNotEmpty()) dropFromBin(gone)
     }
 
     fun deleteClip(key: String, id: String) {
@@ -401,8 +583,22 @@ object Store {
 
     /** Edits of normal videos, or (private = true) the ones with a private video; last changed first. */
     @Synchronized
-    fun edits(private: Boolean = false): List<Edit> = if (private && Privacy.decoy) emptyList() else
-        edits.values.filter { isPrivateEdit(it) == private }.sortedWith(compareByDescending<Edit> { it.updated }.thenByDescending { it.created })
+    fun edits(private: Boolean = false, sourceUri: String? = null): List<Edit> {
+        if (private && Privacy.decoy) return emptyList()
+        val visible = edits.values.filter { isPrivateEdit(it) == private }
+        var result = visible
+        if (sourceUri != null) {
+            // If playback renewed a PC link, the edit has followed it to its new address.
+            var uri: String = sourceUri
+            val visited = mutableSetOf(uri)
+            do {
+                result = visible.filter { edit -> edit.parts.any { it.video.uri == uri } }
+                if (result.isNotEmpty()) break
+                uri = movedUris[uri] ?: break
+            } while (visited.add(uri))
+        }
+        return result.sortedWith(compareByDescending<Edit> { it.updated }.thenByDescending { it.created })
+    }
 
     @Synchronized
     fun edit(id: String): Edit? = edits[id]
@@ -430,9 +626,9 @@ object Store {
 
     /** Clips from normal videos, or (private = true) only from private ones. */
     @Synchronized
-    fun allClips(private: Boolean = false): List<ClipRef> = if (private && Privacy.decoy) emptyList() else
+    fun allClips(private: Boolean = false, withOff: Boolean = false): List<ClipRef> = if (private && Privacy.decoy) emptyList() else
         records.values.filter { (it.ref.key in privateKeys) == private }
-            .flatMap { r -> r.clips.filter { it.on }.map { ClipRef(r.ref, it) } }
+            .flatMap { r -> r.clips.filter { withOff || it.on }.map { ClipRef(r.ref, it) } }
             .sortedByDescending { it.clip.created }
 
     /** 🏷 Every tag on these clips (normal ones, or private ones), with how many clips have it, most used first. */
@@ -449,6 +645,13 @@ object Store {
 
     @Synchronized
     fun isPrivate(key: String) = key in privateKeys
+
+    /**
+     * The names (lower case) of every hidden video, whatever its size: for lists that know videos
+     * only by name (the PC's), so a hidden one is never shown there. The same under the decoy PIN.
+     */
+    @Synchronized
+    fun privateNames(): Set<String> = privateKeys.mapTo(HashSet()) { it.substringBeforeLast('|') }
 
     /** ✏ Renamed or moved videos, since VB Player started: old key to new key, old address to new address. */
     private val movedKeys = HashMap<String, String>()
@@ -477,13 +680,25 @@ object Store {
     @Synchronized
     fun isPrivateUri(uri: String): Boolean = records.values.any { it.ref.uri == uri && it.ref.key in privateKeys }
 
+    fun vaultFolders(): List<String> = synchronized(this) {
+        if (!Privacy.unlocked || Privacy.decoy) emptyList()
+        else privateKeys.mapNotNull { records[it]?.vaultFolder?.takeIf(String::isNotBlank) }.distinct().sortedBy { it.lowercase() }
+    }
+
+    fun fileInVaultFolder(refs: Collection<VideoRef>, folder: String) {
+        if (!Privacy.unlocked || Privacy.decoy) return
+        val name = folder.trim().take(80)
+        synchronized(this) { refs.filter { it.key in privateKeys }.forEach { touch(it).vaultFolder = name } }
+        changed()
+    }
+
     /** Moves videos into (or out of) the private area. */
     fun setPrivate(refs: Collection<VideoRef>, private: Boolean) {
         var any = false
         synchronized(this) {
             for (r in refs) {
                 any = if (private) privateKeys.add(r.key) or any else privateKeys.remove(r.key) or any
-                if (private) touch(r)
+                if (private) touch(r) else records[r.key]?.vaultFolder = ""
             }
         }
         if (any) { changed(); privacyChanged() }
@@ -506,7 +721,10 @@ object Store {
                 else -> records[to.key] = VideoRecord(to)
             }
             privateKeys.remove(from.key)
-            if (private) privateKeys.add(to.key) else privateKeys.remove(to.key)
+            if (private) privateKeys.add(to.key) else {
+                privateKeys.remove(to.key)
+                records[to.key]?.vaultFolder = ""
+            }
             for ((id, e) in edits.entries.toList()) {
                 if (e.parts.none { it.video.key == from.key }) continue
                 edits[id] = e.copy(parts = e.parts.map { p -> if (p.video.key == from.key) p.copy(video = to) else p })
@@ -517,6 +735,8 @@ object Store {
                 playlists[id] = p.copy(videos = p.videos.map { v -> if (v.key == from.key) to else v }.distinctBy { it.key }, private = p.private || private)
             }
         }
+        relocateHook?.let { h -> main.post { runCatching { h(from, to, private) } } }
+        main.post { relocateListeners.forEach { l -> runCatching { l(from, to) } } }
         changed()
         privacyChanged()
     }
@@ -538,6 +758,72 @@ object Store {
         if (into.subs.isEmpty() && from.subs.isNotEmpty()) { into.subs = from.subs; into.subsShiftMs = from.subsShiftMs }
         if (into.look.isPlain) into.look = from.look
         if (into.sound == 0) into.sound = from.sound
+        if (into.speed == 0f) into.speed = from.speed
+        if (into.vaultFolder.isEmpty()) into.vaultFolder = from.vaultFolder
+        into.tags = (into.tags + from.tags).distinctBy { it.lowercase() }
+        from.log.filter { it !in into.log }.let { into.log.addAll(it); into.log.sortBy { s -> s.substringBefore('|').toLongOrNull() ?: 0 } }
+    }
+
+    /* ---------- 💾 backup ---------- */
+
+    /** How many videos, edits and playlists a backup or a restore held. */
+    class BackupCount(val videos: Int, val edits: Int, val playlists: Int)
+
+    /**
+     * 💾 Everything saved about the videos (clips, marks, favorites, history, edits and timelines,
+     * playlists), as text to keep in a file. The private area's only with [withPrivate] (it's
+     * unlocked). The videos themselves aren't in it: a backup is matched to them by name and size.
+     */
+    @Synchronized
+    fun backupText(withPrivate: Boolean): String {
+        val recs = records.filter { withPrivate || it.key !in privateKeys }
+        val eds = edits.values.filter { withPrivate || !isPrivateEdit(it) }
+        val lists = playlists.values.filter { withPrivate || (!it.private && it.videos.none { v -> v.key in privateKeys }) }
+        return Codec.encode(recs, if (withPrivate) privateKeys else emptySet(), eds, lists, days)
+    }
+
+    @Synchronized
+    fun backupCount(withPrivate: Boolean) = BackupCount(
+        records.count { withPrivate || it.key !in privateKeys },
+        edits.values.count { withPrivate || !isPrivateEdit(it) },
+        playlists.values.count { withPrivate || !it.private },
+    )
+
+    /**
+     * 💾 A backup read back in. Nothing here is taken away: clips and marks are added to what a
+     * video has, the higher views and play time are kept, edits and playlists not here yet are
+     * added, and what was private in the backup is private here. Null if [text] isn't a backup.
+     */
+    fun restore(text: String): BackupCount? {
+        val recs = runCatching { Codec.decode(text) }.getOrNull() ?: return null
+        val priv = runCatching { Codec.decodePrivate(text) }.getOrDefault(emptySet())
+        val eds = runCatching { Codec.decodeEdits(text) }.getOrDefault(emptyList())
+        val lists = runCatching { Codec.decodePlaylists(text) }.getOrDefault(emptyList())
+        val dayMs = runCatching { Codec.decodeDays(text) }.getOrDefault(emptyMap())
+        if (recs.isEmpty() && eds.isEmpty() && lists.isEmpty()) return null
+        var e = 0
+        var p = 0
+        synchronized(this) {
+            for ((key, r) in recs) {
+                val have = records[key]
+                if (have == null) { records[key] = r; continue }
+                val views = maxOf(have.views, r.views)
+                val play = maxOf(have.playMs, r.playMs)
+                absorb(have, r)
+                have.views = views
+                have.playMs = play
+            }
+            privateKeys.addAll(priv)
+            records.filterKeys { it !in privateKeys }.values.forEach { it.vaultFolder = "" }
+            for (x in eds) if (x.id !in edits) { edits[x.id] = x; e++ }
+            for (x in lists) if (x.id !in playlists) { playlists[x.id] = x; p++ }
+            for ((d, ms) in dayMs) days[d] = maxOf(days[d] ?: 0L, ms)
+        }
+        // From another phone or install: the same videos have other addresses here.
+        lastLibrary?.let { syncWithLibrary(it) }
+        changed()
+        privacyChanged()
+        return BackupCount(recs.size, e, p)
     }
 
     /** Forgets resume points, views and play time; keeps favorites and clips. */
@@ -547,9 +833,12 @@ object Store {
             val it = records.values.iterator()
             while (it.hasNext()) {
                 val r = it.next()
-                r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0
-                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.ref.key !in privateKeys) it.remove()
+                r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0
+                // 🏷 ⏱ Tags, a chosen speed and the file's history aren't watch history: their records stay.
+                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.removals.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.tags.isEmpty() && r.speed == 0f && r.log.isEmpty() && r.ref.key !in privateKeys) it.remove()
             }
+            // 🗑 And the videos waiting in Recently deleted: restoring one doesn't bring its history back.
+            for (r in bin.values) { r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0 }
         }
         changed()
     }
@@ -562,6 +851,7 @@ object Store {
         edits.clear()
         playlists.clear()
         days.clear()
+        bin.clear()
         movedKeys.clear()
         movedUris.clear()
         file = null
@@ -569,7 +859,7 @@ object Store {
 
     /** JSON in and out, kept apart so it can be tested on its own. */
     object Codec {
-        private fun putRef(o: JSONObject, ref: VideoRef): JSONObject {
+        internal fun putRef(o: JSONObject, ref: VideoRef): JSONObject {
             o.put("uri", ref.uri)
             o.put("name", ref.name)
             o.put("size", ref.size)
@@ -582,7 +872,7 @@ object Store {
             return o
         }
 
-        private fun refOf(o: JSONObject) = VideoRef(
+        internal fun refOf(o: JSONObject) = VideoRef(
             uri = o.optString("uri"),
             name = o.optString("name"),
             size = o.optLong("size", -1),
@@ -600,51 +890,35 @@ object Store {
             Zoom(it.optDouble("s", 1.0).toFloat(), it.optDouble("x", 0.5).toFloat(), it.optDouble("y", 0.5).toFloat())
         }
 
-        fun encode(records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(), playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap()): String {
-            val vids = JSONObject()
-            for ((key, r) in records) {
-                val o = putRef(JSONObject(), r.ref)
-                o.put("pos", r.pos)
-                o.put("last", r.last)
-                o.put("views", r.views)
-                o.put("fav", r.fav)
-                o.put("playMs", r.playMs)
-                if (r.loopClips) o.put("loopClips", true)
-                if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
-                if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
-                if (r.sound > 0) o.put("sound", r.sound)
-                if (r.marks.isNotEmpty()) o.put("marks", JSONArray(r.marks))
-                val clips = JSONArray()
-                for (c in r.clips) {
-                    val co = JSONObject()
-                    co.put("id", c.id)
-                    co.put("start", c.start)
-                    co.put("end", c.end)
-                    co.put("repeat", c.repeat)
-                    co.put("rating", c.rating)
-                    co.put("on", c.on)
-                    co.put("created", c.created)
-                    if (c.name.isNotEmpty()) co.put("name", c.name)
-                    if (c.tags.isNotEmpty()) co.put("tags", JSONArray(c.tags))
-                    c.zoom?.let { z -> co.put("zoom", zoomJson(z)) }
-                    clips.put(co)
-                }
-                o.put("clips", clips)
-                vids.put(key, o)
-            }
+        fun encode(
+            records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(),
+            playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap(), bin: Map<String, VideoRecord> = emptyMap(),
+        ): String {
+            val vids = videosJson(records)
             val ed = JSONArray()
             for (e in edits) {
                 val parts = JSONArray()
                 for (p in e.parts) {
                     val po = JSONObject().put("v", putRef(JSONObject(), p.video)).put("start", p.start).put("end", p.end)
                     if (p.speed != 1f) po.put("speed", p.speed.toDouble())
+                    if (p.volume != 1f) po.put("vol", p.volume.toDouble())
                     p.zoom?.let { po.put("zoom", zoomJson(it)) }
                     parts.put(po)
                 }
                 ed.put(
                     JSONObject().put("id", e.id).put("name", e.name).put("loop", e.loop)
                         .put("created", e.created).put("updated", e.updated).put("parts", parts)
-                        .apply { if (e.fadeMs > 0) put("fade", e.fadeMs) },
+                        .apply {
+                            if (e.layers.active) put("layers", JSONObject().apply {
+                                put("title", e.layers.title)
+                                put("music", e.layers.music)
+                                put("volume", e.layers.musicVolume.toDouble())
+                                put("captions", JSONArray().apply {
+                                    e.layers.captions.forEach { c -> put(JSONArray().put(c.startMs).put(c.endMs).put(c.text)) }
+                                })
+                            })
+                        }
+                        .apply { if (e.fadeMs > 0) put("fade", e.fadeMs); if (e.blend) put("blend", true) },
                 )
             }
             val pl = JSONArray()
@@ -657,7 +931,53 @@ object Store {
                 )
             }
             return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
-                .put("edits", ed).put("playlists", pl).put("days", JSONObject().apply { days.forEach { (d, ms) -> put(d, ms) } }).toString()
+                .put("edits", ed).put("playlists", pl).put("days", JSONObject().apply { days.forEach { (d, ms) -> put(d, ms) } })
+                .apply { if (bin.isNotEmpty()) put("bin", videosJson(bin)) }.toString()
+        }
+
+        internal fun clipsJson(clips: List<Clip>, includeEmptyLabels: Boolean = false): JSONArray =
+            JSONArray().apply {
+                for (clip in clips) {
+                    val item = JSONObject().put("id", clip.id).put("start", clip.start).put("end", clip.end)
+                        .put("repeat", clip.repeat).put("rating", clip.rating).put("on", clip.on).put("created", clip.created)
+                    if (includeEmptyLabels || clip.name.isNotEmpty()) item.put("name", clip.name)
+                    if (includeEmptyLabels || clip.tags.isNotEmpty()) item.put("tags", JSONArray(clip.tags))
+                    clip.zoom?.let { item.put("zoom", zoomJson(it)) }
+                    put(item)
+                }
+            }
+
+        /** Each video's saved record, by key. */
+        private fun videosJson(records: Map<String, VideoRecord>): JSONObject {
+            val vids = JSONObject()
+            for ((key, r) in records) {
+                val o = putRef(JSONObject(), r.ref)
+                o.put("pos", r.pos)
+                o.put("last", r.last)
+                o.put("views", r.views)
+                o.put("fav", r.fav)
+                o.put("playMs", r.playMs)
+                if (r.done > 0) o.put("done", r.done)
+                if (r.speed > 0f) o.put("speed", r.speed.toDouble())
+                if (r.tags.isNotEmpty()) o.put("tags", JSONArray(r.tags))
+                if (r.vaultFolder.isNotEmpty()) o.put("vaultFolder", r.vaultFolder)
+                if (r.log.isNotEmpty()) o.put("log", JSONArray(r.log))
+                if (r.loopClips) o.put("loopClips", true)
+                if (r.subs.isNotEmpty()) o.put("subs", r.subs).put("subsShift", r.subsShiftMs)
+                if (!r.look.isPlain) o.put("look", JSONObject().put("shape", r.look.shape).put("turn", r.look.turn).put("mirror", r.look.mirror))
+                if (r.sound > 0) o.put("sound", r.sound)
+                if (r.marks.isNotEmpty()) o.put("marks", JSONArray(r.marks))
+                if (r.removals.isNotEmpty()) o.put("removals", JSONArray(r.removals.map { JSONArray(listOf(it.first, it.last)) }))
+                o.put("clips", clipsJson(r.clips))
+                vids.put(key, o)
+            }
+            return vids
+        }
+
+        /** 🗑 What's set aside for videos in Recently deleted, read like the videos themselves. */
+        fun decodeBin(text: String): Map<String, VideoRecord> {
+            val o = JSONObject(text).optJSONObject("bin") ?: return emptyMap()
+            return decode(JSONObject().put("videos", o).toString())
         }
 
         fun decodeDays(text: String): Map<String, Long> {
@@ -696,6 +1016,7 @@ object Store {
                         start = p.optLong("start"),
                         end = p.optLong("end"),
                         speed = p.optDouble("speed", 1.0).toFloat(),
+                        volume = p.optDouble("vol", 1.0).toFloat().coerceIn(0f, 2f),
                         zoom = zoomOf(p.optJSONObject("zoom")),
                     )
                 }
@@ -708,6 +1029,22 @@ object Store {
                     created = o.optLong("created"),
                     updated = o.optLong("updated"),
                     fadeMs = o.optLong("fade").coerceIn(0, EditPlan.MAX_FADE_MS),
+                    blend = o.optBoolean("blend"),
+                    layers = o.optJSONObject("layers")?.let { layers ->
+                        val cues = layers.optJSONArray("captions") ?: JSONArray()
+                        TimelineLayers(
+                            title = layers.optString("title").take(120),
+                            captions = (0 until minOf(cues.length(), 200)).mapNotNull { j ->
+                                val cue = cues.optJSONArray(j) ?: return@mapNotNull null
+                                val a = cue.optLong(0, -1)
+                                val b = cue.optLong(1, -1)
+                                val text = cue.optString(2).trim().take(400)
+                                if (a >= 0 && a < b && text.isNotBlank()) TimedCaption(a, b, text) else null
+                            },
+                            music = layers.optString("music").takeIf { it.startsWith("content://") }.orEmpty(),
+                            musicVolume = layers.optDouble("volume", 0.3).toFloat().coerceIn(0f, 1f),
+                        )
+                    } ?: TimelineLayers(),
                 )
             }
             return out
@@ -749,6 +1086,11 @@ object Store {
                     views = o.optInt("views"),
                     fav = o.optBoolean("fav"),
                     playMs = o.optLong("playMs"),
+                    done = o.optLong("done"),
+                    speed = o.optDouble("speed", 0.0).toFloat().takeIf { it in 0.1f..8f } ?: 0f,
+                    tags = o.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
+                    vaultFolder = o.optString("vaultFolder").take(80),
+                    log = o.optJSONArray("log")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toMutableList() } ?: mutableListOf(),
                     clips = clips,
                     loopClips = o.optBoolean("loopClips"),
                     subs = o.optString("subs"),
@@ -756,6 +1098,9 @@ object Store {
                     look = o.optJSONObject("look")?.let { l -> Look(l.optString("shape"), l.optInt("turn"), l.optBoolean("mirror")) } ?: Look(),
                     sound = o.optInt("sound"),
                     marks = o.optJSONArray("marks")?.let { a -> (0 until a.length()).map { a.optLong(it) }.filter { it >= 0 }.sorted().toMutableList() } ?: mutableListOf(),
+                    removals = o.optJSONArray("removals")?.let { a -> (0 until a.length()).mapNotNull { i ->
+                        a.optJSONArray(i)?.let { p -> p.optLong(0, -1)..p.optLong(1, -1) }?.takeIf { it.first >= 0 && it.last > it.first }
+                    }.toMutableList() } ?: mutableListOf(),
                 )
             }
             return out

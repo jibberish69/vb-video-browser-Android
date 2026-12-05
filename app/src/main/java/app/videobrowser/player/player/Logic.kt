@@ -49,6 +49,64 @@ object TileMath {
         }
     }
 
+    /** An upright picture (a phone held up): narrower than this, two can share a place side by side. */
+    const val TALL_ASPECT = 0.8f
+
+    /** Two upright videos pair up unless that shows less than this share of the picture the usual grid shows. */
+    const val PAIR_MIN_SHARE = 0.85
+
+    /**
+     * 📱📱 Which videos share a place: each upright one ([aspects] below [TALL_ASPECT]) joins the
+     * first upright one still on its own; the rest have a place each. In screen order of first member.
+     */
+    fun pairs(aspects: List<Float>): List<List<Int>> {
+        val out = ArrayList<MutableList<Int>>()
+        var open: MutableList<Int>? = null
+        aspects.forEachIndexed { i, a ->
+            if (a > 0f && a < TALL_ASPECT) {
+                val o = open
+                if (o != null) { o += i; open = null } else out += mutableListOf(i).also { open = it }
+            } else out += mutableListOf(i)
+        }
+        return out
+    }
+
+    /** How much of [b] a picture of [aspect] (width / height) fills, fitted inside. */
+    fun shownArea(b: Box, aspect: Float): Double {
+        if (b.width <= 0 || b.height <= 0 || aspect <= 0f) return 0.0
+        val pw = min(b.width.toDouble(), b.height * aspect.toDouble())
+        return pw * (pw / aspect)
+    }
+
+    /**
+     * [layout], but two upright videos share one place side by side (no two tall black boxes),
+     * unless that shows much less picture in all ([PAIR_MIN_SHARE]). [aspects]: each video's shape as shown, 0 when not known yet.
+     * Two videos keep their own split (and divider).
+     */
+    fun layoutPaired(aspects: List<Float>, w: Int, h: Int, split: Float, gap: Int, gridUpright: Boolean): List<Box> {
+        val n = aspects.size
+        val plain = layout(n, w, h, split, gap, gridUpright)
+        if (n < 3) return plain
+        val slots = pairs(aspects)
+        if (slots.size == n) return plain
+        val places = layout(slots.size, w, h, split, gap, gridUpright)
+        val paired = arrayOfNulls<Box>(n)
+        slots.forEachIndexed { s, members ->
+            val b = places[s]
+            if (members.size == 1) paired[members[0]] = b
+            else {
+                val mid = b.left + (b.width - gap) / 2
+                paired[members[0]] = Box(b.left, b.top, mid, b.bottom)
+                paired[members[1]] = Box(mid + gap, b.top, b.right, b.bottom)
+            }
+        }
+        val shape = { i: Int -> aspects[i].takeIf { it > 0f } ?: (16f / 9f) }
+        val pairedArea = (0 until n).sumOf { shownArea(paired[it]!!, shape(it)) }
+        val plainArea = (0 until n).sumOf { shownArea(plain[it], shape(it)) }
+        // Pairing is wanted (no tall black boxes), even at a little less picture in all; not at much less.
+        return if (pairedArea >= plainArea * PAIR_MIN_SHARE) paired.map { it!! } else plain
+    }
+
     /** Columns for [n] videos in [w]×[h]: the most room for a 16:9 picture in each; fewer empty cells on a tie. */
     fun columnsFor(n: Int, w: Int, h: Int, gap: Int): Int {
         var best = 1
@@ -269,6 +327,16 @@ class ZoomState {
  * Clip wall order: shuffled, every clip once before any repeats, and not a video that is
  * already on screen when that can be avoided.
  */
+/** ▦ Small rules of the clip wall. */
+object WallMath {
+    /** A sideways swipe on a wall tile moves it on once it's gone a quarter of the tile's width. */
+    fun skips(dx: Float, width: Int): Boolean = width > 0 && kotlin.math.abs(dx) >= width * 0.25f
+
+    /** How many tiles a wall starts with: what this playlist had last ([remembered], 0 if none), else [usual]; never more than the clips. */
+    fun startTiles(remembered: Int, usual: Int, clips: Int, max: Int): Int =
+        minOf((if (remembered > 0) remembered else usual).coerceIn(1, max), clips)
+}
+
 class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private val shuffle: Boolean = true, private val random: java.util.Random = java.util.Random()) {
     private var all = items.toList()
     private var list = order()
@@ -385,6 +453,23 @@ object ClipPlan {
  * part is in the video's own time from the part's start.
  */
 object EditPlan {
+    /**
+     * ✨ A highlight reel's parts: from [before] ms before each of [marks] to [after] ms after it,
+     * within the video ([durationMs], 0 if not known), in time order; moments that overlap or touch
+     * are joined into one part.
+     */
+    fun highlights(marks: List<Long>, durationMs: Long, before: Long, after: Long): List<Pair<Long, Long>> {
+        val out = ArrayList<LongArray>()
+        for (m in marks.sorted()) {
+            val s = maxOf(0L, m - before)
+            val e = (m + after).let { if (durationMs > 0) minOf(it, durationMs) else it }
+            if (e - s < MIN_PART_MS) continue
+            val last = out.lastOrNull()
+            if (last != null && s <= last[1]) last[1] = maxOf(last[1], e) else out += longArrayOf(s, e)
+        }
+        return out.map { it[0] to it[1] }
+    }
+
     /** Shortest part worth keeping (as for clips). */
     const val MIN_PART_MS = ClipPlan.MIN_CLIP_MS
 
@@ -401,6 +486,46 @@ object EditPlan {
 
     /** 🌗 Fades to choose from between parts: none, quick, gentle. */
     val fades = listOf(0L to "No fade (a straight cut)", 400L to "Quick fade", 1_000L to "Gentle fade")
+
+    /** 🔀 Between parts: through black ([fades]), or blended one into the next (true), with its length. */
+    val betweenParts = listOf(
+        Triple(0L, false, "No fade (a straight cut)"), Triple(400L, false, "Quick fade through black"), Triple(1_000L, false, "Gentle fade through black"),
+        Triple(500L, true, "🔀 Quick blend, one into the next (in the saved video; a fade here)"),
+        Triple(1_000L, true, "🔀 Gentle blend, one into the next (in the saved video; a fade here)"),
+    )
+
+    /**
+     * 🔀 Blended parts overlap by [blendMs] (at most half of either part next to it): when each
+     * starts in the saved video, in ms, from their [lengths] as they play.
+     */
+    fun blendStarts(lengths: List<Long>, blendMs: Long): List<Long> {
+        val out = ArrayList<Long>(lengths.size)
+        var at = 0L
+        lengths.forEachIndexed { i, len ->
+            if (i > 0) at -= blendOf(lengths, i, blendMs)
+            out += at
+            at += len
+        }
+        return out
+    }
+
+    /** 🔀 How long parts [i] − 1 and [i] overlap: [blendMs], but at most half of either. */
+    fun blendOf(lengths: List<Long>, i: Int, blendMs: Long): Long =
+        if (i <= 0 || i >= lengths.size) 0L else minOf(blendMs, lengths[i - 1] / 2, lengths[i] / 2).coerceAtLeast(0)
+
+    /** 🔀 How much of part [i] shows (and is heard), 0–1, at [atMs] into it: rising over its overlap with the one before, falling over the one after. */
+    fun blendWeight(lengths: List<Long>, i: Int, atMs: Long, blendMs: Long): Float {
+        val len = lengths[i]
+        val inMs = blendOf(lengths, i, blendMs)
+        val outMs = blendOf(lengths, i + 1, blendMs)
+        val rise = if (inMs > 0) atMs.toFloat() / inMs else 1f
+        val fall = if (outMs > 0) (len - atMs).toFloat() / outMs else 1f
+        return minOf(rise, fall).coerceIn(0f, 1f)
+    }
+
+    /** 🔀 How long the saved video of blended parts is. */
+    fun blendTotal(lengths: List<Long>, blendMs: Long): Long =
+        if (lengths.isEmpty()) 0L else blendStarts(lengths, blendMs).last() + lengths.last()
     const val MAX_FADE_MS = 2_000L
 
     /**
@@ -438,6 +563,14 @@ object EditPlan {
             rest -= d
         }
         return parts.lastIndex to parts.last().length.coerceAtLeast(0)
+    }
+
+    /** Starts playback up to two seconds before a join, within the preceding part and at its playback speed. */
+    fun leadIntoPart(parts: List<EditPart>, index: Int): Mark? {
+        if (index !in 1..parts.lastIndex) return null
+        val previous = parts[index - 1]
+        val leadMs = (2_000L * speedOf(previous)).roundToLong()
+        return Mark(index - 1, (previous.end - leadMs).coerceAtLeast(previous.start))
     }
 
     /** A point in an edit: part [index], at [at] in that part's video (the video's own time). */
@@ -527,6 +660,10 @@ object EditPlan {
     fun defaultName(video: VideoRef, taken: Collection<String>, kind: String = "edit"): String =
         uniqueName(video.name.substringBeforeLast('.').ifBlank { video.name }, taken, kind)
 
+    /** [base] itself when no edit has that name yet, else [uniqueName]. */
+    fun freeName(base: String, taken: Collection<String>, kind: String): String =
+        if (taken.none { it.equals(base, ignoreCase = true) }) base else uniqueName(base, taken, kind)
+
     fun uniqueName(base: String, taken: Collection<String>, kind: String): String {
         val names = taken.mapTo(HashSet()) { it.lowercase() }
         var n = 1
@@ -585,15 +722,88 @@ object ExportPlan {
     /**
      * ⬇ How to save: the picture's size ([size]: the lines of the shorter side, 0 for as filmed, up
      * to 4K), how good it looks against how big the file is ([quality]), or a GIF (a short, silent,
-     * looping picture).
+     * looping picture). The default is [SOURCE]: the videos as they are, at their own size.
      */
-    data class Options(val size: Int = 1080, val quality: Int = STANDARD, val gif: Boolean = false)
+    data class Options(val size: Int = 1080, val quality: Int = SOURCE, val gif: Boolean = false)
 
     const val SMALL = 0
     const val STANDARD = 1
     const val HIGH = 2
+    /**
+     * Same as the videos: copied as they are, without making the picture anew, where nothing in
+     * the edit needs redrawing ([copyable]); otherwise made anew at their own size and quality.
+     */
+    const val SOURCE = 3
     val sizes = listOf(0 to "As filmed", 1080 to "1080p", 720 to "720p", 480 to "480p")
-    val qualities = listOf(HIGH to "High", STANDARD to "Standard", SMALL to "Smaller file")
+    val qualities = listOf(SOURCE to "Same as source", HIGH to "High", STANDARD to "Standard", SMALL to "Smaller file")
+
+    /**
+     * Whether [parts] can be copied as they are: nothing in them needs redrawing (no speed change,
+     * zoom, forced shape, turn or mirror ([plain]), and no fades between parts).
+     */
+    fun copyable(parts: List<EditPart>, fadeMs: Long, plain: (VideoRef) -> Boolean): Boolean =
+        parts.isNotEmpty() && (fadeMs <= 0 || parts.size == 1) &&
+            parts.all { p -> p.speed == 1f && p.volume == 1f && p.zoom?.isZoomed != true && plain(p.video) }
+
+    /** About how big a copy is: each part's share of its video's file (0 if their sizes aren't known). */
+    fun copyBytes(parts: List<EditPart>): Long = parts.sumOf { p ->
+        val v = p.video
+        if (v.size > 0 && v.durationMs > 0) (v.size.toDouble() * (p.end - p.start).coerceAtLeast(0) / v.durationMs).toLong() else 0L
+    }
+
+    /**
+     * Bits a second of picture for an edit made anew at its videos' own quality ([SOURCE] when it
+     * can't be copied): the fullest of theirs (each file's size over its length, less its sound),
+     * and never less than [HIGH] for [w]×[h], since a picture made anew needs a little more to look the same.
+     */
+    fun sourceBitrate(videos: List<VideoRef>, w: Int, h: Int): Int {
+        val theirs = videos.filter { it.size > 0 && it.durationMs > 0 }
+            .maxOfOrNull { it.size * 8_000.0 / it.durationMs - AUDIO_BITRATE } ?: 0.0
+        return maxOf(theirs.roundToInt(), videoBitrate(w, h, HIGH)).coerceIn(400_000, 80_000_000)
+    }
+
+    /** 🧩 A grid of [n] videos (2–4) saved as one: columns and rows (2 side by side, 3 or 4 in two rows). */
+    fun gridLayout(n: Int): Pair<Int, Int> = when {
+        n <= 1 -> 1 to 1
+        n == 2 -> 2 to 1
+        else -> 2 to 2
+    }
+
+    /** Each video's place in a grid: 960×540, or 540×960 when every one is upright, so the whole is 1080p or smaller. */
+    fun gridCell(allUpright: Boolean): Pair<Int, Int> = if (allUpright) 540 to 960 else 960 to 540
+
+    /**
+     * Where video [i] goes: the background point (−1..1 across, 1..−1 down, as Media3 measures)
+     * its top left corner is put on, filling the grid row by row.
+     */
+    fun gridAnchor(i: Int, cols: Int, rows: Int): Pair<Float, Float> {
+        val col = i % cols
+        val row = i / cols
+        return (-1f + 2f * col / cols) to (1f - 2f * row / rows)
+    }
+
+    /** How long a grid can be: from where each video is now ([starts]) to its end, the shortest of them, at most [wanted]. */
+    fun gridLength(starts: List<Long>, durations: List<Long>, wanted: Long): Long =
+        starts.indices.minOfOrNull { i -> (durations[i] - starts[i]).coerceAtLeast(0) }?.let { minOf(it, wanted) } ?: 0L
+
+    /**
+     * 🗜 The smaller sizes worth offering for a video of [w]×[h], [bytes] big and [durationMs] long:
+     * each (lines of the shorter side, about how big at Standard), only below its own size and when
+     * it saves a fifth or more.
+     */
+    fun shrinkChoices(w: Int, h: Int, bytes: Long, durationMs: Long): List<Pair<Int, Long>> {
+        if (w <= 0 || h <= 0 || bytes <= 0 || durationMs <= 0) return emptyList()
+        val short = minOf(w, h)
+        return listOf(1080, 720).filter { it < short }.mapNotNull { size ->
+            val o = Options(size, STANDARD)
+            val (ow, oh) = outputSize(w, h, o)
+            val est = estimateBytes(durationMs, ow, oh, o)
+            (size to est).takeIf { est <= bytes * 4 / 5 }
+        }
+    }
+
+    /** How far a copy's parts start before the starts chosen, said (blank when it's under a frame or two). */
+    fun shiftSaid(ms: Long): String = if (ms < 50) "" else String.format(java.util.Locale.US, "%.1f s", ms / 1000.0)
 
     /** A GIF is for short moments: at most this long. */
     const val MAX_GIF_MS = 15_000L
@@ -609,11 +819,11 @@ object ExportPlan {
 
     /** The file's picture size for these options, from the first part's [w]×[h] as shown. */
     fun outputSize(w: Int, h: Int, o: Options): Pair<Int, Int> =
-        if (o.gif) gifSize(w, h, o.quality) else limits(o.size).let { (l, s) -> outputSize(w, h, l, s) }
+        if (o.gif) gifSize(w, h, o.quality) else limits(if (o.quality == SOURCE) 0 else o.size).let { (l, s) -> outputSize(w, h, l, s) }
 
     /** Bits a second of picture for [w]×[h] at [quality] (as if 30 frames a second). */
     fun videoBitrate(w: Int, h: Int, quality: Int): Int {
-        val perPixel = when (quality) { HIGH -> 0.15; SMALL -> 0.04; else -> 0.08 }
+        val perPixel = when (quality) { HIGH, SOURCE -> 0.15; SMALL -> 0.04; else -> 0.08 }
         return (w.toDouble() * h * 30 * perPixel).roundToInt().coerceIn(400_000, 60_000_000)
     }
 
@@ -932,7 +1142,8 @@ object TimelineMath {
 
     /** The same clip (video, stretch, speed and framing), whatever else its video details say. */
     fun same(a: EditPart, b: EditPart) =
-        a.video.key == b.video.key && a.start == b.start && a.end == b.end && a.speed == b.speed && a.zoom == b.zoom
+        a.video.key == b.video.key && a.start == b.start && a.end == b.end && a.speed == b.speed && a.zoom == b.zoom &&
+            a.volume == b.volume
 
     /** An edit's parts as blocks: the same clip in a row is one block. */
     fun blocks(parts: List<EditPart>): List<Block> {
@@ -1022,6 +1233,19 @@ object ScrubMath {
 
 /** 🎬 The scene finder's arithmetic: how different two pictures are, and where the scenes change. */
 object SceneMath {
+    /**
+     * ✂ [scenes] cut to [bounds] (a video's Main part): those outside it go, those across its
+     * edges are shortened, and ones left shorter than a clip can be go too. All of them without bounds.
+     */
+    fun within(scenes: List<LongRange>, bounds: LongRange?): List<LongRange> {
+        if (bounds == null) return scenes
+        return scenes.mapNotNull { r ->
+            val a = maxOf(r.first, bounds.first)
+            val b = minOf(r.last, bounds.last)
+            if (b - a >= ClipPlan.MIN_CLIP_MS) a..b else null
+        }
+    }
+
     /** Small pictures compared: this wide and high. */
     const val W = 48
     const val H = 27
@@ -1270,5 +1494,288 @@ object StatsMath {
             m == 0L -> "$h h"
             else -> "$h h $m min"
         }
+    }
+}
+
+/**
+ * 🌙 Night sound's settings: one band over all sound, pressed down 4:1 above −30 dB (quick to
+ * come in, slow to let go, so loud bangs don't jump out), 10 dB made up after (quiet talking comes
+ * up), and a limiter at −1 dB so the result never clips.
+ */
+object NightMath {
+    const val THRESHOLD_DB = -30f
+    const val RATIO = 4f
+    const val ATTACK_MS = 5f
+    const val RELEASE_MS = 300f
+    const val MAKEUP_DB = 10f
+    const val LIMIT_DB = -1f
+}
+
+/**
+ * ✂ A clip's name when none was given: its video's resolution, its length (mm:ss) and the first
+ * letters of its video's name, as "720p 01:23 Beach".
+ */
+object ClipNames {
+    /** ✂ The name of a video's main part (without the intro and the credits). */
+    const val MAIN = "Main part"
+
+    /** How many letters of the video's name. */
+    const val SHORT = 5
+
+    /** 360p, 480p, 720p, 1080p, 4K… by the picture's shorter side; empty if unknown. */
+    fun resolution(w: Int, h: Int): String {
+        val s = minOf(w, h).takeIf { it > 0 } ?: return ""
+        return when {
+            s >= 2160 -> "4K"
+            s >= 1440 -> "1440p"
+            s >= 1080 -> "1080p"
+            s >= 720 -> "720p"
+            s >= 540 -> "540p"
+            s >= 480 -> "480p"
+            s >= 360 -> "360p"
+            s >= 240 -> "240p"
+            else -> "${s}p"
+        }
+    }
+
+    /** 01:23, 12:05, 75:10 (whole seconds). */
+    fun length(ms: Long): String {
+        val t = maxOf(ms, 0L) / 1000
+        return String.format(java.util.Locale.US, "%02d:%02d", t / 60, t % 60)
+    }
+
+    /** The first [SHORT] letters of a file name, without its extension. */
+    fun short(name: String): String = name.substringBeforeLast('.').trim().take(SHORT).trim()
+
+    fun auto(video: app.videobrowser.player.data.VideoRef, clip: app.videobrowser.player.data.Clip): String =
+        listOf(resolution(video.width, video.height), length(clip.length), short(video.name)).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** The name it's shown by: the one given, or [auto]. */
+    fun shown(video: app.videobrowser.player.data.VideoRef, clip: app.videobrowser.player.data.Clip): String = clip.name.ifBlank { auto(video, clip) }
+}
+
+/**
+ * ✂ The clip tools' four nudge buttons (back far, back a little, on a little, on far): how far each
+ * moves the mark, in milliseconds. Whole videos use [COARSE]; inside a clip (the strip closed up on
+ * it) the finer [FINE]. Each can be changed (hold the button).
+ */
+object NudgeMath {
+    val COARSE = listOf(1_000L, 100L, 100L, 1_000L)
+    val FINE = listOf(500L, 50L, 50L, 500L)
+    /** Buttons 0 and 1 move back, 2 and 3 on. */
+    fun signed(slot: Int, step: Long): Long = if (slot < 2) -step else step
+
+    /** "−1 s", "−0.1", "+0.05", "+2.5 s": seconds shown with the sign of the way it moves. */
+    fun label(slot: Int, step: Long): String {
+        val sign = if (slot < 2) "−" else "+"
+        val secs = java.math.BigDecimal(step).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString()
+        return if (step >= 1_000) "$sign$secs s" else "$sign$secs"
+    }
+
+    /** A step typed in seconds ("0.25", "3", "-1.5" or "+2": the sign is the button's): null if it isn't one. */
+    fun parse(text: String): Long? {
+        val t = text.trim().removePrefix("+").removePrefix("-").removePrefix("−").replace(',', '.').removeSuffix("s").trim()
+        val v = t.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 600 } ?: return null
+        return Math.round(v * 1000).coerceAtLeast(1)
+    }
+
+    fun decode(saved: String?, defaults: List<Long>): List<Long> =
+        saved?.split(',')?.mapNotNull { it.toLongOrNull()?.takeIf { v -> v > 0 } }?.takeIf { it.size == 4 } ?: defaults
+
+    fun encode(steps: List<Long>) = steps.joinToString(",")
+}
+
+/**
+ * 🗂 Categories: a clip's tags, used to gather scenes of a kind from every video. A clip with several
+ * tags is in each of their categories.
+ */
+object CategoryMath {
+    /**
+     * The clips that are on, by category (most clips first, then by name), each category's clips in
+     * the order they're combined: by video name, then where they start.
+     */
+    fun byCategory(clips: List<app.videobrowser.player.data.ClipRef>): List<Pair<String, List<app.videobrowser.player.data.ClipRef>>> {
+        val on = clips.filter { it.clip.on }
+        return on.flatMap { c -> c.clip.tags.map { it to c } }.groupBy({ it.first }, { it.second })
+            .map { (tag, list) -> tag to list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) }
+            .sortedWith(compareByDescending<Pair<String, List<app.videobrowser.player.data.ClipRef>>> { it.second.size }.thenBy { it.first })
+    }
+
+    /** A category's clips as the parts of a timeline, in order. */
+    fun parts(clips: List<app.videobrowser.player.data.ClipRef>): List<EditPart> =
+        clips.map { EditPart(it.video, it.clip.start, maxOf(it.clip.end, it.clip.start + EditPlan.MIN_PART_MS), zoom = it.clip.zoom) }
+}
+
+/** ✂ A video's Main part: where it really starts and ends, without the intro and the credits. */
+object MainPartMath {
+    /** An intro is looked for in the first fifth of a video, up to this long. */
+    const val INTRO_MAX_MS = 180_000L
+    /** Credits are looked for in the last sixth, up to this long. */
+    const val CREDITS_MAX_MS = 240_000L
+
+    /**
+     * ✨ A guess from the scene changes ([cuts]): A at the last change in the opening stretch (the
+     * intro's end), B at the first change in the closing stretch (the credits' start). The very
+     * start or end where there's no change to go by.
+     */
+    fun suggest(cuts: List<Long>, durationMs: Long): Pair<Long, Long> {
+        if (durationMs <= 0) return 0L to 0L
+        val introBy = minOf(durationMs / 5, INTRO_MAX_MS)
+        val creditsFrom = durationMs - minOf(durationMs / 6, CREDITS_MAX_MS)
+        val a = cuts.filter { it in 1..introBy }.maxOrNull() ?: 0L
+        val b = cuts.filter { it in creditsFrom until durationMs }.minOrNull() ?: durationMs
+        return if (b - a >= ClipPlan.MIN_CLIP_MS) a to b else 0L to durationMs
+    }
+
+    /** The same trim for a series: [offStartMs] off the start and [offEndMs] off the end; null if nothing is left. */
+    fun series(durationMs: Long, offStartMs: Long, offEndMs: Long): LongRange? {
+        val a = offStartMs.coerceAtLeast(0)
+        val b = durationMs - offEndMs.coerceAtLeast(0)
+        return if (durationMs > 0 && b - a >= ClipPlan.MIN_CLIP_MS) a..b else null
+    }
+}
+
+/** ✂ Videos picked in the library to set their Main part one after another. Use from the main thread. */
+object MainBatch {
+    private val waiting = ArrayDeque<app.videobrowser.player.data.VideoRef>()
+    var total = 0
+        private set
+    /** The private area's videos (they only open in its player). */
+    var private = false
+        private set
+    val left: Int get() = waiting.size
+    val active: Boolean get() = total > 0
+    /** The player going through them (the one that asked about the first): only its closing ends the batch. */
+    var owner: Any? = null
+
+    /** Starts with [refs]; the first is returned to open, the rest wait. */
+    fun start(refs: List<app.videobrowser.player.data.VideoRef>, private: Boolean): app.videobrowser.player.data.VideoRef? {
+        waiting.clear()
+        waiting.addAll(refs.drop(1))
+        total = refs.size
+        this.private = private
+        owner = null
+        return refs.firstOrNull()
+    }
+
+    fun next(): app.videobrowser.player.data.VideoRef? = waiting.removeFirstOrNull().also { if (it == null) total = 0 }
+
+    /** ✏ A waiting video renamed or moved: it's opened from where it is now. */
+    fun relocate(from: app.videobrowser.player.data.VideoRef, to: app.videobrowser.player.data.VideoRef) {
+        for (i in waiting.indices) if (waiting[i].key == from.key || waiting[i].uri == from.uri) waiting[i] = to
+    }
+
+    fun stop() { waiting.clear(); total = 0; owner = null }
+}
+
+/** 🧹 Free up space: which videos are worth a look, biggest first. */
+object CleanupMath {
+    enum class Kind(val label: String, val why: String) {
+        WATCHED("✓ Watched", "Played to the end at least once, and not a favourite."),
+        STALE("💤 Not played lately", "Not opened in three months (or never), and not a favourite."),
+        BIGGEST("🐘 Biggest", "The videos taking the most room."),
+    }
+
+    const val STALE_MS = 90L * 24 * 60 * 60 * 1000
+    const val MAX = 60
+
+    /** What VB Player knows about a video: plays, where it stopped, when it was last opened. */
+    data class Seen(val views: Int = 0, val pos: Long = 0, val last: Long = 0, val fav: Boolean = false, val clips: Int = 0, val done: Long = 0)
+
+    fun pick(videos: List<VideoRef>, seen: (VideoRef) -> Seen?, kind: Kind, now: Long): List<VideoRef> =
+        videos.filter { v ->
+            val s = seen(v) ?: Seen()
+            when (kind) {
+                // Finished: the video itself reached its end (a clip loop or an edit of it doesn't count),
+                // and it isn't part-way through again.
+                Kind.WATCHED -> !s.fav && s.done > 0 && s.pos == 0L
+                // The file's own date counts too: something just downloaded isn't stale yet.
+                Kind.STALE -> !s.fav && now - maxOf(s.last, v.modified) > STALE_MS
+                Kind.BIGGEST -> true
+            }
+        }.filter { it.size > 0 }.sortedByDescending { it.size }.take(MAX)
+
+    /** "3 videos · 1.2 GB" worth of bytes. */
+    fun total(videos: Collection<VideoRef>): Long = videos.sumOf { it.size.coerceAtLeast(0) }
+}
+
+/** ✂ A new file made of parts of a video: where a time in the video lands in the new file. */
+object KeptMath {
+    /** The parts kept when [a]..[b] is taken out of a video [durationMs] long (parts too short to play are dropped). */
+    fun without(a: Long, b: Long, durationMs: Long, min: Long = EditPlan.MIN_PART_MS): List<LongRange> =
+        listOf(0L..minOf(a, b).coerceAtLeast(0), maxOf(a, b).coerceAtMost(durationMs)..durationMs).filter { it.last - it.first >= min }
+
+    /** The parts kept when every one of [gone] is taken out (they may touch or overlap, in any order). */
+    fun withoutAll(gone: List<LongRange>, durationMs: Long, min: Long = EditPlan.MIN_PART_MS): List<LongRange> {
+        val out = ArrayList<LongRange>()
+        var at = 0L
+        for (g in gone.map { minOf(it.first, it.last).coerceIn(0, durationMs)..maxOf(it.first, it.last).coerceIn(0, durationMs) }.sortedBy { it.first }) {
+            if (g.first > at) out += at..g.first
+            at = maxOf(at, g.last)
+        }
+        if (at < durationMs) out += at..durationMs
+        return out.filter { it.last - it.first >= min }
+    }
+
+    /** How much of the video [gone] takes out, overlaps counted once. */
+    fun removedMs(gone: List<LongRange>, durationMs: Long): Long =
+        durationMs - withoutAll(gone, durationMs, min = 0).sumOf { it.last - it.first }
+
+    /** [ms] of the video in the new file, or null when it was left out. */
+    fun map(kept: List<LongRange>, ms: Long): Long? {
+        var before = 0L
+        for (r in kept) {
+            if (ms in r) return before + (ms - r.first)
+            before += r.last - r.first
+        }
+        return null
+    }
+
+    /** A stretch [start]..[end] in the new file: only when all of it is in one kept part. */
+    fun mapSpan(kept: List<LongRange>, start: Long, end: Long): Pair<Long, Long>? {
+        var before = 0L
+        for (r in kept) {
+            if (start in r && end in r) return (before + start - r.first) to (before + end - r.first)
+            before += r.last - r.first
+        }
+        return null
+    }
+
+    /** Nothing worth trimming: A and B are (all but) the whole video. */
+    fun whole(a: Long, b: Long, durationMs: Long, slack: Long = 500) = a <= slack && b >= durationMs - slack
+}
+
+/** ✏ Names for several videos renamed together. */
+object RenameMath {
+    /** "[base] 1" … "[base] n", the numbers padded so they sort in order (01…12 for ten or more). */
+    fun numbered(base: String, n: Int): List<String> {
+        val width = n.toString().length
+        val b = base.trim()
+        return (1..n).map { i -> (if (b.isEmpty()) "" else "$b ") + i.toString().padStart(width, '0') }
+    }
+}
+
+/** 🧠 The library's own lists, worked out from what's known about each video. */
+object SmartLists {
+    const val LONG_MS = 60L * 60 * 1000
+    const val RECENT_MS = 14L * 24 * 60 * 60 * 1000
+
+    /** What a list needs to know about a video. */
+    data class Known(val views: Int = 0, val clips: Int = 0, val lastChange: Long = 0, val tags: List<String> = emptyList())
+
+    val all = listOf("clips" to "✂ Has clips", "never" to "🆕 Never opened", "long" to "⏳ Over an hour", "changed" to "✂ Recently trimmed")
+
+    fun keep(id: String, v: VideoRef, k: Known, now: Long): Boolean = when (id) {
+        "clips" -> k.clips > 0
+        "never" -> k.views == 0
+        "long" -> v.durationMs >= LONG_MS
+        "changed" -> k.lastChange > 0 && now - k.lastChange <= RECENT_MS
+        else -> true
+    }
+
+    /** 🔎 Whether every one of [words] is in the video's name, its tags, or a clip's name or tags. */
+    fun matches(words: List<String>, name: String, tags: List<String>, clipTexts: List<String>): Boolean {
+        val hay = (listOf(name) + tags + clipTexts).map { it.lowercase() }
+        return words.all { w -> hay.any { w in it } }
     }
 }

@@ -27,7 +27,7 @@ object ThumbLoader {
     fun load(view: ImageView, ref: VideoRef, atMs: Long = -1) {
         val key = ref.uri + "@" + atMs
         view.tag = key
-        cache.get(key)?.let { view.setImageBitmap(it); return }
+        cache.get(key)?.let { view.animate().cancel(); view.alpha = 1f; view.setImageBitmap(it); return }
         view.setImageDrawable(null)
         if (ref.isRemote || key in failed) return
         val ctx = view.context.applicationContext
@@ -35,7 +35,14 @@ object ThumbLoader {
             val bmp = runCatching { if (atMs >= 0) frame(ctx, ref, atMs) else thumb(ctx, ref) }.getOrNull()
             main.post {
                 if (bmp == null) failed += key else cache.put(key, bmp)
-                if (view.tag == key && bmp != null) view.setImageBitmap(bmp)
+                if (view.tag == key && bmp != null) {
+                    view.setImageBitmap(bmp)
+                    // ✨ Loaded just now: it fades in rather than popping up.
+                    if (app.videobrowser.player.util.Motion.on) {
+                        view.alpha = 0f
+                        view.animate().alpha(1f).setDuration(160).start()
+                    }
+                }
             }
         }
     }
