@@ -72,6 +72,7 @@ class VideoActions(
                 waitingCopiesOf?.let { putParcelable("copiesOf", it) }
                 putParcelableArrayList("removing", ArrayList(removing))
                 renameWaiting?.let { (r, n) -> putParcelable("renameRef", r); putString("renameName", n) }
+        renameAllWaiting?.let { batch -> putParcelableArrayList("renameAllRefs", ArrayList(batch.map { it.first })); putStringArrayList("renameAllNames", ArrayList(batch.map { it.second })) }
             }
         }
         activity.lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
@@ -85,6 +86,9 @@ class VideoActions(
                     val r = androidx.core.os.BundleCompat.getParcelable(b, "renameRef", VideoRef::class.java)
                     val n = b.getString("renameName")
                     if (r != null && n != null) renameWaiting = r to n
+      val allRefs = androidx.core.os.BundleCompat.getParcelableArrayList(b, "renameAllRefs", VideoRef::class.java)
+      val allNames = b.getStringArrayList("renameAllNames")
+      if (allRefs != null && allNames != null && allRefs.size == allNames.size) renameAllWaiting = allRefs.zip(allNames)
                 }
             }
             // 🔒 A move into the vault carries on while the screen is turned or left: show how it's going, or finish it.
@@ -334,12 +338,24 @@ class VideoActions(
      * turned or recreated meanwhile, so the answer still renames it).
      */
     private var renameWaiting: Pair<VideoRef, String>? = null
+  /** ✏ Rename all: the videos and their new names, waiting for Android's OK to the one write request for the whole selection (kept if the screen is turned or recreated meanwhile, so the answer still renames them). */
+  private var renameAllWaiting: List<Pair<VideoRef, String>>? = null
 
     /** ✏ Where this screen shows a rename: the video before and after (set by the screen). */
     var onRenamed: ((VideoRef, VideoRef) -> Unit)? = null
 
     private val askWrite = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        val w = renameWaiting ?: return@registerForActivityResult
+          // ✏ Rename all: the batch asked about first, so one answer covers the whole selection.
+  val batch = renameAllWaiting
+  if (batch != null) {
+    renameAllWaiting = null
+    if (result.resultCode == AppCompatActivity.RESULT_OK) {
+      Toast.makeText(activity, "✏ Renaming ${batch.size} videos: “${batch.first().second}” to “${batch.last().second}”", Toast.LENGTH_LONG).show()
+      renamePending(batch)
+    } else Toast.makeText(activity, "Not renamed: Android needs your OK to rename videos another app made", Toast.LENGTH_LONG).show()
+    return@registerForActivityResult
+  }
+  val w = renameWaiting ?: return@registerForActivityResult
         renameWaiting = null
         if (result.resultCode == AppCompatActivity.RESULT_OK) renameNow(w.first, w.second, askAgain = false)
         else Toast.makeText(activity, "Not renamed: Android needs your OK to rename a video another app made", Toast.LENGTH_LONG).show()
@@ -368,15 +384,30 @@ class VideoActions(
         if (local.isEmpty()) return
         Rename.ask(activity, "✏ Rename ${local.size} videos", "", "Name (each gets a number after it)") { typed ->
             val names = app.videobrowser.player.player.RenameMath.numbered(typed, local.size)
-            local.forEachIndexed { i, r ->
-                val name = Rename.fileName(names[i], r.name) ?: return@forEachIndexed
-                if (name != r.name) renameNow(r, name, askAgain = false, quiet = true, log = true)
-            }
+                val pending = local.mapIndexedNotNull { i, r ->
+      val name = Rename.fileName(names[i], r.name)
+      if (name != null && name != r.name) r to name else null
+    }
+    if (pending.isEmpty()) return@ask
+    // ✏ Rename all: one write request for the whole selection, so Android asks once instead of once per video another app made. Android 11+ only: below that a request cannot cover a list, so each video is renamed as before and the ones Android will not let be renamed are reported.
+    val sender = writeRequest(pending.map { Uri.parse(it.first.uri) })
+    if (sender != null) {
+      renameAllWaiting = pending
+      beforeSystemPrompt()
+      askWrite.launch(IntentSenderRequest.Builder(sender).build())
+      return@ask
+    }
             Toast.makeText(activity, "✏ Renaming ${local.size} videos: “${names.first()}” to “${names.last()}”", Toast.LENGTH_LONG).show()
+    renamePending(pending)
         }
     }
 
-    internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Boolean = false, log: Boolean = false) {
+    /** ✏ Rename all: rename each video in the batch, reporting the ones Android will not let be renamed. */
+private fun renamePending(pending: List<Pair<VideoRef, String>>) {
+  pending.forEach { (r, name) -> renameNow(r, name, askAgain = false, quiet = true, log = true) }
+}
+
+internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Boolean = false, log: Boolean = false) {
         val app = activity.applicationContext
         io.execute {
             val result = runCatching { renameFile(app, ref, name) }
@@ -415,8 +446,13 @@ class VideoActions(
         else null
     }.getOrNull()
 
-    /** Renames the file itself (call off the main thread); gives the video under its new name (and address, if that changed). */
-    private fun renameFile(context: android.content.Context, ref: VideoRef, name: String): VideoRef {
+    /** One "allow changing" screen for a whole selection (Android 11+): one request covering every video being renamed, so Android asks once. Below Android 11 a request cannot cover a list, so this returns null and Rename all renames each video as before. */
+private fun writeRequest(uris: List<Uri>): android.content.IntentSender? = runCatching {
+  if (Build.VERSION.SDK_INT >= 30) MediaStore.createWriteRequest(activity.contentResolver, uris).intentSender else null
+}.getOrNull()
+
+/** Renames the file itself (call off the main thread); gives the video under its new name (and address, if that changed). */
+private fun renameFile(context: android.content.Context, ref: VideoRef, name: String): VideoRef {
         val u = Uri.parse(ref.uri)
         val cr = context.contentResolver
         fun shownName(uri: Uri, col: String): String? = runCatching {
