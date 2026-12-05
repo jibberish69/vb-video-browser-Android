@@ -34,6 +34,7 @@ import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.player.LookMath
@@ -297,13 +298,7 @@ class Exporter(private val context: Context) : Maker {
             audio += SonicAudioProcessor().apply { setSpeed(p.speed); setPitch(1f) }
             video += SpeedChangeEffect(p.speed)
         }
-        // 🖼 The video's picture as VB Player shows it: in its forced shape, turned, mirrored
-        // (the zoom below is of the picture as shown).
-        video += lookEffects(look)
-        p.zoom?.takeIf { it.isZoomed }?.let { z ->
-            val c = ExportPlan.crop(z)
-            video += Crop(c[0], c[1], c[2], c[3])
-        }
+        video += partPictureEffects(look, p.zoom)
         // Every part the same size: fitted in, with black bars if its shape differs from the first.
         video += Presentation.createForWidthAndHeight(size.first, size.second, Presentation.LAYOUT_SCALE_TO_FIT)
         sound?.let { audio += it }
@@ -456,4 +451,14 @@ internal fun lookEffects(look: Look): List<Effect> {
     if (look.turn % 360 != 0) out += ScaleAndRotateTransformation.Builder().setRotationDegrees(-look.turn.toFloat()).build()
     if (look.mirror) out += ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build()
     return out
+}
+
+/** The part's crop is in the picture coordinates after applying the source's saved look. */
+@OptIn(UnstableApi::class)
+internal fun partPictureEffects(look: Look, zoom: Zoom?): List<Effect> = buildList {
+    addAll(lookEffects(look))
+    zoom?.takeIf { it.isZoomed }?.let {
+        val crop = ExportPlan.crop(it)
+        add(Crop(crop[0], crop[1], crop[2], crop[3]))
+    }
 }
