@@ -118,6 +118,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     private lateinit var previewPlay: TextView
     private lateinit var previewAction: TextView
     private var previewing: Any? = null
+    private var trimLook: ClipPreview? = null // Trim dialog preview, paused when the activity stops
     private val blockAdapter = BlockAdapter()
     private val shelfAdapter = ShelfAdapter()
     private lateinit var dragger: ItemTouchHelper
@@ -325,6 +326,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
 
     override fun onStop() {
         super.onStop()
+        trimLook?.pause()
         closePreview()
         if (isPrivate) guard.stop()
         if (isPrivate && (!Privacy.unlocked || Privacy.decoy)) history.clear()
@@ -517,6 +519,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         }
         // ▶ What A and B look like: the picture at the mark being dragged, or A–B playing.
         val look = ClipPreview(this).apply { loop = true; named("trim:preview") }
+        trimLook = look
         val playAB = barButton("▶ Play A–B", "Play from A to B") { }.named("trim:play")
         look.onPlaying = { playing -> playAB.text = if (playing) "⏸ Pause" else "▶ Play A–B" }
         lateinit var bar: app.videobrowser.player.clips.TrimBar
@@ -582,7 +585,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             .setView(body)
             .setPositiveButton("Keep") { _, _ -> trimTo(i, bar.a, bar.b, alsoClip.isChecked && clip != null) }
             .setNegativeButton("Cancel", null)
-            .setOnDismissListener { bar.release(); look.release() }
+            .setOnDismissListener { bar.release(); look.release(); trimLook = null }
             .safeShow()
     }
 
