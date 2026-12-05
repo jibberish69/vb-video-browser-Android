@@ -56,6 +56,9 @@ import java.util.concurrent.atomic.AtomicInteger
 @OptIn(UnstableApi::class, ExperimentalApi::class)
 @RunWith(AndroidJUnit4::class)
 class LayerPreviewDeviceTest {
+    // The preview composes these fixtures at their source size. Export at the same size
+    // so the compositor rasterizes both captions at the same scale.
+    private val captionVideoSize = 320 to 180
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val context: Context = inst.targetContext
     private val files = mutableListOf<File>()
@@ -272,27 +275,32 @@ class LayerPreviewDeviceTest {
         fun clear() = draws.clear()
     }
 
-    private data class Glyphs(val white: Int, val width: Int, val height: Int, val top: Int, val bottom: Int) {
-        val fraction: Double get() = white.toDouble() / (width * height)
+    private data class Glyphs(val pixels: Int, val coverage: Int, val width: Int, val height: Int, val top: Int, val bottom: Int) {
+        val fraction: Double get() = coverage.toDouble() / ((255 - GLYPH_THRESHOLD) * width * height)
         val topFraction: Double get() = top.toDouble() / height
         val bottomFraction: Double get() = bottom.toDouble() / height
-        val glyphHeight: Int get() = if (white == 0) 0 else bottom - top + 1
+        val glyphHeight: Int get() = if (pixels == 0) 0 else bottom - top + 1
     }
 
-    /** White glyphs in the lower caption region of otherwise solid, non-white test video. */
+    /** Measure white glyphs against the solid red picture and dark caption background. */
     private fun glyphs(bitmap: Bitmap): Glyphs {
-        var white = 0
+        var pixels = 0
+        var coverage = 0
         var top = bitmap.height
         var bottom = -1
         for (y in bitmap.height / 2 until bitmap.height) for (x in 0 until bitmap.width) {
             val p = bitmap.getPixel(x, y)
-            if (Color.red(p) > 175 && Color.green(p) > 175 && Color.blue(p) > 175) {
-                white++
+            val brightness = minOf(Color.red(p), Color.green(p), Color.blue(p))
+            if (brightness > GLYPH_THRESHOLD) {
+                // Weight antialiased edges by brightness. Counting only near-white pixels
+                // makes small scale or compression differences erase most of a thin stroke.
+                pixels++
+                coverage += brightness - GLYPH_THRESHOLD
                 top = minOf(top, y)
                 bottom = maxOf(bottom, y)
             }
         }
-        return Glyphs(white, bitmap.width, bitmap.height, top, bottom)
+        return Glyphs(pixels, coverage, bitmap.width, bitmap.height, top, bottom)
     }
 
     private data class PreviewProbe(val glyphs: Glyphs, val surfaceWidth: Int, val surfaceHeight: Int, val videoBounds: Rect)
@@ -320,10 +328,11 @@ class LayerPreviewDeviceTest {
             val bounds = redVideoBounds(bitmap) ?: return null
             // These three fixtures all render the same 16:9 solid-red source. Reject an
             // incomplete/wrong picture instead of accepting any white pixels on the screen.
+            val (videoWidth, videoHeight) = captionVideoSize
             val ratio = bounds.width().toDouble() / bounds.height()
-            if (kotlin.math.abs(ratio - 16.0 / 9.0) > .035) return null
+            if (kotlin.math.abs(ratio - videoWidth.toDouble() / videoHeight) > .035) return null
             val picture = Bitmap.createBitmap(bitmap, bounds.left, bounds.top, bounds.width(), bounds.height())
-            val normalized = Bitmap.createScaledBitmap(picture, 480, 270, true)
+            val normalized = Bitmap.createScaledBitmap(picture, videoWidth, videoHeight, true)
             try {
                 evidence?.let { saveProbeBitmap("$it-video", normalized) }
                 PreviewProbe(glyphs(normalized), surfaceWidth, surfaceHeight, bounds)
@@ -389,7 +398,7 @@ class LayerPreviewDeviceTest {
             }
             picture = captionPixels(activity)
             val measured = picture?.glyphs
-            val rendered = expectedDraw && measured?.let { if (expectedCues == 0) it.white <= 3 else it.white > 25 } == true &&
+            val rendered = expectedDraw && measured?.let { if (expectedCues == 0) it.pixels <= 3 else it.pixels > 25 } == true &&
                 main { player(activity)?.let { it.playbackState == Player.STATE_READY && !it.playWhenReady } == true }
             // An overlay callback precedes surface presentation. Require two matching paused
             // captures so a just-drawn two-line caption cannot return the old one-line picture.
@@ -401,7 +410,7 @@ class LayerPreviewDeviceTest {
         return requireNotNull(picture).glyphs
     }
 
-    private fun exportCaptionEdit(edit: Edit): Pair<File, ExportResult> {
+    private fun exportCaptionEdit(edit: Edit, timeoutSeconds: Long = 180): Pair<File, ExportResult> {
         val output = File(context.cacheDir, "${edit.id}-caption-export.mp4").also { files += it }
         val done = CountDownLatch(1)
         var result: ExportResult? = null
@@ -409,14 +418,16 @@ class LayerPreviewDeviceTest {
         var exporter: Exporter? = null
         main {
             exporter = Exporter(context).also { value ->
-                value.start(edit, 480 to 270, output, object : Exporter.Listener {
+                value.start(edit, captionVideoSize, output, object : Exporter.Listener {
                     override fun onDone(value: ExportResult) { result = value; done.countDown() }
                     override fun onError(message: String) { error = message; done.countDown() }
                 })
             }
         }
         try {
-            assertTrue("caption export finishes", done.await(180, TimeUnit.SECONDS))
+            if (!done.await(timeoutSeconds, TimeUnit.SECONDS)) {
+                fail("Caption export timed out after ${timeoutSeconds}s at ${main { exporter?.progress() }}% (${output.length()} bytes)")
+            }
             assertNull("caption export error", error)
             return output to requireNotNull(result)
         } finally { main { exporter?.cancel() } }
@@ -448,7 +459,10 @@ class LayerPreviewDeviceTest {
         return try {
             reader.setDataSource(file.path)
             val bitmap = requireNotNull(reader.getFrameAtTime(actual, MediaMetadataRetriever.OPTION_CLOSEST))
-            try { actual to glyphs(bitmap) } finally { bitmap.recycle() }
+            try {
+                assertEquals("export keeps the fixture resolution", captionVideoSize, bitmap.width to bitmap.height)
+                actual to glyphs(bitmap)
+            } finally { bitmap.recycle() }
         } finally { reader.release() }
     }
 
@@ -461,14 +475,14 @@ class LayerPreviewDeviceTest {
     ): Glyphs {
         val (actualUs, picture) = decodedGlyphs(file, atUs)
         assertEquals("cue count at actual decoded PTS ${actualUs}us", expectedCues, schedule.activeAt(actualUs).size)
-        if (expectedCues == 0) assertTrue("no stale caption pixels at ${actualUs}us: $picture", picture.white <= 3)
+        if (expectedCues == 0) assertTrue("no stale caption pixels at ${actualUs}us: $picture", picture.pixels <= 3)
         else {
-            assertTrue("encoded caption glyphs at ${actualUs}us: $picture", picture.white > 25)
+            assertTrue("encoded caption glyphs at ${actualUs}us: $picture", picture.pixels > 25)
             preview?.let {
-                // Equivalent 16:9 output, with generous compression/scale tolerance, but the same placement.
                 assertEquals("caption top agrees in preview/export", it.topFraction, picture.topFraction, .025)
                 assertEquals("caption baseline agrees in preview/export", it.bottomFraction, picture.bottomFraction, .025)
-                assertEquals("caption glyph occupancy agrees", it.fraction, picture.fraction, maxOf(.001, it.fraction * .45))
+                assertEquals("caption glyph coverage agrees at ${actualUs}us: preview=$it, export=$picture",
+                    it.fraction, picture.fraction, maxOf(.00035, it.fraction * .35))
             }
         }
         return picture
@@ -503,7 +517,8 @@ class LayerPreviewDeviceTest {
         seekCaption(activity, trace, schedule, 0, 0)
         scenario.close()
         trace.clear()
-        val (output, result) = exportCaptionEdit(edit)
+        // The Android 14 CI emulator was still processing new clips at the three-minute mark.
+        val (output, result) = exportCaptionEdit(edit, timeoutSeconds = 360)
         val times = frameTimes(output)
         val maxFrameGap = times.zipWithNext { a, b -> b - a }.maxOrNull() ?: error("No video frame intervals")
         val evidence = arrayListOf("planTotalUs=${plan.totalUs}", "exportDurationMs=${result.durationMs}",
@@ -543,7 +558,7 @@ class LayerPreviewDeviceTest {
         seekCaption(activity, trace, schedule, 500_000, 0)
         val one = seekCaption(activity, trace, schedule, 850_000, 1)
         val two = seekCaption(activity, trace, schedule, 1_100_000, 2)
-        assertTrue("independent equal text is a second visible line", two.white > one.white * 1.5)
+        assertTrue("independent equal text is a second visible line", two.coverage > one.coverage * 1.5)
         assertTrue("split descendants alone do not create a second line", two.glyphHeight > one.glyphHeight * 1.5)
         seekCaption(activity, trace, schedule, 1_400_000, 1)
         seekCaption(activity, trace, schedule, 1_800_000, 0)
@@ -556,7 +571,7 @@ class LayerPreviewDeviceTest {
         assertDecodedCaption(output, schedule, 500_000, 0)
         val encodedOne = assertDecodedCaption(output, schedule, 850_000, 1, one)
         val encodedTwo = assertDecodedCaption(output, schedule, 1_100_000, 2, two)
-        assertTrue("both independent captions survive encoding", encodedTwo.white > encodedOne.white * 1.5)
+        assertTrue("both independent captions survive encoding", encodedTwo.coverage > encodedOne.coverage * 1.5)
         assertDecodedCaption(output, schedule, 1_400_000, 1, one)
         assertDecodedCaption(output, schedule, 1_800_000, 0)
         recordCaptionEvidence("caption-split-blend-evidence", listOf(
@@ -615,5 +630,9 @@ class LayerPreviewDeviceTest {
             "sourcePresentationTimesUs=$sourceTimes", "sourceCutMs=350..3150", "sourceSpeed=1.25",
             "preview=$before", "recreated=$after", "export=$encoded", "exportAudio=${result.audioMimeType}",
             "exportPresentationTimesUs=${frameTimes(output)}"))
+    }
+
+    private companion object {
+        const val GLYPH_THRESHOLD = 64
     }
 }
