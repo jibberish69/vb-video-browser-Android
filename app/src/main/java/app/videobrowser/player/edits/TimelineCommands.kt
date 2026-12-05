@@ -9,8 +9,14 @@ import java.util.Locale
 
 /** Timeline operations work on saved parts, so playback and exports receive the same result. */
 internal object TimelineCommands {
-    fun appendCopy(blocks: List<Block>, index: Int): List<Block> =
-        blocks.getOrNull(index)?.let { TimelineMath.tidy(blocks + it) } ?: blocks
+    fun appendCopy(
+        blocks: List<Block>,
+        index: Int,
+        newCaptionId: () -> String = { java.util.UUID.randomUUID().toString() },
+    ): List<Block> = blocks.getOrNull(index)?.let { block ->
+        val copied = block.copy(part = ClipCaptionEdits.remintCopy(block.part, newCaptionId))
+        TimelineMath.tidy(blocks + copied)
+    } ?: blocks
 
     fun reverse(blocks: List<Block>): List<Block> = TimelineMath.tidy(blocks.reversed())
 
@@ -37,7 +43,8 @@ internal object TimelineCommands {
 
     fun onceEach(blocks: List<Block>): List<Block> = TimelineMath.tidy(blocks.map { it.copy(repeat = 1) })
 
-    fun duration(edit: Edit): Long = EditPlan.blendTotal(edit.parts.map(EditPlan::playMs), if (edit.blend) edit.fadeMs else 0)
+    /** Duration labels round up only once, after the shared microsecond schedule is compiled. */
+    fun duration(edit: Edit): Long = EditRenderPlan.compile(edit).durationMs
 
     fun copyName(name: String, taken: Collection<String>): String {
         val names = taken.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }

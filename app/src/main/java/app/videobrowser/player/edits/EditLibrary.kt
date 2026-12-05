@@ -3,7 +3,6 @@ package app.videobrowser.player.edits
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
-import app.videobrowser.player.player.EditPlan
 import java.util.Locale
 
 /** The saved-edit browser's ordering and selection rules, independent of its views. */
@@ -17,7 +16,7 @@ internal object EditLibrary {
         MULTI_SOURCE("Several source videos"), FRAMED("Custom zoom")
     }
 
-    fun duration(e: Edit): Long = EditPlan.blendTotal(e.parts.map(EditPlan::playMs), if (e.blend) e.fadeMs else 0)
+    fun duration(e: Edit): Long = EditRenderPlan.compile(e).durationMs
     fun sourceCount(e: Edit): Int = e.parts.map { it.video.uri }.distinct().size
 
     fun show(edits: List<Edit>, query: String, sort: Sort, filter: Filter): List<Edit> {
@@ -26,14 +25,17 @@ internal object EditLibrary {
             val matchesFilter = when (filter) {
                 Filter.ALL -> true
                 Filter.LOOPING -> e.loop
-                Filter.LAYERS -> e.layers.active
+                Filter.LAYERS -> e.hasLayers
                 Filter.MULTI_SOURCE -> sourceCount(e) > 1
                 Filter.FRAMED -> e.parts.any { it.zoom?.isZoomed == true }
             }
             matchesFilter && (terms.isEmpty() || buildString {
                 append(e.name); append('\n'); append(e.layers.title)
                 e.layers.captions.forEach { append('\n'); append(it.text) }
-                e.parts.forEach { append('\n'); append(it.video.name) }
+                e.parts.forEach { part ->
+                    append('\n'); append(part.video.name)
+                    part.clipCaptions.forEach { append('\n'); append(it.text) }
+                }
             }.lowercase(Locale.ROOT).let { text -> terms.all(text::contains) })
         }
         val order: Comparator<Edit> = when (sort) {

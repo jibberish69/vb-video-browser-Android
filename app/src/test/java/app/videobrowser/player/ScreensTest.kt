@@ -4005,7 +4005,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Sort clips"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Follow clip captions"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
@@ -4224,6 +4224,8 @@ class ScreensTest {
         assertTrue("an ordinary edit, when asked for", Exports.job(e.id)?.private == false)
         // One of its videos is hidden before its turn comes.
         Store.setPrivate(listOf(ref(2)), true)
+        // Live private access is required when an accepted job starts.
+        Privacy.unlock()
         val service = Robolectric.buildService(ExportService::class.java, Intent(app, ExportService::class.java).setAction(ExportService.ACTION_START))
         service.create().startCommand(0, 1)
         assertEquals(e.id, Exports.current?.editId)
@@ -5457,7 +5459,9 @@ class ScreensTest {
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 0, 5_000))))
         Store.setPrivate(listOf(ref(2)), true)
         val e3 = Store.saveEdit(Edit(Store.newEditId(), "Secret", listOf(EditPart(ref(2), 0, 5_000))))
+        Privacy.unlock() // Accept the private job with access, then test the public Jobs screen after locking.
         Exports.start(app, e1); Exports.start(app, e2); Exports.start(app, e3)
+        Privacy.lock()
         // The first is being made (as the service does), 40 % along.
         Exports.current = Exports.next()!!.also { it.progress = 40 }
         Exports.last = Exports.Done("old", "Lake sunset", false, ref(3), null)

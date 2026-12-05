@@ -926,8 +926,12 @@ class DeviceTest {
         scenarios += s
         main {
             Exports.addListener { Exports.last?.let { results[it.editId] = it } }
-            Exports.start(ctx, normal)
-            Exports.start(ctx, secret)
+            app.videobrowser.player.data.Privacy.lock()
+            assertTrue("public export is accepted while locked", Exports.start(ctx, normal))
+            assertTrue("private export is refused while locked", !Exports.start(ctx, secret))
+            assertEquals("refused private export is not queued", null, Exports.job(secret.id))
+            app.videobrowser.player.data.Privacy.unlock()
+            assertTrue("private export is accepted after unlocking", Exports.start(ctx, secret))
         }
         waitFor("both saved", 180_000) { results.size == 2 }
         val n = results.getValue(normal.id)

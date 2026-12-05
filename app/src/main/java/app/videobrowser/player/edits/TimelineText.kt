@@ -3,42 +3,31 @@ package app.videobrowser.player.edits
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Typeface
-import android.text.Layout
 import android.text.StaticLayout
-import android.text.TextPaint
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.CanvasOverlay
-import app.videobrowser.player.data.TimelineLayers
+import app.videobrowser.player.BuildConfig
 
 @OptIn(UnstableApi::class)
-internal class TimelineText(private val layers: TimelineLayers) : CanvasOverlay(true) {
+internal class TimelineText(private val titleText: String, private val schedule: CaptionSchedule) : CanvasOverlay(true) {
     private val backing = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(184, 14, 14, 18) }
-    private var previous = Triple(-1, "", "")
+    private data class LayoutKey(val width: Int, val height: Int, val title: String, val caption: String)
+    private var previous: LayoutKey? = null
     private var titleLayout: StaticLayout? = null
     private var captionLayout: StaticLayout? = null
 
     override fun onDraw(canvas: Canvas, presentationTimeUs: Long) {
-        val ms = presentationTimeUs / 1000
-        val title = layers.title.takeIf { ms < 3000 }.orEmpty()
-        val caption = layers.captions.filter { ms >= it.startMs && ms < it.endMs }.joinToString("\n") { it.text }
-        val key = Triple(canvas.width, title, caption)
+        val inside = presentationTimeUs >= 0 && presentationTimeUs < schedule.plan.totalUs
+        val title = titleText.takeIf { inside && presentationTimeUs < 3_000_000L }.orEmpty()
+        val active = schedule.activeAt(presentationTimeUs)
+        if (BuildConfig.DEBUG) observer?.invoke(presentationTimeUs, active.map { it.cueId })
+        val caption = active.joinToString("\n") { it.text }
+        val key = LayoutKey(canvas.width, canvas.height, title, caption)
         val scale = minOf(canvas.width, canvas.height).toFloat()
         if (key != previous) {
-            fun layout(text: String, size: Float, bold: Boolean): StaticLayout? {
-                if (text.isEmpty()) return null
-                val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    textSize = size
-                    typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                }
-                return StaticLayout.Builder.obtain(text, 0, text.length, paint, (canvas.width * .82f).toInt().coerceAtLeast(1))
-                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false)
-                    .setMaxLines(if (bold) 2 else 4).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
-            }
-            titleLayout = layout(title, scale * .069f, true)
-            captionLayout = layout(caption, scale * .048f, false)
+            titleLayout = CaptionLayout.layout(title, canvas.width, canvas.height, title = true)
+            captionLayout = CaptionLayout.layout(caption, canvas.width, canvas.height)
             previous = key
         }
         // CanvasOverlay reuses its bitmap between frames. Clear any earlier title or caption.
@@ -55,5 +44,10 @@ internal class TimelineText(private val layers: TimelineLayers) : CanvasOverlay(
         }
         draw(titleLayout, canvas.height * .09f)
         draw(captionLayout, canvas.height * .91f - (captionLayout?.height ?: 0))
+    }
+
+    companion object {
+        /** Instrumentation diagnostics only; the nondebug Preview never emits or stores them. */
+        @Volatile internal var observer: ((Long, List<String>) -> Unit)? = null
     }
 }

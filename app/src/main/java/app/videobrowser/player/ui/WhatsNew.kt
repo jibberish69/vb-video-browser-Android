@@ -21,13 +21,13 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🔎", "Player ⋯ → 🔎 Find the action and close-ups: VB Player looks through the video on this phone, then ✂ keeps just the action (breaks taken out) or 🏷 saves the close-ups as clips."),
-        Line("📡", "Library ⋯ → 📡 Network videos: play videos from a NAS, Plex, Jellyfin or a PC's shared folder on the same Wi-Fi, without copying them. Clips and the wall work as usual."),
-        Line("👉", "Clip wall: swipe a tile sideways to skip its clip. ⋯ → 📌 Pin keeps a tile on its clip while the rest move on, and ⋯ → 🏷 Show a category or playlist switches what the wall plays without leaving it."),
-        Line("▦", "A playlist's wall remembers how many tiles it had and starts with that many next time."),
-        Line("🏷", "Clips → 🏷 Sort clips: the clips without a category play one at a time with a big button for each category. One tap sorts it and the next one plays; ⏭ skips, ↩ takes the last one back."),
-        Line("✂", "In the player, right after ✂ saving a clip, the quick categories appear under the clip tools: one tap puts one on the clip just saved."),
-        Line("🎯", "Experimental: ⋯ → 🎯 Auto-frame makes the picture fill the tile and follow faces and movement, handy for upright videos in a wide tile. Pinch to take over."),
+        Line("💬", "Follow clip captions: open a timeline clip's actions, then Captions for this clip. Captions travel with that scene through cuts, speed changes, reordering and every repeat."),
+        Line("⏱", "Caption overview separates Fixed on timeline from Follow clip. Convert either way with an explicit occurrence choice, or keep your existing fixed captions as they are."),
+        Line("✂", "Trimming keeps a caption's original source interval. Extend the trim to reveal it again. Split scenes share their caption until you edit one child independently."),
+        Line("↶", "Caption edits and conversions use the timeline's Undo and Redo. Cancel and unchanged saves leave the edit untouched."),
+        Line("▶", "Timeline preview and MP4 export share the same caption timing, including scene blends. Source preview is labeled separately. The overview warns when text exceeds the four-line display."),
+        Line("⬇", "Queued timeline exports keep the cuts, captions, framing and speed accepted when queued. Later edits affect your next export. Private sources still require access."),
+        Line("💾", "Unsupported or damaged caption data is rejected before it can replace saved work. A failed initial load pauses automatic saves and shows a recovery message."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

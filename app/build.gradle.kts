@@ -26,8 +26,8 @@ android {
         applicationId = "app.videobrowser.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 64
-        versionName = "4.11"
+        versionCode = 65
+        versionName = "4.12-caption-preview"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -44,8 +44,8 @@ android {
 
     buildTypes {
         create("preview") {
-            applicationIdSuffix = ".preview47"
-            // Coexists with the signed release and 4.6 Preview, whose debug key may differ.
+            applicationIdSuffix = ".captionpreview412"
+            // Coexists with the signed release and earlier previews, whose debug keys may differ.
             // Each package has its own vault, UID, and key.
             signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false

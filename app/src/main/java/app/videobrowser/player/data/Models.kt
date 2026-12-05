@@ -74,9 +74,19 @@ data class EditPart(
     val zoom: Zoom? = null,
     /** 🔊 How loud this part is: 1 as it is, 0 silent, up to 2 (twice as loud). */
     val volume: Float = 1f,
+    /** Optional captions anchored to source moments, repeated with this part. */
+    val clipCaptions: List<ClipCaption> = emptyList(),
 ) {
     val length: Long get() = end - start
 }
+
+/** Source milliseconds; never rewritten when a part moves, repeats, trims or changes speed. */
+data class ClipCaption(
+    val id: String,
+    val sourceStartMs: Long,
+    val sourceEndMs: Long,
+    val text: String,
+)
 
 data class TimedCaption(val startMs: Long, val endMs: Long, val text: String)
 
@@ -107,7 +117,11 @@ data class Edit(
     /** 🔀 Parts blend one into the next over [fadeMs] instead (in the saved video; a fade while playing). */
     val blend: Boolean = false,
     val layers: TimelineLayers = TimelineLayers(),
-)
+) {
+    val hasClipCaptions: Boolean get() = parts.any { it.clipCaptions.isNotEmpty() }
+    /** Whole-edit capability checks must include captions owned by individual parts. */
+    val hasLayers: Boolean get() = layers.active || hasClipCaptions
+}
 
 /** Everything remembered about one video. */
 class VideoRecord(

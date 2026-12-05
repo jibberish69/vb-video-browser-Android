@@ -249,7 +249,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         val videoMs = if (batch) EditLibrary.accessible(batchIds, batchPrivate).sumOf(EditLibrary::duration) else EditLibrary.duration(e)
         // GifMaker currently plays parts consecutively; it does not render overlapping blends.
         val gifMs = EditPlan.totalMs(e.parts)
-        val canGif = !batch && !e.layers.active && gifMs <= ExportPlan.MAX_GIF_MS
+        val canGif = !batch && !e.hasLayers && gifMs <= ExportPlan.MAX_GIF_MS
         var o = ExportPlan.Options(Prefs.exportSize.takeIf { s -> ExportPlan.sizes.any { it.first == s } } ?: 1080, ExportPlan.SOURCE)
         // Whether it can be copied as it is: worked out from the files in the background.
         var copy: Copier.Plan? = null
@@ -299,7 +299,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             else "A new MP4 video from $parts, with its sound. "
             val how = when {
                 batch -> "\n\nEach edit is checked again before it is queued. Already queued edits are skipped. Source-quality copying is checked per file and may require re-encoding. See Jobs for progress."
-                e.layers.active -> "\n\nThe MP4 includes the timeline title, captions and music you selected."
+                e.hasLayers -> "\n\nThe MP4 includes the timeline title, captions and music you selected."
                 !source() -> "\n\nIt can take a few minutes and some battery. You can use other apps meanwhile; ⬇ Jobs and a notification show how it's going."
                 copy == null -> "\n\n⏳ Checking whether it can be copied as it is…"
                 copy?.ok != true -> "\n\nIt can't be copied as it is (${copy?.why}), so it's made anew at the videos' own size and quality. That takes longer: ⬇ Jobs and a notification show how it's going."
@@ -308,7 +308,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                     ExportPlan.shiftSaid(copy!!.shiftMs).let { if (it.isEmpty()) ": here, that's where you chose." else ": up to $it earlier here. Pick another quality for exact starts." }
             }
             about.text = what + where + (if (unsaved) " It's also kept in 🎬 Edits as “${e.name}”, to play or change." else "") +
-                (if (batch || e.layers.active) "" else if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this GIF would play for ${Format.dur(gifMs)}." else "") + how
+                (if (batch || e.hasLayers) "" else if (!canGif) "\n\n🖼 A GIF is for short moments, up to ${Format.dur(ExportPlan.MAX_GIF_MS)}: this GIF would play for ${Format.dur(gifMs)}." else "") + how
         }
         fun chip(row: ChipGroup, label: String, name: String, on: Boolean, enabled: Boolean = true, key: Int? = null, pick: () -> Unit) =
             row.addView(Chip(c).apply {
@@ -372,7 +372,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         app.videobrowser.player.ui.PrivacyDialogs.protect(dialog, activity)
         val app = activity.applicationContext
         Thread {
-            if (batch || e.layers.active) return@Thread
+            if (batch || e.hasLayers) return@Thread
             val plan = runCatching { Copier.plan(app, e.parts, e.fadeMs) }.getOrElse { Copier.Plan(emptyList(), false, 0, "a video in it can't be read") }
             activity.runOnUiThread {
                 copy = plan
@@ -418,14 +418,14 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         restored?.remove("batch")
         if (ids.isNotEmpty()) {
             val current = EditLibrary.accessible(ids, private).filter { Exports.job(it.id) == null }
-            current.forEach { Exports.start(activity, it, pendingOptions.copy(gif = false)) }
-            if (current.isNotEmpty()) Toast.makeText(activity, "Queued ${current.size} separate videos. See Jobs for progress.", Toast.LENGTH_LONG).show()
+            val queued = current.count { Exports.start(activity, it, pendingOptions.copy(gif = false)) }
+            if (queued > 0) Toast.makeText(activity, "Queued $queued separate videos. See Jobs for progress.", Toast.LENGTH_LONG).show()
             return
         }
         // The saved edit as it is now (the screen may have shown an older copy).
         val now = Store.edit(e.id) ?: e
         val o = pendingOptions
-        Exports.start(activity, now, o)
+        if (!Exports.start(activity, now, o)) return
         Toast.makeText(activity, "Saving “${now.name}” as a ${if (o.gif) "GIF" else "video"}. ⬇ Jobs (and the notification) shows how it's going, with Cancel.", Toast.LENGTH_LONG).show()
     }
 
