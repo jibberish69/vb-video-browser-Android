@@ -1170,6 +1170,44 @@ object Store {
             }
         }
 
+        /** Older activity state reused the edit JSON and included one-millisecond reference parts. */
+        internal fun decodeLegacyStateParts(text: String, expectedId: String): List<EditPart> {
+            val edits = JSONObject(text).getJSONArray("edits")
+            require(edits.length() == 1)
+            val edit = edits.getJSONObject(0)
+            require(edit.getString("id") == expectedId)
+            val parts = edit.getJSONArray("parts")
+            return List(parts.length()) { i -> requireNotNull(partOf(parts.getJSONObject(i), expectedId, i)) }
+        }
+
+        private fun partOf(p: JSONObject, editId: String, index: Int): EditPart? {
+            // Even an otherwise unusable old part must not conceal a new extension.
+            val captions = when (val result = ClipCaptionCodec.readPart(p)) {
+                is ClipCaptionCodec.DecodeResult.Valid -> result.captions
+                is ClipCaptionCodec.DecodeResult.Unsupported -> throw PersistenceException(PersistenceProblem(
+                    ProblemKind.UNSUPPORTED_CAPTIONS, "This edit uses an unsupported clip-caption version or timebase. Use a compatible app version to open it.",
+                    editId, index, "parts[$index].${ClipCaptionCodec.FIELD}", "UNSUPPORTED_SCHEMA",
+                ))
+                is ClipCaptionCodec.DecodeResult.Invalid -> throw PersistenceException(PersistenceProblem(
+                    ProblemKind.INVALID_CAPTIONS, result.reason, editId, index, "parts[$index].${ClipCaptionCodec.FIELD}",
+                ))
+            }
+            val v = p.optJSONObject("v") ?: if (p.has(ClipCaptionCodec.FIELD)) {
+                throw PersistenceException(PersistenceProblem(
+                    ProblemKind.INVALID_EDIT, "A part with clip captions is missing its video source.", editId, index, "parts[$index].v",
+                ))
+            } else return null
+            return EditPart(
+                video = refOf(v),
+                start = p.optLong("start"),
+                end = p.optLong("end"),
+                speed = p.optDouble("speed", 1.0).toFloat(),
+                volume = p.optDouble("vol", 1.0).toFloat().coerceIn(0f, 2f),
+                zoom = zoomOf(p.optJSONObject("zoom")),
+                clipCaptions = captions,
+            )
+        }
+
         fun decodeEdits(text: String): List<Edit> {
             val arr = JSONObject(text).optJSONArray("edits") ?: return emptyList()
             val out = ArrayList<Edit>()
@@ -1183,34 +1221,7 @@ object Store {
                     ProblemKind.INVALID_EDIT, "The edit's layers must be an object.", editId, path = "layers",
                 ))
                 val pa = o.optJSONArray("parts") ?: JSONArray()
-                val parts = (0 until pa.length()).mapNotNull { j ->
-                    val p = pa.getJSONObject(j)
-                    // Even an otherwise unusable old part must not conceal a new extension.
-                    val captions = when (val result = ClipCaptionCodec.readPart(p)) {
-                        is ClipCaptionCodec.DecodeResult.Valid -> result.captions
-                        is ClipCaptionCodec.DecodeResult.Unsupported -> throw PersistenceException(PersistenceProblem(
-                            ProblemKind.UNSUPPORTED_CAPTIONS, "This edit uses an unsupported clip-caption version or timebase. Use a compatible app version to open it.",
-                            editId, j, "parts[$j].${ClipCaptionCodec.FIELD}", "UNSUPPORTED_SCHEMA",
-                        ))
-                        is ClipCaptionCodec.DecodeResult.Invalid -> throw PersistenceException(PersistenceProblem(
-                            ProblemKind.INVALID_CAPTIONS, result.reason, editId, j, "parts[$j].${ClipCaptionCodec.FIELD}",
-                        ))
-                    }
-                    val v = p.optJSONObject("v") ?: if (p.has(ClipCaptionCodec.FIELD)) {
-                        throw PersistenceException(PersistenceProblem(
-                            ProblemKind.INVALID_EDIT, "A part with clip captions is missing its video source.", editId, j, "parts[$j].v",
-                        ))
-                    } else return@mapNotNull null
-                    EditPart(
-                        video = refOf(v),
-                        start = p.optLong("start"),
-                        end = p.optLong("end"),
-                        speed = p.optDouble("speed", 1.0).toFloat(),
-                        volume = p.optDouble("vol", 1.0).toFloat().coerceIn(0f, 2f),
-                        zoom = zoomOf(p.optJSONObject("zoom")),
-                        clipCaptions = captions,
-                    )
-                }
+                val parts = (0 until pa.length()).mapNotNull { j -> partOf(pa.getJSONObject(j), editId, j) }
                 if (parts.isEmpty()) continue
                 val edit = Edit(
                     id = editId,
