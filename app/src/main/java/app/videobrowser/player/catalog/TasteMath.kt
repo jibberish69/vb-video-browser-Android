@@ -133,10 +133,11 @@ object TasteMath {
     data class Seen(val fromMs: Long, val toMs: Long, val skipped: Boolean)
 
     /**
-     * Follows playback tick by tick and tells what was watched and what was jumped over. Jumps VB
-     * Player made itself (skipping a break, keeping videos in step) aren't the owner's: [movedTo]
-     * says where they landed. The owner's own moves ([userMoved]) count as skips however short.
-     * While the bar is held, nothing counts until it's let go, then the whole move counts once.
+     * Follows playback tick by tick and tells what was watched and what was jumped over. Only the
+     * owner's own moves ([userMoved]: a jump, the bar or a drag let go, a mark) count as skips,
+     * however short: any other move (VB Player's own, a preview, a handle being placed) teaches
+     * nothing. [movedTo] says where VB Player's own jumps landed. While the bar is held, nothing
+     * counts until it's let go, then the whole move counts once.
      */
     class Watcher {
         private var lastPos = -1L
@@ -161,7 +162,8 @@ object TasteMath {
             return when {
                 d <= 0 -> null
                 d > MAX_SKIP_MS -> null
-                jump || d > PLAY_STEP_MS -> Seen(prev, posMs, skipped = true)
+                jump -> Seen(prev, posMs, skipped = true)
+                d > PLAY_STEP_MS -> null
                 playing -> Seen(prev, posMs, skipped = false)
                 else -> null
             }

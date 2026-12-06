@@ -51,8 +51,12 @@ class TasteTest {
         assertNull("the first tick only starts", w.next(10_000, playing = true, seeking = false))
         assertEquals(TasteMath.Seen(10_000, 10_200, skipped = false), w.next(10_200, playing = true, seeking = false))
         assertNull("paused: nothing moves", w.next(10_200, playing = false, seeking = false))
+        w.userMoved()
         assertEquals("double-tap 10 s ahead", TasteMath.Seen(10_200, 20_200, skipped = true), w.next(20_200, playing = true, seeking = false))
+        assertNull("a move the owner didn't make (a preview, a handle placed) teaches nothing", w.next(30_200, playing = true, seeking = false))
+        w.userMoved()
         assertNull("back is never a skip", w.next(5_000, playing = true, seeking = false))
+        w.userMoved()
         assertNull("far ahead is going somewhere, not skipping a scene", w.next(5_000 + TasteMath.MAX_SKIP_MS + 1, playing = true, seeking = false))
     }
 
@@ -61,6 +65,7 @@ class TasteTest {
         w.next(10_000, true, false)
         assertNull(w.next(40_000, true, seeking = true))
         assertNull(w.next(25_000, true, seeking = true))
+        w.userMoved()
         assertEquals(TasteMath.Seen(10_000, 30_000, skipped = true), w.next(30_000, true, seeking = false))
     }
 

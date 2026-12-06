@@ -1020,6 +1020,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         host.playUpNext(this, still)
     }
 
+    /** The video the countdown is aimed at was renamed or moved: it follows. */
+    fun upNextMoved(old: VideoRef, now: VideoRef) {
+        val r = upNextRef ?: return
+        if (r.key == old.key || r.uri == old.uri) { upNextRef = now; upNextLabel?.text = UpNextMath.label(upNextLeft, now.name) }
+    }
+
     /** No next video after all (Cancel, a new video, or this one playing again). */
     fun dropUpNext() {
         removeCallbacks(upNextTick)

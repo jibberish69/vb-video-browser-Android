@@ -172,6 +172,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // (those follow through this screen's own rename, which knows where they are in their list).
         if (::grid.isInitialized && !isDestroyed && (old.name != now.name || old.uri != now.uri)) {
             grid.order.forEach { t -> if (t.mode == VideoTile.Mode.NORMAL && t.ref?.key == old.key) t.renamed(old, now) }
+            // ⏭ Up next follows it too, and a countdown aimed at it.
+            for (i in upNext.indices) if (upNext[i].key == old.key || upNext[i].uri == old.uri) upNext[i] = now
+            grid.order.forEach { it.upNextMoved(old, now) }
         }
     }
 
