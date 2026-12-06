@@ -1,6 +1,8 @@
 package app.videobrowser.player
 
 import android.Manifest
+import app.videobrowser.player.catalog.Taste
+import app.videobrowser.player.catalog.TasteMath
 import android.app.Activity
 import android.app.Application
 import android.content.ContentProvider
@@ -211,7 +213,7 @@ class ScreensTest {
     @After fun tearDown() {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
         Store.resetForTest()
-        app.videobrowser.player.catalog.Taste.resetForTest()
+        Taste.resetForTest()
         Exports.resetForTest()
         PlayQueue.resetForTest()
         Prefs.nightSound = false
@@ -2009,8 +2011,6 @@ class ScreensTest {
 
     @Test fun whatYouUsuallySkipIsLearnedShownAndYoursToOverrule() {
         grant()
-        val Taste = app.videobrowser.player.catalog.Taste
-        val TasteMath = app.videobrowser.player.catalog.TasteMath
         val r = ref(0) // 3 minutes
         // Looked through: talking for the first minute, then the action.
         Catalog.save(app, r.key, (0 until 180).map { i -> CatalogMath.Look(i * 1000L, if (i >= 60) 0.9f else 0f, 0f, 0f, faceOnly = i < 60) })
@@ -2034,10 +2034,10 @@ class ScreensTest {
             // The screen: each scene with what was learned, and skipping turned on from it.
             val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(r))))
             idle(); tick(700); idle()
-            var d = app.videobrowser.player.catalog.CatalogUi.showTaste(a)
+            var d = CatalogUi.showTaste(a)
             fun rows(d: androidx.appcompat.app.AlertDialog) = (0 until d.listView.adapter.count).map { d.listView.adapter.getItem(it).toString() }
-            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("⏭ Talking") && it.contains("you usually skip it (100 % of 2:00)") })
-            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("▶ The action") && it.contains("not enough seen yet (1:00 of 2:00)") })
+            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("⏭ Talking") && it.contains("You usually skip it (100 % of 2:00)") })
+            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("▶ The action") && it.contains("Not enough seen yet (1:00 of 2:00)") })
             shadowOf(d.listView).performItemClick(rows(d).indexOfFirst { it.startsWith("🧠 Skip these while watching: off") }); idle()
             assertTrue(Prefs.skipLearned)
             // What's in this video says how much of it would be skipped.
@@ -2050,7 +2050,7 @@ class ScreensTest {
             // Never skip it: the owner's choice wins over what was learned.
             Taste.choose(talk, TasteMath.Choice.NEVER)
             assertTrue(Taste.skipStretches(app, r).isEmpty())
-            d = app.videobrowser.player.catalog.CatalogUi.showTaste(a)
+            d = CatalogUi.showTaste(a)
             assertTrue(rows(d).toString(), rows(d).any { it.startsWith("▶ Talking") && it.contains("Never skipped (your choice)") })
             Taste.choose(talk, TasteMath.Choice.LEARN)
 
