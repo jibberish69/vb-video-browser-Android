@@ -224,8 +224,9 @@ class SettingsActivity : VBActivity() {
         choice("Start at speed", speeds(Prefs.speedChoices), Prefs.speedChoices.indexOfFirst { it == Prefs.defaultSpeed }.coerceAtLeast(3)) {
             Prefs.defaultSpeed = Prefs.speedChoices[it]
         }
-        val ends = listOf("repeat" to "Play it again", "stop" to "Stop")
+        val ends = listOf("repeat" to "Play it again", "stop" to "Stop", "next" to "Play the next video")
         choice("When a video or clip ends", ends.map { it.second }, ends.indexOfFirst { it.first == Prefs.atEnd }.coerceAtLeast(0)) { Prefs.atEnd = ends[it].first }
+        note("Play the next video: a video you open from the library is followed by the one after it there, after a 5-second ⏭ Up next countdown (▶ Play now or ✕ Cancel). A clip stops at its end. The queue (⏭ Up next in ⋯) still plays first.")
         toggle("Precise jumps", "On: jumps land on the exact frame. Off: on the nearest key frame, which is quicker on long or large files", Prefs.exactJumps) { Prefs.exactJumps = it }
         toggle("Keep playing in a small window when you leave", "Picture-in-picture, when you go home or switch apps (never for the private area)", Prefs.pipOnLeave) { Prefs.pipOnLeave = it }
         toggle("Keep playing the sound when you leave", "The video with sound plays on, sound only, with play, pause and skip in the notification, on the lock screen and on headphones (never for the private area)", Prefs.backgroundSound) { Prefs.backgroundSound = it }
@@ -268,6 +269,7 @@ class SettingsActivity : VBActivity() {
         note("The player stays dark whatever the theme, so its controls show over the video. Text size adds to the phone's own.")
 
         section("📚 Library")
+        toggle("🆕 NEW on videos you haven't watched yet", "Videos added to the phone in the last 7 days and not opened yet", Prefs.newBadge) { Prefs.newBadge = it }
         val hidden = Prefs.hiddenFolders.sortedBy { it.lowercase() }
         add(text("🙈 Folders left out of the library", 15f, R.color.text), "hidden folders hide leave out library whatsapp downloads")
         if (hidden.isEmpty()) note("None. To leave one out (WhatsApp, screen recordings…), hold its chip above your videos.")

@@ -160,6 +160,8 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     override fun onPlay(refs: List<VideoRef>) = play(refs)
+    override fun onPlayFrom(ref: VideoRef, after: List<VideoRef>) =
+        startActivity(PlayerActivity.intent(this, listOf(ref)).putParcelableArrayListExtra(PlayerActivity.EXTRA_UP_NEXT, ArrayList(after)))
     override fun onPlayWhole(ref: VideoRef) = startActivity(PlayerActivity.intent(this, listOf(ref)).putExtra(PlayerActivity.EXTRA_WHOLE, true))
 
     override fun onPlayList(refs: List<VideoRef>, name: String) {

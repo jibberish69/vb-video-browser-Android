@@ -268,6 +268,11 @@ object Prefs {
         get() = sp.getString("tasteChoices", "") ?: ""
         set(v) = sp.edit().putString("tasteChoices", v).apply()
 
+    /** 🆕 A NEW badge on videos added in the last week and not started yet. */
+    var newBadge: Boolean
+        get() = sp.getBoolean("newBadge", true)
+        set(v) = sp.edit().putBoolean("newBadge", v).apply()
+
     /* ---------- gestures ---------- */
 
     val libraryActions = listOf("favorite" to "Favorite", "queue" to "Add to queue", "next" to "Play next", "menu" to "Quick actions", "off" to "Off")
@@ -447,7 +452,7 @@ object Prefs {
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
         "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
         "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
-        "skipLearned", "tasteChoices",
+        "skipLearned", "tasteChoices", "newBadge",
     )
 
     /**

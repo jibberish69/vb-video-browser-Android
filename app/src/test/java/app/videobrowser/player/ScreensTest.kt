@@ -2009,6 +2009,42 @@ class ScreensTest {
         }
     }
 
+    @Test fun aVideoOpenedFromTheLibraryIsFollowedByTheNextOneThere() {
+        grant()
+        val atEnd = Prefs.atEnd
+        try {
+            Prefs.atEnd = "next"
+            val i = PlayerActivity.intent(app, listOf(ref(0)))
+                .putParcelableArrayListExtra(PlayerActivity.EXTRA_UP_NEXT, arrayListOf(ref(1), ref(2)))
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, i))
+            idle(); tick(700); idle()
+            val t = a.tiles.single()
+            assertEquals(listOf(ref(1), ref(2)), a.upNextForTest())
+            assertEquals(ref(1), a.nextUp(t))
+            // Only with Play the next video. (The stand-in videos here end at once: off, so they don't chain by themselves.)
+            Prefs.atEnd = "stop"
+            assertEquals(null, a.nextUp(t))
+            // The card counts down, then the next video plays and Up next moves on.
+            t.showUpNext(ref(1))
+            assertEquals("⏭ Up next in 5\nConcert - Front Row", t.upNextText())
+            tick(2000); idle()
+            assertEquals("⏭ Up next in 3\nConcert - Front Row", t.upNextText())
+            tick(3100); idle()
+            assertEquals(ref(1).key, t.ref?.key)
+            assertEquals(null, t.upNextText())
+            assertEquals(listOf(ref(2)), a.upNextForTest())
+            // ✕ Cancel stays.
+            t.showUpNext(ref(2))
+            findAll(t).first { it.getTag(R.id.guide_tag) == "tile:upNextCancel" }.performClick(); idle()
+            tick(6000); idle()
+            assertEquals(ref(1).key, t.ref?.key)
+            assertEquals(null, t.upNextText())
+            a.finish()
+        } finally {
+            Prefs.atEnd = atEnd
+        }
+    }
+
     @Test fun whatYouUsuallySkipIsLearnedShownAndYoursToOverrule() {
         grant()
         val r = ref(0) // 3 minutes

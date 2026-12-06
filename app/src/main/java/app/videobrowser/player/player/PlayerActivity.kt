@@ -338,6 +338,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // Recreated by Android (e.g. after being reclaimed in the background): the videos that were on
         // screen, not the ones first opened. Otherwise what the intent asks for.
         val restored = savedInstanceState?.let { restoreTiles(it) } == true
+        if (restored) savedInstanceState?.let { b -> androidx.core.os.BundleCompat.getParcelableArrayList(b, STATE_UP_NEXT, VideoRef::class.java)?.let { upNext.addAll(it) } }
         if (savedInstanceState?.getBoolean(STATE_KIDS_LOCK) == true) lockForKids()
         if (!restored && !handleIntent(intent)) {
             Toast.makeText(this, "Nothing to play", Toast.LENGTH_SHORT).show()
@@ -390,6 +391,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         super.onSaveInstanceState(outState)
         outState.putBoolean("miniLibrary", miniControls != null)
         outState.putBoolean(STATE_KIDS_LOCK, ::kidsLock.isInitialized && kidsLock.locked)
+        if (upNext.isNotEmpty()) outState.putParcelableArrayList(STATE_UP_NEXT, ArrayList(upNext))
         if (wall != null) return // a clip wall starts afresh
         val tiles = grid.order.mapNotNull { it.saveState() }
         if (tiles.isEmpty()) return
@@ -538,6 +540,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             return true
         }
         openRefs(refs, whole = i.getBooleanExtra(EXTRA_WHOLE, false))
+        // ⏭ Opened from a list: the videos after it there, for Up next.
+        upNext.clear()
+        if (refs.size == 1) IntentCompat.getParcelableArrayListExtra(i, EXTRA_UP_NEXT, VideoRef::class.java)?.let { upNext.addAll(it.take(UpNextMath.MAX)) }
         // ✂ Opened to mark what to take out (a finished job's ✂): the clip tools, marking parts to remove.
         if (i.getBooleanExtra(EXTRA_MARK_REMOVE, false)) root.post {
             val t = tiles.firstOrNull() ?: return@post
@@ -822,6 +827,26 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** ⏭ This screen's queue: the private area's own in a private player. */
     override fun hasQueue() = PlayQueue.list(isPrivate).any { allowed(it) }
+
+    /** ⏭ Up next: the videos after the one opened, in the list it was opened from. */
+    private val upNext = ArrayList<VideoRef>()
+
+    override fun nextUp(tile: VideoTile): VideoRef? {
+        if (Prefs.atEnd != "next" || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL) return null
+        // Hidden or gone private since the list was shown: passed over.
+        while (upNext.isNotEmpty() && !allowed(upNext[0])) upNext.removeAt(0)
+        return upNext.firstOrNull()
+    }
+
+    override fun playUpNext(tile: VideoTile, ref: VideoRef) {
+        val rest = UpNextMath.rest(upNext, ref)
+        upNext.clear(); upNext.addAll(rest)
+        if (ref.isRemote && app.videobrowser.player.pc.PcBrowser.isSignedIn(this) && app.videobrowser.player.pc.PcBrowser.stale(this, ref)) renewThenOpen(tile, ref)
+        else tile.open(ref)
+    }
+
+    /** For tests: what Up next holds. */
+    internal fun upNextForTest(): List<VideoRef> = upNext.toList()
 
     override fun nextInQueue(tile: VideoTile): VideoRef? {
         while (true) {
@@ -2536,6 +2561,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         /** 🔗 How often the videos in sync are brought together. */
         private const val SYNC_MS = 200L
         const val EXTRA_REFS = "refs"
+        /** ⏭ The videos after the one opened, in the list it was tapped in (Up next). */
+        const val EXTRA_UP_NEXT = "upNext"
+        private const val STATE_UP_NEXT = "upNext"
         const val EXTRA_PRIVATE = "private"
         const val EXTRA_MODE = "mode"
         const val MODE_WALL = "wall"

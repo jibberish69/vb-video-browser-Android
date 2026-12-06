@@ -33,6 +33,7 @@ import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.TrustedApps
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.data.VideoRecord
 import app.videobrowser.player.util.rounded
 import app.videobrowser.player.util.pressScale
 import app.videobrowser.player.util.buzz
@@ -70,6 +71,8 @@ class LibraryPanel(
         fun onPlay(refs: List<VideoRef>)
         /** ✂ Opens [ref] as a whole video, even if it's remembered as a loop of its clips. */
         fun onPlayWhole(ref: VideoRef) = onPlay(listOf(ref))
+        /** ⏭ [ref] tapped in the list: [after] are the videos after it there, for Up next. */
+        fun onPlayFrom(ref: VideoRef, after: List<VideoRef>) = onPlay(listOf(ref))
         fun onPick(ref: VideoRef) {}
         fun onBack() {}
         fun onMenu(anchor: View) {}
@@ -1277,7 +1280,7 @@ class LibraryPanel(
             selected.isNotEmpty() -> toggleSelect(ref)
             // Adding: a tap adds that one at once; a long-press starts picking several.
             pickMode -> listener.onPick(ref)
-            else -> listener.onPlay(listOf(ref))
+            else -> listener.onPlayFrom(ref, app.videobrowser.player.player.UpNextMath.after(shown, ref))
         }
     }
 
@@ -1386,6 +1389,7 @@ class LibraryPanel(
                 tile.clips.isClickable = false
             }
             tile.fav.visibility = if (rec?.fav == true) VISIBLE else GONE
+            tile.fresh.visibility = if (Prefs.newBadge && LibraryMath.isNew(ref, rec)) VISIBLE else GONE
             val pos = rec?.pos ?: 0
             val dur = maxOf(ref.durationMs, rec?.ref?.durationMs ?: 0)
             if (pos > 0 && dur > 0) {
@@ -1416,6 +1420,8 @@ class LibraryPanel(
         val duration: TextView
         val clips: TextView
         val fav: TextView
+        /** 🆕 Added lately, not started yet. */
+        val fresh: TextView
         val check: TextView
         val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
         val quick = context.iconButton(R.drawable.ic_more_vert, "Quick actions") {}
@@ -1458,13 +1464,19 @@ class LibraryPanel(
             duration = badge(Gravity.BOTTOM or Gravity.END)
             clips = badge(Gravity.TOP or Gravity.START)
             fav = badge(Gravity.TOP or Gravity.END).apply { text = "♥"; setTextColor(context.color(R.color.accent)) }
+            fresh = badge(Gravity.BOTTOM or Gravity.START).apply {
+                text = "NEW"; textSize = 10f
+                setBackgroundColor(context.color(R.color.accent))
+                contentDescription = "New: added lately, not watched yet"
+                named("lib:new")
+            }
             check = badge(Gravity.CENTER).apply {
                 textSize = 20f
                 setBackgroundColor(context.color(R.color.accent))
                 setPadding(dp(12), dp(4), dp(12), dp(4))
             }
             scrubTime = badge(Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { visibility = GONE; named("lib:scrubtime") }
-            frame.addView(duration); frame.addView(clips); frame.addView(fav); frame.addView(check); frame.addView(scrubTime)
+            frame.addView(duration); frame.addView(clips); frame.addView(fav); frame.addView(fresh); frame.addView(check); frame.addView(scrubTime)
             progress.max = 1000
             progress.progressTintList = android.content.res.ColorStateList.valueOf(context.color(R.color.accent))
             progress.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.argb(120, 0, 0, 0))
@@ -1618,6 +1630,14 @@ class AspectFrame(context: Context, private val ratio: Float) : FrameLayout(cont
 
 /** 🗂 The library in sections: by when the videos were made, or by folder. */
 object LibraryMath {
+    /** 🆕 How long a video counts as new: added (or last changed) within this many days. */
+    const val NEW_DAYS = 7
+
+    /** 🆕 A video added lately and never started: on the phone (not the PC), not opened, no place left at, not finished. */
+    fun isNew(ref: VideoRef, rec: VideoRecord?, now: Long = System.currentTimeMillis()): Boolean =
+        !ref.isRemote && ref.modified > 0 && ref.modified <= now + 60_000 && now - ref.modified < NEW_DAYS * 86_400_000L &&
+            (rec == null || (rec.views == 0 && rec.pos <= 0 && rec.done == 0L && rec.last == 0L))
+
     /** A section's heading, over [count] videos. */
     data class Header(val title: String, val count: Int)
 

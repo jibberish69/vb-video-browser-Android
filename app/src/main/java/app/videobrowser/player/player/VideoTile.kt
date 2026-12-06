@@ -80,6 +80,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun hasQueue(): Boolean = false
         /** ⏭ The next video in the queue for [tile], taken off it (null: none). */
         fun nextInQueue(tile: VideoTile): VideoRef? = null
+        /** ⏭ What plays after this video ends (⚙ When a video ends → Play the next video), or null. */
+        fun nextUp(tile: VideoTile): VideoRef? = null
+        fun playUpNext(tile: VideoTile, ref: VideoRef) { tile.open(ref) }
         fun tileCount(): Int
         fun isFirst(tile: VideoTile): Boolean
         fun isAudible(tile: VideoTile): Boolean
@@ -553,6 +556,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var readyTold = false
 
     fun open(ref: VideoRef, startMs: Long = -1, loopSpec: Loop? = null) {
+        dropUpNext()
         opens++
         // ⏭ An offer made for the video before (skip its intro) doesn't carry over.
         dropOfferNow()
@@ -962,6 +966,65 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         removeCallbacks(dropOffer)
         postDelayed(dropOffer, 10_000)
     }
+
+    /* ⏭ Up next: a card counting down to the next video, with Play now and Cancel. */
+    private var upNextCard: LinearLayout? = null
+    private var upNextLabel: android.widget.TextView? = null
+    private var upNextRef: VideoRef? = null
+    private var upNextLeft = 0
+    private val upNextTick = object : Runnable {
+        override fun run() {
+            val r = upNextRef ?: return
+            upNextLeft--
+            if (upNextLeft <= 0) { playUpNextNow(); return }
+            upNextLabel?.text = UpNextMath.label(upNextLeft, r.name)
+            postDelayed(this, 1000)
+        }
+    }
+
+    internal fun showUpNext(r: VideoRef) {
+        upNextRef = r
+        upNextLeft = UpNextMath.COUNTDOWN_S
+        val card = upNextCard ?: LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundResource(R.drawable.bubble_bg)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            named("tile:upNext")
+            val label = context.text("", 15f, R.color.text, bold = true).apply { gravity = Gravity.CENTER; maxLines = 3 }
+            upNextLabel = label
+            addView(label)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(8), 0, 0)
+                addView(context.barButton("▶ Play now", "Play the next video now") { playUpNextNow() }.named("tile:upNextPlay"))
+                addView(context.barButton("✕ Cancel", "Stay on this video") { dropUpNext() }.named("tile:upNextCancel"))
+            })
+            this@VideoTile.addView(this, flp(WRAP, WRAP, Gravity.CENTER))
+            upNextCard = this
+        }
+        upNextLabel?.text = UpNextMath.label(upNextLeft, r.name)
+        card.visibility = VISIBLE
+        card.bringToFront()
+        removeCallbacks(upNextTick)
+        postDelayed(upNextTick, 1000)
+    }
+
+    private fun playUpNextNow() {
+        val r = upNextRef ?: return
+        dropUpNext()
+        host.playUpNext(this, r)
+    }
+
+    /** No next video after all (Cancel, a new video, or this one playing again). */
+    fun dropUpNext() {
+        removeCallbacks(upNextTick)
+        upNextRef = null
+        upNextCard?.visibility = GONE
+    }
+
+    /** For tests: the Up next card's words, while shown. */
+    internal fun upNextText(): String? = upNextLabel?.text?.toString()?.takeIf { upNextCard?.visibility == VISIBLE }
 
     /** ✂ What's being made of this video (trimming, how far along), or null: a small note over the picture. */
     private var jobNote: android.widget.TextView? = null
@@ -2552,7 +2615,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             if (state == Player.STATE_ENDED && mode == Mode.NORMAL) {
                 saveProgress()
                 host.nextInQueue(this@VideoTile)?.let { open(it); return }
+                host.nextUp(this@VideoTile)?.let { showUpNext(it) }
             }
+            if (state != Player.STATE_ENDED) dropUpNext()
             if (state == Player.STATE_ENDED) { setPlayIcon(false); saveProgress() }
         }
 
