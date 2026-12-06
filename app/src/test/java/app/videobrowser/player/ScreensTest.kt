@@ -1341,6 +1341,14 @@ class ScreensTest {
 
     @Test fun videosQueuedFromTheLibraryPlayNextInOrder() {
         grant()
+        // The player first, nothing queued yet: its video plays again by itself, then is paused, so it
+        // never reaches its end and takes a queued video while the test looks (the stand-in plays in real time).
+        Prefs.atEnd = "repeat"
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val t = a.tiles.single()
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_ONE, t.player.repeatMode)
+        t.pause(); idle()
         val home = open(Robolectric.buildActivity(MainActivity::class.java))
         idle(40)
         val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
@@ -1353,13 +1361,6 @@ class ScreensTest {
         assertEquals(listOf(ref(3).key, ref(1).key, ref(2).key), q.list(false).map { it.key })
         assertTrue("never in the private area's queue", q.list(true).isEmpty())
         // The player: with others waiting, a video doesn't play again by itself; the next one comes.
-        Prefs.atEnd = "repeat"
-        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
-        // Held still before any time passes: the stand-in video would otherwise reach its end on a
-        // slow machine and take the queue's first video itself, before this test asks for it.
-        val t = a.tiles.single()
-        t.player.playWhenReady = false
-        idle()
         assertEquals(ref(0).key, t.ref?.key)
         assertEquals(androidx.media3.common.Player.REPEAT_MODE_OFF, t.player.repeatMode)
         assertEquals(ref(3).key, a.nextInQueue(t)!!.key)
@@ -2064,6 +2065,37 @@ class ScreensTest {
             assertEquals(null, t.upNextText())
             tick(6000); idle()
             assertEquals(ref(2).key, t.ref?.key)
+            a.finish()
+        } finally {
+            Prefs.atEnd = atEnd
+        }
+    }
+
+    @Test fun upNextPassesOverDeletedVideosAndLetsTheQueueGoFirst() {
+        grant()
+        val atEnd = Prefs.atEnd
+        try {
+            Prefs.atEnd = "stop"
+            val i = PlayerActivity.intent(app, listOf(ref(0)))
+                .putParcelableArrayListExtra(PlayerActivity.EXTRA_UP_NEXT, arrayListOf(ref(1), ref(2)))
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, i))
+            val t = a.tiles.single()
+            t.player.playWhenReady = false
+            idle()
+            // Deleted elsewhere (the library beside it) since the list was shown: passed over.
+            PlayQueue.drop(setOf(ref(1).key))
+            Prefs.atEnd = "next"
+            assertEquals(ref(2), a.nextUp(t))
+            // Queued during the countdown: the queue goes first.
+            Prefs.atEnd = "stop"
+            t.showUpNext(ref(2))
+            PlayQueue.add(listOf(ref(3)), private = false, next = true)
+            Prefs.atEnd = "next"
+            findAll(t).first { it.getTag(R.id.guide_tag) == "tile:upNextPlay" }.performClick()
+            Prefs.atEnd = "stop"
+            idle()
+            assertEquals(ref(3).key, t.ref?.key)
+            assertEquals("the list still waits after it", listOf(ref(2)), a.upNextForTest())
             a.finish()
         } finally {
             Prefs.atEnd = atEnd

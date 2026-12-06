@@ -234,6 +234,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     internal fun onVideosDeleted(gone: List<VideoRef>) {
         val keys = gone.map { it.key }.toSet()
+        upNext.removeAll { it.key in keys }
         wallGone += keys
         wall?.drop(keys)
         grid.order.toList().forEach { t ->
@@ -839,8 +840,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (Prefs.atEnd != "next" || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL) return null
         // What just played came from the list another way (the queue, picked by hand): carry on after it there.
         tile.ref?.let { r -> if (upNext.any { it.key == r.key }) { val rest = UpNextMath.rest(upNext, r); upNext.clear(); upNext.addAll(rest) } }
-        // Hidden or gone private since the list was shown: passed over.
-        while (upNext.isNotEmpty() && !allowed(upNext[0])) upNext.removeAt(0)
+        // Hidden, gone private or deleted since the list was shown: passed over.
+        while (upNext.isNotEmpty() && (!allowed(upNext[0]) || PlayQueue.isGone(upNext[0].key))) upNext.removeAt(0)
         return upNext.firstOrNull()
     }
 

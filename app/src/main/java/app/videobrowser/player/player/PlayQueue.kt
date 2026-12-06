@@ -61,12 +61,18 @@ object PlayQueue {
     fun clear(private: Boolean) { queues.getValue(private).clear(); changed() }
 
     /** Deleted or hidden videos leave the queue. */
+    /** Videos deleted or moved to 🗑 while VB Player runs: ⏭ Up next lists made before then pass over them. */
+    private val gone = HashSet<String>()
+
+    fun isGone(key: String) = key in gone
+
     fun drop(keys: Set<String>) {
+        gone += keys
         var any = false
         queues.values.forEach { q -> if (q.removeAll { it.key in keys }) any = true }
         if (any) changed()
     }
 
     /** For tests. */
-    fun resetForTest() { queues.values.forEach { it.clear() }; listeners.clear() }
+    fun resetForTest() { queues.values.forEach { it.clear() }; listeners.clear(); gone.clear() }
 }

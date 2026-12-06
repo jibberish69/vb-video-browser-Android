@@ -1013,6 +1013,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun playUpNextNow() {
         val r = upNextRef ?: return
         dropUpNext()
+        // The queue first, also one added during the countdown.
+        host.nextInQueue(this)?.let { open(it); return }
         // Asked again: a video added meanwhile, or a list changed since, means it isn't next any more.
         val still = host.nextUp(this)?.takeIf { it.key == r.key } ?: return
         host.playUpNext(this, still)
