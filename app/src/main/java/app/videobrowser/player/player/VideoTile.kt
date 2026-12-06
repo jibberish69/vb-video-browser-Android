@@ -2789,6 +2789,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     override fun onDetachedFromWindow() {
         removeCallbacks(ticker)
+        dropUpNext()
         super.onDetachedFromWindow()
     }
 
@@ -2944,6 +2945,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     fun pause() {
+        // ⏭ Paused or left (the screen stopped): no next video starts by itself.
+        dropUpNext()
         removeCallbacks(recoverWall)
         removeCallbacks(recoverClips)
         removeCallbacks(startHold)
@@ -2958,6 +2961,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun release() {
         if (released) return
+        dropUpNext()
         framer?.release(); framer = null
         addPlayTime(SystemClock.elapsedRealtime())
         saveProgress()

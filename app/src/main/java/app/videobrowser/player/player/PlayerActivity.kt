@@ -831,7 +831,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     /** ⏭ Up next: the videos after the one opened, in the list it was opened from. */
     private val upNext = ArrayList<VideoRef>()
 
+    /** Tiles waiting for a queued PC video's new link (it opens when the link comes). */
+    private val renewing = HashSet<VideoTile>()
+
     override fun nextUp(tile: VideoTile): VideoRef? {
+        if (tile in renewing) return null
         if (Prefs.atEnd != "next" || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL) return null
         // Hidden or gone private since the list was shown: passed over.
         while (upNext.isNotEmpty() && !allowed(upNext[0])) upNext.removeAt(0)
@@ -855,6 +859,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if (!allowed(next)) continue
             // 🖥 A PC video that waited past its play link: a new link first (off the main thread), then it opens.
             if (next.isRemote && app.videobrowser.player.pc.PcBrowser.isSignedIn(this) && app.videobrowser.player.pc.PcBrowser.stale(this, next)) {
+                // ⏭ The queue's video is on its way: Up next waits for it, never runs alongside.
+                renewing += tile
                 renewThenOpen(tile, next)
                 return null
             }
@@ -868,6 +874,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         Thread {
             val fresh = runCatching { app.videobrowser.player.pc.PcBrowser.fresh(this, ref, andFollow = false) }
             runOnUiThread {
+                renewing -= tile
                 fresh.getOrNull()?.let { app.videobrowser.player.pc.PcBrowser.follow(it) }
                 if (isDestroyed || tile !in grid.order || tile.opens != asked) return@runOnUiThread
                 fresh.exceptionOrNull()?.message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }

@@ -2039,6 +2039,12 @@ class ScreensTest {
             tick(6000); idle()
             assertEquals(ref(1).key, t.ref?.key)
             assertEquals(null, t.upNextText())
+            // Paused, or the screen left, during the countdown: nothing starts by itself.
+            t.showUpNext(ref(2))
+            t.pause(); idle()
+            assertEquals(null, t.upNextText())
+            tick(6000); idle()
+            assertEquals(ref(1).key, t.ref?.key)
             a.finish()
         } finally {
             Prefs.atEnd = atEnd
