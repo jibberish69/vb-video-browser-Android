@@ -1013,7 +1013,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun playUpNextNow() {
         val r = upNextRef ?: return
         dropUpNext()
-        host.playUpNext(this, r)
+        // Asked again: a video added meanwhile, or a list changed since, means it isn't next any more.
+        val still = host.nextUp(this)?.takeIf { it.key == r.key } ?: return
+        host.playUpNext(this, still)
     }
 
     /** No next video after all (Cancel, a new video, or this one playing again). */

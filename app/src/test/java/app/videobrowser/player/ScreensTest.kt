@@ -2025,15 +2025,23 @@ class ScreensTest {
             val t = a.tiles.single()
             assertEquals(listOf(ref(1), ref(2)), a.upNextForTest())
             assertEquals(ref(1), a.nextUp(t))
-            // Only with Play the next video. (The stand-in videos here end at once: off, so they don't chain by themselves.)
+            // No longer next when the countdown ends (here: Play the next video turned off meanwhile): it stays.
+            t.showUpNext(ref(1))
             Prefs.atEnd = "stop"
-            assertEquals(null, a.nextUp(t))
-            // The card counts down, then the next video plays and Up next moves on.
+            assertEquals("only with Play the next video", null, a.nextUp(t))
+            tick(5100); idle()
+            assertEquals(ref(0).key, t.ref?.key)
+            assertEquals(listOf(ref(1), ref(2)), a.upNextForTest())
+            // The card counts down; ▶ Play now plays the next video and Up next moves on. (The stand-in videos here
+            // end at once: the setting is on only while asking, so they don't chain by themselves.)
             t.showUpNext(ref(1))
             assertEquals("⏭ Up next in 5\nConcert - Front Row", t.upNextText())
             tick(2000); idle()
             assertEquals("⏭ Up next in 3\nConcert - Front Row", t.upNextText())
-            tick(3100); idle()
+            Prefs.atEnd = "next"
+            findAll(t).first { it.getTag(R.id.guide_tag) == "tile:upNextPlay" }.performClick()
+            Prefs.atEnd = "stop"
+            idle()
             assertEquals(ref(1).key, t.ref?.key)
             assertEquals(null, t.upNextText())
             assertEquals(listOf(ref(2)), a.upNextForTest())
