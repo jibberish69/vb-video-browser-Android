@@ -1355,8 +1355,12 @@ class ScreensTest {
         // The player: with others waiting, a video doesn't play again by itself; the next one comes.
         Prefs.atEnd = "repeat"
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
-        idle()
+        // Held still before any time passes: the stand-in video would otherwise reach its end on a
+        // slow machine and take the queue's first video itself, before this test asks for it.
         val t = a.tiles.single()
+        t.player.playWhenReady = false
+        idle()
+        assertEquals(ref(0).key, t.ref?.key)
         assertEquals(androidx.media3.common.Player.REPEAT_MODE_OFF, t.player.repeatMode)
         assertEquals(ref(3).key, a.nextInQueue(t)!!.key)
         // ⋯ → Up next: ⬆ moves one up, ✕ takes one off.
@@ -4228,7 +4232,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Skip the breaks: once a video"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Learns what you skip: in videos looked through"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)
