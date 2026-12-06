@@ -2832,8 +2832,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         tasteWatcher.userMoved()
     }
 
-    /** ⇆ Kept in step with another video: VB Player's own jump, not the owner's skip. */
-    fun syncSeekTo(ms: Long) {
+    /** VB Player's own jump (keeping videos in step, a preview's cut): not the owner's skip, never learned from. */
+    fun ownSeekTo(ms: Long) {
         player.seekTo(ms)
         tasteWatcher.movedTo(ms)
     }

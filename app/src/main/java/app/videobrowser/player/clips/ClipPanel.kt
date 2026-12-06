@@ -670,7 +670,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         previewA = a; previewB = b; previewStage = 3
         t.player.addListener(previewListener)
         t.player.setSeekParameters(SeekParameters.EXACT)
-        t.player.seekTo(a)
+        t.ownSeekTo(a)
         if (slow != 1f) t.setSpeed(slow)
         t.player.play()
         postDelayed(previewWatch, 50)
@@ -1155,7 +1155,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             when (previewStage) {
                 1 -> if (p >= previewA + lead || p < previewA - 500) {
                     previewStage = 2
-                    t.player.seekTo(tail)
+                    t.ownSeekTo(tail)
                     t.player.play()
                 }
                 2 -> if (p >= previewB || p < tail - 500) { finishPreview(); return }
@@ -1177,7 +1177,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val end = (previewB - 1).coerceAtLeast(previewA)
         stopPreview()
         // Never seek or pause a different video that the queue opened while the preview ended.
-        if (t != null) { t.player.pause(); t.player.seekTo(end) }
+        if (t != null) { t.player.pause(); t.ownSeekTo(end) }
     }
 
     override fun onDetachedFromWindow() {
@@ -1195,7 +1195,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         previewA = a; previewB = b; previewStage = 1
         t.player.addListener(previewListener)
         t.player.setSeekParameters(SeekParameters.EXACT)
-        t.player.seekTo(a)
+        t.ownSeekTo(a)
         t.player.play()
         Toast.makeText(context, "▶ The start of what stays, then its end", Toast.LENGTH_SHORT).show()
         postDelayed(previewWatch, 50)

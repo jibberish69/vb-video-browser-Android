@@ -1068,6 +1068,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** A video added to the screen: its clips loop on a clip wall (if it has any), else it plays as itself. */
     private fun openAdded(t: VideoTile, ref: VideoRef) {
+        // ⏭ Picked by hand: Up next carries on after it in the list it was in, or ends if it wasn't one of them.
+        val rest = if (upNext.any { it.key == ref.key }) UpNextMath.rest(upNext, ref) else emptyList()
+        upNext.clear(); upNext.addAll(rest)
         if (wall != null && Store.loopableClips(ref.key).isNotEmpty()) t.openClips(listOf(ref)) else openRemembered(t, ref)
     }
 
@@ -1674,7 +1677,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 SyncMath.Fix.NUDGE -> t.setSpeed(SyncMath.speed(speed, drift))
                 SyncMath.Fix.JUMP -> {
                     t.player.setSeekParameters(SeekParameters.EXACT)
-                    t.syncSeekTo(target)
+                    t.ownSeekTo(target)
                     t.setSpeed(speed)
                 }
             }
