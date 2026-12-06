@@ -837,6 +837,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     override fun nextUp(tile: VideoTile): VideoRef? {
         if (tile in renewing) return null
         if (Prefs.atEnd != "next" || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL) return null
+        // What just played came from the list another way (the queue, picked by hand): carry on after it there.
+        tile.ref?.let { r -> if (upNext.any { it.key == r.key }) { val rest = UpNextMath.rest(upNext, r); upNext.clear(); upNext.addAll(rest) } }
         // Hidden or gone private since the list was shown: passed over.
         while (upNext.isNotEmpty() && !allowed(upNext[0])) upNext.removeAt(0)
         return upNext.firstOrNull()

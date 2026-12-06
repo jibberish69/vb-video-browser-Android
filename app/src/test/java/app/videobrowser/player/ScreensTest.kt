@@ -2043,12 +2043,19 @@ class ScreensTest {
             tick(6000); idle()
             assertEquals(ref(1).key, t.ref?.key)
             assertEquals(null, t.upNextText())
+            // A video from the list that came another way (the queue): Up next carries on after it there.
+            Prefs.atEnd = "next"
+            a.upNextForTest().let { assertEquals(listOf(ref(2)), it) }
+            t.open(ref(2)); t.player.playWhenReady = false; idle()
+            assertEquals("ref(2) itself isn't offered again", null, a.nextUp(t))
+            assertTrue(a.upNextForTest().isEmpty())
+            Prefs.atEnd = "stop"
             // Paused, or the screen left, during the countdown: nothing starts by itself.
-            t.showUpNext(ref(2))
+            t.showUpNext(ref(3))
             t.pause(); idle()
             assertEquals(null, t.upNextText())
             tick(6000); idle()
-            assertEquals(ref(1).key, t.ref?.key)
+            assertEquals(ref(2).key, t.ref?.key)
             a.finish()
         } finally {
             Prefs.atEnd = atEnd
