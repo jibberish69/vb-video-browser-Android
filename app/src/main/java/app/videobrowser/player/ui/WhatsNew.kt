@@ -21,9 +21,9 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("⏭", "Skip the breaks: once a video has been looked through (🔎), it can play straight through the action, jumping over the breaks between. Turn it on in ⋯ → What's in this video, or in Settings."),
-        Line("🎯", "Keep only the close-ups: an edit of just the groin and hips close-ups, next to ✂ Keep the action."),
-        Line("🔎", "What's in this video is now one short list of what you can do with what was found."),
+        Line("🧠", "Learns what you skip: in videos looked through with 🔎, VB Player notes which kinds of scene you jump over and how you rate clips. ⚙ Settings → Clips → What you usually skip shows what it learned, lets you decide for each kind, and can skip those scenes as videos play."),
+        Line("⏭", "Play the next video: ⚙ Settings → Playback → When a video or clip ends. A video you open from the library is followed by the one after it there, after a 5-second Up next countdown with Play now and Cancel."),
+        Line("🆕", "NEW on videos added to the phone in the last 7 days that you haven't opened yet. Turn it off in ⚙ Settings → Library."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {
