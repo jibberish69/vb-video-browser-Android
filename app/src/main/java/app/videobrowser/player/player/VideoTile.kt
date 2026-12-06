@@ -2723,24 +2723,47 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         super.onDetachedFromWindow()
     }
 
-    /* ⏭ Skipping the breaks the scene catalog found (Prefs.skipBreaks). */
+    /* ⏭ Skipping the breaks the scene catalog found (Prefs.skipBreaks), and 🧠 the scenes learned to be usually skipped (Prefs.skipLearned). */
     private var breaksOf: List<app.videobrowser.player.catalog.CatalogMath.Look>? = null
     private var breaks: List<app.videobrowser.player.catalog.CatalogMath.Stretch> = emptyList()
+    private var learned: List<app.videobrowser.player.catalog.CatalogMath.Stretch> = emptyList()
+    private var learnedAt = 0L
     private val skipper = app.videobrowser.player.catalog.CatalogMath.BreakSkipper()
     private var breaksKey: String? = null
     private fun skipBreak(pos: Long) {
         val r = ref ?: return
         val looks = app.videobrowser.player.catalog.Catalog.looks(context, r.key) ?: return
-        if (r.key != breaksKey) { breaksKey = r.key; skipper.reset() }
+        if (r.key != breaksKey) { breaksKey = r.key; skipper.reset(); learnedAt = 0 }
         if (looks !== breaksOf) {
             breaksOf = looks
             breaks = app.videobrowser.player.catalog.Catalog.stretches(context, r).orEmpty()
                 .filter { it.kind == app.videobrowser.player.catalog.CatalogMath.Kind.BREAK }
+            learnedAt = 0
         }
-        val to = skipper.next(breaks, pos, player.isPlaying, seeking) ?: return
+        // What was learned changes slowly: worked out again every few seconds.
+        val now = SystemClock.elapsedRealtime()
+        if (learnedAt == 0L || now - learnedAt > 5000) {
+            learnedAt = now
+            learned = if (Prefs.skipLearned) app.videobrowser.player.catalog.Taste.skipStretches(context, r) else emptyList()
+        }
+        val skips = app.videobrowser.player.catalog.TasteMath.union(if (Prefs.skipBreaks) breaks else emptyList(), if (Prefs.skipLearned) learned else emptyList())
+        val to = skipper.next(skips, pos, player.isPlaying, seeking) ?: return
         val len = to - pos
         player.seekTo(to)
-        showBubble("⏭ Break skipped (${app.videobrowser.player.util.Format.dur(len)})", Gravity.CENTER)
+        tasteWatcher.movedTo(to)
+        val why = if (learned.any { pos < it.endMs && to > it.startMs }) app.videobrowser.player.catalog.Taste.sceneIn(context, r, pos, to) else null
+        showBubble(if (why == null) "⏭ Break skipped (${app.videobrowser.player.util.Format.dur(len)})"
+            else "⏭ Skipped ${app.videobrowser.player.util.Format.dur(len)}: ${why.label.lowercase()}", Gravity.CENTER)
+    }
+
+    /* 🧠 Learning from what the owner watches and jumps over (videos looked through with 🔎 only). */
+    private val tasteWatcher = app.videobrowser.player.catalog.TasteMath.Watcher()
+    private var tasteKey: String? = null
+    private fun learn(pos: Long) {
+        val r = ref ?: return
+        if (r.key != tasteKey) { tasteKey = r.key; tasteWatcher.reset() }
+        val seen = tasteWatcher.next(pos, player.isPlaying, seeking) ?: return
+        app.videobrowser.player.catalog.Taste.record(context, r, seen)
     }
 
     private fun tick() {
@@ -2753,7 +2776,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         val l = loop
         if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) loopAround(l)
-        if (mode == Mode.NORMAL && l == null && Prefs.skipBreaks) skipBreak(pos) else skipper.reset()
+        if (mode == Mode.NORMAL && l == null) {
+            learn(pos)
+            if (Prefs.skipBreaks || Prefs.skipLearned) skipBreak(pos) else skipper.reset()
+        } else { skipper.reset(); tasteWatcher.reset() }
         if (!seeking && controlsShown && mode == Mode.EDIT && SystemClock.elapsedRealtime() - lastStepAt > 1500) {
             // An edit: the whole edit's time (its parts at their speeds), the bar spanning all of it.
             val t = editPosition()
@@ -2828,6 +2854,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** Remembers where this video was (not for clip wall tiles). */
     fun saveProgress() {
+        app.videobrowser.player.catalog.Taste.save()
         val r = ref ?: return
         if (mode != Mode.NORMAL) return
         val d = duration()

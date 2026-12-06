@@ -740,6 +740,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             "Action: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.ACTION))} in ${action.size} part${if (action.size == 1) "" else "s"}\n" +
             "Breaks between: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.BREAK))}\n" +
             "Close-ups: $groin of the groin, $hips of the hips"
+        // 🧠 What would be skipped here, from what was learned (or chosen).
+        val learned = app.videobrowser.player.catalog.Taste.skipStretches(this, ref)
+        val learnedLine = if (learned.isEmpty()) "" else
+            "\n\n🧠 You usually skip ${app.videobrowser.player.util.Format.dur(learned.sumOf { it.lengthMs })} of it" +
+            (if (Prefs.skipLearned) " (skipped as it plays)" else " (turn on skipping below)")
         // What can be done with it, as a list (one tap each), under what was found.
         val choices = ArrayList<Pair<String, () -> Unit>>()
         if (action.isNotEmpty()) choices += "✂ Keep the action (the breaks taken out)" to { keepAction(tile, ref, s) }
@@ -751,8 +756,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             Prefs.skipBreaks = !Prefs.skipBreaks
             Toast.makeText(this, if (Prefs.skipBreaks) "⏭ Breaks are skipped as videos play (where they were looked through)" else "⏭ Breaks play as they are", Toast.LENGTH_SHORT).show()
         }
+        choices += "🧠 What you usually skip (learned from your skips and ★)" to { app.videobrowser.player.catalog.CatalogUi.showTaste(this); Unit }
         val head = android.widget.TextView(this).apply {
-            text = "🔎 What's in this video\n\n$summary"
+            text = "🔎 What's in this video\n\n$summary$learnedLine"
             textSize = 16f
             val p = (20 * resources.displayMetrics.density).toInt()
             setPadding(p, p, p, p / 2)

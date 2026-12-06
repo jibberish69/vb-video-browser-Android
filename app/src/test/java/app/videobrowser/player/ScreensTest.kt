@@ -211,6 +211,7 @@ class ScreensTest {
     @After fun tearDown() {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
         Store.resetForTest()
+        app.videobrowser.player.catalog.Taste.resetForTest()
         Exports.resetForTest()
         PlayQueue.resetForTest()
         Prefs.nightSound = false
@@ -2003,6 +2004,73 @@ class ScreensTest {
         } finally {
             Catalog.detector = realDetector; Catalog.frames = realFrames
             CatalogUi.needsModel = true
+        }
+    }
+
+    @Test fun whatYouUsuallySkipIsLearnedShownAndYoursToOverrule() {
+        grant()
+        val Taste = app.videobrowser.player.catalog.Taste
+        val TasteMath = app.videobrowser.player.catalog.TasteMath
+        val r = ref(0) // 3 minutes
+        // Looked through: talking for the first minute, then the action.
+        Catalog.save(app, r.key, (0 until 180).map { i -> CatalogMath.Look(i * 1000L, if (i >= 60) 0.9f else 0f, 0f, 0f, faceOnly = i < 60) })
+        try {
+            Prefs.taste = ""; Prefs.tasteChoices = ""; Prefs.skipLearned = false; Taste.resetForTest()
+            // Jumped over the talking twice, watched a minute of the action.
+            Taste.record(app, r, TasteMath.Seen(0, 60_000, skipped = true))
+            Taste.record(app, r, TasteMath.Seen(0, 60_000, skipped = true))
+            Taste.record(app, r, TasteMath.Seen(60_000, 120_000, skipped = false))
+            Taste.save()
+            val talk = TasteMath.Scene.TALK
+            assertEquals(120_000L, TasteMath.decode(Prefs.taste)[talk]!!.skippedMs)
+            assertEquals(setOf(talk), Taste.toSkip(app))
+            assertEquals(listOf(0L to 60_000L), Taste.skipStretches(app, r).map { it.startMs to it.endMs })
+            // A 1-star clip of the action counts against it, but not enough yet to judge.
+            val c = Store.addClip(r, 60_000, 90_000, 1, 1, null)
+            assertEquals(30_000L, Taste.evidence(app, fresh = true)[TasteMath.Scene.ACTION]!!.dislikedMs)
+            assertEquals(setOf(talk), Taste.toSkip(app))
+            Store.deleteClip(r.key, c.id)
+
+            // The screen: each scene with what was learned, and skipping turned on from it.
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(r))))
+            idle(); tick(700); idle()
+            var d = app.videobrowser.player.catalog.CatalogUi.showTaste(a)
+            fun rows(d: androidx.appcompat.app.AlertDialog) = (0 until d.listView.adapter.count).map { d.listView.adapter.getItem(it).toString() }
+            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("⏭ Talking") && it.contains("you usually skip it (100 % of 2:00)") })
+            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("▶ The action") && it.contains("not enough seen yet (1:00 of 2:00)") })
+            shadowOf(d.listView).performItemClick(rows(d).indexOfFirst { it.startsWith("🧠 Skip these while watching: off") }); idle()
+            assertTrue(Prefs.skipLearned)
+            // What's in this video says how much of it would be skipped.
+            val t = a.tiles.single()
+            val found = a.showFound(t, r)!!
+            assertTrue(treeText(found.window!!.decorView), treeText(found.window!!.decorView).contains("You usually skip 1:00 of it (skipped as it plays)"))
+            assertTrue(rows(found).any { it.startsWith("🧠 What you usually skip") })
+            found.dismiss()
+
+            // Never skip it: the owner's choice wins over what was learned.
+            Taste.choose(talk, TasteMath.Choice.NEVER)
+            assertTrue(Taste.skipStretches(app, r).isEmpty())
+            d = app.videobrowser.player.catalog.CatalogUi.showTaste(a)
+            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("▶ Talking") && it.contains("Never skipped (your choice)") })
+            Taste.choose(talk, TasteMath.Choice.LEARN)
+
+            // Not learned from: the private area's videos, or anything while watch history is off.
+            val before = Prefs.taste
+            Store.setPrivate(listOf(r), true)
+            Taste.record(app, r, TasteMath.Seen(60_000, 120_000, skipped = true)); Taste.save()
+            Store.setPrivate(listOf(r), false)
+            Prefs.incognito = true
+            Taste.record(app, r, TasteMath.Seen(60_000, 120_000, skipped = true)); Taste.save()
+            Prefs.incognito = false
+            assertEquals(before, Prefs.taste)
+
+            // Forgetting clears what watching taught.
+            Taste.forget()
+            assertTrue(Taste.toSkip(app).isEmpty())
+            a.finish()
+        } finally {
+            Catalog.forget(app, r.key)
+            Prefs.taste = ""; Prefs.tasteChoices = ""; Prefs.skipLearned = false; Prefs.incognito = false
         }
     }
 
