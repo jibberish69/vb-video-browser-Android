@@ -66,6 +66,9 @@ object PlayQueue {
 
     fun isGone(key: String) = key in gone
 
+    /** Brought back from 🗑 Recently deleted: no longer passed over. */
+    fun restored(keys: Set<String>) { gone -= keys }
+
     fun drop(keys: Set<String>) {
         gone += keys
         var any = false

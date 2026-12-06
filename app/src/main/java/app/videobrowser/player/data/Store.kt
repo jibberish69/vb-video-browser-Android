@@ -458,6 +458,8 @@ object Store {
 
     /** 🗑 [refs] were restored: what was set aside for them comes back (joined with anything saved since). */
     fun fromBin(refs: Collection<VideoRef>) {
+        // ⏭ Back from 🗑: Up next may offer them again.
+        app.videobrowser.player.player.PlayQueue.restored(refs.mapTo(HashSet()) { it.key })
         synchronized(this) {
             for (r in refs) {
                 binAt.remove(r.key)

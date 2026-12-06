@@ -2084,6 +2084,11 @@ class ScreensTest {
             idle()
             // Deleted elsewhere (the library beside it) since the list was shown: passed over.
             PlayQueue.drop(setOf(ref(1).key))
+            assertTrue(PlayQueue.isGone(ref(1).key))
+            // Brought back from Recently deleted: offered again in lists made after.
+            Store.fromBin(listOf(ref(1)))
+            assertTrue(!PlayQueue.isGone(ref(1).key))
+            PlayQueue.drop(setOf(ref(1).key))
             Prefs.atEnd = "next"
             assertEquals(ref(2), a.nextUp(t))
             // Queued during the countdown: the queue goes first.
