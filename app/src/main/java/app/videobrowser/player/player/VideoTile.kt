@@ -1158,6 +1158,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun seekToMark(ms: Long) {
         if (!canMark()) return
+        userSeeked()
         player.seekTo(ms)
         host.onUserActivity()
     }
@@ -1962,7 +1963,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         val target = (barPosition() + ms).coerceIn(0L, max)
         player.setSeekParameters(jumpPrecision())
-        tasteWatcher.userMoved()
+        userSeeked()
         seekOnBar(target)
     }
 
@@ -2396,7 +2397,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun endDrag(commit: Boolean) {
         if (drag == Drag.SEEK && commit && dragTarget >= 0) {
             player.setSeekParameters(jumpPrecision())
-            tasteWatcher.userMoved()
+            userSeeked()
             seekOnBar(dragTarget)
         }
         if (drag == Drag.SKIP && commit && WallMath.skips(dragTarget.toFloat(), width)) { skips++; next() }
@@ -2700,7 +2701,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             val d = barDuration()
             if (d > 0) {
                 player.setSeekParameters(SeekParameters.EXACT)
-                tasteWatcher.userMoved()
+                userSeeked()
                 seekOnBar(d * sb.progress / SEEK_MAX)
             }
         }
@@ -2757,6 +2758,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val why = if (learned.any { pos < it.endMs && to > it.startMs }) app.videobrowser.player.catalog.Taste.sceneIn(context, r, pos, to) else null
         showBubble(if (why == null) "⏭ Break skipped (${app.videobrowser.player.util.Format.dur(len)})"
             else "⏭ Skipped ${app.videobrowser.player.util.Format.dur(len)}: ${why.label.lowercase()}", Gravity.CENTER)
+    }
+
+    /** The owner moved playback: a skipped stretch they land in plays, and a move ahead teaches 🧠 a skip. */
+    private fun userSeeked() {
+        skipper.userMoved()
+        tasteWatcher.userMoved()
     }
 
     /** ⇆ Kept in step with another video: VB Player's own jump, not the owner's skip. */

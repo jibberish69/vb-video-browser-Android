@@ -59,21 +59,27 @@ object CatalogMath {
     class BreakSkipper {
         private var lastPos = -1L
         private var spared = -1L
+        private var userJump = false
 
         /** Playback was stopped or left (the next position is a fresh start). */
-        fun reset() { lastPos = -1; spared = -1 }
+        fun reset() { lastPos = -1; spared = -1; userJump = false }
+
+        /** The owner moved playback, however short the move: a break it lands in is theirs to watch. */
+        fun userMoved() { userJump = true }
 
         /** Where to seek to at [posMs] (null: play on). A tick is 200 ms; fast play covers a few seconds at most. */
         fun next(breaks: List<Stretch>, posMs: Long, playing: Boolean, seeking: Boolean): Long? {
             val prev = lastPos
             lastPos = posMs
+            val own = userJump
+            userJump = false
             val b = breakAt(breaks, posMs)
             if (b == null) {
                 if (breaks.none { it.kind == Kind.BREAK && posMs >= it.startMs && posMs < it.endMs }) spared = -1
                 return null
             }
             if (b.startMs == spared) return null
-            val jumped = if (prev < 0) posMs > 1500 else posMs < prev - 500 || posMs > prev + 3000
+            val jumped = own || if (prev < 0) posMs > 1500 else posMs < prev - 500 || posMs > prev + 3000
             if (jumped || seeking) { spared = b.startMs; return null }
             if (!playing) return null
             lastPos = b.endMs

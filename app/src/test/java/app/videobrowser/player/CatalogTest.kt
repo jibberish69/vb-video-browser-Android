@@ -110,6 +110,20 @@ class CatalogTest {
         assertEquals(listOf(0L..60_000L), CatalogMath.keep(s, 60_000))
     }
 
+    @Test fun aShortSeekOfTheOwnersIntoABreakLetsItPlay() {
+        val breaks = listOf(CatalogMath.Stretch(10_000, 30_000, Kind.BREAK))
+        val k = CatalogMath.BreakSkipper()
+        k.next(breaks, 8_000, true, false)
+        // Two seconds ahead, to a mark inside the break: that is the owner's choice.
+        k.userMoved()
+        assertEquals(null, k.next(breaks, 10_500, true, false))
+        assertEquals(null, k.next(breaks, 10_700, true, false))
+        // Without it, playing on into a break jumps over it.
+        val p = CatalogMath.BreakSkipper()
+        p.next(breaks, 9_800, true, false)
+        assertEquals(30_000L, p.next(breaks, 10_000, true, false))
+    }
+
     @Test fun breaksArePlayedOverOnlyWhenPlayingRunsIntoThem() {
         val breaks = listOf(
             CatalogMath.Stretch(0, 10_000, Kind.BREAK),
