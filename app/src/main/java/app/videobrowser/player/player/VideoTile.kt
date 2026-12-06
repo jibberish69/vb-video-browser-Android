@@ -1962,6 +1962,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         val target = (barPosition() + ms).coerceIn(0L, max)
         player.setSeekParameters(jumpPrecision())
+        tasteWatcher.userMoved()
         seekOnBar(target)
     }
 
@@ -2395,6 +2396,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun endDrag(commit: Boolean) {
         if (drag == Drag.SEEK && commit && dragTarget >= 0) {
             player.setSeekParameters(jumpPrecision())
+            tasteWatcher.userMoved()
             seekOnBar(dragTarget)
         }
         if (drag == Drag.SKIP && commit && WallMath.skips(dragTarget.toFloat(), width)) { skips++; next() }
@@ -2698,6 +2700,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             val d = barDuration()
             if (d > 0) {
                 player.setSeekParameters(SeekParameters.EXACT)
+                tasteWatcher.userMoved()
                 seekOnBar(d * sb.progress / SEEK_MAX)
             }
         }
@@ -2756,13 +2759,19 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             else "⏭ Skipped ${app.videobrowser.player.util.Format.dur(len)}: ${why.label.lowercase()}", Gravity.CENTER)
     }
 
+    /** ⇆ Kept in step with another video: VB Player's own jump, not the owner's skip. */
+    fun syncSeekTo(ms: Long) {
+        player.seekTo(ms)
+        tasteWatcher.movedTo(ms)
+    }
+
     /* 🧠 Learning from what the owner watches and jumps over (videos looked through with 🔎 only). */
     private val tasteWatcher = app.videobrowser.player.catalog.TasteMath.Watcher()
     private var tasteKey: String? = null
     private fun learn(pos: Long) {
         val r = ref ?: return
         if (r.key != tasteKey) { tasteKey = r.key; tasteWatcher.reset() }
-        val seen = tasteWatcher.next(pos, player.isPlaying, seeking) ?: return
+        val seen = tasteWatcher.next(pos, player.isPlaying, seeking || drag == Drag.SEEK) ?: return
         app.videobrowser.player.catalog.Taste.record(context, r, seen)
     }
 

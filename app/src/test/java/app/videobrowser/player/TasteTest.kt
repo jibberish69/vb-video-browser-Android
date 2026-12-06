@@ -72,6 +72,22 @@ class TasteTest {
         assertEquals(TasteMath.Seen(30_000, 30_200, false), w.next(30_200, true, false))
     }
 
+    @Test fun theOwnersShortJumpsAreSkipsToo() {
+        val w = TasteMath.Watcher()
+        w.next(10_000, playing = true, seeking = false)
+        w.userMoved()
+        assertEquals("a 3 s jump ahead while playing", TasteMath.Seen(10_000, 13_000, skipped = true), w.next(13_000, playing = true, seeking = false))
+        assertEquals("then playing on", TasteMath.Seen(13_000, 13_200, skipped = false), w.next(13_200, playing = true, seeking = false))
+        w.userMoved()
+        assertEquals("paused too", TasteMath.Seen(13_200, 15_200, skipped = true), w.next(15_200, playing = false, seeking = false))
+        w.userMoved()
+        assertNull("a jump back is never a skip", w.next(5_000, playing = true, seeking = false))
+        assertEquals("and doesn't make the next tick one", TasteMath.Seen(5_000, 5_200, false), w.next(5_200, playing = true, seeking = false))
+        // Kept in step with another video: VB Player's jump, even right after the owner's.
+        w.userMoved(); w.movedTo(40_000)
+        assertNull(w.next(40_000, true, false))
+    }
+
     @Test fun aSceneIsJudgedOnlyWithEnoughSeen() {
         assertEquals(Verdict.UNSURE, TasteMath.verdict(Evidence(skippedMs = 100_000)))
         assertEquals(Verdict.SKIPPED, TasteMath.verdict(Evidence(watchedMs = 40_000, skippedMs = 80_000)))

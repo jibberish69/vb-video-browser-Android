@@ -26,19 +26,20 @@ object Taste {
     /** A scanned video's looks, the scene of each and how far apart they are. */
     class Scenes(val looks: List<Look>, val scenes: List<Scene>, val stepMs: Long, val durationMs: Long)
 
-    private var scenesKey: String? = null
-    private var scenesOfLooks: List<Look>? = null
-    private var scenesCached: Scenes? = null
+    /** Scenes by video, for the videos playing now (several at once in the grid): the looks they were made from, and them. */
+    private val scenesCache = object : LinkedHashMap<String, Pair<List<Look>, Scenes>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<List<Look>, Scenes>>?) = size > 24
+    }
 
-    /** [ref]'s scenes, if it was looked through (the last one asked for is kept). */
+    /** [ref]'s scenes, if it was looked through. */
     fun scenesOf(c: Context, ref: VideoRef): Scenes? {
         val looks = Catalog.looks(c, ref.key) ?: return null
         if (looks.isEmpty()) return null
-        if (ref.key == scenesKey && looks === scenesOfLooks) return scenesCached
+        scenesCache[ref.key]?.takeIf { it.first === looks }?.let { return it.second }
         val stretches = Catalog.stretches(c, ref) ?: return null
         val step = if (looks.size >= 2) (looks[1].atMs - looks[0].atMs).coerceAtLeast(1) else CatalogMath.step(ref.durationMs)
         val d = ref.durationMs.coerceAtLeast(looks.last().atMs + step)
-        return Scenes(looks, TasteMath.scenes(looks, stretches), step, d).also { scenesKey = ref.key; scenesOfLooks = looks; scenesCached = it }
+        return Scenes(looks, TasteMath.scenes(looks, stretches), step, d).also { scenesCache[ref.key] = looks to it }
     }
 
     fun watching(): Map<Scene, Evidence> = watching ?: TasteMath.decode(Prefs.taste).also { watching = it }
@@ -64,9 +65,9 @@ object Taste {
         Prefs.taste = TasteMath.encode(w)
     }
 
-    /** Clips with stars (ordinary videos looked through), by scene. */
+    /** Clips with stars (ordinary videos looked through; turned off ones too, their stars still stand), by scene. */
     fun ratings(c: Context): Map<Scene, Evidence> {
-        val rated = Store.allClips(private = false).filter { it.clip.rating > 0 && counts(it.video) }.mapNotNull { cr ->
+        val rated = Store.allClips(private = false, withOff = true).filter { it.clip.rating > 0 && counts(it.video) }.mapNotNull { cr ->
             val s = scenesOf(c, cr.video) ?: return@mapNotNull null
             cr.clip.rating to TasteMath.tally(s.looks, s.scenes, s.stepMs, cr.clip.start, cr.clip.end)
         }
@@ -120,6 +121,6 @@ object Taste {
     /** For tests: nothing kept in memory (each test starts with its own settings). */
     internal fun resetForTest() {
         watching = null; unsavedMs = 0; evidence = null; evidenceAt = 0
-        scenesKey = null; scenesOfLooks = null; scenesCached = null
+        scenesCache.clear()
     }
 }

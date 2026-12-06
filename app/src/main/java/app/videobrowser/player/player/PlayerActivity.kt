@@ -1642,7 +1642,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 SyncMath.Fix.NUDGE -> t.setSpeed(SyncMath.speed(speed, drift))
                 SyncMath.Fix.JUMP -> {
                     t.player.setSeekParameters(SeekParameters.EXACT)
-                    t.player.seekTo(target)
+                    t.syncSeekTo(target)
                     t.setSpeed(speed)
                 }
             }
