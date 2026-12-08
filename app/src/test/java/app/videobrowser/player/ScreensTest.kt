@@ -2081,10 +2081,10 @@ class ScreensTest {
         val t = a.tiles.single()
         t.player.playWhenReady = false
         idle()
-        // Offered once the video is ready (its player reads it on a thread of its own: waited for).
+        // Offered once the video is ready. The stand-in files here can't be played, so being ready is told
+        // to the player as it would be (unless it got there by itself already).
         fun offerChip() = findAll(t).firstOrNull { it.getTag(R.id.guide_tag) == "tile:offer" && it.visibility == View.VISIBLE } as android.widget.TextView?
-        val until = System.currentTimeMillis() + 10_000
-        while (offerChip() == null && System.currentTimeMillis() < until) idle(2)
+        if (offerChip() == null) { a.onVideoReady(t); idle() }
         val chip = offerChip()
         assertTrue("offered: " + treeText(t), chip != null)
         chip!!
@@ -2099,6 +2099,7 @@ class ScreensTest {
         val b = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(1)))))
         b.tiles.single().player.playWhenReady = false
         idle()
+        b.onVideoReady(b.tiles.single()); idle()
         assertTrue(findAll(b.tiles.single()).none { it.getTag(R.id.guide_tag) == "tile:offer" && it.visibility == View.VISIBLE })
         b.finish()
     }
