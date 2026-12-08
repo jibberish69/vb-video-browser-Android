@@ -131,6 +131,8 @@ class LibraryPanel(
     private var loaded = false
 
     private val search: EditText
+    /** 🔍 Recent searches, under the search box while it's empty and in use. */
+    private val recents: HorizontalScrollView
     private val chips: ChipGroup
     /** 🎓 How do I…?: shown with tutorial mode on. */
     private val howTo: View by lazy {
@@ -215,14 +217,17 @@ class LibraryPanel(
                         return
                     }
                     refresh()
+                    paintRecents()
                 }
             })
             // A long-press on the empty search box opens the private area with a fingerprint (when turned on).
             setOnLongClickListener { !privateMode && !pickMode && text.isEmpty() && listener.onFingerprint() }
             setOnEditorActionListener { v, _, _ ->
                 (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
+                rememberSearch()
                 true
             }
+            setOnFocusChangeListener { _, _ -> paintRecents() }
         }
         top.addView(search, lp(0, WRAP, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
         top.addView(context.iconButton(R.drawable.ic_sort, "Sort") { showSort(it) })
@@ -233,6 +238,13 @@ class LibraryPanel(
         if (!pickMode) top.addView(context.iconButton(R.drawable.ic_help, "What the buttons do") { listener.onHelp() }.named("lib:help"))
         if (!pickMode) top.addView(context.iconButton(R.drawable.ic_more_vert, if (privateMode) "More: find hidden videos, add a folder, PIN, lock" else "More: open a file or link, settings, help") { listener.onMenu(it) }.named("lib:menu"))
         addView(top, lp(MATCH, WRAP))
+        recents = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = GONE
+            named("lib:recents")
+            addView(LinearLayout(context).apply { setPadding(dp(8), 0, dp(8), dp(4)) })
+        }
+        addView(recents, lp(MATCH, WRAP))
 
         // Lists and folders
         chips = ChipGroup(context).apply {
@@ -350,10 +362,11 @@ class LibraryPanel(
         }
         // 🖐 One-hand mode: search, the tools and the chips sit under the videos, in thumb's reach.
         if (Prefs.oneHand) {
-            removeView(scroller); removeView(top)
+            removeView(scroller); removeView(top); removeView(recents)
             val at = indexOfChild(body) + 1
             addView(scroller, at, lp(MATCH, WRAP))
-            addView(top, at + 1, lp(MATCH, WRAP))
+            addView(recents, at + 1, lp(MATCH, WRAP))
+            addView(top, at + 2, lp(MATCH, WRAP))
         }
         addView(selectBar, lp(MATCH, WRAP))
     }
@@ -1275,12 +1288,41 @@ class LibraryPanel(
         paintSelection()
     }
 
+    /** 🔍 Recent searches are kept only in the ordinary library, with history on, and never a PIN. */
+    private fun keepsSearches() = !privateMode && !pickMode && !(Prefs.ready && Prefs.incognito)
+
+    /** 🔍 The search now, kept as a recent one (asked for with the keyboard's search, or a video opened from it). */
+    private fun rememberSearch() {
+        val q = query
+        if (!keepsSearches() || q.isEmpty() || shown.isEmpty() || !SearchHistory.keepable(q)) return
+        Prefs.searchHistory = SearchHistory.encode(SearchHistory.add(SearchHistory.decode(Prefs.searchHistory), q))
+    }
+
+    /** 🔍 Recent searches as chips while the search box is empty and in use; a tap searches again, ✕ forgets them. */
+    private fun paintRecents() {
+        val history = if (keepsSearches()) SearchHistory.decode(Prefs.searchHistory) else emptyList()
+        val show = search.hasFocus() && query.isEmpty() && history.isNotEmpty()
+        recents.visibility = if (show) VISIBLE else GONE
+        if (!show) return
+        val row = recents.getChildAt(0) as LinearLayout
+        row.removeAllViews()
+        history.forEachIndexed { i, q ->
+            row.addView(context.pill("🕘 $q") { search.setText(q); search.setSelection(q.length) }.named("lib:recent$i"),
+                lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+        }
+        row.addView(context.pill("✕ Clear") { Prefs.searchHistory = ""; paintRecents() }.named("lib:recentClear"))
+    }
+
+    /** For tests: the recent searches showing. */
+    internal fun recentsForTest(): List<String> = if (recents.visibility != VISIBLE) emptyList() else
+        (recents.getChildAt(0) as LinearLayout).let { r -> (0 until r.childCount).map { (r.getChildAt(it) as android.widget.TextView).text.toString() } }
+
     private fun onTileTap(ref: VideoRef) {
         when {
             selected.isNotEmpty() -> toggleSelect(ref)
             // Adding: a tap adds that one at once; a long-press starts picking several.
             pickMode -> listener.onPick(ref)
-            else -> listener.onPlayFrom(ref, app.videobrowser.player.player.UpNextMath.after(shown, ref))
+            else -> { rememberSearch(); listener.onPlayFrom(ref, app.videobrowser.player.player.UpNextMath.after(shown, ref)) }
         }
     }
 

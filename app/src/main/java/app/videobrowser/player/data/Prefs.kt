@@ -278,6 +278,11 @@ object Prefs {
         get() = sp.getBoolean("autoScan", false)
         set(v) = sp.edit().putBoolean("autoScan", v).apply()
 
+    /** 🔍 Recent library searches (SearchHistory.encode). Data, not a setting: cleared with watch history. */
+    var searchHistory: String
+        get() = sp.getString("searchHistory", "") ?: ""
+        set(v) = sp.edit().putString("searchHistory", v).apply()
+
     /* ---------- gestures ---------- */
 
     val libraryActions = listOf("favorite" to "Favorite", "queue" to "Add to queue", "next" to "Play next", "menu" to "Quick actions", "off" to "Off")

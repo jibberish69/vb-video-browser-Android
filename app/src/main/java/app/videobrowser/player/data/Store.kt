@@ -991,6 +991,8 @@ object Store {
             // 🗑 And the videos waiting in Recently deleted: restoring one doesn't bring its history back.
             for (r in bin.values) { r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0 }
         }
+        // 🔍 Recent searches are history too.
+        if (Prefs.ready) Prefs.searchHistory = ""
         changed()
     }
 

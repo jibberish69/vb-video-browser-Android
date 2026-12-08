@@ -6577,6 +6577,34 @@ class ScreensTest {
         if (named(home, "chip:fav") != null) assertEquals(0, lib.shelfRows())
     }
 
+    @Test fun recentSearchesShowUnderTheEmptySearchBox() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val lib = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val box = findView(home.window.decorView, android.widget.EditText::class.java)!!
+        // Searched and asked for with the keyboard: kept.
+        box.requestFocus()
+        lib.searchForTest("beach"); idle()
+        box.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH); idle()
+        // Nothing found: not kept. Digits: never kept (the PIN is typed here).
+        lib.searchForTest("zzzz nothing"); idle()
+        box.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH); idle()
+        lib.searchForTest("1357"); idle()
+        box.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH); idle()
+        lib.searchForTest(""); idle()
+        assertEquals(listOf("🕘 beach", "✕ Clear"), lib.recentsForTest())
+        // A tap searches again; typing hides them.
+        named(home, "lib:recent0")!!.performClick(); idle()
+        assertEquals("beach", box.text.toString())
+        assertTrue(lib.recentsForTest().isEmpty())
+        // Clearing watch history clears them too.
+        Store.clearHistory()
+        lib.searchForTest(""); idle()
+        assertTrue(lib.recentsForTest().isEmpty())
+        home.finish()
+    }
+
     @Test fun theNewShelfShowsVideosAddedThisWeekNotOpenedYet() {
         val now = System.currentTimeMillis()
         val fresh = ref(4).copy(modified = now - 86_400_000L)
