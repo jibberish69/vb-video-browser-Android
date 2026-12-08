@@ -27,7 +27,8 @@ data class VideoRef(
 }
 
 /** A saved zoom: scale, and the picture point at the centre of the view as shares (0..1). */
-data class Zoom(val s: Float, val x: Float, val y: Float) {
+@Parcelize
+data class Zoom(val s: Float, val x: Float, val y: Float) : Parcelable {
     val isZoomed: Boolean get() = s > 1.001f
 }
 
@@ -66,6 +67,7 @@ data class ClipRef(val video: VideoRef, val clip: Clip)
  * One part of an edit: a stretch of a video (times in the video, in milliseconds), played at
  * [speed] and framed by [zoom] (the whole picture when null).
  */
+@Parcelize
 data class EditPart(
     val video: VideoRef,
     val start: Long,
@@ -76,17 +78,18 @@ data class EditPart(
     val volume: Float = 1f,
     /** Optional captions anchored to source moments, repeated with this part. */
     val clipCaptions: List<ClipCaption> = emptyList(),
-) {
+) : Parcelable {
     val length: Long get() = end - start
 }
 
 /** Source milliseconds; never rewritten when a part moves, repeats, trims or changes speed. */
+@Parcelize
 data class ClipCaption(
     val id: String,
     val sourceStartMs: Long,
     val sourceEndMs: Long,
     val text: String,
-)
+) : Parcelable
 
 data class TimedCaption(val startMs: Long, val endMs: Long, val text: String)
 

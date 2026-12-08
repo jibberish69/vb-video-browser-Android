@@ -3,9 +3,11 @@ package app.videobrowser.player
 import android.Manifest
 import android.app.Activity
 import android.app.Application
+import android.app.PendingIntent
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -16,12 +18,15 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.os.BundleCompat
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.player.ClipNames
 import app.videobrowser.player.clips.ClipPanel
@@ -33,6 +38,7 @@ import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.edits.ClipPreview as TimelineClipPreview
 import app.videobrowser.player.player.EditPlan as TimelineEditPlan
 import app.videobrowser.player.R
+import app.videobrowser.player.data.ClipCaption
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Look
@@ -131,6 +137,9 @@ import app.videobrowser.player.util.CrashLog
 import app.videobrowser.player.util.findNamed
 import app.videobrowser.player.ui.SettingsActivity
 import app.videobrowser.player.ui.SideBySide
+import app.videobrowser.player.ui.TrashActivity
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -4078,6 +4087,108 @@ class ScreensTest {
         assertTrue("started once answered, on the recreated screen", Exports.isWaiting(e.id))
     }
 
+    private fun parcelled(state: Bundle): Bundle {
+        val parcel = Parcel.obtain()
+        return try {
+            parcel.writeBundle(state)
+            parcel.setDataPosition(0)
+            requireNotNull(parcel.readBundle(javaClass.classLoader))
+        } finally {
+            parcel.recycle()
+        }
+    }
+
+    @Test @Config(sdk = [28, 34])
+    fun fileJobsKeepTheirOriginalsAndCutsAcrossThePermissionPrompt() {
+        val first = ref(0)
+        val second = ref(1)
+        val firstCut = EditPart(first, 1_000, 3_000, speed = 1.25f, zoom = Zoom(2f, .4f, .5f),
+            volume = .4f, clipCaptions = listOf(ClipCaption("caption", 1_500, 2_500, "Kept with the cut")))
+        val secondCut = EditPart(second, 5_000, 5_125)
+        val jobs = listOf(Triple(first, "First cut", listOf(firstCut)), Triple(second, "Second cut", listOf(secondCut)))
+        val needsStorage = Build.VERSION.SDK_INT <= 28
+        val permission = if (needsStorage) Manifest.permission.WRITE_EXTERNAL_STORAGE else Manifest.permission.POST_NOTIFICATIONS
+        shadowOf(app).denyPermissions(permission)
+        val intent = PlayerActivity.intent(app, listOf(first))
+        val controller = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+        val activity = open(controller)
+        val starter = activity.javaClass.getDeclaredField("export").apply { isAccessible = true }.get(activity) as ExportStarter
+        starter.saveFilesParts(jobs, Exports.Made.CUT)
+        idle()
+        val asked = shadowOf(activity).lastRequestedPermission
+        assertTrue(permission in asked.requestedPermissions)
+        assertTrue(Exports.waitingJobs().isEmpty())
+
+        val saved = Bundle()
+        controller.pause().saveInstanceState(saved).stop().destroy()
+        val restored = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+        controllers += restored
+        restored.setup(parcelled(saved)); idle()
+        restored.recreate(); idle()
+        val result = if (needsStorage) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
+        restored.get().onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(result))
+        idle()
+
+        val queued = Exports.waitingJobs()
+        assertEquals(jobs, queued.map { Triple(it.original, it.name, it.source) })
+        assertTrue(queued.all { it.made == Exports.Made.CUT && it.editId in Exports.autoReplace })
+    }
+
+    @Test fun deletingFromTrashKeepsTheConfirmedSelectionAcrossRecreation() {
+        val first = ref(0)
+        val second = ref(1)
+        FakeMedia.refs = listOf(first, second)
+        FakeMedia.trashConfirmation = PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        for (video in FakeMedia.refs) Store.setFavorite(video, true)
+        Store.toBin(FakeMedia.refs)
+        val controller = Robolectric.buildActivity(TrashActivity::class.java)
+        val activity = open(controller)
+        idle()
+        activity.window.decorView.findNamed("trash:delete0")!!.performClick()
+        val request = shadowOf(activity).lastIntentSenderRequest
+        assertTrue(Store.inBin(first.key))
+        assertTrue(Store.inBin(second.key))
+
+        controller.recreate(); idle()
+        FakeMedia.refs = listOf(second)
+        assertTrue(controller.get().activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, null))
+        assertFalse(Store.inBin(first.key))
+        assertTrue(Store.inBin(second.key))
+    }
+
+    @Test fun permissionPromptsRestoreStateWrittenBeforeCaptionValidation() {
+        val original = ref(0)
+        val cut = EditPart(original, 2_000, 2_125)
+        fun legacyEdit(id: String, parts: List<EditPart>): String {
+            val entries = JSONArray()
+            for (part in parts) entries.put(JSONObject().put("v", Store.Codec.putRef(JSONObject(), part.video))
+                .put("start", part.start).put("end", part.end))
+            return JSONObject().put("edits", JSONArray().put(JSONObject().put("id", id).put("parts", entries))).toString()
+        }
+        val legacyJob = Bundle().apply {
+            putString("name", "Keep the cut")
+            putString("made", Exports.Made.TRIM.name)
+            putBoolean("hasOriginal", true)
+            putString("parts", legacyEdit("pending", listOf(cut, EditPart(original, 0, 1))))
+        }
+        val job = requireNotNull(ExportStarter.PendingJob.from(legacyJob))
+        assertEquals(original, job.original)
+        assertEquals(listOf(cut), job.parts)
+
+        val refs = listOf(original, ref(1))
+        val legacyTrash = Bundle().apply {
+            putBoolean("trash:askRestore", true)
+            putString("trash:askRefs", legacyEdit("asking", refs.map { EditPart(it, 0, 1) }))
+        }
+        val trash = Robolectric.buildActivity(TrashActivity::class.java)
+        controllers += trash
+        trash.setup(legacyTrash)
+        val migrated = Bundle()
+        trash.saveInstanceState(migrated)
+        assertTrue(migrated.getBoolean("trash:askRestore"))
+        assertEquals(refs, BundleCompat.getParcelableArrayList(parcelled(migrated), "trash:askVideos", VideoRef::class.java))
+    }
+
     @Test fun aPrivateEditIsSavedPrivately() {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         Store.setPrivate(listOf(ref(1)), true)
@@ -7194,10 +7305,15 @@ class ScreensTest {
             val inserted = mutableListOf<Put>()
             /** On: Android's media index fails to answer (as it can while busy). */
             var failQueries = false
-            fun reset() { data = ByteArray(0); dataOf.clear(); rotations.clear(); deleteAllowed = true; deleted.clear(); inserted.clear(); failQueries = false }
+            var trashConfirmation: PendingIntent? = null
+            fun reset() { data = ByteArray(0); dataOf.clear(); rotations.clear(); deleteAllowed = true; deleted.clear(); inserted.clear(); failQueries = false; trashConfirmation = null }
         }
 
         override fun onCreate() = true
+
+        override fun call(method: String, arg: String?, extras: Bundle?): Bundle? =
+            if (method == "create_delete_request") trashConfirmation?.let { Bundle().apply { putParcelable("result", it) } }
+            else super.call(method, arg, extras)
 
         private fun idOf(uri: Uri) = uri.lastPathSegment?.toLongOrNull()
 

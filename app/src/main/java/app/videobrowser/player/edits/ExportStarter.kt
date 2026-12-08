@@ -8,13 +8,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.os.BundleCompat
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Edit
+import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.player.Frames
@@ -70,8 +73,8 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
      * lambda) so it survives the screen being recreated, or VB Player being stopped meanwhile.
      */
     internal class PendingJob(
-        val grid: Boolean, val name: String, val parts: List<app.videobrowser.player.data.EditPart>, val sound: Int, val private: Boolean,
-        val made: Exports.Made? = null, val original: app.videobrowser.player.data.VideoRef? = null,
+        val grid: Boolean, val name: String, val parts: List<EditPart>, val sound: Int, val private: Boolean,
+        val made: Exports.Made? = null, val original: VideoRef? = null,
         val options: ExportPlan.Options = ExportPlan.Options(), val turn: Int = 0,
         /** ✂ The original is replaced as soon as the new file is saved. */
         val replace: Boolean = false,
@@ -80,20 +83,24 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             putBoolean("grid", grid); putString("name", name); putInt("sound", sound); putBoolean("private", private)
             putString("made", made?.name); putInt("turn", turn); putBoolean("replace", replace)
             putInt("size", options.size); putInt("quality", options.quality); putBoolean("gif", options.gif)
-            // The parts (and the original, as one more part) in the saved-data format.
-            val all = parts + listOfNotNull(original?.let { app.videobrowser.player.data.EditPart(it, 0, 1) })
-            putString("parts", Store.Codec.encode(emptyMap(), edits = listOf(Edit("pending", name, all))))
-            putBoolean("hasOriginal", original != null)
+            putParcelableArrayList("sourceParts", ArrayList(parts))
+            putParcelable("original", original)
         }
 
         companion object {
             fun from(b: android.os.Bundle): PendingJob? = runCatching {
-                val all = Store.Codec.decodeEdits(b.getString("parts") ?: return null).single().parts
-                val hasOriginal = b.getBoolean("hasOriginal")
+                val legacy = b.getString("parts")
+                val (parts, original) = if (legacy != null) {
+                    val all = Store.Codec.decodeLegacyStateParts(legacy, "pending")
+                    if (b.getBoolean("hasOriginal")) all.dropLast(1) to all.last().video else all to null
+                } else {
+                    val parts = BundleCompat.getParcelableArrayList(b, "sourceParts", EditPart::class.java) ?: return null
+                    parts to BundleCompat.getParcelable(b, "original", VideoRef::class.java)
+                }
                 PendingJob(
                     b.getBoolean("grid"), b.getString("name") ?: return null,
-                    if (hasOriginal) all.dropLast(1) else all, b.getInt("sound"), b.getBoolean("private"),
-                    b.getString("made")?.let { Exports.Made.valueOf(it) }, if (hasOriginal) all.last().video else null,
+                    parts, b.getInt("sound"), b.getBoolean("private"),
+                    b.getString("made")?.let { Exports.Made.valueOf(it) }, original,
                     ExportPlan.Options(b.getInt("size", 1080), b.getInt("quality", ExportPlan.SOURCE), b.getBoolean("gif")), b.getInt("turn"), b.getBoolean("replace"),
                 )
             }.getOrNull()
@@ -184,19 +191,19 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     }
 
     /** 🧩 Saves [parts] side by side as one video, with [sound]'s sound, after any permission it needs. */
-    fun saveGrid(name: String, parts: List<app.videobrowser.player.data.EditPart>, sound: Int, private: Boolean) =
+    fun saveGrid(name: String, parts: List<EditPart>, sound: Int, private: Boolean) =
         queue(PendingJob(true, name, parts, sound, private))
 
     /** 🗜 🔄 ✂ Makes a new file of one video ([Exports.startFile]), after any permission it needs. */
-    fun saveFile(made: Exports.Made, name: String, original: app.videobrowser.player.data.VideoRef, part: app.videobrowser.player.data.EditPart,
+    fun saveFile(made: Exports.Made, name: String, original: VideoRef, part: EditPart,
                  options: ExportPlan.Options = ExportPlan.Options(), turn: Int = 0) =
         queue(PendingJob(false, name, listOf(part), 0, Store.isPrivateNow(original), made, original, options, turn))
 
     /** ✂ A new file of [parts] of one video, one after another. [replace]: it takes the original's place once saved. */
-    fun saveFileParts(made: Exports.Made, name: String, original: app.videobrowser.player.data.VideoRef, parts: List<app.videobrowser.player.data.EditPart>, replace: Boolean) =
+    fun saveFileParts(made: Exports.Made, name: String, original: VideoRef, parts: List<EditPart>, replace: Boolean) =
         queue(PendingJob(false, name, parts, 0, Store.isPrivateNow(original), made, original, replace = replace))
 
-    internal fun split(original: app.videobrowser.player.data.VideoRef, parts: List<app.videobrowser.player.data.EditPart>) {
+    internal fun split(original: VideoRef, parts: List<EditPart>) {
         val jobs = parts.mapIndexed { i, part ->
             val label = original.name.substringBeforeLast('.') + " - " + (i + 1).toString().padStart(2, '0')
             PendingJob(false, label, listOf(part), 0, Store.isPrivateNow(original), Exports.Made.SPLIT, original)
@@ -205,14 +212,14 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     }
 
     /** ✂ Several videos at once, each a new file of its parts that replaces its original: one after another in ⬇ Jobs. */
-    fun saveFilesParts(jobs: List<Triple<app.videobrowser.player.data.VideoRef, String, List<app.videobrowser.player.data.EditPart>>>, made: Exports.Made) {
+    fun saveFilesParts(jobs: List<Triple<VideoRef, String, List<EditPart>>>, made: Exports.Made) {
         val all = jobs.map { (v, name, parts) -> PendingJob(false, name, parts, 0, Store.isPrivateNow(v), made, v, replace = true) }
         if (all.isEmpty()) return
         // The first goes through any permission question; the rest follow it.
         queue(all.first(), all.drop(1))
     }
 
-    /** Starts [job] once storage (Android 8 and 9) and notifications (13+, asked once) are sorted; then [more] (not kept across a recreated screen). */
+    /** Starts [job] and [more] after any storage or notification permission prompt. */
     private fun queue(job: PendingJob, more: List<PendingJob> = emptyList()) {
         pendingJob = job
         restoredJob = true
