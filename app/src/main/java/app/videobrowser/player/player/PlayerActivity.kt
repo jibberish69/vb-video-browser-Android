@@ -172,6 +172,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // (those follow through this screen's own rename, which knows where they are in their list).
         if (::grid.isInitialized && !isDestroyed && (old.name != now.name || old.uri != now.uri)) {
             grid.order.forEach { t -> if (t.mode == VideoTile.Mode.NORMAL && t.ref?.key == old.key) t.renamed(old, now) }
+            // ⏭ Up next follows it too, and a countdown aimed at it.
+            for (i in upNext.indices) if (upNext[i].key == old.key || upNext[i].uri == old.uri) upNext[i] = now
+            grid.order.forEach { it.upNextMoved(old, now) }
         }
     }
 
@@ -234,6 +237,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     internal fun onVideosDeleted(gone: List<VideoRef>) {
         val keys = gone.map { it.key }.toSet()
+        upNext.removeAll { it.key in keys }
         wallGone += keys
         wall?.drop(keys)
         grid.order.toList().forEach { t ->
@@ -338,6 +342,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // Recreated by Android (e.g. after being reclaimed in the background): the videos that were on
         // screen, not the ones first opened. Otherwise what the intent asks for.
         val restored = savedInstanceState?.let { restoreTiles(it) } == true
+        if (restored) savedInstanceState?.let { b -> androidx.core.os.BundleCompat.getParcelableArrayList(b, STATE_UP_NEXT, VideoRef::class.java)?.let { upNext.addAll(it) } }
         if (savedInstanceState?.getBoolean(STATE_KIDS_LOCK) == true) lockForKids()
         if (!restored && !handleIntent(intent)) {
             Toast.makeText(this, "Nothing to play", Toast.LENGTH_SHORT).show()
@@ -390,6 +395,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         super.onSaveInstanceState(outState)
         outState.putBoolean("miniLibrary", miniControls != null)
         outState.putBoolean(STATE_KIDS_LOCK, ::kidsLock.isInitialized && kidsLock.locked)
+        if (upNext.isNotEmpty()) outState.putParcelableArrayList(STATE_UP_NEXT, ArrayList(upNext))
         if (wall != null) return // a clip wall starts afresh
         val tiles = grid.order.mapNotNull { it.saveState() }
         if (tiles.isEmpty()) return
@@ -538,6 +544,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             return true
         }
         openRefs(refs, whole = i.getBooleanExtra(EXTRA_WHOLE, false))
+        // ⏭ Opened from a list: the videos after it there, for Up next.
+        upNext.clear()
+        if (refs.size == 1) IntentCompat.getParcelableArrayListExtra(i, EXTRA_UP_NEXT, VideoRef::class.java)?.let { upNext.addAll(it.take(UpNextMath.MAX)) }
         // ✂ Opened to mark what to take out (a finished job's ✂): the clip tools, marking parts to remove.
         if (i.getBooleanExtra(EXTRA_MARK_REMOVE, false)) root.post {
             val t = tiles.firstOrNull() ?: return@post
@@ -740,6 +749,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             "Action: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.ACTION))} in ${action.size} part${if (action.size == 1) "" else "s"}\n" +
             "Breaks between: ${app.videobrowser.player.util.Format.dur(total(CatalogKind.BREAK))}\n" +
             "Close-ups: $groin of the groin, $hips of the hips"
+        // 🧠 What would be skipped here, from what was learned (or chosen).
+        val learned = app.videobrowser.player.catalog.Taste.skipStretches(this, ref)
+        val learnedLine = if (learned.isEmpty()) "" else
+            "\n\n🧠 You usually skip ${app.videobrowser.player.util.Format.dur(learned.sumOf { it.lengthMs })} of it" +
+            (if (Prefs.skipLearned) " (skipped as it plays)" else " (turn on skipping below)")
         // What can be done with it, as a list (one tap each), under what was found.
         val choices = ArrayList<Pair<String, () -> Unit>>()
         if (action.isNotEmpty()) choices += "✂ Keep the action (the breaks taken out)" to { keepAction(tile, ref, s) }
@@ -751,8 +765,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             Prefs.skipBreaks = !Prefs.skipBreaks
             Toast.makeText(this, if (Prefs.skipBreaks) "⏭ Breaks are skipped as videos play (where they were looked through)" else "⏭ Breaks play as they are", Toast.LENGTH_SHORT).show()
         }
+        choices += "🧠 What you usually skip (learned from your skips and ★)" to { app.videobrowser.player.catalog.CatalogUi.showTaste(this); Unit }
         val head = android.widget.TextView(this).apply {
-            text = "🔎 What's in this video\n\n$summary"
+            text = "🔎 What's in this video\n\n$summary$learnedLine"
             textSize = 16f
             val p = (20 * resources.displayMetrics.density).toInt()
             setPadding(p, p, p, p / 2)
@@ -817,6 +832,32 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     /** ⏭ This screen's queue: the private area's own in a private player. */
     override fun hasQueue() = PlayQueue.list(isPrivate).any { allowed(it) }
 
+    /** ⏭ Up next: the videos after the one opened, in the list it was opened from. */
+    private val upNext = ArrayList<VideoRef>()
+
+    /** Tiles waiting for a queued PC video's new link (it opens when the link comes). */
+    private val renewing = HashSet<VideoTile>()
+
+    override fun nextUp(tile: VideoTile): VideoRef? {
+        if (tile in renewing) return null
+        if (Prefs.atEnd != "next" || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL) return null
+        // What just played came from the list another way (the queue, picked by hand): carry on after it there.
+        tile.ref?.let { r -> if (upNext.any { it.key == r.key }) { val rest = UpNextMath.rest(upNext, r); upNext.clear(); upNext.addAll(rest) } }
+        // Hidden, gone private or deleted since the list was shown: passed over.
+        while (upNext.isNotEmpty() && (!allowed(upNext[0]) || PlayQueue.isGone(upNext[0].key))) upNext.removeAt(0)
+        return upNext.firstOrNull()
+    }
+
+    override fun playUpNext(tile: VideoTile, ref: VideoRef) {
+        val rest = UpNextMath.rest(upNext, ref)
+        upNext.clear(); upNext.addAll(rest)
+        if (ref.isRemote && app.videobrowser.player.pc.PcBrowser.isSignedIn(this) && app.videobrowser.player.pc.PcBrowser.stale(this, ref)) renewThenOpen(tile, ref)
+        else tile.open(ref)
+    }
+
+    /** For tests: what Up next holds. */
+    internal fun upNextForTest(): List<VideoRef> = upNext.toList()
+
     override fun nextInQueue(tile: VideoTile): VideoRef? {
         while (true) {
             val next = PlayQueue.take(isPrivate) ?: return null
@@ -824,6 +865,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if (!allowed(next)) continue
             // 🖥 A PC video that waited past its play link: a new link first (off the main thread), then it opens.
             if (next.isRemote && app.videobrowser.player.pc.PcBrowser.isSignedIn(this) && app.videobrowser.player.pc.PcBrowser.stale(this, next)) {
+                // ⏭ The queue's video is on its way: Up next waits for it, never runs alongside.
+                renewing += tile
                 renewThenOpen(tile, next)
                 return null
             }
@@ -837,6 +880,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         Thread {
             val fresh = runCatching { app.videobrowser.player.pc.PcBrowser.fresh(this, ref, andFollow = false) }
             runOnUiThread {
+                renewing -= tile
                 fresh.getOrNull()?.let { app.videobrowser.player.pc.PcBrowser.follow(it) }
                 if (isDestroyed || tile !in grid.order || tile.opens != asked) return@runOnUiThread
                 fresh.exceptionOrNull()?.message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
@@ -1030,6 +1074,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** A video added to the screen: its clips loop on a clip wall (if it has any), else it plays as itself. */
     private fun openAdded(t: VideoTile, ref: VideoRef) {
+        // ⏭ Picked by hand: Up next carries on after it in the list it was in, or ends if it wasn't one of them.
+        val rest = if (upNext.any { it.key == ref.key }) UpNextMath.rest(upNext, ref) else emptyList()
+        upNext.clear(); upNext.addAll(rest)
         if (wall != null && Store.loopableClips(ref.key).isNotEmpty()) t.openClips(listOf(ref)) else openRemembered(t, ref)
     }
 
@@ -1636,7 +1683,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 SyncMath.Fix.NUDGE -> t.setSpeed(SyncMath.speed(speed, drift))
                 SyncMath.Fix.JUMP -> {
                     t.player.setSeekParameters(SeekParameters.EXACT)
-                    t.player.seekTo(target)
+                    t.ownSeekTo(target)
                     t.setSpeed(speed)
                 }
             }
@@ -2530,6 +2577,9 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         /** 🔗 How often the videos in sync are brought together. */
         private const val SYNC_MS = 200L
         const val EXTRA_REFS = "refs"
+        /** ⏭ The videos after the one opened, in the list it was tapped in (Up next). */
+        const val EXTRA_UP_NEXT = "upNext"
+        private const val STATE_UP_NEXT = "upNext"
         const val EXTRA_PRIVATE = "private"
         const val EXTRA_MODE = "mode"
         const val MODE_WALL = "wall"
