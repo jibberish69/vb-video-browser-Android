@@ -371,7 +371,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
                     }
                 } else {
                     pendingBatch = emptyList()
-                    askStorage(if (unsaved) Store.saveEdit(e) else e, private, o)
+                    askStorage(if (unsaved) (EditSaves.save(activity, e) ?: return@setPositiveButton) else e, private, o)
                 }
             }
             .setNegativeButton("Cancel", null)

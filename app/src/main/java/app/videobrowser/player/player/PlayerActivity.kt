@@ -1297,7 +1297,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         // Carry on from the same place: the parts kept before the one playing, and how far into it.
         val kept = EditPlan.fromSegments(segs.take(tile.player.currentMediaItemIndex)) { lengthOf(it) }.size
         val at = EditPlan.startOf(parts, kept) + tile.position()
-        val e = Store.saveEdit(Edit(Store.newEditId(), EditPlan.defaultName(parts.first().video, takenEditNames()), parts))
+        val e = app.videobrowser.player.edits.EditSaves.save(this, Edit(Store.newEditId(), EditPlan.defaultName(parts.first().video, takenEditNames()), parts)) ?: return
         tile.openEdit(e, atMs = at)
         val missing = segs.size - parts.size
         Toast.makeText(

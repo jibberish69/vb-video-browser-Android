@@ -124,6 +124,10 @@ class CaptionStoreIntegrationTest {
         assertTrue(rejected is Store.SaveEditResult.Rejected)
         assertNull(Store.edit("new-edit"))
         assertThrows(Store.PersistenceException::class.java) { Store.saveEdit(edit("throwing-save")) }
+        // A screen saving now is told why, and stops: no crash, nothing saved.
+        assertNull(app.videobrowser.player.edits.EditSaves.save(context, edit("screen-save")))
+        assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().startsWith("Not saved:"))
+        assertNull(Store.edit("screen-save"))
         assertThrows(Store.PersistenceException::class.java) { Store.backupText(false) }
         assertThrows(Store.PersistenceException::class.java) { Store.backupText(true) }
         Store.flush()

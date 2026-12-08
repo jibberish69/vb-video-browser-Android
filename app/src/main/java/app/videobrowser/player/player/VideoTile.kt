@@ -1076,7 +1076,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             editHistory.addLast(before)
             while (editHistory.size > 50) editHistory.removeFirst()
         }
-        val saved = Store.saveEdit(e)
+        // Not saved (saving paused): the change is undone here too, history and all.
+        val saved = app.videobrowser.player.edits.EditSaves.save(context, e) ?: run { if (edit != null) editHistory.removeLastOrNull(); return }
         editDraft = false
         loadEdit(saved, atMs, play = player.playWhenReady)
     }
@@ -1089,14 +1090,14 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         // Not the parts of a video hidden since that change: they stay in the private area.
         val then = editHistory.removeLast().let { h -> h.copy(parts = h.parts.filter { host.mayShow(it.video) }) }
         if (then.parts.isEmpty()) return
-        val before = Store.saveEdit(then)
+        val before = app.videobrowser.player.edits.EditSaves.save(context, then) ?: return
         loadEdit(before, editPosition().coerceAtMost(EditPlan.totalMs(before.parts)), play = player.playWhenReady)
     }
 
     /** Renames the edit (saving it, if it was a draft). */
     fun renameEdit(name: String) {
         val e = edit ?: return
-        edit = Store.saveEdit(e.copy(name = name))
+        edit = app.videobrowser.player.edits.EditSaves.save(context, e.copy(name = name)) ?: return
         editDraft = false
         paintLoop()
     }
@@ -1179,7 +1180,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun setEditLoop(on: Boolean) {
         val e = edit ?: return
         val changed = e.copy(loop = on)
-        edit = if (editDraft) changed else Store.saveEdit(changed)
+        edit = if (editDraft) changed else (app.videobrowser.player.edits.EditSaves.save(context, changed) ?: return)
         player.repeatMode = if (on) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
     }
 

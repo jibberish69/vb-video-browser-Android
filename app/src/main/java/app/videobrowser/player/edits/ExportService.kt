@@ -138,6 +138,9 @@ class ExportService : Service() {
                 override fun onDone(result: ExportResult) = save(job, saved.parts, out, result)
                 override fun onError(message: String) = finish(job, null, message)
             })
+            // Its progress, and the privacy and access checks while it copies, as for any other job.
+            main.removeCallbacks(tick)
+            main.post(tick)
             return
         }
         // The first part's picture decides the file's size. Reading it can take a moment (a link to the PC).
