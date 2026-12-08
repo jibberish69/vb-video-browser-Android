@@ -1,6 +1,7 @@
 package app.videobrowser.player
 
 import android.Manifest
+import app.videobrowser.player.ui.Shelves
 import app.videobrowser.player.catalog.Taste
 import app.videobrowser.player.catalog.TasteMath
 import android.app.Activity
@@ -2080,7 +2081,11 @@ class ScreensTest {
         val t = a.tiles.single()
         t.player.playWhenReady = false
         idle()
-        val chip = findAll(t).firstOrNull { it.getTag(R.id.guide_tag) == "tile:offer" } as android.widget.TextView?
+        // Offered once the video is ready (its player reads it on a thread of its own: waited for).
+        fun offerChip() = findAll(t).firstOrNull { it.getTag(R.id.guide_tag) == "tile:offer" && it.visibility == View.VISIBLE } as android.widget.TextView?
+        val until = System.currentTimeMillis() + 10_000
+        while (offerChip() == null && System.currentTimeMillis() < until) idle(2)
+        val chip = offerChip()
         assertTrue("offered: " + treeText(t), chip != null)
         chip!!
         assertEquals("⏮ Start over (was at 1:15)", chip.text.toString())
@@ -6337,7 +6342,7 @@ class ScreensTest {
         val fresh = ref(4).copy(modified = now - 86_400_000L)
         val old = ref(5).copy(modified = now - 30 * 86_400_000L)
         var played: List<VideoRef>? = null
-        val shelves = app.videobrowser.player.ui.Shelves(app, false) { played = it }
+        val shelves = Shelves(app, false) { played = it }
         shelves.refresh({ null }, listOf(fresh, old))
         assertEquals(1, shelves.rows)
         val t = treeText(shelves)
