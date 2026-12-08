@@ -822,6 +822,8 @@ class LibraryPanel(
         val group = if (ownOrder) "none" else Prefs.libraryGroup
         rows = LibraryMath.rows(list, group, System.currentTimeMillis(), oldestFirst = Prefs.sort == "oldest")
         paintShelves(byKey, readable)
+        // 🔍 Recent searches too (watch history may have been cleared meanwhile, in Settings).
+        paintRecents()
         paintListBar()
         if (!pickMode && !privateMode) howTo.visibility = if (Prefs.tutorialMode) VISIBLE else GONE
         adapter.notifyDataSetChanged()

@@ -6598,9 +6598,10 @@ class ScreensTest {
         named(home, "lib:recent0")!!.performClick(); idle()
         assertEquals("beach", box.text.toString())
         assertTrue(lib.recentsForTest().isEmpty())
-        // Clearing watch history clears them too.
-        Store.clearHistory()
+        // Clearing watch history clears them too, also those showing (as when coming back from Settings).
         lib.searchForTest(""); idle()
+        assertEquals(listOf("🕘 beach", "✕ Clear"), lib.recentsForTest())
+        Store.clearHistory(); idle()
         assertTrue(lib.recentsForTest().isEmpty())
         home.finish()
     }
