@@ -957,13 +957,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** ⏮ Offers to start over a video picked up part way, once it's ready. False: nothing to offer. */
     fun offerStartOver(): Boolean {
+        // Kept until another video opens or it's taken: told ready twice, it shows again rather than going.
         val at = resumedAt
-        resumedAt = -1
         val r = ref ?: return false
         if (at < START_OVER_MIN_MS || mode != Mode.NORMAL || loop != null) return false
         val asked = opens
         offer("⏮ Start over (was at ${Format.dur(at)})") {
-            if (opens == asked && ref?.key == r.key && mode == Mode.NORMAL) { userSeeked(); player.seekTo(0) }
+            if (opens == asked && ref?.key == r.key && mode == Mode.NORMAL) { resumedAt = -1; userSeeked(); player.seekTo(0) }
         }
         return true
     }
