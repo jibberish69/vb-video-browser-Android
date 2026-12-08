@@ -1991,9 +1991,12 @@ class ScreensTest {
             fun startHeld(stop: () -> Boolean = { false }): Pair<Thread, IntArray> {
                 val n = intArrayOf(-1)
                 gate = java.util.concurrent.CountDownLatch(1)
+                // The scan before may not have wound up yet (cancelled, its thread still finishing): wait for a new one.
+                val before = Catalog.current
                 val t = Thread { n[0] = AutoScan.run(app, stop) }.apply { start() }
                 val until2 = System.currentTimeMillis() + 10_000
-                while (Catalog.current?.let { !it.done } != true && System.currentTimeMillis() < until2) idle(2)
+                while (Catalog.current?.let { it !== before && !it.done && !it.cancelled } != true && System.currentTimeMillis() < until2) idle(2)
+                assertTrue("a new scan started", Catalog.current !== before)
                 return t to n
             }
             fun finish(t: Thread) {
