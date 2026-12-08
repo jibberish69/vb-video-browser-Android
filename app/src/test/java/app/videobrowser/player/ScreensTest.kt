@@ -1979,6 +1979,53 @@ class ScreensTest {
             val until = System.currentTimeMillis() + 20_000
             while (byHand == null && System.currentTimeMillis() < until) idle(2)
             assertTrue("the one by hand finished, not stopped", byHand?.looks != null && byHand?.cancelled == false)
+            /** Starts it off the main thread with the frames held back; returns the thread and its count. */
+            fun startHeld(stop: () -> Boolean = { false }): Pair<Thread, IntArray> {
+                val n = intArrayOf(-1)
+                gate = java.util.concurrent.CountDownLatch(1)
+                val t = Thread { n[0] = AutoScan.run(app, stop) }.apply { start() }
+                val until2 = System.currentTimeMillis() + 10_000
+                while (Catalog.current?.let { !it.done } != true && System.currentTimeMillis() < until2) idle(2)
+                return t to n
+            }
+            fun finish(t: Thread) {
+                val until2 = System.currentTimeMillis() + 30_000
+                while (t.isAlive && System.currentTimeMillis() < until2) idle(2)
+                assertFalse("finished", t.isAlive)
+            }
+            // 🔒 Hidden while an earlier one is being looked at: it's passed over, not looked at.
+            refs.take(3).forEach { Catalog.forget(app, it.key) }
+            val (t1, n1) = startHeld()
+            val first = Catalog.current!!.key
+            val later = refs.take(3).first { it.key != first && refs.take(3).sortedByDescending { r -> r.modified }.indexOf(it) == 1 }
+            Store.setPrivate(listOf(later), true)
+            gate!!.countDown(); finish(t1)
+            assertNull("hidden meanwhile: not looked at", Catalog.looks(app, later.key))
+            assertEquals(2, n1[0])
+            Store.setPrivate(listOf(later), false)
+            // ⚙ Turned off (or reset) mid-video: that video's scan stops at once.
+            refs.take(3).forEach { Catalog.forget(app, it.key) }
+            val (t2, _) = startHeld()
+            val running = Catalog.current!!
+            Prefs.autoScan = false
+            finish(t2); idle(5)
+            assertTrue("stopped", running.cancelled)
+            Prefs.autoScan = true
+            // ✋ Asked for by hand meanwhile, then the charger comes out: the one asked for by hand goes on.
+            gate!!.countDown()
+            refs.take(3).forEach { Catalog.forget(app, it.key) }
+            var stop = false
+            val (t3, _) = startHeld { stop }
+            val shared = Catalog.current!!
+            var heard: Catalog.Scan? = null
+            Catalog.scan(app, refs.first { it.key == shared.key }) { if (it.done) heard = it }
+            stop = true
+            finish(t3); idle(5)
+            assertFalse("not stopped: it was asked for by hand", shared.cancelled)
+            gate!!.countDown()
+            val until3 = System.currentTimeMillis() + 20_000
+            while (heard == null && System.currentTimeMillis() < until3) idle(2)
+            assertTrue("finished for the one who asked", heard?.looks != null)
         } finally {
             gate?.countDown()
             Prefs.autoScan = false

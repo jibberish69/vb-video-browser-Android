@@ -423,6 +423,7 @@ class SettingsActivity : VBActivity() {
                 .setMessage("Gestures, playback, subtitles, screen and clip settings go back to how VB Player came. Your videos, clips, edits, favorites and history stay, and so do the private area, its PIN and the privacy settings.")
                 .setPositiveButton("Reset") { _, _ ->
                     Prefs.resetSettings()
+                    app.videobrowser.player.catalog.AutoScan.apply(this)
                     // What those settings switch on outside this screen follows at once.
                     SideBySide.apply(this)
                     app.videobrowser.player.util.Looks.layoutChanged()

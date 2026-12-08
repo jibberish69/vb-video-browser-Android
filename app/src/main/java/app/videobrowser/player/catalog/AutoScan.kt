@@ -69,14 +69,24 @@ object AutoScan {
             val finished = CountDownLatch(1)
             var result: Catalog.Scan? = null
             var mine: Catalog.Scan? = null
+            var skipped = false
+            val onChange: (Catalog.Scan) -> Unit = { s -> if (s.done) { result = s; finished.countDown() } }
             main.post {
                 // One being looked at by hand: it goes on, untouched.
                 if (Catalog.current?.let { !it.done && !it.cancelled } == true) { finished.countDown(); return@post }
-                mine = Catalog.scan(c, ref) { s -> if (s.done) { result = s; finished.countDown() } }
+                // Hidden in the private area since the list was made: not looked at.
+                if (Store.isPrivate(ref.key) || Store.isPrivateNow(ref)) { skipped = true; finished.countDown(); return@post }
+                mine = Catalog.scan(c, ref, onChange)
             }
             while (!finished.await(500, TimeUnit.MILLISECONDS)) {
-                if (stopped()) { main.post { mine?.let { if (Catalog.current === it) Catalog.cancel() } }; return done }
+                // Charger out, or the setting turned off (or reset): this video's scan stops too, unless it
+                // was asked for by hand meanwhile (then it's that one's, and it goes on).
+                if (stopped() || !Prefs.autoScan) {
+                    main.post { mine?.let { if (Catalog.current === it && it.watchers == listOf(onChange)) Catalog.cancel() } }
+                    return done
+                }
             }
+            if (skipped) continue
             val r = result ?: break // stepped aside
             if (r.cancelled) break // a scan by hand took over
             if (r.looks != null) done++
