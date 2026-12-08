@@ -6332,6 +6332,32 @@ class ScreensTest {
         if (named(home, "chip:fav") != null) assertEquals(0, lib.shelfRows())
     }
 
+    @Test fun theNewShelfShowsVideosAddedThisWeekNotOpenedYet() {
+        val now = System.currentTimeMillis()
+        val fresh = ref(4).copy(modified = now - 86_400_000L)
+        val old = ref(5).copy(modified = now - 30 * 86_400_000L)
+        var played: List<VideoRef>? = null
+        val shelves = app.videobrowser.player.ui.Shelves(app, false) { played = it }
+        shelves.refresh({ null }, listOf(fresh, old))
+        assertEquals(1, shelves.rows)
+        val t = treeText(shelves)
+        assertTrue(t, t.contains("🆕 New") && t.contains("Road Trip Part 2") && !t.contains("Birthday Cake"))
+        val row = findAll(shelves).first { it.getTag(R.id.guide_tag) == "shelf:new" } as android.widget.HorizontalScrollView
+        ((row.getChildAt(0) as android.view.ViewGroup).getChildAt(0)).performClick()
+        assertEquals(listOf(fresh), played)
+        // Opened once: no longer new.
+        Store.addView(fresh)
+        shelves.refresh({ null }, listOf(fresh, old))
+        assertEquals(0, shelves.rows)
+        // Turned off with the NEW badge.
+        Prefs.newBadge = false
+        try {
+            val other = ref(6).copy(modified = now - 3_600_000L)
+            shelves.refresh({ null }, listOf(other))
+            assertEquals(0, shelves.rows)
+        } finally { Prefs.newBadge = true }
+    }
+
     @Test fun foundScenesShowAsTicksAndScenesToTapOrSaveAsClips() {
         val v = longRef("Match.mp4", 60_000)
         SceneFinder.knowForTest(v.uri, 60_000, listOf(20_000, 45_000))

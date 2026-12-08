@@ -642,7 +642,7 @@ class LibraryPanel(
             return
         }
         if (byKey.size != shelvesFor) { shelvesFor = byKey.size; s.forget() }
-        s.refresh { r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote || it.uri in readable } }
+        s.refresh({ r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote || it.uri in readable } }, byKey.values)
         bar.visibility = if (s.rows > 0) VISIBLE else GONE
     }
 
