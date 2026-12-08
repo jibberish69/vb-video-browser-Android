@@ -11,13 +11,19 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.view.MotionEvent
+import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.PlayerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -25,10 +31,14 @@ import androidx.test.rule.GrantPermissionRule
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.Zoom
+import app.videobrowser.player.edits.AcceptedRender
+import app.videobrowser.player.edits.ClipPreview
 import app.videobrowser.player.edits.EditsActivity
 import app.videobrowser.player.edits.Exporter
 import app.videobrowser.player.edits.Exports
+import app.videobrowser.player.edits.JobsActivity
 import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.data.Store
@@ -46,6 +56,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -1045,6 +1057,63 @@ class DeviceTest {
         }
         assertTrue("copied the window", done.await(5, java.util.concurrent.TimeUnit.SECONDS) && result == android.view.PixelCopy.SUCCESS)
         return bmp.getPixel((at[0] + v.width * fx).toInt(), (at[1] + v.height * fy).toInt())
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test fun jobsPreviewUsesTheAcceptedCropAndLookAcrossParts() {
+        // Both sources have red on the left and blue on the right.
+        val plain = video("halves.mp4").copy(durationMs = 10_000)
+        val copy = File(ctx.cacheDir, "jobs-framing-halves.mp4").also { made += it }
+        File(requireNotNull(Uri.parse(plain.uri).path)).copyTo(copy, overwrite = true)
+        val framed = plain.copy(uri = Uri.fromFile(copy).toString(), name = copy.name)
+        val edit = Edit("job-framing", "Framed parts", listOf(
+            EditPart(plain, 0, 6_000),
+            EditPart(framed, 0, 6_000, zoom = Zoom(2f, .75f, .5f)),
+        ))
+        main {
+            // Mirroring puts red on the right. The off-centre crop keeps that half.
+            Store.setLook(framed, Look(mirror = true))
+            Exports.current = Exports.Job(edit.id, edit.name, false).apply { render = AcceptedRender.capture(edit) }
+            Store.setLook(framed, Look())
+        }
+        val scenario = ActivityScenario.launch<JobsActivity>(JobsActivity.intent(ctx))
+        scenarios += scenario
+        lateinit var view: PlayerView
+        scenario.onActivity { activity ->
+            activity.window.decorView.findNamed("jobs:preview0")!!.performClick()
+            val preview = activity.window.decorView.findNamed("jobs:preview") as ClipPreview
+            view = preview.getChildAt(0) as PlayerView
+        }
+        val surface = main { view.videoSurfaceView as SurfaceView }
+        val frame = Bitmap.createBitmap(48, 27, Bitmap.Config.ARGB_8888)
+        fun expectPart(index: Int, left: Int, right: Int) {
+            val deadline = SystemClock.uptimeMillis() + 25_000
+            var seen = Color.BLACK to Color.BLACK
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (main { view.player?.currentMediaItemIndex == index && surface.holder.surface.isValid }) {
+                    val copied = CountDownLatch(1)
+                    var status = -1
+                    PixelCopy.request(surface, frame, { status = it; copied.countDown() }, Handler(Looper.getMainLooper()))
+                    if (copied.await(2, TimeUnit.SECONDS) && status == PixelCopy.SUCCESS) {
+                        seen = frame.getPixel(12, 13) to frame.getPixel(36, 13)
+                        if (near(seen.first, left) && near(seen.second, right)) return
+                    }
+                }
+                Thread.sleep(100)
+            }
+            throw AssertionError("Part $index expected ${hex(left)}/${hex(right)}, saw ${hex(seen.first)}/${hex(seen.second)}; " +
+                "player error: ${main { view.player?.playerError }}")
+        }
+        try {
+            expectPart(0, Color.RED, Color.BLUE)
+            main { view.player!!.seekTo(1, 1_000) }
+            expectPart(1, Color.RED, Color.RED)
+            main { view.player!!.seekTo(0, 1_000) }
+            expectPart(0, Color.RED, Color.BLUE)
+        } finally {
+            scenario.close()
+            frame.recycle()
+        }
     }
 
     @Test fun aTurnedPictureTurnsOnScreenInSavedFramesAndInSavedEdits() {

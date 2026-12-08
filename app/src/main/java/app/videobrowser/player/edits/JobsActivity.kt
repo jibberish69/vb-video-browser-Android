@@ -140,7 +140,8 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         previewJob = j.editId
         previewPart = part
         val v = jobPreview ?: ClipPreview(this).apply { named("jobs:preview") }.also { jobPreview = it }
-        v.playParts(if (part in parts.indices) listOf(parts[part]) else parts)
+        val looks = if (j.options.gif) null else j.render?.looks
+        v.playParts(if (part in parts.indices) listOf(parts[part]) else parts, looks)
         paint()
     }
 
@@ -193,9 +194,9 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         box.addView(text(what + if (open) "  ▲" else "  ▼ tap for the parts", 12f, R.color.muted).apply {
             setOnClickListener { strip.performClick() }
         }.named("jobs:summary$row"), lp(MATCH, WRAP).apply { topMargin = dp(2) })
-        // ▶ See what it will make before it's made: its parts, one after another, here in its card.
+        // ▶ Play the job's parts in order here in its card.
         val showing = previewJob == j.editId
-        box.addView(pill(if (showing) "⏹ Stop the preview" else if (grid) "▶ Preview (each video in turn)" else "▶ Preview") {
+        box.addView(pill(if (showing) "⏹ Stop the preview" else if (grid) "▶ Preview (each video in turn)" else "▶ Preview parts") {
             if (showing) { stopPreview(); paint() } else preview(j)
         }.named("jobs:preview$row"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
         if (showing) jobPreview?.let { v ->
