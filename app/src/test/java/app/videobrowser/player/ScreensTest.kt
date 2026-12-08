@@ -1,6 +1,7 @@
 package app.videobrowser.player
 
 import android.Manifest
+import app.videobrowser.player.ui.Shelves
 import app.videobrowser.player.catalog.Taste
 import app.videobrowser.player.catalog.TasteMath
 import android.app.Activity
@@ -2189,6 +2190,38 @@ class ScreensTest {
         } finally {
             Prefs.atEnd = atEnd
         }
+    }
+
+    @Test fun aVideoPickedUpPartWayOffersToStartOver() {
+        grant()
+        Prefs.atEnd = "stop"
+        Store.savePosition(ref(0), 75_000, ref(0).durationMs)
+        assertEquals(75_000L, Store.position(ref(0).key))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        val t = a.tiles.single()
+        t.player.playWhenReady = false
+        idle()
+        // Offered once the video is ready. The stand-in files here can't be played, so being ready is told
+        // to the player as it would be (unless it got there by itself already).
+        fun offerChip() = findAll(t).firstOrNull { it.getTag(R.id.guide_tag) == "tile:offer" && it.visibility == View.VISIBLE } as android.widget.TextView?
+        if (offerChip() == null) { a.onVideoReady(t); idle() }
+        val chip = offerChip()
+        assertTrue("offered: " + treeText(t), chip != null)
+        chip!!
+        assertEquals("⏮ Start over (was at 1:15)", chip.text.toString())
+        assertEquals(View.VISIBLE, chip.visibility)
+        chip.performClick(); idle()
+        assertTrue("back at the start", t.player.currentPosition < 1_000)
+        assertEquals(View.GONE, chip.visibility)
+        a.finish()
+        // Near the start: nothing offered.
+        Store.savePosition(ref(1), 4_000, ref(1).durationMs)
+        val b = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(1)))))
+        b.tiles.single().player.playWhenReady = false
+        idle()
+        b.onVideoReady(b.tiles.single()); idle()
+        assertTrue(findAll(b.tiles.single()).none { it.getTag(R.id.guide_tag) == "tile:offer" && it.visibility == View.VISIBLE })
+        b.finish()
     }
 
     @Test fun upNextPassesOverDeletedVideosAndLetsTheQueueGoFirst() {
@@ -6542,6 +6575,32 @@ class ScreensTest {
         // Not over a search or another list.
         named(home, "chip:fav")?.performClick(); idle()
         if (named(home, "chip:fav") != null) assertEquals(0, lib.shelfRows())
+    }
+
+    @Test fun theNewShelfShowsVideosAddedThisWeekNotOpenedYet() {
+        val now = System.currentTimeMillis()
+        val fresh = ref(4).copy(modified = now - 86_400_000L)
+        val old = ref(5).copy(modified = now - 30 * 86_400_000L)
+        var played: List<VideoRef>? = null
+        val shelves = Shelves(app, false) { played = it }
+        shelves.refresh({ null }, listOf(fresh, old))
+        assertEquals(1, shelves.rows)
+        val t = treeText(shelves)
+        assertTrue(t, t.contains("🆕 New") && t.contains("Road Trip Part 2") && !t.contains("Birthday Cake"))
+        val row = findAll(shelves).first { it.getTag(R.id.guide_tag) == "shelf:new" } as android.widget.HorizontalScrollView
+        ((row.getChildAt(0) as android.view.ViewGroup).getChildAt(0)).performClick()
+        assertEquals(listOf(fresh), played)
+        // Opened once: no longer new.
+        Store.addView(fresh)
+        shelves.refresh({ null }, listOf(fresh, old))
+        assertEquals(0, shelves.rows)
+        // Turned off with the NEW badge.
+        Prefs.newBadge = false
+        try {
+            val other = ref(6).copy(modified = now - 3_600_000L)
+            shelves.refresh({ null }, listOf(other))
+            assertEquals(0, shelves.rows)
+        } finally { Prefs.newBadge = true }
     }
 
     @Test fun foundScenesShowAsTicksAndScenesToTapOrSaveAsClips() {

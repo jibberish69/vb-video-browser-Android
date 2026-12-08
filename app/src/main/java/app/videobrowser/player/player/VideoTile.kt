@@ -586,6 +586,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         player.setMediaItem(MediaItem.Builder().setUri(Uri.parse(ref.uri)).setMediaMetadata(titled(ref)).build(), start)
         player.prepare()
         player.playWhenReady = true
+        // ⏮ Picked up where it was left: Start over is offered once it's ready.
+        resumedAt = if (loopSpec == null && startMs < 0 && start >= START_OVER_MIN_MS) start else -1
         pendingZoom = null
         zoom.reset(); applyZoom()
         paintLoop(); paintFav(); paintSound(); buildButtons()
@@ -950,6 +952,22 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var offerChip: android.widget.TextView? = null
     private val dropOffer = Runnable { offerChip?.visibility = GONE }
     /** Takes the offer away (the tile shows another video now). */
+    /** ⏮ Where this video was picked up (or -1): offered once, as ⏮ Start over. */
+    private var resumedAt = -1L
+
+    /** ⏮ Offers to start over a video picked up part way, once it's ready. False: nothing to offer. */
+    fun offerStartOver(): Boolean {
+        // Kept until another video opens or it's taken: told ready twice, it shows again rather than going.
+        val at = resumedAt
+        val r = ref ?: return false
+        if (at < START_OVER_MIN_MS || mode != Mode.NORMAL || loop != null) return false
+        val asked = opens
+        offer("⏮ Start over (was at ${Format.dur(at)})") {
+            if (opens == asked && ref?.key == r.key && mode == Mode.NORMAL) { resumedAt = -1; userSeeked(); player.seekTo(0) }
+        }
+        return true
+    }
+
     fun dropOfferNow() { removeCallbacks(dropOffer); offerChip?.visibility = GONE }
 
     fun offer(text: String, onTap: () -> Unit) {
@@ -3002,6 +3020,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     fun textureView(): TextureView = texture
 
     companion object {
+        /** ⏮ Resumed at least this far in: Start over is offered. */
+        const val START_OVER_MIN_MS = 10_000L
         /** The saved edit a tile's [saveState] would play again (null if it plays videos, not an edit). */
         fun savedEdit(b: android.os.Bundle): app.videobrowser.player.data.Edit? =
             b.getString("edit")?.takeIf { b.getString("mode") == "edit" }?.let { Store.edit(it) }

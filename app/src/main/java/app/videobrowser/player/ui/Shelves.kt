@@ -50,10 +50,14 @@ class Shelves(context: Context, private val private: Boolean, private val onPlay
      * Fills the rows. [available]: how to find a saved video that can still be played (in the
      * library, a PC link, or a file VB Player may read), null if it can't.
      */
-    fun refresh(available: (VideoRecord) -> VideoRef?) {
+    fun refresh(available: (VideoRecord) -> VideoRef?, library: Collection<VideoRef> = emptyList()) {
         val records = Store.all(private = private)
+        // 🆕 Added this week and not opened yet, the newest first (with the NEW badge's setting).
+        val now = System.currentTimeMillis()
+        val fresh = if (!app.videobrowser.player.data.Prefs.newBadge) emptyList()
+            else library.filter { LibraryMath.isNew(it, Store.get(it.key), now) }.sortedByDescending { it.modified }.take(MAX)
         // Only rebuilt when what they show changes (saved data changes every few seconds while a video plays).
-        val sig = signature(records)
+        val sig = signature(records) + fresh.joinToString(",", prefix = "🆕") { it.key }
         if (sig == lastSignature) return
         lastSignature = sig
         removeAllViews()
@@ -66,6 +70,10 @@ class Shelves(context: Context, private val private: Boolean, private val onPlay
         if (going.isNotEmpty()) row("▶ Continue watching", "shelf:continue", going.map { (v, r) ->
             card(v, r.pos, title = v.name.substringBeforeLast('.'), info = ShelfMath.left(r.pos, maxOf(v.durationMs, r.ref.durationMs)),
                 progress = ShelfMath.share(r.pos, maxOf(v.durationMs, r.ref.durationMs))) { onPlay(listOf(v)) }
+        })
+        if (fresh.isNotEmpty()) row("🆕 New", "shelf:new", fresh.map { v ->
+            card(v, -1, title = v.name.substringBeforeLast('.'),
+                info = listOf(if (v.durationMs > 0) Format.dur(v.durationMs) else "", Format.date(v.modified)).filter { it.isNotEmpty() }.joinToString(" · ")) { onPlay(listOf(v)) }
         })
         val byKey = records.associateBy { it.ref.key }
         val clips = Store.allClips(private = private)
