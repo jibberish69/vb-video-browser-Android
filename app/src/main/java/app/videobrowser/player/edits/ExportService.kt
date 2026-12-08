@@ -110,12 +110,15 @@ class ExportService : Service() {
             finish(job, null, "the edit was deleted")
             return
         }
-        val accepted = runCatching { job.render ?: AcceptedRender.capture(saved) }.getOrElse {
+        // 🔄 Turned for good copies the whole original file: no timeline to check (a very short video, or one
+        // whose length isn't known yet, turns as well as any).
+        val wholeFile = job.made == Exports.Made.TURN && job.original != null
+        val accepted = if (wholeFile) null else runCatching { job.render ?: AcceptedRender.capture(saved) }.getOrElse {
             finish(job, null, "the edit could not be prepared: ${it.message}")
             return
         }
         if (saved.parts.isEmpty()) { finish(job, null, "the timeline has no clips"); return }
-        if (job.grid == null && job.source == null) job.render = accepted
+        if (job.grid == null && job.source == null && accepted != null) job.render = accepted
         // A video in it may have been hidden while it waited: then it's saved privately. What it's
         // made from stays with it, for that check while it's made (the edit may be deleted meanwhile).
         job.parts = saved.parts
@@ -127,6 +130,16 @@ class ExportService : Service() {
         holdWake()
         post(NOTE_PROGRESS, progressNote(job))
         val app = applicationContext
+        if (accepted == null) {
+            val c = Copier(app)
+            exporter = c
+            val out = madeFile(job)
+            c.startTurned(job.original!!, job.turn, out, object : Exporter.Listener {
+                override fun onDone(result: ExportResult) = save(job, saved.parts, out, result)
+                override fun onError(message: String) = finish(job, null, message)
+            })
+            return
+        }
         // The first part's picture decides the file's size. Reading it can take a moment (a link to the PC).
         Thread {
             val prepared = runCatching {
@@ -158,15 +171,6 @@ class ExportService : Service() {
                 val o = job.options
                 val out = madeFile(job)
                 when {
-                    // 🔄 Turned for good: copied as it is, only the file's turn changes.
-                    job.made == Exports.Made.TURN && job.original != null -> {
-                        val c = Copier(app)
-                        exporter = c
-                        c.startTurned(job.original!!, job.turn, out, object : Exporter.Listener {
-                            override fun onDone(result: ExportResult) = save(job, edit.parts, out, result)
-                            override fun onError(message: String) = finish(job, null, message)
-                        })
-                    }
                     job.grid != null -> {
                         val g = GridMaker(app)
                         exporter = g

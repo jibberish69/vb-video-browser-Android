@@ -4129,6 +4129,19 @@ class ScreensTest {
         sc.destroy()
     }
 
+    @Test fun aVeryShortOrUnmeasuredVideoIsTurnedForGoodWithoutTheTimelineCheck() {
+        // 🔄 A whole file is copied: no 200 ms timeline minimum, and its length needn't be known.
+        val v = VideoRef(android.net.Uri.fromFile(File(app.cacheDir, "missing-Blink.mp4")).toString(), "Blink.mp4", 7, durationMs = 0)
+        val job = Exports.startFile(app, Exports.Made.TURN, "Blink (turned)", v, EditPart(v, 0, v.durationMs.coerceAtLeast(1)), turn = 90)
+        val sc = Robolectric.buildService(ExportService::class.java, Intent(app, ExportService::class.java).setAction(ExportService.ACTION_START)).create().startCommand(0, 1)
+        idle(10)
+        val done = Exports.last?.takeIf { it.editId == job.editId }
+        assertTrue("started as a whole-file turn, not refused: ${done?.error}", done?.error?.contains("could not be prepared") != true)
+        assertTrue("it got as far as copying the file", Exports.current === job || done != null)
+        Exports.cancel(app, job.editId)
+        sc.destroy()
+    }
+
     @Test fun anEditStartsWithTrimmingItsStartAndEndThenSavesAsAVideo() {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val v = longRef("Holiday.mp4", 120_000)

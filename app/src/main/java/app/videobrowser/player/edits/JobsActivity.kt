@@ -146,8 +146,9 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         previewPart = part
         val gen = ++previewGen
         val v = jobPreview ?: ClipPreview(this).apply { named("jobs:preview") }.also { jobPreview = it }
-        // As the job will make it: the framing accepted when it was queued (a GIF is made as the source is).
-        val looks = if (j.options.gif) null else j.render?.looks
+        // As the job will make it: the framing accepted when it was queued, or for a job made from a file
+        // (no snapshot: shrink, trim, cut, split) the videos' saved framing, which it applies too. A GIF is made as the source is.
+        val looks = if (j.options.gif) null else j.render?.looks ?: ClipPreview.currentLooks(all)
         val asked = (if (part in all.indices) listOf(all[part]) else all)
             .map { p -> renewedLinks[p.video.key]?.takeIf { p.video.isRemote && it.uri != p.video.uri }?.let { p.copy(video = it) } ?: p }
         val pc = app.videobrowser.player.pc.PcBrowser
