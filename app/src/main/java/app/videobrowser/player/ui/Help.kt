@@ -208,6 +208,7 @@ object Help {
 • <b>⏭ Skip the breaks while watching</b>: videos that were looked through play straight through the action, jumping over breaks of 4 seconds or more. Seek back into a break and it plays; it's only skipped when playing runs into it.<br>
 • <b>🏷 Save the close-ups as clips</b> saves each close-up as a clip in the categories <b>close-up</b> and <b>groin</b> or <b>hips</b>, so the Clips tab and the wall can show just those.<br>
 • Once a video has been looked through, a band under its seek bar shows where things are: the action in orange, close-ups in pink, breaks left bare.<br>
+• <b>On its own</b>: ⚙ Settings → Clips → <b>🔎 Look through new videos while charging</b> looks through new videos a few at a time while the phone charges, once the detector has been fetched. One you start by hand always goes first.<br>
 • Several at once: in the library, long-press videos, then ⋯ → <b>🔎 Find the action and close-ups in these</b>. They're looked through one after another, then <b>🏷 Save all close-ups as clips</b> does every close-up found.<br>
 • It looks at bodies, not at what's happening, so it can miss things or mark a break as action. Keep the action is an edit you can still change before saving.
 """),

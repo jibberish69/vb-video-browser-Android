@@ -273,6 +273,11 @@ object Prefs {
         get() = sp.getBoolean("newBadge", true)
         set(v) = sp.edit().putBoolean("newBadge", v).apply()
 
+    /** 🔎 Look through new videos on their own while the phone charges (with the detector already fetched). */
+    var autoScan: Boolean
+        get() = sp.getBoolean("autoScan", false)
+        set(v) = sp.edit().putBoolean("autoScan", v).apply()
+
     /* ---------- gestures ---------- */
 
     val libraryActions = listOf("favorite" to "Favorite", "queue" to "Add to queue", "next" to "Play next", "menu" to "Quick actions", "off" to "Off")
@@ -452,7 +457,7 @@ object Prefs {
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
         "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
         "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
-        "skipLearned", "tasteChoices", "newBadge",
+        "skipLearned", "tasteChoices", "newBadge", "autoScan",
     )
 
     /**

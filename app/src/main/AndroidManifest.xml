@@ -178,6 +178,7 @@
         </service>
 
         <service android:name=".data.BackupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <service android:name=".catalog.AutoScanJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
 
         <service
             android:name=".edits.ExportService"
