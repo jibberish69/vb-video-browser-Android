@@ -319,7 +319,7 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
                 when (which) {
                     0 -> export.askMany(resolve(ids), isPrivate)
                     1 -> copies(ids)
-                    2, 3 -> { resolve(ids).forEach { Store.saveEdit(it.copy(loop = which == 2)) }; refresh() }
+                    2, 3 -> { resolve(ids).forEach { saveSafely(it.copy(loop = which == 2)) }; refresh() }
                     4 -> confirmDelete(ids)
                 }
             }.setNegativeButton("Cancel", null).show(), this)
@@ -328,13 +328,14 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
     private fun copies(ids: Collection<String>) {
         val names = Store.edits(private = isPrivate).map { it.name }.toMutableList()
         val edits = resolve(ids)
+        var made = 0
         edits.forEach { e ->
             val name = EditLibrary.copyName(e.name, names)
             names += name
             val now = System.currentTimeMillis()
-            Store.saveEdit(e.copy(id = Store.newEditId(), name = name, created = now, updated = now))
+            if (saveSafely(e.copy(id = Store.newEditId(), name = name, created = now, updated = now)) != null) made++
         }
-        toast("Made ${edits.size} ${if (edits.size == 1) "copy" else "copies"}. Source videos are unchanged.")
+        if (made > 0) toast("Made $made ${if (made == 1) "copy" else "copies"}. Source videos are unchanged.")
         refresh()
     }
 
@@ -377,7 +378,7 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
                     8 -> startActivity(TimelineActivity.intent(this@EditsActivity, isPrivate, now.id))
                     9 -> review(now)
                     10 -> { selecting = true; selected += now.id; refresh() }
-                    2 -> { Store.saveEdit(now.copy(loop = !now.loop)); refresh() }
+                    2 -> { saveSafely(now.copy(loop = !now.loop)); refresh() }
                     3 -> rename(now)
                     4 -> copies(listOf(now.id))
                     5 -> confirmDelete(listOf(now.id))
@@ -396,7 +397,7 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
             .setPositiveButton("Save") { _, _ ->
                 val name = input.text.toString().trim()
                 val now = fresh(e.id)
-                if (name.isNotEmpty() && now != null) { Store.saveEdit(now.copy(name = name)); refresh() }
+                if (name.isNotEmpty() && now != null) { saveSafely(now.copy(name = name)); refresh() }
                 else if (name.isEmpty()) toast("The name can't be empty")
             }.setNegativeButton("Cancel", null).show(), this)
     }
@@ -410,7 +411,8 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
             append(when { now.fadeMs <= 0 -> "Straight cuts"; now.blend -> "Blended joins (${now.fadeMs} ms requested)"; else -> "Fades through black (${now.fadeMs} ms)" })
             append("\n${now.parts.count { it.zoom?.isZoomed == true }} zoomed parts · ${now.parts.count { it.volume == 0f }} muted parts\n")
             if (now.layers.title.isNotBlank()) append("Title: ${now.layers.title}\n")
-            append("${now.layers.captions.size} captions · Music ${if (now.layers.music.isBlank()) "off" else "on"}\n")
+            append(CaptionOverview.summary(now)); append('\n')
+            append("Music ${if (now.layers.music.isBlank()) "off" else "on"}\n")
             if (now.parts.any { it.video.isRemote }) append("Contains network video; its server must be available.\n")
             append("\nParts in playback order\n")
             now.parts.take(100).forEachIndexed { i, part ->
@@ -420,10 +422,17 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
             append("\nSource access is checked when playback or export opens the files.")
         }
         val details = text(description, 14f, R.color.text).apply { setPadding(dp(22), dp(10), dp(22), dp(10)); setTextIsSelectable(true) }
-        PrivacyDialogs.protect(AlertDialog.Builder(this).setTitle(now.name)
+        val dialog = AlertDialog.Builder(this).setTitle(now.name)
             .setView(ScrollView(this).apply { addView(details) })
             .setPositiveButton("Open timeline") { _, _ -> fresh(now.id)?.let { startActivity(TimelineActivity.intent(this, isPrivate, it.id)) } }
-            .setNegativeButton("Close", null).show(), this)
+            .setNegativeButton("Close", null).create()
+        PrivacyDialogs.protect(dialog, this)
+        dialog.show()
+    }
+
+    private fun saveSafely(edit: Edit): Edit? = when (val result = Store.trySaveEdit(edit)) {
+        is Store.SaveEditResult.Saved -> result.edit
+        is Store.SaveEditResult.Rejected -> { toast(result.problem.message); null }
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -442,7 +451,7 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
                 Format.dur(EditLibrary.duration(e)),
                 if (videos > 1) "$videos videos" else "",
                 if (e.loop) "🔁" else "",
-                if (e.layers.active) "layers" else "",
+                if (e.hasLayers) "layers" else "",
                 Exports.job(e.id)?.let { j -> when { Exports.isWaiting(e.id) -> "⬇ waiting"; j.progress >= 0 -> "⬇ ${j.progress} %"; else -> "⬇ saving…" } } ?: "",
             ).filter { it.isNotEmpty() }.joinToString(" · ")
             h.tile.choice.text = if (e.id in selected) "✓" else "○"

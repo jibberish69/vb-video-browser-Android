@@ -142,8 +142,8 @@ class Copier(private val context: Context) : Maker {
          * formats and keyframes, so not on the main thread. Several parts must come from videos of
          * the same format (as one phone films them), with sound in all or none.
          */
-        fun plan(context: Context, parts: List<EditPart>, fadeMs: Long): Plan {
-            if (!ExportPlan.copyable(parts, fadeMs) { Store.look(it.key).isPlain }) {
+        fun plan(context: Context, parts: List<EditPart>, fadeMs: Long, looks: Map<String, app.videobrowser.player.data.Look>? = null): Plan {
+            if (parts.any { it.clipCaptions.isNotEmpty() } || !ExportPlan.copyable(parts, fadeMs) { (looks?.get(it.key) ?: Store.look(it.key)).isPlain }) {
                 return Plan(emptyList(), false, 0, "something in it is redrawn (a speed, zoom, turn or fade)")
             }
             val single = parts.size == 1

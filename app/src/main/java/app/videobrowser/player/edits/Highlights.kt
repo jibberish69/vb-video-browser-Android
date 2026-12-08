@@ -42,7 +42,7 @@ object Highlights {
         val (_, before, after) = lengths[which.coerceIn(0, lengths.lastIndex)]
         val parts = EditPlan.highlights(Store.marks(ref.key), ref.durationMs, before, after).map { (s, e) -> EditPart(ref, s, e) }
         if (parts.isEmpty()) return null
-        val e = Store.saveEdit(Edit(Store.newEditId(), "✨ ${Rename.baseName(ref.name)} highlights", parts, loop = false))
+        val e = EditSaves.save(activity, Edit(Store.newEditId(), "✨ ${Rename.baseName(ref.name)} highlights", parts, loop = false)) ?: return null
         Toast.makeText(activity, "✨ “${e.name}” is in 🧩 Timeline: ${parts.size} ${if (parts.size == 1) "moment" else "moments"}", Toast.LENGTH_SHORT).show()
         activity.startActivity(TimelineActivity.intent(activity, private || Store.isPrivate(ref.key), e.id))
         return e

@@ -321,7 +321,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                 for ((tag, list) in chosen) {
                     val names = (Store.edits(false) + Store.edits(true)).map { it.name }
                     val private = isPrivate || list.any { Store.isPrivate(it.video.key) }
-                    last = Store.saveEdit(Edit(Store.newEditId(), EditPlan.freeName(tag, names, "timeline"), app.videobrowser.player.player.CategoryMath.parts(list), loop = false))
+                    last = app.videobrowser.player.edits.EditSaves.save(this, Edit(Store.newEditId(), EditPlan.freeName(tag, names, "timeline"), app.videobrowser.player.player.CategoryMath.parts(list), loop = false)) ?: return@setItems
                     lastPrivate = private
                 }
                 val e = last ?: return@setItems
@@ -470,7 +470,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                 } else timelines[i - 1]
                 var blocks = app.videobrowser.player.player.TimelineMath.blocks(target.parts)
                 parts.forEach { blocks = app.videobrowser.player.player.TimelineMath.add(blocks, it) }
-                val saved = Store.saveEdit(target.copy(parts = app.videobrowser.player.player.TimelineMath.parts(blocks)))
+                val saved = app.videobrowser.player.edits.EditSaves.save(this, target.copy(parts = app.videobrowser.player.player.TimelineMath.parts(blocks))) ?: return@setItems
                 if (private) Prefs.privateTimelineEdit = saved.id else Prefs.timelineEdit = saved.id
                 afterPick("Added to “${saved.name}”")
                 startActivity(app.videobrowser.player.edits.TimelineActivity.intent(this, private, saved.id))
@@ -572,7 +572,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                 } else {
                     edits[which - 1].let { it.copy(parts = it.parts + part) }
                 }
-                val saved = Store.saveEdit(e)
+                val saved = app.videobrowser.player.edits.EditSaves.save(this, e) ?: return@setItems
                 android.widget.Toast.makeText(
                     this,
                     if (saved.parts.size == 1) "New edit “${saved.name}” in 🎬 Edits" else "Added to “${saved.name}” as part ${saved.parts.size}",

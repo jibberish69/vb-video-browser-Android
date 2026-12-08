@@ -1143,7 +1143,7 @@ object TimelineMath {
     /** The same clip (video, stretch, speed and framing), whatever else its video details say. */
     fun same(a: EditPart, b: EditPart) =
         a.video.key == b.video.key && a.start == b.start && a.end == b.end && a.speed == b.speed && a.zoom == b.zoom &&
-            a.volume == b.volume
+            a.volume == b.volume && a.clipCaptions == b.clipCaptions
 
     /** An edit's parts as blocks: the same clip in a row is one block. */
     fun blocks(parts: List<EditPart>): List<Block> {

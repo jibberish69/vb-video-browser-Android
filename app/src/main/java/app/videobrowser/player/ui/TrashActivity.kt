@@ -11,6 +11,7 @@ import android.widget.ScrollView
 import android.widget.Toast
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.os.BundleCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.R
@@ -53,7 +54,7 @@ class TrashActivity : VBActivity() {
         // Android may recreate the screen while its question is up: what it was about is kept.
         asking?.let { (restore, refs) ->
             outState.putBoolean(ASK_RESTORE, restore)
-            outState.putString(ASK_REFS, Store.Codec.encode(emptyMap(), edits = listOf(app.videobrowser.player.data.Edit("asking", "", refs.map { app.videobrowser.player.data.EditPart(it, 0, 1) }))))
+            outState.putParcelableArrayList(ASK_VIDEOS, ArrayList(refs))
         }
     }
 
@@ -61,8 +62,12 @@ class TrashActivity : VBActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         Store.init(this)
-        savedInstanceState?.getString(ASK_REFS)?.let { text ->
-            runCatching { Store.Codec.decodeEdits(text).single().parts.map { it.video } }.getOrNull()?.let { asking = savedInstanceState.getBoolean(ASK_RESTORE) to it }
+        savedInstanceState?.let { state ->
+            val refs = BundleCompat.getParcelableArrayList(state, ASK_VIDEOS, VideoRef::class.java)
+                ?: state.getString(LEGACY_ASK_REFS)?.let { text ->
+                    runCatching { Store.Codec.decodeLegacyStateParts(text, "asking").map { it.video } }.getOrNull()
+                }
+            if (!refs.isNullOrEmpty()) asking = state.getBoolean(ASK_RESTORE) to refs
         }
         Secure.apply(this)
         val top = LinearLayout(this).apply {
@@ -194,6 +199,7 @@ class TrashActivity : VBActivity() {
     companion object {
         fun intent(context: Context) = Intent(context, TrashActivity::class.java)
         private const val ASK_RESTORE = "trash:askRestore"
-        private const val ASK_REFS = "trash:askRefs"
+        private const val ASK_VIDEOS = "trash:askVideos"
+        private const val LEGACY_ASK_REFS = "trash:askRefs"
     }
 }

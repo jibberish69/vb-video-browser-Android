@@ -787,7 +787,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             val base = tile?.ref?.name?.substringBeforeLast('.')?.ifBlank { null } ?: "Clips"
             app.videobrowser.player.data.Edit(Store.newEditId(), EditPlan.uniqueName(base, taken, "timeline"), parts, loop = false)
         }
-        val saved = Store.saveEdit(e)
+        val saved = app.videobrowser.player.edits.EditSaves.save(context, e) ?: return
         if (private) Prefs.privateTimelineEdit = saved.id else Prefs.timelineEdit = saved.id
     }
 

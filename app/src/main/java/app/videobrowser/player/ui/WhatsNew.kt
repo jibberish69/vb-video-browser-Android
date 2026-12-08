@@ -22,6 +22,13 @@ object WhatsNew {
     /** What this version adds. */
     val lines = listOf(
         Line("🔎", "Looks through new videos on its own: ⚙ Settings → Clips → Look through new videos while charging. While the phone charges, new videos are looked through for the action and close-ups a few at a time, so they're ready to skip, keep or clip. One you start by hand always goes first."),
+        Line("💬", "Follow clip captions: open a timeline clip's actions, then Captions for this clip. Captions travel with that scene through cuts, speed changes, reordering and every repeat."),
+        Line("⏱", "Caption overview separates Fixed on timeline from Follow clip. Convert either way with an explicit occurrence choice, or keep your existing fixed captions as they are."),
+        Line("✂", "Trimming keeps a caption's original source interval. Extend the trim to reveal it again. Split scenes share their caption until you edit one child independently."),
+        Line("↶", "Caption edits and conversions use the timeline's Undo and Redo. Cancel and unchanged saves leave the edit untouched."),
+        Line("▶", "Timeline preview and MP4 export share the same caption timing, including scene blends. Source preview is labeled separately. The overview warns when text exceeds the four-line display."),
+        Line("⬇", "Queued timeline exports keep the cuts, captions, framing and speed accepted when queued. Later edits affect your next export. Private sources still require access."),
+        Line("💾", "Unsupported or damaged caption data is rejected before it can replace saved work. A failed initial load pauses automatic saves and shows a recovery message."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {
