@@ -2071,6 +2071,33 @@ class ScreensTest {
         }
     }
 
+    @Test fun aVideoPickedUpPartWayOffersToStartOver() {
+        grant()
+        Prefs.atEnd = "stop"
+        Store.savePosition(ref(0), 75_000, ref(0).durationMs)
+        assertEquals(75_000L, Store.position(ref(0).key))
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        val t = a.tiles.single()
+        t.player.playWhenReady = false
+        idle()
+        val chip = findAll(t).firstOrNull { it.getTag(R.id.guide_tag) == "tile:offer" } as android.widget.TextView?
+        assertTrue("offered: " + treeText(t), chip != null)
+        chip!!
+        assertEquals("⏮ Start over (was at 1:15)", chip.text.toString())
+        assertEquals(View.VISIBLE, chip.visibility)
+        chip.performClick(); idle()
+        assertTrue("back at the start", t.player.currentPosition < 1_000)
+        assertEquals(View.GONE, chip.visibility)
+        a.finish()
+        // Near the start: nothing offered.
+        Store.savePosition(ref(1), 4_000, ref(1).durationMs)
+        val b = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(1)))))
+        b.tiles.single().player.playWhenReady = false
+        idle()
+        assertTrue(findAll(b.tiles.single()).none { it.getTag(R.id.guide_tag) == "tile:offer" && it.visibility == View.VISIBLE })
+        b.finish()
+    }
+
     @Test fun upNextPassesOverDeletedVideosAndLetsTheQueueGoFirst() {
         grant()
         val atEnd = Prefs.atEnd

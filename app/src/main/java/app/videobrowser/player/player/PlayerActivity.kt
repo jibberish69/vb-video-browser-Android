@@ -1159,7 +1159,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if (main != null && main.start >= 3_000 && tile.loop == null && tile.position() < main.start - 1_000) {
                 // Only while the tile still shows this video (it may be given another meanwhile).
                 tile.offer("⏭ Skip intro") { if (tile.ref?.key == r.key && tile.mode == VideoTile.Mode.NORMAL) tile.player.seekTo(main.start) }
-            } else tile.dropOfferNow()
+            } else if (!tile.offerStartOver()) tile.dropOfferNow()
         }
         // Browsing in the mini player must not put the full clip tools into its 104 dp video row.
         if (miniControls != null || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
