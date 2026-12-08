@@ -19,6 +19,8 @@ class VBApp : Application() {
         app.videobrowser.player.pcvault.PcRemoteCut.discardInterruptedImports(this)
         // 📱 Side by side on a wide screen: the library on the left, the player on the right.
         app.videobrowser.player.data.Prefs.init(this)
+        // 🔎 Looking through new videos while charging: scheduled or not, as the setting says (also after a restore).
+        runCatching { app.videobrowser.player.catalog.AutoScan.apply(this) }
         app.videobrowser.player.ui.SideBySide.apply(this)
         // 🗂 Shared-folder videos in the library and clips play through a link on this phone: ready before they're asked for.
         app.videobrowser.player.net.Shares.startIfUsed(this)

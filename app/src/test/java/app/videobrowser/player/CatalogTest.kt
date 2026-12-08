@@ -143,6 +143,21 @@ class CatalogTest {
         assertEquals(null, k.next(breaks, 50_200, true, false))
     }
 
+    @Test fun newVideosAreLookedThroughNewestFirstSkippingTheLookedAtPrivateAndRemote() {
+        fun v(n: Int, modified: Long, uri: String = "content://media/external/video/media/$n", dur: Long = 60_000) =
+            app.videobrowser.player.data.VideoRef(uri, "v$n.mp4", 1, durationMs = dur, modified = modified)
+        val all = listOf(
+            v(1, 100), v(2, 500), v(3, 300), v(4, 900),
+            v(5, 800, uri = "http://pc/media/5.mp4"), // the PC's
+            v(6, 700, dur = 0), // length not known yet
+        )
+        val scanned = setOf(all[2].key) // v3 looked at already
+        val private = setOf(all[3].key) // v4 in the private area
+        val picked = app.videobrowser.player.catalog.AutoScan.pick(all, { it in scanned }, { it in private })
+        assertEquals(listOf("v2.mp4", "v1.mp4"), picked.map { it.name })
+        assertEquals(listOf("v2.mp4"), app.videobrowser.player.catalog.AutoScan.pick(all, { it in scanned }, { it in private }, max = 1).map { it.name })
+    }
+
     @Test fun nothingSeenMeansNoStretches() {
         assertTrue(CatalogMath.stretches(emptyList(), 10_000).isEmpty())
         assertTrue(CatalogMath.keep(emptyList(), 10_000).isEmpty())

@@ -92,6 +92,7 @@ import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.pcvault.PcVaultSelection
 import app.videobrowser.player.pc.PcActivity
 import app.videobrowser.player.net.Dlna
+import app.videobrowser.player.catalog.AutoScan
 import app.videobrowser.player.catalog.Catalog
 import app.videobrowser.player.catalog.CatalogUi
 import app.videobrowser.player.catalog.CatalogMath
@@ -1924,6 +1925,66 @@ class ScreensTest {
         } finally {
             gate.countDown()
             Catalog.detector = realDetector; Catalog.frames = realFrames
+        }
+    }
+
+    @Test fun newVideosAreLookedThroughWhileChargingAndAScanByHandGoesFirst() {
+        val (realDetector, realFrames) = Catalog.detector to Catalog.frames
+        val (realVideos, realReady) = AutoScan.videos to AutoScan.modelReady
+        Catalog.detector = {
+            object : Detector {
+                override fun regions(frame: android.graphics.Bitmap, atMs: Long) = emptyList<CatalogMath.Region>()
+                override fun close() {}
+            }
+        }
+        var gate: java.util.concurrent.CountDownLatch? = null
+        Catalog.frames = { _, _ ->
+            object : Catalog.Frames {
+                override fun at(ms: Long): android.graphics.Bitmap { gate?.await(); return android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888) }
+                override fun close() {}
+            }
+        }
+        val refs = (0..3).map { ref(it) }
+        refs.forEach { Catalog.forget(app, it.key) }
+        Store.setPrivate(listOf(refs[3]), true)
+        AutoScan.videos = { refs }
+        AutoScan.modelReady = { true }
+        /** Runs it off the main thread (as Android does), the main thread kept going meanwhile. */
+        fun runIt(): Int {
+            var n = -1
+            val t = Thread { n = AutoScan.run(app) { false } }.apply { start() }
+            val until = System.currentTimeMillis() + 30_000
+            while (t.isAlive && System.currentTimeMillis() < until) idle(2)
+            assertFalse("finished", t.isAlive)
+            return n
+        }
+        try {
+            // Off: nothing.
+            Prefs.autoScan = false
+            assertEquals(0, runIt())
+            // On: the three on the phone, not the private one.
+            Prefs.autoScan = true
+            assertEquals(3, runIt())
+            assertTrue(refs.take(3).all { Catalog.looks(app, it.key) != null })
+            assertNull("the private area's isn't looked at", Catalog.looks(app, refs[3].key))
+            // Nothing new: nothing to do.
+            assertEquals(0, runIt())
+            // ✋ A scan started by hand is going: this one steps aside and leaves it running.
+            refs.take(3).forEach { Catalog.forget(app, it.key) }
+            gate = java.util.concurrent.CountDownLatch(1)
+            var byHand: Catalog.Scan? = null
+            Catalog.scan(app, refs[0]) { if (it.done) byHand = it }
+            assertEquals(0, runIt())
+            gate!!.countDown()
+            val until = System.currentTimeMillis() + 20_000
+            while (byHand == null && System.currentTimeMillis() < until) idle(2)
+            assertTrue("the one by hand finished, not stopped", byHand?.looks != null && byHand?.cancelled == false)
+        } finally {
+            gate?.countDown()
+            Prefs.autoScan = false
+            Store.setPrivate(listOf(refs[3]), false)
+            Catalog.detector = realDetector; Catalog.frames = realFrames
+            AutoScan.videos = realVideos; AutoScan.modelReady = realReady
         }
     }
 

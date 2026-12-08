@@ -300,6 +300,12 @@ class SettingsActivity : VBActivity() {
 
         section("✂ Clips")
         toggle("⏭ Skip the breaks", "Videos looked through with 🔎 Find the action play straight through it, jumping over the breaks between (4 seconds or more). A break you seek into plays.", Prefs.skipBreaks) { Prefs.skipBreaks = it }
+        toggle("🔎 Look through new videos while charging", "New videos on this phone are looked through for the action and close-ups on their own, a few at a time, while it charges. Uses the detector once it's been fetched (⋯ → Find the action and close-ups). Nothing leaves the phone.", Prefs.autoScan) {
+            Prefs.autoScan = it
+            app.videobrowser.player.catalog.AutoScan.apply(this)
+            if (it && !app.videobrowser.player.catalog.CatalogModel.ready(this))
+                android.widget.Toast.makeText(this, "It starts once the detector is fetched: in the player, ⋯ → 🔎 Find the action and close-ups", android.widget.Toast.LENGTH_LONG).show()
+        }
         toggle("✂ Ask where a video really starts and ends", "The first time a video (a minute or longer) opens on its own: drag past the intro and the credits, kept as its “Main part” clip", Prefs.askMainPart) { Prefs.askMainPart = it }
         toggle("★ Star ratings for clips", "Off: each clip shows ⬇ Save as a video and 🎬 edit buttons instead of stars", Prefs.clipStars) { Prefs.clipStars = it; Shortcuts.update(this) }
         choice("⚡ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
