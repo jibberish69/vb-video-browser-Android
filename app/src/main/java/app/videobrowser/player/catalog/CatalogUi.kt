@@ -3,6 +3,7 @@ package app.videobrowser.player.catalog
 import android.app.Activity
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.ui.PrivacyDialogs
@@ -121,5 +122,73 @@ object CatalogUi {
         }
         b.setNegativeButton("Close", null)
         return shown(a, b.create())
+    }
+
+    /** 🧠 What a scene's evidence says, in a few words. */
+    internal fun tasteLine(e: TasteMath.Evidence, choice: TasteMath.Choice): String {
+        val fmt = app.videobrowser.player.util.Format::dur
+        val pc = (e.skipShare * 100).toInt()
+        val learned = when (TasteMath.verdict(e)) {
+            TasteMath.Verdict.UNSURE -> "not enough seen yet (${fmt(e.totalMs)} of ${fmt(TasteMath.MIN_EVIDENCE_MS)})"
+            TasteMath.Verdict.SKIPPED -> "you usually skip it ($pc % of ${fmt(e.totalMs)})"
+            TasteMath.Verdict.WATCHED -> "you usually watch it (skipped $pc % of ${fmt(e.totalMs)})"
+            TasteMath.Verdict.MIXED -> "sometimes skipped ($pc % of ${fmt(e.totalMs)})"
+        }
+        return when (choice) {
+            TasteMath.Choice.ALWAYS -> "Always skipped (your choice). Learned: $learned"
+            TasteMath.Choice.NEVER -> "Never skipped (your choice). Learned: $learned"
+            TasteMath.Choice.LEARN -> learned.replaceFirstChar { it.uppercase() }
+        }
+    }
+
+    /**
+     * 🧠 What VB Player learned from your skips and star ratings: each kind of scene, whether you
+     * usually skip it, and your own say over it; skipping them while watching; forgetting.
+     */
+    fun showTaste(a: Activity): AlertDialog {
+        val ev = Taste.evidence(a, fresh = true)
+        val ch = Taste.choices()
+        val skip = TasteMath.toSkip(ev, ch)
+        val rows = ArrayList<Pair<String, () -> Unit>>()
+        for (s in TasteMath.SCENES) {
+            val c = ch[s] ?: TasteMath.Choice.LEARN
+            rows += ((if (s in skip) "⏭ " else "▶ ") + s.label + "\n" + tasteLine(ev[s] ?: TasteMath.Evidence(), c)) to { chooseFor(a, s) }
+        }
+        rows += "🧠 Skip these while watching: ${if (Prefs.skipLearned) "on" else "off"}" to {
+            Prefs.skipLearned = !Prefs.skipLearned
+            Toast.makeText(a, if (Prefs.skipLearned) "⏭ Scenes marked ⏭ are jumped over as videos play (where they were looked through)" else "Scenes play as they are", Toast.LENGTH_SHORT).show()
+            showTaste(a)
+        }
+        rows += "🗑 Forget what watching taught" to {
+            shown(a, AlertDialog.Builder(a).setTitle("Forget what watching taught?")
+                .setMessage("The time watched and skipped is cleared. Star ratings stay on their clips and still count; your own choices stay.")
+                .setPositiveButton("Forget") { _, _ -> Taste.forget(); showTaste(a) }
+                .setNegativeButton("Cancel", null).create())
+        }
+        val head = android.widget.TextView(a).apply {
+            text = "🧠 What you usually skip\n\nLearned on this phone from videos looked through with 🔎: the time you watch or jump over each kind of scene, and clips you rate (4–5 ★ for, 1–2 ★ against). " +
+                "A scene is judged after ${app.videobrowser.player.util.Format.dur(TasteMath.MIN_EVIDENCE_MS)} of it; skipped ${(TasteMath.SKIP_SHARE * 100).toInt()} % of the time or more counts as usually skipped. " +
+                "Not the private area's, and nothing while watch history is off. Tap a scene to decide yourself."
+            textSize = 14f
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p, p, p / 2)
+        }
+        return shown(a, AlertDialog.Builder(a).setCustomTitle(head)
+            .setItems(rows.map { it.first }.toTypedArray()) { _, i -> rows[i].second() }
+            .setNegativeButton("Close", null).create())
+    }
+
+    private fun chooseFor(a: Activity, s: TasteMath.Scene) {
+        val options = listOf(
+            TasteMath.Choice.LEARN to "🧠 Learn from what I do",
+            TasteMath.Choice.ALWAYS to "⏭ Always skip it",
+            TasteMath.Choice.NEVER to "▶ Never skip it",
+        )
+        val now = Taste.choices()[s] ?: TasteMath.Choice.LEARN
+        shown(a, AlertDialog.Builder(a).setTitle(s.label)
+            .setSingleChoiceItems(options.map { it.second }.toTypedArray(), options.indexOfFirst { it.first == now }) { d, i ->
+                Taste.choose(s, options[i].first); d.dismiss(); showTaste(a)
+            }
+            .setNegativeButton("Cancel") { _, _ -> showTaste(a) }.create())
     }
 }

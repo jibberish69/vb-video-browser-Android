@@ -1,6 +1,8 @@
 package app.videobrowser.player
 
 import android.Manifest
+import app.videobrowser.player.catalog.Taste
+import app.videobrowser.player.catalog.TasteMath
 import android.app.Activity
 import android.app.Application
 import android.content.ContentProvider
@@ -212,6 +214,7 @@ class ScreensTest {
     @After fun tearDown() {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
         Store.resetForTest()
+        Taste.resetForTest()
         Exports.resetForTest()
         PlayQueue.resetForTest()
         Prefs.nightSound = false
@@ -1339,6 +1342,14 @@ class ScreensTest {
 
     @Test fun videosQueuedFromTheLibraryPlayNextInOrder() {
         grant()
+        // The player first, nothing queued yet: its video plays again by itself, then is paused, so it
+        // never reaches its end and takes a queued video while the test looks (the stand-in plays in real time).
+        Prefs.atEnd = "repeat"
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
+        idle()
+        val t = a.tiles.single()
+        assertEquals(androidx.media3.common.Player.REPEAT_MODE_ONE, t.player.repeatMode)
+        t.pause(); idle()
         val home = open(Robolectric.buildActivity(MainActivity::class.java))
         idle(40)
         val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
@@ -1351,10 +1362,7 @@ class ScreensTest {
         assertEquals(listOf(ref(3).key, ref(1).key, ref(2).key), q.list(false).map { it.key })
         assertTrue("never in the private area's queue", q.list(true).isEmpty())
         // The player: with others waiting, a video doesn't play again by itself; the next one comes.
-        Prefs.atEnd = "repeat"
-        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
-        idle()
-        val t = a.tiles.single()
+        assertEquals(ref(0).key, t.ref?.key)
         assertEquals(androidx.media3.common.Player.REPEAT_MODE_OFF, t.player.repeatMode)
         assertEquals(ref(3).key, a.nextInQueue(t)!!.key)
         // ⋯ → Up next: ⬆ moves one up, ✕ takes one off.
@@ -2111,6 +2119,164 @@ class ScreensTest {
         } finally {
             Catalog.detector = realDetector; Catalog.frames = realFrames
             CatalogUi.needsModel = true
+        }
+    }
+
+    @Test fun aVideoOpenedFromTheLibraryIsFollowedByTheNextOneThere() {
+        grant()
+        val atEnd = Prefs.atEnd
+        try {
+            Prefs.atEnd = "next"
+            val i = PlayerActivity.intent(app, listOf(ref(0)))
+                .putParcelableArrayListExtra(PlayerActivity.EXTRA_UP_NEXT, arrayListOf(ref(1), ref(2)))
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, i))
+            idle(); tick(700); idle()
+            val t = a.tiles.single()
+            assertEquals(listOf(ref(1), ref(2)), a.upNextForTest())
+            assertEquals(ref(1), a.nextUp(t))
+            // No longer next when the countdown ends (here: Play the next video turned off meanwhile): it stays.
+            t.showUpNext(ref(1))
+            Prefs.atEnd = "stop"
+            assertEquals("only with Play the next video", null, a.nextUp(t))
+            tick(5100); idle()
+            assertEquals(ref(0).key, t.ref?.key)
+            assertEquals(listOf(ref(1), ref(2)), a.upNextForTest())
+            // The card counts down; ▶ Play now plays the next video and Up next moves on. (The stand-in videos here
+            // end at once: the setting is on only while asking, so they don't chain by themselves.)
+            t.showUpNext(ref(1))
+            assertEquals("⏭ Up next in 5\nConcert - Front Row", t.upNextText())
+            tick(2000); idle()
+            assertEquals("⏭ Up next in 3\nConcert - Front Row", t.upNextText())
+            Prefs.atEnd = "next"
+            findAll(t).first { it.getTag(R.id.guide_tag) == "tile:upNextPlay" }.performClick()
+            Prefs.atEnd = "stop"
+            idle()
+            assertEquals(ref(1).key, t.ref?.key)
+            assertEquals(null, t.upNextText())
+            assertEquals(listOf(ref(2)), a.upNextForTest())
+            // ✕ Cancel stays.
+            t.showUpNext(ref(2))
+            findAll(t).first { it.getTag(R.id.guide_tag) == "tile:upNextCancel" }.performClick(); idle()
+            tick(6000); idle()
+            assertEquals(ref(1).key, t.ref?.key)
+            assertEquals(null, t.upNextText())
+            // A video from the list that came another way (the queue): Up next carries on after it there.
+            Prefs.atEnd = "next"
+            a.upNextForTest().let { assertEquals(listOf(ref(2)), it) }
+            t.open(ref(2)); t.player.playWhenReady = false; idle()
+            assertEquals("ref(2) itself isn't offered again", null, a.nextUp(t))
+            assertTrue(a.upNextForTest().isEmpty())
+            Prefs.atEnd = "stop"
+            // Paused, or the screen left, during the countdown: nothing starts by itself.
+            t.showUpNext(ref(3))
+            t.pause(); idle()
+            assertEquals(null, t.upNextText())
+            tick(6000); idle()
+            assertEquals(ref(2).key, t.ref?.key)
+            a.finish()
+        } finally {
+            Prefs.atEnd = atEnd
+        }
+    }
+
+    @Test fun upNextPassesOverDeletedVideosAndLetsTheQueueGoFirst() {
+        grant()
+        val atEnd = Prefs.atEnd
+        try {
+            Prefs.atEnd = "stop"
+            val i = PlayerActivity.intent(app, listOf(ref(0)))
+                .putParcelableArrayListExtra(PlayerActivity.EXTRA_UP_NEXT, arrayListOf(ref(1), ref(2)))
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, i))
+            val t = a.tiles.single()
+            t.player.playWhenReady = false
+            idle()
+            // Deleted elsewhere (the library beside it) since the list was shown: passed over.
+            PlayQueue.drop(setOf(ref(1).key))
+            assertTrue(PlayQueue.isGone(ref(1).key))
+            // Brought back from Recently deleted: offered again in lists made after.
+            Store.fromBin(listOf(ref(1)))
+            assertTrue(!PlayQueue.isGone(ref(1).key))
+            PlayQueue.drop(setOf(ref(1).key))
+            Prefs.atEnd = "next"
+            assertEquals(ref(2), a.nextUp(t))
+            // Queued during the countdown: the queue goes first.
+            Prefs.atEnd = "stop"
+            t.showUpNext(ref(2))
+            PlayQueue.add(listOf(ref(3)), private = false, next = true)
+            Prefs.atEnd = "next"
+            findAll(t).first { it.getTag(R.id.guide_tag) == "tile:upNextPlay" }.performClick()
+            Prefs.atEnd = "stop"
+            idle()
+            assertEquals(ref(3).key, t.ref?.key)
+            assertEquals("the list still waits after it", listOf(ref(2)), a.upNextForTest())
+            a.finish()
+        } finally {
+            Prefs.atEnd = atEnd
+        }
+    }
+
+    @Test fun whatYouUsuallySkipIsLearnedShownAndYoursToOverrule() {
+        grant()
+        val r = ref(0) // 3 minutes
+        // Looked through: talking for the first minute, then the action.
+        Catalog.save(app, r.key, (0 until 180).map { i -> CatalogMath.Look(i * 1000L, if (i >= 60) 0.9f else 0f, 0f, 0f, faceOnly = i < 60) })
+        try {
+            Prefs.taste = ""; Prefs.tasteChoices = ""; Prefs.skipLearned = false; Taste.resetForTest()
+            // Jumped over the talking twice, watched a minute of the action.
+            Taste.record(app, r, TasteMath.Seen(0, 60_000, skipped = true))
+            Taste.record(app, r, TasteMath.Seen(0, 60_000, skipped = true))
+            Taste.record(app, r, TasteMath.Seen(60_000, 120_000, skipped = false))
+            Taste.save()
+            val talk = TasteMath.Scene.TALK
+            assertEquals(120_000L, TasteMath.decode(Prefs.taste)[talk]!!.skippedMs)
+            assertEquals(setOf(talk), Taste.toSkip(app))
+            assertEquals(listOf(0L to 60_000L), Taste.skipStretches(app, r).map { it.startMs to it.endMs })
+            // A 1-star clip of the action counts against it, but not enough yet to judge.
+            val c = Store.addClip(r, 60_000, 90_000, 1, 1, null)
+            assertEquals(30_000L, Taste.evidence(app, fresh = true)[TasteMath.Scene.ACTION]!!.dislikedMs)
+            assertEquals(setOf(talk), Taste.toSkip(app))
+            Store.deleteClip(r.key, c.id)
+
+            // The screen: each scene with what was learned, and skipping turned on from it.
+            val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(r))))
+            idle(); tick(700); idle()
+            var d = CatalogUi.showTaste(a)
+            fun rows(d: androidx.appcompat.app.AlertDialog) = (0 until d.listView.adapter.count).map { d.listView.adapter.getItem(it).toString() }
+            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("⏭ Talking") && it.contains("You usually skip it (100 % of 2:00)") })
+            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("▶ The action") && it.contains("Not enough seen yet (1:00 of 2:00)") })
+            shadowOf(d.listView).performItemClick(rows(d).indexOfFirst { it.startsWith("🧠 Skip these while watching: off") }); idle()
+            assertTrue(Prefs.skipLearned)
+            // What's in this video says how much of it would be skipped.
+            val t = a.tiles.single()
+            val found = a.showFound(t, r)!!
+            assertTrue(treeText(found.window!!.decorView), treeText(found.window!!.decorView).contains("You usually skip 1:00 of it (skipped as it plays)"))
+            assertTrue(rows(found).any { it.startsWith("🧠 What you usually skip") })
+            found.dismiss()
+
+            // Never skip it: the owner's choice wins over what was learned.
+            Taste.choose(talk, TasteMath.Choice.NEVER)
+            assertTrue(Taste.skipStretches(app, r).isEmpty())
+            d = CatalogUi.showTaste(a)
+            assertTrue(rows(d).toString(), rows(d).any { it.startsWith("▶ Talking") && it.contains("Never skipped (your choice)") })
+            Taste.choose(talk, TasteMath.Choice.LEARN)
+
+            // Not learned from: the private area's videos, or anything while watch history is off.
+            val before = Prefs.taste
+            Store.setPrivate(listOf(r), true)
+            Taste.record(app, r, TasteMath.Seen(60_000, 120_000, skipped = true)); Taste.save()
+            Store.setPrivate(listOf(r), false)
+            Prefs.incognito = true
+            Taste.record(app, r, TasteMath.Seen(60_000, 120_000, skipped = true)); Taste.save()
+            Prefs.incognito = false
+            assertEquals(before, Prefs.taste)
+
+            // Forgetting clears what watching taught.
+            Taste.forget()
+            assertTrue(Taste.toSkip(app).isEmpty())
+            a.finish()
+        } finally {
+            Catalog.forget(app, r.key)
+            Prefs.taste = ""; Prefs.tasteChoices = ""; Prefs.skipLearned = false; Prefs.incognito = false
         }
     }
 
@@ -4226,7 +4392,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Skip the breaks: once a video"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Looks through new videos on its own"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)

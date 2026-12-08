@@ -253,6 +253,26 @@ object Prefs {
         get() = sp.getBoolean("skipBreaks", false)
         set(v) = sp.edit().putBoolean("skipBreaks", v).apply()
 
+    /** 🧠 While a video plays, also jump over the scenes VB Player learned you usually skip (or you chose to). */
+    var skipLearned: Boolean
+        get() = sp.getBoolean("skipLearned", false)
+        set(v) = sp.edit().putBoolean("skipLearned", v).apply()
+
+    /** 🧠 Time watched and skipped by kind of scene (TasteMath.encode). Data, not a setting: Reset settings keeps it. */
+    var taste: String
+        get() = sp.getString("taste", "") ?: ""
+        set(v) = sp.edit().putString("taste", v).apply()
+
+    /** 🧠 Scenes the owner chose to always or never skip (TasteMath.encodeChoices). */
+    var tasteChoices: String
+        get() = sp.getString("tasteChoices", "") ?: ""
+        set(v) = sp.edit().putString("tasteChoices", v).apply()
+
+    /** 🆕 A NEW badge on videos added in the last week and not started yet. */
+    var newBadge: Boolean
+        get() = sp.getBoolean("newBadge", true)
+        set(v) = sp.edit().putBoolean("newBadge", v).apply()
+
     /** 🔎 Look through new videos on their own while the phone charges (with the detector already fetched). */
     var autoScan: Boolean
         get() = sp.getBoolean("autoScan", false)
@@ -436,7 +456,8 @@ object Prefs {
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
         "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
-        "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks", "autoScan",
+        "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
+        "skipLearned", "tasteChoices", "newBadge", "autoScan",
     )
 
     /**

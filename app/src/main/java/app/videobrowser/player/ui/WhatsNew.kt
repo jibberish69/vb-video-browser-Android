@@ -21,9 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("⏭", "Skip the breaks: once a video has been looked through (🔎), it can play straight through the action, jumping over the breaks between. Turn it on in ⋯ → What's in this video, or in Settings."),
-        Line("🎯", "Keep only the close-ups: an edit of just the groin and hips close-ups, next to ✂ Keep the action."),
-        Line("🔎", "What's in this video is now one short list of what you can do with what was found."),
+        Line("🔎", "Looks through new videos on its own: ⚙ Settings → Clips → Look through new videos while charging. While the phone charges, new videos are looked through for the action and close-ups a few at a time, so they're ready to skip, keep or clip. One you start by hand always goes first."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

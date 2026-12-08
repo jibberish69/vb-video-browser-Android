@@ -1,0 +1,126 @@
+package app.videobrowser.player.catalog
+
+import android.content.Context
+import android.os.SystemClock
+import app.videobrowser.player.catalog.CatalogMath.Look
+import app.videobrowser.player.catalog.TasteMath.Choice
+import app.videobrowser.player.catalog.TasteMath.Evidence
+import app.videobrowser.player.catalog.TasteMath.Scene
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
+
+/**
+ * 🧠 What VB Player learned from the owner's skips and star ratings, kept on this phone only.
+ * Only videos looked through with 🔎 count. Never the private area's, never while watch history
+ * is off, never VB Player's own practice video. Main thread only.
+ */
+object Taste {
+    private var watching: Map<Scene, Evidence>? = null
+    private var unsavedMs = 0L
+
+    /** Whether watching [ref] teaches anything. */
+    fun counts(ref: VideoRef): Boolean =
+        Prefs.ready && !Prefs.incognito && !Store.isPrivate(ref.key) && !ref.uri.startsWith("android.resource:")
+
+    /** A scanned video's looks, the scene of each and how far apart they are. */
+    class Scenes(val looks: List<Look>, val scenes: List<Scene>, val stepMs: Long, val durationMs: Long)
+
+    /** Scenes by video, for the videos playing now (several at once in the grid): the looks they were made from, and them. */
+    private val scenesCache = object : LinkedHashMap<String, Pair<List<Look>, Scenes>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<List<Look>, Scenes>>?) = size > 24
+    }
+
+    /** [ref]'s scenes, if it was looked through. */
+    fun scenesOf(c: Context, ref: VideoRef): Scenes? {
+        val looks = Catalog.looks(c, ref.key) ?: return null
+        if (looks.isEmpty()) return null
+        scenesCache[ref.key]?.takeIf { it.first === looks }?.let { return it.second }
+        val stretches = Catalog.stretches(c, ref) ?: return null
+        val step = if (looks.size >= 2) (looks[1].atMs - looks[0].atMs).coerceAtLeast(1) else CatalogMath.step(ref.durationMs)
+        val d = ref.durationMs.coerceAtLeast(looks.last().atMs + step)
+        return Scenes(looks, TasteMath.scenes(looks, stretches), step, d).also { scenesCache[ref.key] = looks to it }
+    }
+
+    fun watching(): Map<Scene, Evidence> = watching ?: TasteMath.decode(Prefs.taste).also { watching = it }
+
+    /** What the owner did while [ref] played. */
+    fun record(c: Context, ref: VideoRef, seen: TasteMath.Seen) {
+        if (!counts(ref)) return
+        val s = scenesOf(c, ref) ?: return
+        val ms = TasteMath.tally(s.looks, s.scenes, s.stepMs, seen.fromMs, seen.toMs)
+        val sum = ms.sum()
+        if (sum <= 0) return
+        watching = TasteMath.add(watching(), ms, seen.skipped)
+        unsavedMs += sum
+        if (seen.skipped || unsavedMs >= 15_000) save()
+        if (seen.skipped) evidenceAt = 0
+    }
+
+    /** Keeps what was added (also when playback pauses or the video closes). */
+    fun save() {
+        val w = watching ?: return
+        if (unsavedMs == 0L) return
+        unsavedMs = 0
+        Prefs.taste = TasteMath.encode(w)
+    }
+
+    /** Clips with stars (ordinary videos looked through; turned off ones too, their stars still stand), by scene. */
+    fun ratings(c: Context): Map<Scene, Evidence> {
+        val rated = Store.allClips(private = false, withOff = true).filter { it.clip.rating > 0 && counts(it.video) }.mapNotNull { cr ->
+            val s = scenesOf(c, cr.video) ?: return@mapNotNull null
+            cr.clip.rating to TasteMath.tally(s.looks, s.scenes, s.stepMs, cr.clip.start, cr.clip.end)
+        }
+        return TasteMath.ratings(rated)
+    }
+
+    private var evidence: Map<Scene, Evidence>? = null
+    private var evidenceAt = 0L
+
+    /** Watching and ratings together (worked out again at most every 30 seconds). */
+    fun evidence(c: Context, fresh: Boolean = false): Map<Scene, Evidence> {
+        val now = SystemClock.elapsedRealtime()
+        evidence?.takeIf { !fresh && evidenceAt > 0 && now - evidenceAt < 30_000 }?.let { return it }
+        return TasteMath.combine(watching(), ratings(c)).also { evidence = it; evidenceAt = now }
+    }
+
+    fun choices(): Map<Scene, Choice> = TasteMath.decodeChoices(Prefs.tasteChoices)
+
+    fun choose(s: Scene, choice: Choice) {
+        Prefs.tasteChoices = TasteMath.encodeChoices(choices() + (s to choice))
+        evidenceAt = 0
+    }
+
+    /** The scenes to jump over now. */
+    fun toSkip(c: Context): Set<Scene> = TasteMath.toSkip(evidence(c), choices())
+
+    /** Where [ref] has scenes to jump over (empty when it wasn't looked through). */
+    fun skipStretches(c: Context, ref: VideoRef): List<CatalogMath.Stretch> {
+        val skip = toSkip(c)
+        if (skip.isEmpty()) return emptyList()
+        val s = scenesOf(c, ref) ?: return emptyList()
+        return TasteMath.skipStretches(s.looks, s.scenes, s.stepMs, s.durationMs, skip)
+    }
+
+    /** The scene most of [fromMs] to [toMs] of [ref] is. */
+    fun sceneIn(c: Context, ref: VideoRef, fromMs: Long, toMs: Long): Scene? {
+        val s = scenesOf(c, ref) ?: return null
+        val ms = TasteMath.tally(s.looks, s.scenes, s.stepMs, fromMs, toMs)
+        val i = ms.indices.maxByOrNull { ms[it] } ?: return null
+        return if (ms[i] > 0) TasteMath.SCENES[i] else null
+    }
+
+    /** Forgets what watching taught (ratings stay on their clips; choices stay as chosen). */
+    fun forget() {
+        watching = TasteMath.decode("")
+        unsavedMs = 0
+        Prefs.taste = ""
+        evidenceAt = 0
+    }
+
+    /** For tests: nothing kept in memory (each test starts with its own settings). */
+    internal fun resetForTest() {
+        watching = null; unsavedMs = 0; evidence = null; evidenceAt = 0
+        scenesCache.clear()
+    }
+}

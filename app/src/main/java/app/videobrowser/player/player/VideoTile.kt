@@ -80,6 +80,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         fun hasQueue(): Boolean = false
         /** ⏭ The next video in the queue for [tile], taken off it (null: none). */
         fun nextInQueue(tile: VideoTile): VideoRef? = null
+        /** ⏭ What plays after this video ends (⚙ When a video ends → Play the next video), or null. */
+        fun nextUp(tile: VideoTile): VideoRef? = null
+        fun playUpNext(tile: VideoTile, ref: VideoRef) { tile.open(ref) }
         fun tileCount(): Int
         fun isFirst(tile: VideoTile): Boolean
         fun isAudible(tile: VideoTile): Boolean
@@ -553,6 +556,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var readyTold = false
 
     fun open(ref: VideoRef, startMs: Long = -1, loopSpec: Loop? = null) {
+        dropUpNext()
         opens++
         // ⏭ An offer made for the video before (skip its intro) doesn't carry over.
         dropOfferNow()
@@ -963,6 +967,75 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         postDelayed(dropOffer, 10_000)
     }
 
+    /* ⏭ Up next: a card counting down to the next video, with Play now and Cancel. */
+    private var upNextCard: LinearLayout? = null
+    private var upNextLabel: android.widget.TextView? = null
+    private var upNextRef: VideoRef? = null
+    private var upNextLeft = 0
+    private val upNextTick = object : Runnable {
+        override fun run() {
+            val r = upNextRef ?: return
+            upNextLeft--
+            if (upNextLeft <= 0) { playUpNextNow(); return }
+            upNextLabel?.text = UpNextMath.label(upNextLeft, r.name)
+            postDelayed(this, 1000)
+        }
+    }
+
+    internal fun showUpNext(r: VideoRef) {
+        upNextRef = r
+        upNextLeft = UpNextMath.COUNTDOWN_S
+        val card = upNextCard ?: LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundResource(R.drawable.bubble_bg)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            named("tile:upNext")
+            val label = context.text("", 15f, R.color.text, bold = true).apply { gravity = Gravity.CENTER; maxLines = 3 }
+            upNextLabel = label
+            addView(label)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(8), 0, 0)
+                addView(context.barButton("▶ Play now", "Play the next video now") { playUpNextNow() }.named("tile:upNextPlay"))
+                addView(context.barButton("✕ Cancel", "Stay on this video") { dropUpNext() }.named("tile:upNextCancel"))
+            })
+            this@VideoTile.addView(this, flp(WRAP, WRAP, Gravity.CENTER))
+            upNextCard = this
+        }
+        upNextLabel?.text = UpNextMath.label(upNextLeft, r.name)
+        card.visibility = VISIBLE
+        card.bringToFront()
+        removeCallbacks(upNextTick)
+        postDelayed(upNextTick, 1000)
+    }
+
+    private fun playUpNextNow() {
+        val r = upNextRef ?: return
+        dropUpNext()
+        // The queue first, also one added during the countdown.
+        host.nextInQueue(this)?.let { open(it); return }
+        // Asked again: a video added meanwhile, or a list changed since, means it isn't next any more.
+        val still = host.nextUp(this)?.takeIf { it.key == r.key } ?: return
+        host.playUpNext(this, still)
+    }
+
+    /** The video the countdown is aimed at was renamed or moved: it follows. */
+    fun upNextMoved(old: VideoRef, now: VideoRef) {
+        val r = upNextRef ?: return
+        if (r.key == old.key || r.uri == old.uri) { upNextRef = now; upNextLabel?.text = UpNextMath.label(upNextLeft, now.name) }
+    }
+
+    /** No next video after all (Cancel, a new video, or this one playing again). */
+    fun dropUpNext() {
+        removeCallbacks(upNextTick)
+        upNextRef = null
+        upNextCard?.visibility = GONE
+    }
+
+    /** For tests: the Up next card's words, while shown. */
+    internal fun upNextText(): String? = upNextLabel?.text?.toString()?.takeIf { upNextCard?.visibility == VISIBLE }
+
     /** ✂ What's being made of this video (trimming, how far along), or null: a small note over the picture. */
     private var jobNote: android.widget.TextView? = null
     fun setJobNote(text: String?) {
@@ -1158,6 +1231,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun seekToMark(ms: Long) {
         if (!canMark()) return
+        userSeeked()
         player.seekTo(ms)
         host.onUserActivity()
     }
@@ -1962,6 +2036,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         val target = (barPosition() + ms).coerceIn(0L, max)
         player.setSeekParameters(jumpPrecision())
+        userSeeked()
         seekOnBar(target)
     }
 
@@ -2395,6 +2470,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun endDrag(commit: Boolean) {
         if (drag == Drag.SEEK && commit && dragTarget >= 0) {
             player.setSeekParameters(jumpPrecision())
+            userSeeked()
             seekOnBar(dragTarget)
         }
         if (drag == Drag.SKIP && commit && WallMath.skips(dragTarget.toFloat(), width)) { skips++; next() }
@@ -2549,7 +2625,9 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             if (state == Player.STATE_ENDED && mode == Mode.NORMAL) {
                 saveProgress()
                 host.nextInQueue(this@VideoTile)?.let { open(it); return }
+                host.nextUp(this@VideoTile)?.let { showUpNext(it) }
             }
+            if (state != Player.STATE_ENDED) dropUpNext()
             if (state == Player.STATE_ENDED) { setPlayIcon(false); saveProgress() }
         }
 
@@ -2698,6 +2776,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             val d = barDuration()
             if (d > 0) {
                 player.setSeekParameters(SeekParameters.EXACT)
+                userSeeked()
                 seekOnBar(d * sb.progress / SEEK_MAX)
             }
         }
@@ -2720,27 +2799,63 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     override fun onDetachedFromWindow() {
         removeCallbacks(ticker)
+        dropUpNext()
         super.onDetachedFromWindow()
     }
 
-    /* ⏭ Skipping the breaks the scene catalog found (Prefs.skipBreaks). */
+    /* ⏭ Skipping the breaks the scene catalog found (Prefs.skipBreaks), and 🧠 the scenes learned to be usually skipped (Prefs.skipLearned). */
     private var breaksOf: List<app.videobrowser.player.catalog.CatalogMath.Look>? = null
     private var breaks: List<app.videobrowser.player.catalog.CatalogMath.Stretch> = emptyList()
+    private var learned: List<app.videobrowser.player.catalog.CatalogMath.Stretch> = emptyList()
+    private var learnedAt = 0L
     private val skipper = app.videobrowser.player.catalog.CatalogMath.BreakSkipper()
     private var breaksKey: String? = null
     private fun skipBreak(pos: Long) {
         val r = ref ?: return
         val looks = app.videobrowser.player.catalog.Catalog.looks(context, r.key) ?: return
-        if (r.key != breaksKey) { breaksKey = r.key; skipper.reset() }
+        if (r.key != breaksKey) { breaksKey = r.key; skipper.reset(); learnedAt = 0 }
         if (looks !== breaksOf) {
             breaksOf = looks
             breaks = app.videobrowser.player.catalog.Catalog.stretches(context, r).orEmpty()
                 .filter { it.kind == app.videobrowser.player.catalog.CatalogMath.Kind.BREAK }
+            learnedAt = 0
         }
-        val to = skipper.next(breaks, pos, player.isPlaying, seeking) ?: return
+        // What was learned changes slowly: worked out again every few seconds.
+        val now = SystemClock.elapsedRealtime()
+        if (learnedAt == 0L || now - learnedAt > 5000) {
+            learnedAt = now
+            learned = if (Prefs.skipLearned) app.videobrowser.player.catalog.Taste.skipStretches(context, r) else emptyList()
+        }
+        val skips = app.videobrowser.player.catalog.TasteMath.union(if (Prefs.skipBreaks) breaks else emptyList(), if (Prefs.skipLearned) learned else emptyList())
+        val to = skipper.next(skips, pos, player.isPlaying, seeking) ?: return
         val len = to - pos
         player.seekTo(to)
-        showBubble("⏭ Break skipped (${app.videobrowser.player.util.Format.dur(len)})", Gravity.CENTER)
+        tasteWatcher.movedTo(to)
+        val why = if (learned.any { pos < it.endMs && to > it.startMs }) app.videobrowser.player.catalog.Taste.sceneIn(context, r, pos, to) else null
+        showBubble(if (why == null) "⏭ Break skipped (${app.videobrowser.player.util.Format.dur(len)})"
+            else "⏭ Skipped ${app.videobrowser.player.util.Format.dur(len)}: ${why.label.lowercase()}", Gravity.CENTER)
+    }
+
+    /** The owner moved playback: a skipped stretch they land in plays, and a move ahead teaches 🧠 a skip. */
+    private fun userSeeked() {
+        skipper.userMoved()
+        tasteWatcher.userMoved()
+    }
+
+    /** VB Player's own jump (keeping videos in step, a preview's cut): not the owner's skip, never learned from. */
+    fun ownSeekTo(ms: Long) {
+        player.seekTo(ms)
+        tasteWatcher.movedTo(ms)
+    }
+
+    /* 🧠 Learning from what the owner watches and jumps over (videos looked through with 🔎 only). */
+    private val tasteWatcher = app.videobrowser.player.catalog.TasteMath.Watcher()
+    private var tasteKey: String? = null
+    private fun learn(pos: Long) {
+        val r = ref ?: return
+        if (r.key != tasteKey) { tasteKey = r.key; tasteWatcher.reset() }
+        val seen = tasteWatcher.next(pos, player.isPlaying, seeking || drag == Drag.SEEK) ?: return
+        app.videobrowser.player.catalog.Taste.record(context, r, seen)
     }
 
     private fun tick() {
@@ -2753,7 +2868,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         val l = loop
         if (l != null && player.isPlaying && (pos >= l.end - 30 || pos < l.start - 1500)) loopAround(l)
-        if (mode == Mode.NORMAL && l == null && Prefs.skipBreaks) skipBreak(pos) else skipper.reset()
+        if (mode == Mode.NORMAL && l == null) {
+            learn(pos)
+            if (Prefs.skipBreaks || Prefs.skipLearned) skipBreak(pos) else skipper.reset()
+        } else { skipper.reset(); tasteWatcher.reset() }
         if (!seeking && controlsShown && mode == Mode.EDIT && SystemClock.elapsedRealtime() - lastStepAt > 1500) {
             // An edit: the whole edit's time (its parts at their speeds), the bar spanning all of it.
             val t = editPosition()
@@ -2828,6 +2946,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** Remembers where this video was (not for clip wall tiles). */
     fun saveProgress() {
+        app.videobrowser.player.catalog.Taste.save()
         val r = ref ?: return
         if (mode != Mode.NORMAL) return
         val d = duration()
@@ -2836,6 +2955,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     fun pause() {
+        // ⏭ Paused or left (the screen stopped): no next video starts by itself.
+        dropUpNext()
         removeCallbacks(recoverWall)
         removeCallbacks(recoverClips)
         removeCallbacks(startHold)
@@ -2850,6 +2971,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     fun release() {
         if (released) return
+        dropUpNext()
         framer?.release(); framer = null
         addPlayTime(SystemClock.elapsedRealtime())
         saveProgress()
