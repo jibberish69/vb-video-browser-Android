@@ -23,6 +23,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.ExportResult
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.PrivatePictures
@@ -53,6 +54,7 @@ class ExportService : Service() {
             val p = exporter?.progress() ?: -1
             // A video in it hidden meanwhile: the notification stops naming it at once.
             if (Exports.refreshPrivacy()) post(NOTE_PROGRESS, progressNote(job))
+            Exports.authorizationError(job, this@ExportService)?.let { rejectAccess(job, it); return }
             if (p != job.progress) {
                 job.progress = p
                 Exports.changed()
@@ -103,15 +105,22 @@ class ExportService : Service() {
             return
         }
         // 🧩 A grid isn't an edit: what it's made of came with it.
-        val saved = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: Store.edit(job.editId)
+        val saved = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: job.render?.edit ?: Store.edit(job.editId)
         if (saved == null) {
             finish(job, null, "the edit was deleted")
             return
         }
+        val accepted = runCatching { job.render ?: AcceptedRender.capture(saved) }.getOrElse {
+            finish(job, null, "the edit could not be prepared: ${it.message}")
+            return
+        }
+        if (saved.parts.isEmpty()) { finish(job, null, "the timeline has no clips"); return }
+        if (job.grid == null && job.source == null) job.render = accepted
         // A video in it may have been hidden while it waited: then it's saved privately. What it's
         // made from stays with it, for that check while it's made (the edit may be deleted meanwhile).
         job.parts = saved.parts
         job.private = Exports.stillPrivate(job, saved.parts)
+        Exports.authorizationError(job, this)?.let { finish(job, null, it); return }
         working = true
         Exports.current = job
         Exports.changed()
@@ -120,20 +129,33 @@ class ExportService : Service() {
         val app = applicationContext
         // The first part's picture decides the file's size. Reading it can take a moment (a link to the PC).
         Thread {
+            val prepared = runCatching {
             // 🖥 A PC video's link may have run out while the job waited: renewed first.
-            val edit = saved.copy(parts = PcLinks.renewParts(app, saved.parts))
+            val renewed = accepted.withSourceReferences(PcLinks.renewParts(app, accepted.edit.parts))
+            val edit = renewed.edit
             val first = edit.parts.first().video
             val filmed = Exporter.shownSize(app, first.uri).takeIf { it.first > 0 } ?: (first.width to first.height)
             // 🖼 As VB Player shows it (its shape forced, turned).
-            val shown = LookMath.shownSize(filmed.first, filmed.second, Store.look(first.key))
+            val shown = LookMath.shownSize(filmed.first, filmed.second, renewed.looks[first.key] ?: Look())
             val o = job.options
             val size = ExportPlan.outputSize(shown.first, shown.second, o)
             // ⬇ Same as source: copied as it is if it can be (the files are read for that here, off the main thread).
             // ✂ Not a stretch cut out for good: joined copies start at keyframes, which would put some of what
             // was removed back (and the original is replaced). That one is made anew, exact to the cut.
-            val copy = if (!edit.layers.active && job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE && job.made != Exports.Made.CUT) Copier.plan(app, edit.parts, edit.fadeMs) else null
+            val copy = if (!edit.hasLayers && job.grid == null && !o.gif && o.quality == ExportPlan.SOURCE && job.made != Exports.Made.CUT) Copier.plan(app, edit.parts, edit.fadeMs, renewed.looks) else null
+            Triple(renewed, size, copy)
+            }
             main.post {
                 if (Exports.current !== job) return@post // cancelled meanwhile
+                val (renewed, size, copy) = prepared.getOrElse {
+                    finish(job, null, "the sources could not be prepared: ${it.message ?: "unreadable source"}")
+                    return@post
+                }
+                val edit = renewed.edit
+                if (job.grid == null && job.source == null) job.render = renewed
+                job.parts = edit.parts
+                Exports.authorizationError(job, this)?.let { rejectAccess(job, it); return@post }
+                val o = job.options
                 val out = madeFile(job)
                 when {
                     // 🔄 Turned for good: copied as it is, only the file's turn changes.
@@ -153,7 +175,7 @@ class ExportService : Service() {
                             override fun onError(message: String) = finish(job, null, message)
                         })
                     }
-                    o.gif && edit.layers.active -> finish(job, null, "Choose MP4 to include titles, captions and music")
+                    o.gif && edit.hasLayers -> finish(job, null, "Choose MP4 to include titles, captions and music")
                     o.gif -> {
                         val g = GifMaker(app)
                         exporter = g
@@ -171,11 +193,11 @@ class ExportService : Service() {
                                 // This phone couldn't join them as they are: made anew at the videos' own size and quality.
                                 if (Exports.current !== job || exporter !== c) return
                                 CrashLog.note("export: copy failed ($message), making it anew")
-                                make(job, edit, size, out)
+                                make(job, renewed, size, out)
                             }
                         })
                     }
-                    else -> make(job, edit, size, out)
+                    else -> make(job, renewed, size, out)
                 }
                 main.removeCallbacks(tick)
                 main.post(tick)
@@ -184,22 +206,29 @@ class ExportService : Service() {
     }
 
     /** Makes the picture and sound anew ([Exporter]): at the chosen quality, or the videos' own ([ExportPlan.SOURCE]). */
-    private fun make(job: Exports.Job, e: app.videobrowser.player.data.Edit, size: Pair<Int, Int>, out: File) {
+    private fun make(job: Exports.Job, accepted: AcceptedRender, size: Pair<Int, Int>, out: File) {
+        val e = accepted.edit
         val o = job.options
         val bitrate = if (o.quality == ExportPlan.SOURCE) ExportPlan.sourceBitrate(e.parts.map { it.video }.distinctBy { it.uri }, size.first, size.second)
         else ExportPlan.videoBitrate(size.first, size.second, o.quality)
         val ex = Exporter(applicationContext)
         exporter = ex
-        ex.start(e, size, out, object : Exporter.Listener {
+        runCatching { ex.start(accepted, size, out, object : Exporter.Listener {
             override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
             override fun onError(message: String) = finish(job, null, message)
-        }, bitrate = bitrate)
+        }, bitrate = bitrate) }.onFailure {
+            ex.cancel()
+            out.delete()
+            finish(job, null, "the video could not be prepared: ${it.message}")
+        }
     }
 
     private fun madeFile(job: Exports.Job) = File(cacheDir, job.madeName)
 
     /** Puts the made file in its place: Movies/VB Player, or (private) VB Player's own storage. */
     private fun save(job: Exports.Job, parts: List<app.videobrowser.player.data.EditPart>, made: File, r: ExportResult) {
+        if (job.cancelled) { made.delete(); return }
+        Exports.authorizationError(job, this)?.let { rejectAccess(job, it); return }
         main.removeCallbacks(tick)
         exporter = null
         // Or hidden while it was being made: still saved privately, never published.
@@ -226,10 +255,12 @@ class ExportService : Service() {
                 }
             }
             main.post {
-                if (job.cancelled) {
+                val accessError = Exports.authorizationError(job, this)
+                if (job.cancelled || accessError != null) {
                     // Cancelled while it was being put in place: take it back out again.
                     made.delete()
                     saved.getOrNull()?.let { ref -> Thread { VideoFiles.remove(app, ref) }.start() }
+                    if (!job.cancelled && accessError != null) rejectAccess(job, accessError)
                     return@post
                 }
                 saved.onSuccess { ref ->
@@ -270,6 +301,8 @@ class ExportService : Service() {
      * area. Like a video, it never shows in the gallery once a video in it is hidden.
      */
     private fun saveGif(job: Exports.Job, parts: List<app.videobrowser.player.data.EditPart>, made: File) {
+        if (job.cancelled) { made.delete(); return }
+        Exports.authorizationError(job, this)?.let { rejectAccess(job, it); return }
         main.removeCallbacks(tick)
         exporter = null
         job.private = Exports.stillPrivate(job, parts)
@@ -290,12 +323,14 @@ class ExportService : Service() {
             }
             made.delete()
             main.post {
-                if (job.cancelled) {
+                val accessError = Exports.authorizationError(job, this)
+                if (job.cancelled || accessError != null) {
                     // Cancelled while it was being put in place: take it back out again.
                     when (val v = saved.getOrNull()) {
                         is android.net.Uri -> Thread { Frames.remove(app, v) }.start()
                         is File -> v.delete()
                     }
+                    if (!job.cancelled && accessError != null) rejectAccess(job, accessError)
                     return@post
                 }
                 saved.onSuccess { finish(job, null, null, gif = true) }
@@ -307,6 +342,7 @@ class ExportService : Service() {
     private fun finish(job: Exports.Job, video: VideoRef?, error: String?, gif: Boolean = false) {
         // Cancelled while it was being put in place: the cancel already moved on to the next one.
         if (job.cancelled) return
+        if (error != null) madeFile(job).delete()
         main.removeCallbacks(tick)
         exporter = null
         working = false
@@ -314,6 +350,21 @@ class ExportService : Service() {
         Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif, original = job.original, made = job.made, source = job.source)
         Exports.changed()
         post(NOTE_DONE, doneNote(job, video, error, gif))
+        startNext()
+    }
+
+    private fun rejectAccess(job: Exports.Job, error: String) {
+        if (job.cancelled) return
+        job.cancelled = true
+        exporter?.cancel()
+        exporter = null
+        main.removeCallbacks(tick)
+        madeFile(job).delete()
+        working = false
+        if (Exports.current === job) Exports.current = null
+        Exports.last = Exports.Done(job.editId, job.name, job.private, null, error)
+        Exports.changed()
+        post(NOTE_DONE, doneNote(job, null, error))
         startNext()
     }
 

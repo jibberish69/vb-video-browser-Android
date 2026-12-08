@@ -146,11 +146,13 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         previewPart = part
         val gen = ++previewGen
         val v = jobPreview ?: ClipPreview(this).apply { named("jobs:preview") }.also { jobPreview = it }
+        // As the job will make it: the framing accepted when it was queued (a GIF is made as the source is).
+        val looks = if (j.options.gif) null else j.render?.looks
         val asked = (if (part in all.indices) listOf(all[part]) else all)
             .map { p -> renewedLinks[p.video.key]?.takeIf { p.video.isRemote && it.uri != p.video.uri }?.let { p.copy(video = it) } ?: p }
         val pc = app.videobrowser.player.pc.PcBrowser
         val stale = pc.isSignedIn(this) && asked.any { it.video.isRemote && pc.stale(this, it.video) }
-        if (!stale) { v.playParts(asked); paint(); return }
+        if (!stale) { v.playParts(asked, looks); paint(); return }
         // A PC video whose link ran out gets a new one first, off the main thread.
         val ctx = applicationContext
         Thread {
@@ -158,7 +160,7 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
             runOnUiThread {
                 fresh.zip(asked).forEach { (f, a) -> if (f.video.uri != a.video.uri) renewedLinks[f.video.key] = f.video }
                 if (gen != previewGen || isDestroyed || isFinishing || previewJob != j.editId) return@runOnUiThread
-                v.playParts(fresh)
+                v.playParts(fresh, looks)
             }
         }.apply { isDaemon = true; name = "vb-job-preview-link" }.start()
         paint()
@@ -214,9 +216,9 @@ class JobsActivity : app.videobrowser.player.ui.VBActivity() {
         box.addView(text(what + if (open) "  ▲" else "  ▼ tap for the parts", 12f, R.color.muted).apply {
             setOnClickListener { strip.performClick() }
         }.named("jobs:summary$row"), lp(MATCH, WRAP).apply { topMargin = dp(2) })
-        // ▶ See what it will make before it's made: its parts, one after another, here in its card.
+        // ▶ Play the job's parts in order here in its card.
         val showing = previewJob == j.editId
-        box.addView(pill(if (showing) "⏹ Stop the preview" else if (grid) "▶ Preview (each video in turn)" else "▶ Preview") {
+        box.addView(pill(if (showing) "⏹ Stop the preview" else if (grid) "▶ Preview (each video in turn)" else "▶ Preview parts") {
             if (showing) { stopPreview(); paint() } else preview(j)
         }.named("jobs:preview$row"), lp(WRAP, WRAP).apply { topMargin = dp(4) })
         if (showing) jobPreview?.let { v ->

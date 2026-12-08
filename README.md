@@ -1,6 +1,16 @@
 # VB Player
 
-## 4.7 editing workflow preview
+## 4.12 Caption Preview
+
+This continuation adds source-anchored **Follow clip** captions alongside the existing
+**Fixed on timeline** captions, explicit conversions, shared preview/export timing,
+staged persistence and captured export choices. It builds on verified 4.11 plus the
+upstream hotspot/source-cache update `870cec01d64869c2fd55e718d4e4874b27e4c0bf`. See the
+[4.12 caption handoff](docs/4.12-CAPTIONS.md) for usage, limits, source identity and
+validation status. Build, test and device results are pending at this documentation
+checkpoint; the new handoff does not claim those checks have passed.
+
+## Earlier 4.7 editing workflow preview
 
 This continuation adds timeline history and version copies, precise block operations,
 saved-edit search/filtering and batch actions, and selection tools for exact clip ranges.
@@ -16,8 +26,8 @@ and layers. See [README.txt](README.txt) for exact dependencies,
 intent contracts, network behavior and signing, and
 [the 4.6 review](docs/4.6-REVIEW.md) for the continuation scope.
 
-Build `./gradlew assemblePreview` for `app.videobrowser.player.preview47`, which
-installs alongside the standard app and 4.6 Preview and has its own library and vault. Release
+Build `./gradlew assemblePreview` for `app.videobrowser.player.captionpreview412`, which
+installs alongside the standard app and earlier Previews and has its own library and vault. Release
 signing credentials are supplied separately and are never part of the source
 archive.
 
@@ -31,9 +41,9 @@ It plays the videos **stored on the phone**, so it works away from home and with
 
 ## Install on the phone
 
-1. Copy `VB-Player-4.7-Preview.apk` to the phone (Google Drive, a USB cable, or download it).
+1. Copy `VB-Player-4.12-Caption-Preview.apk` to the phone (Google Drive, a USB cable, or download it).
 2. Open it. Android asks to allow installing from that app (Files, Drive or Chrome) the first time; allow it.
-3. Open VB Player 4.7 Preview and use synthetic media or test copies first. Its library and vault are separate from earlier installs. On Android 14 you can pick "Allow all" or only some videos.
+3. Open VB Player Caption Preview and use synthetic media or test copies first. Its library and vault are separate from earlier installs. On Android 14 you can pick "Allow all" or only some videos. Gallery files marked hidden only inside another install can still appear here if gallery access is granted.
 
 ## What it does
 

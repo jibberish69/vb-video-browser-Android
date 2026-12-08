@@ -382,6 +382,11 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         if (isPrivate && (!Privacy.unlocked || Privacy.decoy)) {
             history.clear(); blocks = emptyList(); paint(); return false
         }
+        if (Store.writeBlocked) {
+            history.current?.let(::show)
+            Toast.makeText(this, Store.lastError?.message ?: "Saved edits could not be read safely. Changes are blocked until the data is recovered.", Toast.LENGTH_LONG).show()
+            return false
+        }
         val current = history.current ?: return false
         val saved = Store.edit(editId)
         if (!mayRestore(current) || (current.parts.isNotEmpty() && !TimelineHistory.sameContent(current, saved)) ||
@@ -400,12 +405,23 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         commit(snapshot(), action)
     }
 
-    private fun commit(e: Edit, action: String) {
-        if (!canChange() || e.id != editId) return
-        if (!mayRestore(e)) { history.current?.let(::show); return }
-        val saved = Store.saveEdit(e)
-        history.record(saved, action)
-        show(saved)
+    private fun commit(e: Edit, action: String): String? {
+        if (!canChange() || e.id != editId) return "The timeline changed or is not available for editing."
+        if (!mayRestore(e)) { history.current?.let(::show); return "A source is no longer available in this area." }
+        if (TimelineHistory.sameContent(e, history.current)) { history.current?.let(::show); return null }
+        CaptionEditorActions.problem(e)?.let { problem ->
+            history.current?.let(::show)
+            Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
+            return problem
+        }
+        return when (val result = Store.trySaveEdit(e)) {
+            is Store.SaveEditResult.Saved -> { history.record(result.edit, action); show(result.edit); null }
+            is Store.SaveEditResult.Rejected -> {
+                history.current?.let(::show)
+                Toast.makeText(this, result.problem.message, Toast.LENGTH_LONG).show()
+                result.problem.message
+            }
+        }
     }
 
     internal fun undoChange() = restoreHistory(redo = false)
@@ -420,18 +436,22 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             Toast.makeText(this, "History cleared because its source is no longer available here.", Toast.LENGTH_LONG).show()
             return
         }
-        val restored = (if (redo) history.redo() else history.undo()) ?: return
-        val saved = Store.saveEdit(restored)
-        history.saved(saved)
-        show(saved)
+        // Do not consume an undo entry until persistence has accepted its whole snapshot.
+        when (val result = Store.trySaveEdit(target)) {
+            is Store.SaveEditResult.Saved -> {
+                if (redo) history.redo() else history.undo()
+                history.saved(result.edit)
+                show(result.edit)
+            }
+            is Store.SaveEditResult.Rejected -> Toast.makeText(this, result.problem.message, Toast.LENGTH_LONG).show()
+        }
         paintShelf()
     }
 
     private fun paint() {
         title.text = "🧩 $name"
         val plays = blocks.sumOf { it.repeat }
-        val lengths = TimelineMath.parts(blocks).map(EditPlan::playMs)
-        val duration = EditPlan.blendTotal(lengths, if (blend) fadeMs else 0)
+        val duration = EditRenderPlan.compile(snapshot()).durationMs
         summary.text = if (blocks.isEmpty()) "Nothing in it yet"
         else "${blocks.size} clip${if (blocks.size == 1) "" else "s"} · $plays play${if (plays == 1) "" else "s"} · ${Format.dur(duration)}"
         loopButton.text = if (loop) "🔁 Loop: on" else "🔁 Loop: off"
@@ -458,15 +478,14 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val parts = TimelineMath.parts(blocks)
         strip.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
         if (parts.isEmpty()) return
-        val lengths = parts.map(EditPlan::playMs)
-        val starts = EditPlan.blendStarts(lengths, if (blend) fadeMs else 0)
-        val duration = starts.last() + lengths.last()
+        val plan = EditRenderPlan.compile(snapshot())
         // A very long timeline: its plays shown a few at a time (each still where it plays).
         val every = (parts.size + MAX_STRIP - 1) / MAX_STRIP
         parts.forEachIndexed { i, p ->
             if (i % every != 0) return@forEachIndexed
-            val start = starts[i]
-            val shownLen = (starts.getOrNull(i + every) ?: duration) - start
+            val startUs = plan.spans[i].startUs
+            val start = startUs / 1000
+            val shownLen = (plan.spans.getOrNull(i + every)?.startUs ?: plan.totalUs) - startUs
             strip.addView(ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 setBackgroundColor(color(R.color.surface2))
@@ -474,7 +493,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
                 setOnClickListener { play(start) }
                 named("timeline:strip$i")
                 ThumbLoader.load(this, p.video, p.start)
-            }, lp(0, MATCH, shownLen.coerceAtLeast(1).toFloat()).apply { marginEnd = if (fadeMs > 0) dp(3) else dp(1) })
+            }, lp(0, MATCH, (shownLen.coerceAtLeast(1) / 1000.0).toFloat()).apply { marginEnd = if (fadeMs > 0) dp(3) else dp(1) })
         }
     }
 
@@ -674,7 +693,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         if (Store.isPrivateNow(c.video) != isPrivate) return
         val p = partOf(c)
         previewing = c
-        previewLabel.text = ClipNames.shown(c.video, c.clip) + " · " + Format.precise(p.start) + "–" + Format.precise(p.end)
+        previewLabel.text = "Source preview · " + ClipNames.shown(c.video, c.clip) + " · " + Format.precise(p.start) + "–" + Format.precise(p.end)
         previewAction.text = "➕ Add"
         previewAction.contentDescription = "Add this clip to the timeline"
         showPreview(p)
@@ -684,7 +703,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     internal fun previewBlock(i: Int) {
         val p = blocks.getOrNull(i)?.part ?: return
         previewing = i
-        previewLabel.text = "${i + 1}. " + p.video.name.substringBeforeLast('.') + " · " + Format.precise(p.start) + "–" + Format.precise(p.end)
+        previewLabel.text = "Source preview · ${i + 1}. " + p.video.name.substringBeforeLast('.') + " · " + Format.precise(p.start) + "–" + Format.precise(p.end)
         previewAction.text = "✂ Trim"
         previewAction.contentDescription = "Trim this clip"
         showPreview(p)
@@ -698,6 +717,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
 
     private fun showPreview(asked: EditPart) {
         previewBox.visibility = View.VISIBLE
+        previewLabel.contentDescription = "${previewLabel.text}. This part at its own speed, volume and framing. Use Play timeline for captions and transitions."
         preview.loop = true
         val gen = ++previewGen
         // A PC video whose link ran out gets a new one first (off the main thread), as the player does;
@@ -706,7 +726,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val p = if (v === asked.video) asked else asked.copy(video = v)
         if (!v.isRemote || !app.videobrowser.player.pc.PcBrowser.isSignedIn(this) || !app.videobrowser.player.pc.PcBrowser.stale(this, v)) {
             // As the job will make it: the part's own speed, volume and zoom.
-            preview.playParts(listOf(p))
+            preview.playParts(listOf(p), ClipPreview.currentLooks(listOf(p)))
             return
         }
         val ctx = applicationContext
@@ -715,7 +735,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             runOnUiThread {
                 if (fresh.video.uri != p.video.uri) renewedLinks[fresh.video.key] = fresh.video
                 if (gen != previewGen || isDestroyed || isFinishing || previewing == null || !::preview.isInitialized) return@runOnUiThread
-                preview.playParts(listOf(fresh))
+                preview.playParts(listOf(fresh), ClipPreview.currentLooks(listOf(fresh)))
             }
         }.apply { isDaemon = true; name = "vb-preview-link" }.start()
     }
@@ -786,6 +806,47 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         export.ask(e)
     }
 
+    /** The complete edit and, for a clip dialog, its block must still be the ones it opened on. */
+    private fun captionDialogCurrent(before: Edit, index: Int? = null, selected: Block? = null): Boolean {
+        if (!canChange()) return false
+        if (before.id != editId || !TimelineHistory.sameContent(before, history.current) ||
+            index != null && blocks.getOrNull(index) != selected) {
+            history.current?.let(::show)
+            Toast.makeText(this, "The timeline changed while the caption editor was open. Reopen captions on the current version.", Toast.LENGTH_LONG).show()
+            return false
+        }
+        return true
+    }
+
+    internal fun openFixedCaptions() {
+        if (!canChange()) return
+        val before = history.current?.let { EditRenderPlan.compile(it).edit } ?: return
+        TimelineCaptionEditor.show(this, before, { captionDialogCurrent(before) }) { proposed ->
+            if (!captionDialogCurrent(before)) "The timeline changed."
+            else commit(before.copy(layers = proposed), "Change fixed timeline captions")
+        }
+    }
+
+    internal fun openClipCaptions(index: Int) {
+        if (!canChange()) return
+        val before = history.current?.let { EditRenderPlan.compile(it).edit } ?: return
+        val selected = blocks.getOrNull(index) ?: return
+        ClipCaptionEditor.show(this, before, index, { captionDialogCurrent(before, index, selected) }) { drafts ->
+            if (!captionDialogCurrent(before, index, selected)) "The timeline changed."
+            else try {
+                commit(CaptionEditorActions.editClip(before, index, drafts), "Change Follow clip captions")
+            } catch (error: IllegalArgumentException) { error.message ?: "The captions are invalid." }
+        }
+    }
+
+    internal fun openCaptionOverview() {
+        if (!canChange()) return
+        val before = history.current?.let { EditRenderPlan.compile(it).edit } ?: return
+        CaptionOverview.show(this, before, { captionDialogCurrent(before) }, ::openFixedCaptions, ::openClipCaptions) { proposed, action ->
+            if (!captionDialogCurrent(before)) "The timeline changed." else commit(proposed, action)
+        }
+    }
+
     private fun musicOptions() {
         val e = Store.edit(editId)?.takeIf(::mayEdit) ?: return
         val options = if (e.layers.music.isEmpty()) listOf("Choose audio file…")
@@ -822,18 +883,18 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 0, "➕ New timeline")
             if (Store.edit(editId)?.let(::mayEdit) == true) {
-                menu.add(0, 3, 0, "Title and timed captions…")
+                menu.add(0, 3, 0, "Title and fixed timeline captions…")
                 menu.add(0, 4, 0, "Background music…")
+                menu.add(0, 5, 0, "Caption overview and conversions…")
             }
             others.take(30).forEachIndexed { i, e -> menu.add(0, 100 + i, 1, "🧩 ${e.name}") }
             if (Store.edit(editId) != null) menu.add(0, 2, 2, "🗑 Delete this timeline")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> startNew()
-                    3 -> Store.edit(editId)?.takeIf(::mayEdit)?.let { e -> TimelineCaptionEditor.show(this@TimelineActivity, e) { layers ->
-                        Store.edit(e.id)?.takeIf(::mayEdit)?.let { commit(it.copy(layers = it.layers.copy(title = layers.title, captions = layers.captions)), "Change captions") }
-                    } }
+                    3 -> openFixedCaptions()
                     4 -> musicOptions()
+                    5 -> openCaptionOverview()
                     2 -> AlertDialog.Builder(this@TimelineActivity)
                         .setMessage("Delete “$name”? The clips themselves stay.")
                         .setPositiveButton("Delete") { _, _ -> Store.deleteEdit(editId); open("") }
@@ -860,6 +921,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             menu.add(0, 206, 5, "Mute all source audio").isEnabled = blocks.any { it.part.volume != 0f }
             menu.add(0, 207, 6, "Set all source audio to 100%").isEnabled = blocks.any { it.part.volume != 1f }
             menu.add(0, 208, 7, "Clear timeline…").isEnabled = blocks.isNotEmpty()
+            menu.add(0, 209, 8, "Caption overview and conversions…").isEnabled = blocks.isNotEmpty()
             setOnMenuItemClickListener {
                 if (owner != editId || !canChange()) return@setOnMenuItemClickListener true
                 when (it.itemId) {
@@ -870,6 +932,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
                     205 -> normalSpeeds()
                     206 -> allSourceVolume(0f)
                     207 -> allSourceVolume(1f)
+                    209 -> openCaptionOverview()
                     208 -> AlertDialog.Builder(this@TimelineActivity)
                         .setTitle("Clear this timeline?")
                         .setMessage("Its clips and original videos stay. Undo brings this timeline back while this editing session remains open.")
@@ -896,13 +959,14 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             menu.add(0, 307, 6, "Source audio volume…")
             menu.add(0, 308, 7, "Trim this clip…")
             menu.add(0, 309, 8, "Remove from timeline")
+            menu.add(0, 310, 9, "Captions for this clip…")
             setOnMenuItemClickListener {
                 if (owner != editId || blocks.getOrNull(i) != block || !canChange()) return@setOnMenuItemClickListener true
                 when (it.itemId) {
                     301 -> {
                         val partIndex = blocks.take(i).sumOf { b -> b.repeat }
-                        val starts = EditPlan.blendStarts(TimelineMath.parts(blocks).map(EditPlan::playMs), if (blend) fadeMs else 0)
-                        play(starts.getOrElse(partIndex) { 0L })
+                        val plan = EditRenderPlan.compile(snapshot())
+                        play((plan.spans.getOrNull(partIndex)?.startUs ?: 0L) / 1000)
                     }
                     302 -> askValue("Number of plays", block.repeat.toString(), "1 to ${TimelineMath.MAX_REPEAT}", "timeline:repeat-value") { value ->
                         val times = value.toIntOrNull()
@@ -934,6 +998,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
                     }
                     308 -> trim(i)
                     309 -> removeAt(i)
+                    310 -> openClipCaptions(i)
                 }
                 true
             }
@@ -956,11 +1021,11 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     }
 
     private fun jumpToTime() {
-        val end = TimelineCommands.duration(snapshot())
-        if (end <= 0) return
-        askValue("Play from timeline time", "0:00.000", "Output time from 0:00 to ${exactTime(end - 1)}.", "timeline:jump-value", time = true) { value ->
+        val plan = EditRenderPlan.compile(snapshot())
+        if (plan.totalUs <= 0) return
+        askValue("Play from timeline time", "0:00.000", "Output time from 0:00 to ${exactTime(plan.seekMaxMs)}.", "timeline:jump-value", time = true) { value ->
             val at = Format.parseTime(value)
-            if (at == null || at < 0 || at >= end) "Choose a time before ${exactTime(end)}."
+            if (at == null || at < 0 || at > plan.seekMaxMs) "Choose a time at or before ${exactTime(plan.seekMaxMs)}."
             else { play(at); null }
         }
     }
@@ -1009,12 +1074,17 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     internal fun makeVersion(newName: String): Edit? {
         if (!canChange() || blocks.isEmpty() || newName.isBlank()) return null
         val now = System.currentTimeMillis()
-        val copy = Store.saveEdit(snapshot().copy(id = Store.newEditId(), name = newName.trim(), created = now, updated = now))
-        load(copy)
-        return copy
+        return when (val result = Store.trySaveEdit(snapshot().copy(id = Store.newEditId(), name = newName.trim(), created = now, updated = now))) {
+            is Store.SaveEditResult.Saved -> result.edit.also(::load)
+            is Store.SaveEditResult.Rejected -> { Toast.makeText(this, result.problem.message, Toast.LENGTH_LONG).show(); null }
+        }
     }
 
-    internal fun appendCopy(i: Int) { blocks = TimelineCommands.appendCopy(blocks, i); changed("Append clip copy") }
+    internal fun appendCopy(i: Int) {
+        if (!canChange()) return
+        try { commit(CaptionEditorActions.copyBlock(snapshot(), i), "Append clip copy") }
+        catch (error: IllegalArgumentException) { Toast.makeText(this, error.message, Toast.LENGTH_LONG).show() }
+    }
     internal fun reverseOrder() { blocks = TimelineCommands.reverse(blocks); changed("Reverse clip order") }
     internal fun onceEach() { blocks = TimelineCommands.onceEach(blocks); changed("Play each clip once") }
     internal fun normalSpeeds() { blocks = TimelineCommands.normalSpeed(blocks); changed("Reset clip speeds") }
@@ -1139,6 +1209,7 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             h.label.text = "${i + 1}. " + (clip?.name?.takeIf { it.isNotBlank() } ?: p.video.name.substringBeforeLast('.'))
             h.info.text = "✂ ${Format.dur(p.start)}–${Format.dur(p.end)} · " + String.format(java.util.Locale.US, "%.1f s", p.length / 1000.0) +
                 " · ${Format.speed(p.speed)} · ${if (p.volume == 0f) "muted" else "${(p.volume * 100).toInt()}% audio"}" +
+                (if (p.clipCaptions.isNotEmpty()) " · ${p.clipCaptions.size} Follow clip captions" else "") +
                 (if (clip?.name?.isNotBlank() == true) " · ${p.video.name}" else "")
             h.times.text = "×${b.repeat}"
             h.less.alpha = if (b.repeat > 1) 1f else 0.35f

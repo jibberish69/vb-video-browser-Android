@@ -3,6 +3,9 @@ package app.videobrowser.player.data
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import app.videobrowser.player.edits.CaptionAuthoring
+import app.videobrowser.player.edits.ClipCaptionCodec
+import app.videobrowser.player.edits.immutableList
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.MarkMath
 import app.videobrowser.player.player.StatsMath
@@ -36,20 +39,117 @@ object Store {
     private val saveSoon = Runnable { writeNow() }
     private val listeners = mutableSetOf<() -> Unit>()
 
+    enum class ProblemKind { INVALID_DOCUMENT, INVALID_EDIT, INVALID_CAPTIONS, UNSUPPORTED_CAPTIONS, IO }
+
+    /** An input failure never contains video names, caption text or the original private JSON. */
+    data class PersistenceProblem(
+        val kind: ProblemKind,
+        val reason: String,
+        val editId: String? = null,
+        /** Zero based, matching the saved parts array. */
+        val partIndex: Int? = null,
+        val path: String? = null,
+        val code: String? = null,
+    ) {
+        val message: String get() = buildString {
+            append(reason)
+            if (partIndex != null) append(" (Part ${partIndex + 1}.)")
+        }
+    }
+
+    class PersistenceException(val problem: PersistenceProblem) : IllegalStateException(problem.message)
+
+    sealed interface SaveEditResult {
+        data class Saved(val edit: Edit) : SaveEditResult
+        data class Rejected(val problem: PersistenceProblem) : SaveEditResult
+    }
+
+    /** Most recent failed load, restore, edit save, backup or disk write; safe for a UI explanation. */
+    @Volatile var lastError: PersistenceProblem? = null
+        private set
+    @Volatile private var blockedProblem: PersistenceProblem? = null
+    /** A failed initial load must never be replaced by an empty automatic save or backup. */
+    val writeBlocked: Boolean get() = blockedProblem != null
+    /** Invalidates queued writes when a document is loaded/restored or the test instance is reset. */
+    private var writeGeneration = 0L
+
+    private data class StagedDocument(
+        val records: Map<String, VideoRecord>,
+        val privateKeys: Set<String>,
+        val edits: List<Edit>,
+        val playlists: List<Playlist>,
+        val days: Map<String, Long>,
+        val bin: Map<String, VideoRecord>,
+    )
+
+    private fun stage(text: String): StagedDocument = try {
+        // Optional legacy sections may be absent, but a present section cannot silently
+        // become empty because it has the wrong JSON shape.
+        val root = JSONObject(text)
+        for (name in listOf("videos", "days", "bin")) {
+            if (root.has(name) && root.opt(name) !is JSONObject) throw PersistenceException(
+                PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "$name must be an object.", path = name),
+            )
+        }
+        for (name in listOf("private", "edits", "playlists")) {
+            if (root.has(name) && root.opt(name) !is JSONArray) throw PersistenceException(
+                PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "$name must be an array.", path = name),
+            )
+        }
+        StagedDocument(Codec.decode(text), Codec.decodePrivate(text), Codec.decodeEdits(text),
+            Codec.decodePlaylists(text), Codec.decodeDays(text), Codec.decodeBin(text))
+    } catch (failure: PersistenceException) {
+        throw failure
+    } catch (_: Exception) {
+        throw PersistenceException(PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "The saved document could not be read. No saved data was changed."))
+    }
+
+    private fun editProblem(edit: Edit): PersistenceProblem? {
+        val result = CaptionAuthoring.validate(edit)
+        if (result !is CaptionAuthoring.Result.Invalid) return null
+        val first = result.problems.first()
+        val part = Regex("^parts\\[(\\d+)]").find(first.path)?.groupValues?.get(1)?.toIntOrNull()
+        return PersistenceProblem(ProblemKind.INVALID_EDIT, first.message, edit.id, part, first.path, first.code.name)
+    }
+
+    /** Store owns the accepted lists, so callers cannot mutate them after validation. */
+    private fun freezeEdit(edit: Edit): Edit = edit.copy(
+        parts = immutableList(edit.parts.map { it.copy(clipCaptions = immutableList(it.clipCaptions)) }),
+        layers = edit.layers.copy(captions = immutableList(edit.layers.captions)),
+    )
+
     @Synchronized
     fun init(context: Context) {
         if (file != null) return
         val f = File(context.filesDir, FILE)
         file = f
         if (f.isFile) {
-            val text = runCatching { f.readText() }.getOrNull() ?: return
-            runCatching { Codec.decode(text) }.getOrNull()?.let { records.putAll(it) }
-            runCatching { Codec.decodePrivate(text) }.getOrNull()?.let { privateKeys.addAll(it) }
-            runCatching { Codec.decodeEdits(text) }.getOrNull()?.forEach { edits[it.id] = it }
-            runCatching { Codec.decodePlaylists(text) }.getOrNull()?.forEach { playlists[it.id] = it }
-            runCatching { Codec.decodeDays(text) }.getOrNull()?.let { days.putAll(it) }
-            runCatching { Codec.decodeBin(text) }.getOrNull()?.let { bin.putAll(it) }
+            val staged = try {
+                val text = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(f.readBytes())).toString()
+                stage(text)
+            } catch (failure: Exception) {
+                val problem = (failure as? PersistenceException)?.problem ?: PersistenceProblem(
+                    ProblemKind.IO, "Saved data could not be read. Automatic saving is paused to protect the original file.",
+                )
+                blockedProblem = problem
+                lastError = problem
+                writeGeneration++
+                main.removeCallbacks(saveSoon)
+                return
+            }
+            records.putAll(staged.records)
+            privateKeys.addAll(staged.privateKeys)
+            staged.edits.forEach { edits[it.id] = it }
+            staged.playlists.forEach { playlists[it.id] = it }
+            days.putAll(staged.days)
+            bin.putAll(staged.bin)
         }
+        blockedProblem = null
+        lastError = null
+        writeGeneration++
     }
 
     /**
@@ -67,7 +167,7 @@ object Store {
 
     private fun changed() {
         main.removeCallbacks(saveSoon)
-        main.postDelayed(saveSoon, 600)
+        if (!writeBlocked) main.postDelayed(saveSoon, 600)
         listeners.toList().forEach { it() }
     }
 
@@ -78,15 +178,33 @@ object Store {
     }
 
     private fun writeNow() {
-        val target = file ?: return
-        val text = synchronized(this) { Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin) }
+        val snapshot = synchronized(this) {
+            if (writeBlocked) return
+            val target = file ?: return
+            val text = try {
+                Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin)
+            } catch (failure: PersistenceException) {
+                lastError = failure.problem
+                return
+            } catch (_: Exception) {
+                lastError = PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "Saved data could not be encoded. The original file was kept.")
+                return
+            }
+            Triple(target, text, writeGeneration)
+        }
         writer.execute {
-            runCatching {
-                val tmp = File(target.parentFile, "$FILE.tmp")
-                tmp.writeText(text)
-                if (!tmp.renameTo(target)) {
-                    target.writeText(text)
-                    tmp.delete()
+            synchronized(this) {
+                val (target, text, generation) = snapshot
+                if (writeBlocked || generation != writeGeneration || file != target) return@synchronized
+                runCatching {
+                    val tmp = File(target.parentFile, "$FILE.tmp")
+                    tmp.writeText(text)
+                    if (!tmp.renameTo(target)) {
+                        target.writeText(text)
+                        tmp.delete()
+                    }
+                }.onFailure {
+                    lastError = PersistenceProblem(ProblemKind.IO, "Saved data could not be written. Please check available storage.")
                 }
             }
         }
@@ -607,18 +725,31 @@ object Store {
 
     fun newEditId(): String = UUID.randomUUID().toString().substring(0, 8)
 
-    /** Saves a new or changed edit, and returns it as saved. One with no parts left is deleted. */
-    fun saveEdit(e: Edit): Edit {
+    /**
+     * Saves a valid edit, or throws [PersistenceException] before changing anything. UI callers
+     * should use [trySaveEdit] to show a rejected save. One with no parts left is deleted.
+     */
+    fun saveEdit(e: Edit): Edit = when (val result = trySaveEdit(e)) {
+        is SaveEditResult.Saved -> result.edit
+        is SaveEditResult.Rejected -> throw PersistenceException(result.problem)
+    }
+
+    /** Whole-edit validation and a detached snapshot precede timestamps, history and listeners. */
+    fun trySaveEdit(e: Edit): SaveEditResult {
         val saved: Edit
         synchronized(this) {
+            blockedProblem?.let { lastError = it; return SaveEditResult.Rejected(it) }
+            val snapshot = freezeEdit(e)
+            editProblem(snapshot)?.let { lastError = it; return SaveEditResult.Rejected(it) }
             // Later than any change before, even within the same millisecond, so "last changed first" holds.
             val stamp = maxOf(System.currentTimeMillis(), lastEditStamp + 1, (edits.values.maxOfOrNull { it.updated } ?: 0) + 1)
             lastEditStamp = stamp
-            saved = e.copy(updated = stamp)
+            saved = snapshot.copy(updated = stamp)
             if (saved.parts.isEmpty()) edits.remove(e.id) else edits[e.id] = saved
+            lastError = null
         }
         changed()
-        return saved
+        return SaveEditResult.Saved(saved)
     }
 
     fun deleteEdit(id: String) {
@@ -775,13 +906,21 @@ object Store {
      * 💾 Everything saved about the videos (clips, marks, favorites, history, edits and timelines,
      * playlists), as text to keep in a file. The private area's only with [withPrivate] (it's
      * unlocked). The videos themselves aren't in it: a backup is matched to them by name and size.
+     * Throws [PersistenceException] before producing any backup if initial loading failed or
+     * the selected document is invalid. Callers must not create/truncate a destination first.
      */
     @Synchronized
     fun backupText(withPrivate: Boolean): String {
+        blockedProblem?.let { lastError = it; throw PersistenceException(it) }
         val recs = records.filter { withPrivate || it.key !in privateKeys }
         val eds = edits.values.filter { withPrivate || !isPrivateEdit(it) }
         val lists = playlists.values.filter { withPrivate || (!it.private && it.videos.none { v -> v.key in privateKeys }) }
-        return Codec.encode(recs, if (withPrivate) privateKeys else emptySet(), eds, lists, days)
+        return try {
+            Codec.encode(recs, if (withPrivate) privateKeys else emptySet(), eds, lists, days)
+        } catch (failure: PersistenceException) {
+            lastError = failure.problem
+            throw failure
+        }
     }
 
     @Synchronized
@@ -794,15 +933,22 @@ object Store {
     /**
      * 💾 A backup read back in. Nothing here is taken away: clips and marks are added to what a
      * video has, the higher views and play time are kept, edits and playlists not here yet are
-     * added, and what was private in the backup is private here. Null if [text] isn't a backup.
+     * added, and what was private in the backup is private here. Null on failure, with [lastError].
+     * All sections and all edits are staged first; a rejected import changes no live collections
+     * and never writes the source backup. A successful restore clears an initial-load write block.
      */
     fun restore(text: String): BackupCount? {
-        val recs = runCatching { Codec.decode(text) }.getOrNull() ?: return null
-        val priv = runCatching { Codec.decodePrivate(text) }.getOrDefault(emptySet())
-        val eds = runCatching { Codec.decodeEdits(text) }.getOrDefault(emptyList())
-        val lists = runCatching { Codec.decodePlaylists(text) }.getOrDefault(emptyList())
-        val dayMs = runCatching { Codec.decodeDays(text) }.getOrDefault(emptyMap())
-        if (recs.isEmpty() && eds.isEmpty() && lists.isEmpty()) return null
+        val staged = try {
+            stage(text)
+        } catch (failure: PersistenceException) {
+            lastError = failure.problem
+            return null
+        }
+        val (recs, priv, eds, lists, dayMs) = staged
+        if (recs.isEmpty() && eds.isEmpty() && lists.isEmpty()) {
+            lastError = PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "This backup contains no videos, edits or playlists.")
+            return null
+        }
         var e = 0
         var p = 0
         synchronized(this) {
@@ -820,6 +966,9 @@ object Store {
             for (x in eds) if (x.id !in edits) { edits[x.id] = x; e++ }
             for (x in lists) if (x.id !in playlists) { playlists[x.id] = x; p++ }
             for ((d, ms) in dayMs) days[d] = maxOf(days[d] ?: 0L, ms)
+            blockedProblem = null
+            lastError = null
+            writeGeneration++
         }
         // From another phone or install: the same videos have other addresses here.
         lastLibrary?.let { syncWithLibrary(it) }
@@ -848,16 +997,26 @@ object Store {
     /** For tests: forgets everything in memory (the file stays unless deleted). */
     @Synchronized
     fun resetForTest() {
+        main.removeCallbacks(saveSoon)
+        writeGeneration++
         records.clear()
         privateKeys.clear()
         edits.clear()
         playlists.clear()
         days.clear()
         bin.clear()
+        binAt.clear()
         movedKeys.clear()
         movedUris.clear()
+        lastLibrary = null
+        lastEditStamp = 0L
+        blockedProblem = null
+        lastError = null
         file = null
     }
+
+    /** Waits behind pending disk writes without sleeping or advancing Robolectric's main clock. */
+    internal fun awaitWritesForTest() { writer.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS) }
 
     /** JSON in and out, kept apart so it can be tested on its own. */
     object Codec {
@@ -896,15 +1055,26 @@ object Store {
             records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(),
             playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap(), bin: Map<String, VideoRecord> = emptyMap(),
         ): String {
+            // Validate the entire output document before constructing any per-part extension.
+            for (edit in edits) editProblem(edit)?.let { throw PersistenceException(it) }
             val vids = videosJson(records)
             val ed = JSONArray()
             for (e in edits) {
                 val parts = JSONArray()
-                for (p in e.parts) {
+                for ((partIndex, p) in e.parts.withIndex()) {
                     val po = JSONObject().put("v", putRef(JSONObject(), p.video)).put("start", p.start).put("end", p.end)
                     if (p.speed != 1f) po.put("speed", p.speed.toDouble())
                     if (p.volume != 1f) po.put("vol", p.volume.toDouble())
                     p.zoom?.let { po.put("zoom", zoomJson(it)) }
+                    if (p.clipCaptions.isNotEmpty()) {
+                        when (val result = ClipCaptionCodec.encode(p.clipCaptions)) {
+                            is ClipCaptionCodec.EncodeResult.Valid -> po.put(ClipCaptionCodec.FIELD, result.extension)
+                            is ClipCaptionCodec.EncodeResult.Invalid -> throw PersistenceException(PersistenceProblem(
+                                ProblemKind.INVALID_CAPTIONS, result.reason, e.id, partIndex,
+                                "parts[$partIndex].${ClipCaptionCodec.FIELD}",
+                            ))
+                        }
+                    }
                     parts.put(po)
                 }
                 ed.put(
@@ -1004,27 +1174,61 @@ object Store {
             }
         }
 
+        /** Older activity state reused the edit JSON and included one-millisecond reference parts. */
+        internal fun decodeLegacyStateParts(text: String, expectedId: String): List<EditPart> {
+            val edits = JSONObject(text).getJSONArray("edits")
+            require(edits.length() == 1)
+            val edit = edits.getJSONObject(0)
+            require(edit.getString("id") == expectedId)
+            val parts = edit.getJSONArray("parts")
+            return List(parts.length()) { i -> requireNotNull(partOf(parts.getJSONObject(i), expectedId, i)) }
+        }
+
+        private fun partOf(p: JSONObject, editId: String, index: Int): EditPart? {
+            // Even an otherwise unusable old part must not conceal a new extension.
+            val captions = when (val result = ClipCaptionCodec.readPart(p)) {
+                is ClipCaptionCodec.DecodeResult.Valid -> result.captions
+                is ClipCaptionCodec.DecodeResult.Unsupported -> throw PersistenceException(PersistenceProblem(
+                    ProblemKind.UNSUPPORTED_CAPTIONS, "This edit uses an unsupported clip-caption version or timebase. Use a compatible app version to open it.",
+                    editId, index, "parts[$index].${ClipCaptionCodec.FIELD}", "UNSUPPORTED_SCHEMA",
+                ))
+                is ClipCaptionCodec.DecodeResult.Invalid -> throw PersistenceException(PersistenceProblem(
+                    ProblemKind.INVALID_CAPTIONS, result.reason, editId, index, "parts[$index].${ClipCaptionCodec.FIELD}",
+                ))
+            }
+            val v = p.optJSONObject("v") ?: if (p.has(ClipCaptionCodec.FIELD)) {
+                throw PersistenceException(PersistenceProblem(
+                    ProblemKind.INVALID_EDIT, "A part with clip captions is missing its video source.", editId, index, "parts[$index].v",
+                ))
+            } else return null
+            return EditPart(
+                video = refOf(v),
+                start = p.optLong("start"),
+                end = p.optLong("end"),
+                speed = p.optDouble("speed", 1.0).toFloat(),
+                volume = p.optDouble("vol", 1.0).toFloat().coerceIn(0f, 2f),
+                zoom = zoomOf(p.optJSONObject("zoom")),
+                clipCaptions = captions,
+            )
+        }
+
         fun decodeEdits(text: String): List<Edit> {
             val arr = JSONObject(text).optJSONArray("edits") ?: return emptyList()
             val out = ArrayList<Edit>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val editId = o.optString("id")
+                if (o.has("parts") && o.opt("parts") !is JSONArray) throw PersistenceException(PersistenceProblem(
+                    ProblemKind.INVALID_EDIT, "The edit's parts must be an array.", editId, path = "parts",
+                ))
+                if (o.has("layers") && o.opt("layers") !is JSONObject) throw PersistenceException(PersistenceProblem(
+                    ProblemKind.INVALID_EDIT, "The edit's layers must be an object.", editId, path = "layers",
+                ))
                 val pa = o.optJSONArray("parts") ?: JSONArray()
-                val parts = (0 until pa.length()).mapNotNull { j ->
-                    val p = pa.getJSONObject(j)
-                    val v = p.optJSONObject("v") ?: return@mapNotNull null
-                    EditPart(
-                        video = refOf(v),
-                        start = p.optLong("start"),
-                        end = p.optLong("end"),
-                        speed = p.optDouble("speed", 1.0).toFloat(),
-                        volume = p.optDouble("vol", 1.0).toFloat().coerceIn(0f, 2f),
-                        zoom = zoomOf(p.optJSONObject("zoom")),
-                    )
-                }
+                val parts = (0 until pa.length()).mapNotNull { j -> partOf(pa.getJSONObject(j), editId, j) }
                 if (parts.isEmpty()) continue
-                out += Edit(
-                    id = o.optString("id"),
+                val edit = Edit(
+                    id = editId,
                     name = o.optString("name"),
                     parts = parts,
                     loop = o.optBoolean("loop", true),
@@ -1033,21 +1237,31 @@ object Store {
                     fadeMs = o.optLong("fade").coerceIn(0, EditPlan.MAX_FADE_MS),
                     blend = o.optBoolean("blend"),
                     layers = o.optJSONObject("layers")?.let { layers ->
+                        if (layers.has("captions") && layers.opt("captions") !is JSONArray) throw PersistenceException(PersistenceProblem(
+                            ProblemKind.INVALID_EDIT, "Fixed captions must be an array.", editId, path = "layers.captions",
+                        ))
                         val cues = layers.optJSONArray("captions") ?: JSONArray()
                         TimelineLayers(
                             title = layers.optString("title").take(120),
-                            captions = (0 until minOf(cues.length(), 200)).mapNotNull { j ->
-                                val cue = cues.optJSONArray(j) ?: return@mapNotNull null
+                            captions = (0 until cues.length()).map { j ->
+                                val cue = cues.optJSONArray(j) ?: throw PersistenceException(PersistenceProblem(
+                                    ProblemKind.INVALID_EDIT, "A fixed caption must be a time/text array.", editId,
+                                    path = "layers.captions[$j]", code = "FIXED_SHAPE",
+                                ))
                                 val a = cue.optLong(0, -1)
                                 val b = cue.optLong(1, -1)
-                                val text = cue.optString(2).trim().take(400)
-                                if (a >= 0 && a < b && text.isNotBlank()) TimedCaption(a, b, text) else null
+                                // Keep authored text and all cues; the whole-edit gate rejects
+                                // invalid values/limits instead of silently sanitizing a backup.
+                                val text = cue.opt(2) as? String ?: ""
+                                TimedCaption(a, b, text)
                             },
                             music = layers.optString("music").takeIf { it.startsWith("content://") }.orEmpty(),
                             musicVolume = layers.optDouble("volume", 0.3).toFloat().coerceIn(0f, 1f),
                         )
                     } ?: TimelineLayers(),
                 )
+                editProblem(edit)?.let { throw PersistenceException(it) }
+                out += freezeEdit(edit)
             }
             return out
         }

@@ -54,9 +54,13 @@ class SettingsActivity : VBActivity() {
     /** 💾 Writes the backup to the file picked (the private area's too only while it's unlocked). */
     private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@registerForActivityResult
-        val text = Store.backupText(Privacy.unlocked && !Privacy.decoy)
-        val ok = runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray()) } }.isSuccess
-        android.widget.Toast.makeText(this, if (ok) "💾 Backup saved" else "The backup couldn't be saved there", android.widget.Toast.LENGTH_LONG).show()
+        val result = runCatching {
+            // Validate the complete document before opening/truncating the selected backup file.
+            val text = Store.backupText(Privacy.unlocked && !Privacy.decoy)
+            contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray()) }
+        }
+        val error = (result.exceptionOrNull() as? Store.PersistenceException)?.problem?.message
+        android.widget.Toast.makeText(this, if (result.isSuccess) "💾 Backup saved" else error ?: "The backup couldn't be saved there", android.widget.Toast.LENGTH_LONG).show()
     }
 
     private val openBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
