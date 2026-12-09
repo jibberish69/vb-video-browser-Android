@@ -111,6 +111,18 @@ object Taste {
         evidenceAt = 0
     }
 
+    /**
+     * 🗑 Private videos were forgotten (deleted): their 👍 and 👎 go too, as nothing would keep them
+     * out of learning once the videos' private mark is gone.
+     */
+    fun forgotten(privateKeys: Set<String>) {
+        val now = verdicts().filterNot { it.key in privateKeys }
+        if (now.size == verdicts().size) return
+        verdicts = now
+        Prefs.foundVerdicts = FoundMath.encode(now)
+        evidenceAt = 0
+    }
+
     /** [ref]'s stretches turned down with 👎 in 🔎 Found (empty when it wasn't looked through, or is private). */
     fun turnedDown(c: Context, ref: VideoRef): List<CatalogMath.Stretch> {
         if (Store.isPrivate(ref.key)) return emptyList()

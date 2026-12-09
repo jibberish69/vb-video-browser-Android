@@ -160,6 +160,8 @@ object Store {
 
     /** ⏭ A video moved or renamed ([relocate]): told on the main thread (the play queue follows it). */
     @Volatile var relocateHook: ((from: VideoRef, to: VideoRef, private: Boolean) -> Unit)? = null
+    /** 🗑 Private videos forgotten (deleted, or set aside in the bin), by key: their private mark is gone. */
+    @Volatile var forgetHook: ((privateKeys: Set<String>) -> Unit)? = null
     private fun privacyChanged() = main.post { privacyHook?.let { runCatching { it() } } }
 
     fun addListener(l: () -> Unit) { listeners += l }
@@ -491,8 +493,11 @@ object Store {
 
     /** Forgets deleted videos completely: history, favorites, clips, private mark, and their parts of edits. */
     fun forget(refs: Collection<VideoRef>) {
+        val gone = refs.mapTo(HashSet()) { it.key }
+        // 🔎 Which were private: once their mark is gone, what was kept of them elsewhere has to go with it.
+        val wasPrivate = synchronized(this) { gone.filterTo(HashSet()) { it in privateKeys } }
+        if (wasPrivate.isNotEmpty()) forgetHook?.let { h -> main.post { runCatching { h(wasPrivate) } } }
         synchronized(this) {
-            val gone = refs.mapTo(HashSet()) { it.key }
             // 📃 Playlists private now stay so once their private videos are gone (their names stay hidden).
             val privateLists = playlists.values.filter { isPrivatePlaylist(it) }.mapTo(HashSet()) { it.id }
             for (k in gone) {

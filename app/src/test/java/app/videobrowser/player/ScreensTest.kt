@@ -2471,6 +2471,11 @@ class ScreensTest {
             assertEquals(0L, Taste.evidence(app, fresh = true)[TasteMath.Scene.CLOSE_GENITALS]!!.dislikedMs)
             assertNotNull(Catalog.looks(app, renamed.key))
             assertNull(Catalog.looks(app, inFolder.key))
+            // Deleted for good in the private area: its 👎 goes with it (no longer marked private, it would count again).
+            Store.forget(listOf(renamed))
+            idle()
+            assertTrue(Taste.verdicts().isEmpty())
+            assertEquals(0L, Taste.evidence(app, fresh = true)[TasteMath.Scene.CLOSE_GENITALS]!!.dislikedMs)
         } finally {
             Catalog.forget(app, inFolder.key); Catalog.forget(app, gone.key); Catalog.forget(app, renamed.key)
             FakeDocs.present.clear()

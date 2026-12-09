@@ -35,6 +35,8 @@ class VBApp : Application() {
             app.videobrowser.player.catalog.Catalog.relocate(this, from.key, to.key)
             app.videobrowser.player.catalog.Taste.relocate(from, to)
         }
+        // 🗑 A private video deleted: its 👍 / 👎 go with it, so they never count as an ordinary video's.
+        app.videobrowser.player.data.Store.forgetHook = { keys -> app.videobrowser.player.catalog.Taste.forgotten(keys) }
         app.videobrowser.player.data.Store.privacyHook = {
             app.videobrowser.player.ui.ContinueWidget.update(this)
             app.videobrowser.player.ui.Shortcuts.update(this)
