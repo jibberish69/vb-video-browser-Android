@@ -29,6 +29,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.widget.TextView
 import androidx.core.os.BundleCompat
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.player.ClipNames
@@ -106,6 +107,8 @@ import app.videobrowser.player.catalog.Catalog
 import app.videobrowser.player.catalog.CatalogUi
 import app.videobrowser.player.catalog.CatalogMath
 import app.videobrowser.player.catalog.Detector
+import app.videobrowser.player.catalog.FoundActivity
+import app.videobrowser.player.catalog.FoundMath
 import app.videobrowser.player.net.NetActivity
 import app.videobrowser.player.net.Shares
 import app.videobrowser.player.pc.PcBrowser
@@ -2325,6 +2328,113 @@ class ScreensTest {
         }
     }
 
+    @Test fun foundListsWhatEveryVideoHoldsToPlayKeepClipAndTurnDown() {
+        grant()
+        val r0 = ref(0) // 3 minutes, the newest
+        val r1 = ref(1) // 4 minutes
+        // r0: the action from 0:20 to 2:00, a close-up of the groin at 0:30–0:40 and of the hips at 1:00–1:10.
+        Catalog.save(app, r0.key, (0 until 180).map { i ->
+            CatalogMath.Look(i * 1000L, if (i in 20 until 120) 0.9f else 0f, if (i in 30 until 40) 0.4f else 0f, if (i in 60 until 70) 0.4f else 0f, faceOnly = false)
+        })
+        // r1: the action from 0:10 to 0:50, a close-up of the groin at 0:20–0:26.
+        Catalog.save(app, r1.key, (0 until 240).map { i ->
+            CatalogMath.Look(i * 1000L, if (i in 10 until 50) 0.9f else 0f, if (i in 20 until 26) 0.4f else 0f, 0f, faceOnly = false)
+        })
+        val groin0 = CatalogMath.Stretch(30_000, 40_000, CatalogMath.Kind.CLOSE_GENITALS)
+        val groin1 = CatalogMath.Stretch(20_000, 26_000, CatalogMath.Kind.CLOSE_GENITALS)
+        try {
+            Prefs.foundShow = ""; Prefs.foundOrder = ""; Prefs.foundVerdicts = ""; Prefs.skipLearned = false; Taste.resetForTest()
+            val a = open(Robolectric.buildActivity(FoundActivity::class.java, FoundActivity.intent(app)))
+            idle(); idle()
+            fun named(n: String) = findAll(a.window.decorView).first { it.getTag(R.id.guide_tag) == n }
+            fun chip(s: FoundMath.Show) = (named("found:show:${s.name}") as TextView).text.toString()
+            assertEquals("🎯 Close-ups (3)", chip(FoundMath.Show.CLOSE_UPS))
+            assertEquals("Groin (2)", chip(FoundMath.Show.GROIN))
+            assertEquals("Hips (1)", chip(FoundMath.Show.HIPS))
+            assertEquals("Action (2)", chip(FoundMath.Show.ACTION))
+            // The newest video's first, each in time order.
+            assertEquals(listOf(r0.key to 30_000L, r0.key to 60_000L, r1.key to 20_000L), a.shownForTest().map { it.video.key to it.stretch.startMs })
+            shot(a, "found")
+
+            // A tap plays it round and round.
+            named("found:tile0").performClick()
+            val play = shadowOf(a).nextStartedActivity
+            assertEquals(PlayerActivity::class.java.name, play.component?.className)
+            assertEquals(30_000L, play.getLongExtra(PlayerActivity.EXTRA_LOOP_START, -1))
+            assertEquals(40_000L, play.getLongExtra(PlayerActivity.EXTRA_LOOP_END, -1))
+
+            // ▶ Those shown, one after another: an edit to check, not saved until it's saved.
+            named("found:play").performClick()
+            val p = open(Robolectric.buildActivity(PlayerActivity::class.java, shadowOf(a).nextStartedActivity))
+            idle(); tick(700); idle()
+            val pt = p.tiles.single()
+            assertEquals(VideoTile.Mode.EDIT, pt.mode)
+            val e = pt.edit!!
+            assertEquals("Close-ups", e.name)
+            assertEquals(listOf(29_700L to 40_300L, 59_700L to 70_300L, 19_700L to 26_300L), e.parts.map { it.start to it.end })
+            assertEquals(null, Store.edit(e.id))
+            p.finish()
+
+            // 👎 Less like this: off the list, out of ✂ Keep only the close-ups and of saved close-ups,
+            // and jumped over while watching (with 🧠 skipping on).
+            named("found:down0").performClick(); idle()
+            assertEquals(false, Taste.verdictFor(r0, groin0))
+            assertEquals(listOf(r0.key to 60_000L, r1.key to 20_000L), a.shownForTest().map { it.video.key to it.stretch.startMs })
+            assertEquals("🎯 Close-ups (2)", chip(FoundMath.Show.CLOSE_UPS))
+            assertEquals("👎 Show the turned down (1)", (named("found:down") as TextView).text.toString())
+            assertEquals(listOf(30_000L to 40_000L), Taste.skipStretches(app, r0).map { it.startMs to it.endMs })
+            val s0 = Catalog.stretches(app, r0)!!
+            val pl = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(r0))))
+            idle(); tick(700); idle()
+            val t0 = pl.tiles.single()
+            val d = pl.showFound(t0, r0)!!
+            assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("👎 1 part turned down in 🔎 Found"))
+            d.dismiss()
+            pl.keepAction(t0, r0, s0, closeUps = true)
+            assertEquals("only the hips' close-up is kept", listOf(59_500L to 70_500L), t0.edit!!.parts.map { it.start to it.end })
+            pl.finish()
+            assertEquals(1, CatalogUi.saveCloseUps(r0, s0))
+            assertEquals(listOf(60_000L), Store.clips(r0.key).map { it.start })
+
+            // 🏷 Those shown as clips: the hips' is saved already, so one more.
+            named("found:clips").performClick(); idle()
+            val sd = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+            assertTrue(treeText(sd.window!!.decorView), treeText(sd.window!!.decorView).contains("Save 1 as clips?"))
+            sd.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+            assertEquals(listOf(listOf("close-up", "groin")), Store.clips(r1.key).map { it.tags })
+
+            // 👍 More like this teaches 🧠, like 5 stars (and 👎 like 1).
+            named("found:up1").performClick(); idle()
+            assertEquals(true, Taste.verdictFor(r1, groin1))
+            val ev = Taste.evidence(app, fresh = true)[TasteMath.Scene.CLOSE_GENITALS]!!
+            assertEquals(6_000L, ev.likedMs)
+            assertEquals(10_000L, ev.dislikedMs)
+            // The turned down can be listed again.
+            named("found:down").performClick(); idle()
+            assertEquals(3, a.shownForTest().size)
+            a.finish()
+
+            // Hidden in the private area: listed only in the private area's own list, with no 👍 or 👎.
+            Store.setPrivate(listOf(r1), true)
+            val again = open(Robolectric.buildActivity(FoundActivity::class.java, FoundActivity.intent(app)))
+            idle(); idle()
+            assertTrue(again.shownForTest().none { it.video.key == r1.key })
+            again.finish()
+            Privacy.setPin("2468")
+            Privacy.unlock()
+            val priv = open(Robolectric.buildActivity(FoundActivity::class.java, FoundActivity.intent(app, private = true)))
+            idle(); idle()
+            assertEquals(listOf(r1.key to 20_000L), priv.shownForTest().map { it.video.key to it.stretch.startMs })
+            assertEquals(View.GONE, findAll(priv.window.decorView).first { it.getTag(R.id.guide_tag) == "found:up0" }.visibility)
+            assertTrue("the private video's 👍 isn't learned from", Taste.evidence(app, fresh = true)[TasteMath.Scene.CLOSE_GENITALS]!!.likedMs == 0L)
+            priv.finish()
+        } finally {
+            Catalog.forget(app, r0.key); Catalog.forget(app, r1.key)
+            Prefs.foundVerdicts = ""; Prefs.skipLearned = false
+            Taste.resetForTest()
+        }
+    }
+
     @Test fun severalVideosAreLookedThroughOneAfterAnotherAndTheirCloseUpsSavedInOneTap() {
         grant()
         val (realDetector, realFrames) = Catalog.detector to Catalog.frames
@@ -4450,7 +4560,7 @@ class ScreensTest {
         idle(20)
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
         assertTrue(d.isShowing)
-        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Looks through new videos on its own"))
+        assertTrue(treeText(d.window!!.decorView), treeText(d.window!!.decorView).contains("Found: everything the scene finder found"))
         shot(home, "60-whats-new")
         // Show me the buttons: the library's tips.
         d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle(10)

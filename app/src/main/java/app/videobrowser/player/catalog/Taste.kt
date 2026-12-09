@@ -65,13 +65,45 @@ object Taste {
         Prefs.taste = TasteMath.encode(w)
     }
 
-    /** Clips with stars (ordinary videos looked through; turned off ones too, their stars still stand), by scene. */
+    /**
+     * Clips with stars (ordinary videos looked through; turned off ones too, their stars still
+     * stand), and 👍 / 👎 given in 🔎 Found (as 5 and 1 stars), by scene.
+     */
     fun ratings(c: Context): Map<Scene, Evidence> {
         val rated = Store.allClips(private = false, withOff = true).filter { it.clip.rating > 0 && counts(it.video) }.mapNotNull { cr ->
             val s = scenesOf(c, cr.video) ?: return@mapNotNull null
             cr.clip.rating to TasteMath.tally(s.looks, s.scenes, s.stepMs, cr.clip.start, cr.clip.end)
         }
-        return TasteMath.ratings(rated)
+        val judged = if (!Prefs.ready || Prefs.incognito) emptyList() else verdicts().filter { !Store.isPrivate(it.key) }
+        return TasteMath.ratings(rated + FoundMath.ratings(judged))
+    }
+
+    /* 👍 and 👎 given in 🔎 Found, kept on this phone (never on a private video's: nothing is learned from those). */
+    private var verdicts: List<FoundMath.Verdict>? = null
+
+    fun verdicts(): List<FoundMath.Verdict> = verdicts ?: FoundMath.decode(Prefs.foundVerdicts).also { verdicts = it }
+
+    /** 👍 (true), 👎 (false) or neither (null) on [s] of [ref]. */
+    fun verdictFor(ref: VideoRef, s: CatalogMath.Stretch): Boolean? = FoundMath.verdictFor(verdicts(), ref.key, s)?.up
+
+    /** Gives [s] of [ref] 👍 ([up] true), 👎 (false), or takes it back (null). Not on a private video. */
+    fun judge(c: Context, ref: VideoRef, s: CatalogMath.Stretch, up: Boolean?) {
+        if (Store.isPrivate(ref.key)) return
+        // How much of each scene it holds, worked out now: it still counts if the video goes later.
+        val sc = scenesOf(c, ref)
+        val ms = sc?.let { TasteMath.tally(it.looks, it.scenes, it.stepMs, s.startMs, s.endMs).toList() } ?: List(TasteMath.SCENES.size) { 0L }
+        val now = FoundMath.set(verdicts(), ref.key, s, up, ms)
+        verdicts = now
+        Prefs.foundVerdicts = FoundMath.encode(now)
+        evidenceAt = 0
+    }
+
+    /** [ref]'s stretches turned down with 👎 in 🔎 Found (empty when it wasn't looked through, or is private). */
+    fun turnedDown(c: Context, ref: VideoRef): List<CatalogMath.Stretch> {
+        if (Store.isPrivate(ref.key)) return emptyList()
+        val v = verdicts().filter { it.key == ref.key && !it.up }
+        if (v.isEmpty()) return emptyList()
+        return FoundMath.turnedDown(v, ref.key, Catalog.stretches(c, ref) ?: return emptyList())
     }
 
     private var evidence: Map<Scene, Evidence>? = null
@@ -94,12 +126,16 @@ object Taste {
     /** The scenes to jump over now. */
     fun toSkip(c: Context): Set<Scene> = TasteMath.toSkip(evidence(c), choices())
 
-    /** Where [ref] has scenes to jump over (empty when it wasn't looked through). */
+    /**
+     * Where [ref] has scenes to jump over (empty when it wasn't looked through): the kinds usually
+     * skipped, and the stretches turned down with 👎 in 🔎 Found.
+     */
     fun skipStretches(c: Context, ref: VideoRef): List<CatalogMath.Stretch> {
+        val down = turnedDown(c, ref)
         val skip = toSkip(c)
-        if (skip.isEmpty()) return emptyList()
-        val s = scenesOf(c, ref) ?: return emptyList()
-        return TasteMath.skipStretches(s.looks, s.scenes, s.stepMs, s.durationMs, skip)
+        val s = if (skip.isEmpty()) null else scenesOf(c, ref)
+        val learned = if (s == null) emptyList() else TasteMath.skipStretches(s.looks, s.scenes, s.stepMs, s.durationMs, skip)
+        return if (down.isEmpty()) learned else TasteMath.union(learned, down)
     }
 
     /** The scene most of [fromMs] to [toMs] of [ref] is. */
@@ -121,6 +157,7 @@ object Taste {
     /** For tests: nothing kept in memory (each test starts with its own settings). */
     internal fun resetForTest() {
         watching = null; unsavedMs = 0; evidence = null; evidenceAt = 0
+        verdicts = null
         scenesCache.clear()
     }
 }
