@@ -192,6 +192,10 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
                 if (SortActivity.untagged(isPrivate) == 0) Toast.makeText(this@ClipsActivity, "Every clip has a category already", Toast.LENGTH_SHORT).show()
                 else startActivity(SortActivity.intent(this@ClipsActivity, isPrivate))
             }.named("clips:sort"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            // 🔎 What the scans found in every video looked through: close-ups and the action, to play, keep or clip.
+            addView(pill("🔎 Found") {
+                startActivity(app.videobrowser.player.catalog.FoundActivity.intent(this@ClipsActivity, private = isPrivate))
+            }.named("clips:found"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
             addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // 🗂 The clips of a category (a tag), from every video, as one timeline; or one for each category.

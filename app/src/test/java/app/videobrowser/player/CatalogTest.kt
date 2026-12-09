@@ -3,6 +3,8 @@ package app.videobrowser.player
 import app.videobrowser.player.catalog.CatalogMath
 import app.videobrowser.player.catalog.CatalogMath.Kind
 import app.videobrowser.player.catalog.CatalogMath.Look
+import app.videobrowser.player.catalog.FoundMath
+import app.videobrowser.player.data.VideoRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -175,5 +177,102 @@ class CatalogTest {
     @Test fun nothingSeenMeansNoStretches() {
         assertTrue(CatalogMath.stretches(emptyList(), 10_000).isEmpty())
         assertTrue(CatalogMath.keep(emptyList(), 10_000).isEmpty())
+    }
+
+    private fun video(name: String, modified: Long, durationMs: Long = 120_000) =
+        VideoRef("content://media/$name", name, 1000, durationMs = durationMs, modified = modified)
+
+    private fun st(a: Long, b: Long, k: Kind) = CatalogMath.Stretch(a, b, k)
+
+    @Test fun foundListsEachKindOnceAndOrdersNewestVideosOrLongestFirst() {
+        val older = video("older.mp4", 1_000)
+        val newer = video("newer.mp4", 2_000)
+        val a = listOf(
+            st(0, 60_000, Kind.ACTION),
+            st(10_000, 20_000, Kind.CLOSE_GENITALS),
+            st(12_000, 19_000, Kind.CLOSE_HIPS), // the same moments as the groin's: listed once among the close-ups
+            st(40_000, 45_000, Kind.CLOSE_HIPS),
+            st(50_000, 51_500, Kind.CLOSE_GENITALS), // too short to list
+        )
+        val b = listOf(st(5_000, 35_000, Kind.ACTION), st(20_000, 44_000, Kind.CLOSE_GENITALS))
+        val videos = listOf(older to a, newer to b)
+        val close = FoundMath.items(videos, FoundMath.Show.CLOSE_UPS)
+        assertEquals(listOf(10_000L to Kind.CLOSE_GENITALS, 40_000L to Kind.CLOSE_HIPS, 20_000L to Kind.CLOSE_GENITALS), close.map { it.stretch.startMs to it.stretch.kind })
+        assertEquals("the hips on their own list both", 2, FoundMath.items(videos, FoundMath.Show.HIPS).size)
+        assertEquals(2, FoundMath.items(videos, FoundMath.Show.ACTION).size)
+        // Newest videos first, each in time order; or the longest first.
+        assertEquals(listOf("newer.mp4" to 20_000L, "older.mp4" to 10_000L, "older.mp4" to 40_000L),
+            FoundMath.sorted(close, FoundMath.Order.NEWEST).map { it.video.name to it.stretch.startMs })
+        assertEquals(listOf(24_000L, 10_000L, 5_000L), FoundMath.sorted(close, FoundMath.Order.LONGEST).map { it.stretch.lengthMs })
+    }
+
+    @Test fun aVerdictHoldsWhenTheVideoIsLookedThroughAgainAndIsKeptAsText() {
+        val v = video("a.mp4", 1)
+        val s = st(10_000, 20_000, Kind.ACTION)
+        var all = FoundMath.set(emptyList(), v.key, s, up = false, scenes = listOf(0, 0, 10_000, 0, 0))
+        // Looked through again: a little different, still the same stretch.
+        val again = st(11_000, 21_000, Kind.ACTION)
+        assertEquals(false, FoundMath.verdictFor(all, v.key, again)?.up)
+        assertEquals(null, FoundMath.verdictFor(all, v.key, st(10_000, 20_000, Kind.CLOSE_HIPS)))
+        assertEquals(null, FoundMath.verdictFor(all, "other|1", s))
+        assertEquals("✂ Keep the action leaves it out", listOf(29_500L..40_500L), FoundMath.keep(listOf(again, st(30_000, 40_000, Kind.ACTION)), 60_000, setOf(Kind.ACTION), all, v.key))
+        assertEquals(listOf(again), FoundMath.turnedDown(all, v.key, listOf(again, st(0, 10_000, Kind.BREAK))))
+        // 👍 in its place; then taken back.
+        all = FoundMath.set(all, v.key, again, up = true, scenes = listOf(0, 0, 10_000, 0, 0))
+        assertEquals(1, all.size)
+        assertEquals(5, FoundMath.ratings(all).single().first)
+        assertTrue(FoundMath.set(all, v.key, s, up = null, scenes = emptyList()).isEmpty())
+        // Kept as text, whatever the video's name holds.
+        val odd = "tab\there|new\nline 100% ü|42"
+        val kept = listOf(FoundMath.Verdict(odd, 1_000, 5_000, Kind.CLOSE_GENITALS, up = false, scenes = listOf(1, 2, 3, 4, 5)))
+        assertEquals(kept, FoundMath.decode(FoundMath.encode(kept)))
+        assertTrue("damaged lines are left out", FoundMath.decode("X\tACTION\t1\t2\tk\t0\nD\tNOPE\t1\t2\tk\t0\nD\tACTION\t5\t2\tk\t0").isEmpty())
+    }
+
+    @Test fun anEditOfWhatWasFoundJoinsWhatMeetsAndClipsAreNotSavedTwice() {
+        val a = video("a.mp4", 1, durationMs = 30_000)
+        val b = video("b.mp4", 2)
+        val items = listOf(
+            FoundMath.Item(a, st(100, 5_000, Kind.CLOSE_GENITALS)),
+            FoundMath.Item(b, st(10_000, 15_000, Kind.CLOSE_HIPS)),
+            FoundMath.Item(a, st(5_200, 9_000, Kind.CLOSE_HIPS)), // meets the first once widened: joins it
+            FoundMath.Item(a, st(28_000, 30_000, Kind.CLOSE_HIPS)),
+        )
+        val parts = FoundMath.parts(items, padMs = 300)
+        assertEquals(listOf(Triple("a.mp4", 0L, 9_300L), Triple("b.mp4", 9_700L, 15_300L), Triple("a.mp4", 27_700L, 30_000L)),
+            parts.map { Triple(it.video.name, it.startMs, it.endMs) })
+        assertEquals(2, FoundMath.parts(items, max = 2).size)
+        // 🏷 None where the video has one already (within a second), none twice.
+        val clips = FoundMath.clips(items + items.take(1)) { key -> if (key == b.key) listOf(10_400L..15_600L) else emptyList() }
+        assertEquals(listOf(100L, 5_200L, 28_000L), clips.map { it.startMs })
+        assertEquals(listOf("close-up", "groin"), clips.first().tags)
+        assertEquals(listOf("action"), FoundMath.tagsOf(Kind.ACTION))
+    }
+
+    @Test fun aStretchBridgingTwoPartsJoinsThemAllAndVerdictsFollowARename() {
+        val v = video("a.mp4", 1, durationMs = 60_000)
+        // Two close-ups of the groin and, between them, one of the hips touching both (listed longest first).
+        val items = listOf(
+            FoundMath.Item(v, st(0, 10_000, Kind.CLOSE_GENITALS)),
+            FoundMath.Item(v, st(12_000, 22_000, Kind.CLOSE_GENITALS)),
+            FoundMath.Item(v, st(9_000, 13_000, Kind.CLOSE_HIPS)),
+        )
+        assertEquals("one part: nothing plays twice", listOf(0L to 22_300L), FoundMath.parts(items, padMs = 300).map { it.startMs to it.endMs })
+        // ✏ Renamed: its verdicts go with it, the others stay.
+        val none = listOf(0L, 0L, 0L, 0L, 0L)
+        val vs = listOf(FoundMath.Verdict("old|1", 0, 10_000, Kind.ACTION, false, none), FoundMath.Verdict("other|1", 0, 10_000, Kind.ACTION, true, none))
+        assertEquals(listOf("new|1", "other|1"), FoundMath.moved(vs, "old|1", "new|1").map { it.key })
+    }
+
+    @Test fun turningDownOneCloseUpLeavesAnotherThatStartsWithIt() {
+        val v = video("a.mp4", 1, durationMs = 60_000)
+        val groin = st(10_000, 30_000, Kind.CLOSE_GENITALS)
+        val hips = st(10_000, 14_000, Kind.CLOSE_HIPS)
+        val down = FoundMath.set(emptyList(), v.key, hips, up = false, scenes = listOf(0, 0, 0, 0, 0))
+        // 🎯 Keep only the close-ups: the groin's stays (widened by half a second), only the hips' turned down goes.
+        assertEquals(listOf(9_500L..30_500L), FoundMath.keep(listOf(groin, hips), 60_000, CatalogMath.CLOSE_UPS, down, v.key))
+        // Both turned down: nothing.
+        val both = FoundMath.set(down, v.key, groin, up = false, scenes = listOf(0, 0, 0, 0, 0))
+        assertTrue(FoundMath.keep(listOf(groin, hips), 60_000, CatalogMath.CLOSE_UPS, both, v.key).isEmpty())
     }
 }

@@ -268,6 +268,20 @@ object Prefs {
         get() = sp.getString("tasteChoices", "") ?: ""
         set(v) = sp.edit().putString("tasteChoices", v).apply()
 
+    /** 🔎 👍 and 👎 given in Found (FoundMath.encode). Data, not a setting: Reset settings keeps it. */
+    var foundVerdicts: String
+        get() = sp.getString("foundVerdicts", "") ?: ""
+        set(v) = sp.edit().putString("foundVerdicts", v).apply()
+
+    /** 🔎 What Found lists (FoundMath.Show), and in which order (FoundMath.Order). */
+    var foundShow: String
+        get() = sp.getString("foundShow", "") ?: ""
+        set(v) = sp.edit().putString("foundShow", v).apply()
+
+    var foundOrder: String
+        get() = sp.getString("foundOrder", "") ?: ""
+        set(v) = sp.edit().putString("foundOrder", v).apply()
+
     /** 🆕 A NEW badge on videos added in the last week and not started yet. */
     var newBadge: Boolean
         get() = sp.getBoolean("newBadge", true)

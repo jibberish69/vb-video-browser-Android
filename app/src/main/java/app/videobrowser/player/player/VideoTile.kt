@@ -2850,9 +2850,15 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         val len = to - pos
         player.seekTo(to)
         tasteWatcher.movedTo(to)
-        val why = if (learned.any { pos < it.endMs && to > it.startMs }) app.videobrowser.player.catalog.Taste.sceneIn(context, r, pos, to) else null
-        showBubble(if (why == null) "⏭ Break skipped (${app.videobrowser.player.util.Format.dur(len)})"
-            else "⏭ Skipped ${app.videobrowser.player.util.Format.dur(len)}: ${why.label.lowercase()}", Gravity.CENTER)
+        val ownSkip = learned.any { pos < it.endMs && to > it.startMs }
+        // 👎 Turned down in 🔎 Found, or a kind of scene usually skipped: said which.
+        val down = ownSkip && app.videobrowser.player.catalog.Taste.turnedDown(context, r).any { pos < it.endMs && to > it.startMs }
+        val why = if (ownSkip && !down) app.videobrowser.player.catalog.Taste.sceneIn(context, r, pos, to) else null
+        showBubble(when {
+            down -> "⏭ Skipped ${app.videobrowser.player.util.Format.dur(len)}: turned down 👎"
+            why == null -> "⏭ Break skipped (${app.videobrowser.player.util.Format.dur(len)})"
+            else -> "⏭ Skipped ${app.videobrowser.player.util.Format.dur(len)}: ${why.label.lowercase()}"
+        }, Gravity.CENTER)
     }
 
     /** The owner moved playback: a skipped stretch they land in plays, and a move ahead teaches 🧠 a skip. */

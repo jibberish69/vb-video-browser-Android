@@ -210,6 +210,8 @@ object Help {
 • Once a video has been looked through, a band under its seek bar shows where things are: the action in orange, close-ups in pink, breaks left bare.<br>
 • <b>On its own</b>: ⚙ Settings → Clips → <b>🔎 Look through new videos while charging</b> looks through new videos a few at a time while the phone charges, once the detector has been fetched. One you start by hand always goes first.<br>
 • Several at once: in the library, long-press videos, then ⋯ → <b>🔎 Find the action and close-ups in these</b>. They're looked through one after another, then <b>🏷 Save all close-ups as clips</b> does every close-up found.<br>
+• <b>🔎 Found</b> (Clips tab, or 🔎 See them when a look-through is done) lists what was found in every video looked through: close-ups of the groin or hips, or the action, the newest videos or the longest first. Tap one to play it round and round; <b>▶ Play these in a row</b> makes an edit of those shown to check and save; <b>🏷 Save these as clips</b> keeps them as clips.<br>
+• <b>👍 More like this / 👎 Less like this</b> on one teaches 🧠 what you like, like stars on a clip. One turned down with 👎 is left out of ✂ Keep the action and of saved close-ups, and (with 🧠 Skip these while watching on) jumped over as its video plays. Tap it again to take it back. Not in the private area: nothing is learned there.<br>
 • It looks at bodies, not at what's happening, so it can miss things or mark a break as action. Keep the action is an edit you can still change before saving.
 """),
         Topic("network", "📡", "Network videos (NAS, DLNA, shared folders)", """
