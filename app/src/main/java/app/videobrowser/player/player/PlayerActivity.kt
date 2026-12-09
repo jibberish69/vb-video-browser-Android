@@ -806,11 +806,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     internal fun keepAction(tile: VideoTile, ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>, closeUps: Boolean = false) {
         val kinds = if (closeUps) app.videobrowser.player.catalog.CatalogMath.CLOSE_UPS else setOf(CatalogKind.ACTION)
         // 👎 Turned down in 🔎 Found: left out.
-        val dropped = if (Store.isPrivate(ref.key)) emptySet() else
-            app.videobrowser.player.catalog.FoundMath.dropped(app.videobrowser.player.catalog.Taste.verdicts(), ref.key, s.filter { it.kind in kinds })
-        val keep = app.videobrowser.player.catalog.CatalogMath.keep(s, ref.durationMs, dropped = dropped, kinds = kinds)
+        val verdicts = if (Store.isPrivate(ref.key)) emptyList() else app.videobrowser.player.catalog.Taste.verdicts()
+        val keep = app.videobrowser.player.catalog.FoundMath.keep(s, ref.durationMs, kinds, verdicts, ref.key)
         if (keep.isEmpty()) {
-            if (dropped.isNotEmpty()) Toast.makeText(this, "👎 Every part was turned down in 🔎 Found: nothing left to keep", Toast.LENGTH_LONG).show()
+            if (app.videobrowser.player.catalog.FoundMath.turnedDown(verdicts, ref.key, s.filter { it.kind in kinds }).isNotEmpty())
+                Toast.makeText(this, "👎 Every part was turned down in 🔎 Found: nothing left to keep", Toast.LENGTH_LONG).show()
             return
         }
         if (clipPanel.tile === tile) hideClips()

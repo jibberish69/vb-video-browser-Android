@@ -215,7 +215,7 @@ class CatalogTest {
         assertEquals(false, FoundMath.verdictFor(all, v.key, again)?.up)
         assertEquals(null, FoundMath.verdictFor(all, v.key, st(10_000, 20_000, Kind.CLOSE_HIPS)))
         assertEquals(null, FoundMath.verdictFor(all, "other|1", s))
-        assertEquals(setOf(11_000L), FoundMath.dropped(all, v.key, listOf(again, st(30_000, 40_000, Kind.ACTION))))
+        assertEquals("✂ Keep the action leaves it out", listOf(29_500L..40_500L), FoundMath.keep(listOf(again, st(30_000, 40_000, Kind.ACTION)), 60_000, setOf(Kind.ACTION), all, v.key))
         assertEquals(listOf(again), FoundMath.turnedDown(all, v.key, listOf(again, st(0, 10_000, Kind.BREAK))))
         // 👍 in its place; then taken back.
         all = FoundMath.set(all, v.key, again, up = true, scenes = listOf(0, 0, 10_000, 0, 0))
@@ -262,5 +262,17 @@ class CatalogTest {
         val none = listOf(0L, 0L, 0L, 0L, 0L)
         val vs = listOf(FoundMath.Verdict("old|1", 0, 10_000, Kind.ACTION, false, none), FoundMath.Verdict("other|1", 0, 10_000, Kind.ACTION, true, none))
         assertEquals(listOf("new|1", "other|1"), FoundMath.moved(vs, "old|1", "new|1").map { it.key })
+    }
+
+    @Test fun turningDownOneCloseUpLeavesAnotherThatStartsWithIt() {
+        val v = video("a.mp4", 1, durationMs = 60_000)
+        val groin = st(10_000, 30_000, Kind.CLOSE_GENITALS)
+        val hips = st(10_000, 14_000, Kind.CLOSE_HIPS)
+        val down = FoundMath.set(emptyList(), v.key, hips, up = false, scenes = listOf(0, 0, 0, 0, 0))
+        // 🎯 Keep only the close-ups: the groin's stays (widened by half a second), only the hips' turned down goes.
+        assertEquals(listOf(9_500L..30_500L), FoundMath.keep(listOf(groin, hips), 60_000, CatalogMath.CLOSE_UPS, down, v.key))
+        // Both turned down: nothing.
+        val both = FoundMath.set(down, v.key, groin, up = false, scenes = listOf(0, 0, 0, 0, 0))
+        assertTrue(FoundMath.keep(listOf(groin, hips), 60_000, CatalogMath.CLOSE_UPS, both, v.key).isEmpty())
     }
 }

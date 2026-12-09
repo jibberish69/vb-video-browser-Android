@@ -96,9 +96,13 @@ object FoundMath {
     fun moved(verdicts: List<Verdict>, from: String, to: String): List<Verdict> =
         if (from == to) verdicts else verdicts.map { if (it.key == from) it.copy(key = to) else it }
 
-    /** ✂ The stretches of [key] turned down with 👎 (their starts), for [CatalogMath.keep]. */
-    fun dropped(verdicts: List<Verdict>, key: String, stretches: List<Stretch>): Set<Long> =
-        stretches.filter { s -> verdictFor(verdicts, key, s)?.up == false }.mapTo(HashSet()) { it.startMs }
+    /**
+     * ✂ Keep the action (or 🎯 only the close-ups, [kinds]) of the video [key]: its [stretches] of
+     * those kinds, less the very ones turned down with 👎 (by kind too: a groin and a hips close-up
+     * can start together, and only the one turned down goes).
+     */
+    fun keep(stretches: List<Stretch>, durationMs: Long, kinds: Set<Kind>, verdicts: List<Verdict>, key: String): List<LongRange> =
+        CatalogMath.keep(stretches.filterNot { verdictFor(verdicts, key, it)?.up == false }, durationMs, kinds = kinds)
 
     /** [stretches] of [key] turned down with 👎, to jump over while watching. */
     fun turnedDown(verdicts: List<Verdict>, key: String, stretches: List<Stretch>): List<Stretch> =
