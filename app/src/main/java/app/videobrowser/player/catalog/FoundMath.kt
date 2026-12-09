@@ -92,6 +92,10 @@ object FoundMath {
         return if (up == null) rest else (rest + Verdict(key, s.startMs, s.endMs, s.kind, up, scenes)).takeLast(max)
     }
 
+    /** [verdicts] with those of the video [from] given to [to] (renamed or moved): they follow it, private or not. */
+    fun moved(verdicts: List<Verdict>, from: String, to: String): List<Verdict> =
+        if (from == to) verdicts else verdicts.map { if (it.key == from) it.copy(key = to) else it }
+
     /** ✂ The stretches of [key] turned down with 👎 (their starts), for [CatalogMath.keep]. */
     fun dropped(verdicts: List<Verdict>, key: String, stretches: List<Stretch>): Set<Long> =
         stretches.filter { s -> verdictFor(verdicts, key, s)?.up == false }.mapTo(HashSet()) { it.startMs }
@@ -125,19 +129,24 @@ object FoundMath {
 
     /**
      * ▶ The parts of an edit of [items], in the order shown, each widened by [padMs] within its
-     * video. One that meets an earlier part of the same video joins that part instead (nothing plays
-     * twice). At most [max] parts.
+     * video. One that meets earlier parts of the same video joins them, all into the first of them
+     * (nothing plays twice, even when it bridges two). At most [max] parts.
      */
     fun parts(items: List<Item>, padMs: Long = PAD_MS, max: Int = MAX_PARTS): List<Part> {
         val out = ArrayList<Part>()
         for (it in items) {
             val d = it.video.durationMs
-            val a = max(0L, it.stretch.startMs - padMs)
-            val b = if (d > 0) min(d, it.stretch.endMs + padMs) else it.stretch.endMs + padMs
+            var a = max(0L, it.stretch.startMs - padMs)
+            var b = if (d > 0) min(d, it.stretch.endMs + padMs) else it.stretch.endMs + padMs
             if (b <= a) continue
-            val i = out.indexOfFirst { p -> p.video.key == it.video.key && a <= p.endMs && b >= p.startMs }
-            if (i >= 0) out[i] = out[i].let { p -> p.copy(startMs = min(p.startMs, a), endMs = max(p.endMs, b)) }
-            else if (out.size < max) out += Part(it.video, a, b)
+            val meets = out.indices.filter { i -> out[i].video.key == it.video.key && a <= out[i].endMs && b >= out[i].startMs }
+            if (meets.isEmpty()) {
+                if (out.size < max) out += Part(it.video, a, b)
+                continue
+            }
+            for (i in meets) { a = min(a, out[i].startMs); b = max(b, out[i].endMs) }
+            out[meets.first()] = out[meets.first()].copy(startMs = a, endMs = b)
+            for (i in meets.drop(1).asReversed()) out.removeAt(i)
         }
         return out
     }

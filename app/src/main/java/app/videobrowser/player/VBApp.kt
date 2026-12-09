@@ -31,6 +31,9 @@ class VBApp : Application() {
             app.videobrowser.player.player.PlayQueue.relocate(from, to, private)
             app.videobrowser.player.player.MainBatch.relocate(from, to)
             app.videobrowser.player.edits.Exports.relocate(from, to, private)
+            // 🔎 What was found in it, and its 👍 / 👎, follow it under its new name.
+            app.videobrowser.player.catalog.Catalog.relocate(this, from.key, to.key)
+            app.videobrowser.player.catalog.Taste.relocate(from, to)
         }
         app.videobrowser.player.data.Store.privacyHook = {
             app.videobrowser.player.ui.ContinueWidget.update(this)

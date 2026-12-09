@@ -248,4 +248,19 @@ class CatalogTest {
         assertEquals(listOf("close-up", "groin"), clips.first().tags)
         assertEquals(listOf("action"), FoundMath.tagsOf(Kind.ACTION))
     }
+
+    @Test fun aStretchBridgingTwoPartsJoinsThemAllAndVerdictsFollowARename() {
+        val v = video("a.mp4", 1, durationMs = 60_000)
+        // Two close-ups of the groin and, between them, one of the hips touching both (listed longest first).
+        val items = listOf(
+            FoundMath.Item(v, st(0, 10_000, Kind.CLOSE_GENITALS)),
+            FoundMath.Item(v, st(12_000, 22_000, Kind.CLOSE_GENITALS)),
+            FoundMath.Item(v, st(9_000, 13_000, Kind.CLOSE_HIPS)),
+        )
+        assertEquals("one part: nothing plays twice", listOf(0L to 22_300L), FoundMath.parts(items, padMs = 300).map { it.startMs to it.endMs })
+        // ✏ Renamed: its verdicts go with it, the others stay.
+        val none = listOf(0L, 0L, 0L, 0L, 0L)
+        val vs = listOf(FoundMath.Verdict("old|1", 0, 10_000, Kind.ACTION, false, none), FoundMath.Verdict("other|1", 0, 10_000, Kind.ACTION, true, none))
+        assertEquals(listOf("new|1", "other|1"), FoundMath.moved(vs, "old|1", "new|1").map { it.key })
+    }
 }

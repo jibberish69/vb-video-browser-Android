@@ -2435,6 +2435,50 @@ class ScreensTest {
         }
     }
 
+    @Test fun foundListsAPrivateFoldersVideosAndFollowsARename() {
+        grant()
+        Robolectric.setupContentProvider(FakeDocs::class.java, "fake.docs")
+        val folder = "content://fake.docs/tree/primary%3AHidden/document/primary%3AHidden%2F"
+        val inFolder = VideoRef(folder + "a.mp4", "a.mp4", 7_000_000, durationMs = 60_000, modified = 5)
+        val gone = VideoRef(folder + "gone.mp4", "gone.mp4", 8_000_000, durationMs = 60_000, modified = 4)
+        val renamed = inFolder.copy(uri = folder + "b.mp4", name = "b.mp4")
+        val groin = CatalogMath.Stretch(10_000, 20_000, CatalogMath.Kind.CLOSE_GENITALS)
+        fun looks() = (0 until 60).map { i -> CatalogMath.Look(i * 1000L, 0.9f, if (i in 10 until 20) 0.4f else 0f, 0f, faceOnly = false) }
+        FakeDocs.present.clear()
+        FakeDocs.present += inFolder.uri
+        Catalog.save(app, inFolder.key, looks())
+        Catalog.save(app, gone.key, looks())
+        try {
+            Prefs.foundVerdicts = ""; Taste.resetForTest()
+            // Found in a folder added to the private area (a document, not in Android's media index).
+            Store.setPrivate(listOf(inFolder, gone), true)
+            Privacy.setPin("2468")
+            Privacy.unlock()
+            val priv = open(Robolectric.buildActivity(FoundActivity::class.java, FoundActivity.intent(app, private = true)))
+            idle(); idle()
+            assertEquals("the folder's video is listed, the one gone from it isn't", listOf(inFolder.key), priv.shownForTest().map { it.video.key })
+            priv.finish()
+
+            // 👎 while it was an ordinary video; then hidden, and renamed in the private area.
+            Store.setPrivate(listOf(inFolder), false)
+            Taste.judge(app, inFolder, groin, up = false)
+            assertEquals(10_000L, Taste.evidence(app, fresh = true)[TasteMath.Scene.CLOSE_GENITALS]!!.dislikedMs)
+            Store.setPrivate(listOf(inFolder), true)
+            Store.relocate(inFolder, renamed, private = true)
+            idle()
+            // Its 👎 and what was found follow it: still private, so nothing is learned from it.
+            assertEquals(listOf(renamed.key), Taste.verdicts().map { it.key })
+            assertEquals(0L, Taste.evidence(app, fresh = true)[TasteMath.Scene.CLOSE_GENITALS]!!.dislikedMs)
+            assertNotNull(Catalog.looks(app, renamed.key))
+            assertNull(Catalog.looks(app, inFolder.key))
+        } finally {
+            Catalog.forget(app, inFolder.key); Catalog.forget(app, gone.key); Catalog.forget(app, renamed.key)
+            FakeDocs.present.clear()
+            Prefs.foundVerdicts = ""
+            Taste.resetForTest()
+        }
+    }
+
     @Test fun severalVideosAreLookedThroughOneAfterAnotherAndTheirCloseUpsSavedInOneTap() {
         grant()
         val (realDetector, realFrames) = Catalog.detector to Catalog.frames
@@ -7886,6 +7930,18 @@ class ScreensTest {
         val a = open(Robolectric.buildActivity(SettingsActivity::class.java))
         idle()
         shot(a, "10-settings")
+    }
+
+    /** A stand-in for a folder added to the private area: its documents, there or gone. */
+    class FakeDocs : ContentProvider() {
+        companion object { val present = HashSet<String>() }
+        override fun onCreate() = true
+        override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor =
+            MatrixCursor(arrayOf("document_id")).apply { if (uri.toString() in present) addRow(arrayOf<Any>(uri.lastPathSegment ?: "")) }
+        override fun getType(uri: Uri): String = "video/mp4"
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
     }
 
     /** A stand-in for Android's media index, with made-up pictures for thumbnails. */

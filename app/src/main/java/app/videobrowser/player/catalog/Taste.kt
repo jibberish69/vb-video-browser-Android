@@ -98,6 +98,19 @@ object Taste {
         evidenceAt = 0
     }
 
+    /**
+     * ✏ A video was renamed or moved ([Store.relocate]): its 👍 and 👎 follow it under its new key,
+     * so a private one's stay out of learning, and an ordinary one's keep counting.
+     */
+    fun relocate(from: VideoRef, to: VideoRef) {
+        if (from.key == to.key) return
+        val now = FoundMath.moved(verdicts(), from.key, to.key)
+        if (now == verdicts) return
+        verdicts = now
+        Prefs.foundVerdicts = FoundMath.encode(now)
+        evidenceAt = 0
+    }
+
     /** [ref]'s stretches turned down with 👎 in 🔎 Found (empty when it wasn't looked through, or is private). */
     fun turnedDown(c: Context, ref: VideoRef): List<CatalogMath.Stretch> {
         if (Store.isPrivate(ref.key)) return emptyList()

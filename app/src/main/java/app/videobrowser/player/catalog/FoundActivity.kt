@@ -223,13 +223,17 @@ class FoundActivity : VBActivity() {
             val phone = runCatching { if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList() }.getOrDefault(emptyList())
             val phoneUris = phone.mapTo(HashSet()) { it.uri }
             fun stillThere(r: VideoRef): Boolean = when {
-                r.isRemote -> true
+                r.isRemote || r.uri in phoneUris -> true
                 r.uri.startsWith("file:") -> runCatching { File(Uri.parse(r.uri).path ?: "").isFile }.getOrDefault(false)
-                else -> r.uri in phoneUris
+                // A document (a folder added to the private area, a file opened from another app): still there if it can be read.
+                r.uri.startsWith("content:") -> runCatching {
+                    app.contentResolver.query(Uri.parse(r.uri), null, null, null, null)?.use { it.moveToFirst() } == true
+                }.getOrDefault(false)
+                else -> false
             }
-            val candidates = if (private) saved.filter { stillThere(it) } else phone + saved.filter { it.isRemote }
-            val found = candidates.filter { it.durationMs > 0 }.distinctBy { it.key }.mapNotNull { r ->
-                runCatching { Catalog.stretches(app, r) }.getOrNull()?.let { r to it }
+            // Those looked through first (a file of VB Player's own each); then whether each is still there.
+            val found = (if (private) saved else phone + saved).filter { it.durationMs > 0 }.distinctBy { it.key }.mapNotNull { r ->
+                runCatching { Catalog.stretches(app, r) }.getOrNull()?.takeIf { stillThere(r) }?.let { r to it }
             }
             runOnUiThread {
                 if (gen != loads || isDestroyed) return@runOnUiThread
