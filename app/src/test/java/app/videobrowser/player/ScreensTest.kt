@@ -2816,6 +2816,10 @@ class ScreensTest {
         tap(right, t0 + 400)
         tap(right, t0 + 700)
         assertEquals("+30 s", tile.bubbleText())
+        // ⏩ Shown as the ripple on that side (not the old bubble), and gone a moment after the last tap.
+        assertEquals("+30 s", tile.rippleShown())
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1_000))
+        assertEquals(null, tile.rippleShown())
         tap(viewport.width * 0.1f, t0 + 3000)
         tap(viewport.width * 0.1f, t0 + 3150)
         assertEquals("−10 s", tile.bubbleText())
