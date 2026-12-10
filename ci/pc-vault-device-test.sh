@@ -57,6 +57,7 @@ import json
 import subprocess
 import sys
 from pcvault_crypto import open_container
+from vault_gui import saved_clip_choices
 from pcvault_storage import VaultStore
 
 root, job = Path(sys.argv[1]), sys.argv[2]
@@ -72,6 +73,11 @@ for item, name in ((original_id, "original"), (master_id, "master")):
     with store.path_for(item).open("rb") as encrypted, output.open("wb") as media:
         ident, meta = open_container(key, encrypted, media)
     assert ident.hex() == item and meta["size"] == output.stat().st_size
+    if name == "original":
+        choices = saved_clip_choices(meta)
+        assert len(choices) == 1, "Expected just the enabled Android clip"
+        label, start, end = choices[0]
+        assert "Acceptance clip" in label and (start, end) == (1250, 3750), "PC clip times differ from the Android selection"
 assert (root / "original.mp4").read_bytes() == fixture, "PC vault lost or changed the original"
 master = root / "master.mp4"
 info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(master)]))
