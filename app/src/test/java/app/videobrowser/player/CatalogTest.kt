@@ -89,6 +89,17 @@ class CatalogTest {
         assertTrue(s.none { it.kind == Kind.BREAK })
     }
 
+    @Test fun anOlderScanCannotExtendAStretchPastTheNewVideoEnd() {
+        val looks = (0 until 20).map { i ->
+            val active = i < 8 || i in 11..16
+            Look(i * 1000L, if (active) 0.9f else 0f, 0f, if (active) 0.4f else 0f, false)
+        }
+        assertEquals(listOf(CatalogMath.Stretch(0, 5_500, Kind.ACTION), CatalogMath.Stretch(0, 5_500, Kind.CLOSE_HIPS)),
+            CatalogMath.stretches(looks, durationMs = 5_500))
+        assertTrue("a scan with no samples left says nothing about the shorter video",
+            CatalogMath.stretches(looks.drop(6), durationMs = 5_500).isEmpty())
+    }
+
     @Test fun theBandUnderTheBarShowsActionThenCloseUpsAndLeavesBreaksBare() {
         val s = listOf(
             CatalogMath.Stretch(0, 10_000, Kind.BREAK),

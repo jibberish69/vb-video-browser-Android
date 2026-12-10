@@ -107,14 +107,15 @@ object TasteMath {
      */
     fun skipStretches(looks: List<Look>, scenes: List<Scene>, stepMs: Long, durationMs: Long, skip: Set<Scene>, minMs: Long = 4000): List<Stretch> {
         if (skip.isEmpty()) return emptyList()
+        val samples = CatalogMath.samplesBeforeEnd(looks, durationMs)
         val out = ArrayList<Stretch>()
         var from = -1L
-        for (i in looks.indices) {
+        for (i in samples.indices) {
             val inside = scenes[i] in skip
-            if (inside && from < 0) from = looks[i].atMs
-            if (!inside && from >= 0) { out += Stretch(from, looks[i].atMs, Kind.BREAK); from = -1 }
+            if (inside && from < 0) from = samples[i].atMs
+            if (!inside && from >= 0) { out += Stretch(from, samples[i].atMs, Kind.BREAK); from = -1 }
         }
-        if (from >= 0) out += Stretch(from, min(durationMs, looks.last().atMs + stepMs).coerceAtLeast(from), Kind.BREAK)
+        if (from >= 0) out += Stretch(from, min(durationMs, samples.last().atMs + stepMs), Kind.BREAK)
         return out.filter { it.lengthMs >= minMs }
     }
 

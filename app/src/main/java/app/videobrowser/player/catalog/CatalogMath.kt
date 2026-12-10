@@ -43,6 +43,19 @@ object CatalogMath {
     /** How far apart the looks are: once a second, less often in long videos (at most about 2,400 looks). */
     fun step(durationMs: Long): Long = maxOf(1000L, (durationMs / 2400 + 999) / 1000 * 1000)
 
+    internal data class ScanTiming(val stepMs: Long, val durationMs: Long)
+
+    internal fun scanTiming(looks: List<Look>, durationMs: Long): ScanTiming {
+        val stepMs = if (looks.size >= 2) (looks[1].atMs - looks[0].atMs).coerceAtLeast(1) else step(durationMs)
+        // The last sample may cover only part of an interval. Estimate its end only for a source of unknown duration.
+        val endMs = if (durationMs > 0) durationMs else (looks.lastOrNull()?.atMs ?: 0L) + stepMs
+        return ScanTiming(stepMs, endMs)
+    }
+
+    /** A saved scan may include samples from a longer version of this video. */
+    internal fun samplesBeforeEnd(looks: List<Look>, endMs: Long): List<Look> =
+        if (looks.isNotEmpty() && looks.last().atMs >= endMs) looks.takeWhile { it.atMs < endMs } else looks
+
     val CLOSE_UPS = setOf(Kind.CLOSE_GENITALS, Kind.CLOSE_HIPS)
 
     /**
@@ -178,17 +191,16 @@ object CatalogMath {
      * Where [on] holds, with hysteresis: it starts at [start] or more and goes on until it falls
      * below [stop]. Runs shorter than [minMs] go; gaps up to [gapMs] are bridged.
      */
-    fun runs(looks: List<Look>, stepMs: Long, endMs: Long, value: (Look) -> Float, start: Float, stop: Float, minMs: Long, gapMs: Long): List<Pair<Long, Long>> {
-        if (looks.isEmpty()) return emptyList()
-        val v = smooth(looks.map(value))
+    private fun runs(samples: List<Look>, stepMs: Long, endMs: Long, value: (Look) -> Float, start: Float, stop: Float, minMs: Long, gapMs: Long): List<Pair<Long, Long>> {
+        val v = smooth(samples.map(value))
         val raw = ArrayList<Pair<Long, Long>>()
         var from = -1L
-        for (i in looks.indices) {
+        for (i in samples.indices) {
             val inside = if (from >= 0) v[i] >= stop else v[i] >= start
-            if (inside && from < 0) from = looks[i].atMs
-            if (!inside && from >= 0) { raw += from to looks[i].atMs; from = -1 }
+            if (inside && from < 0) from = samples[i].atMs
+            if (!inside && from >= 0) { raw += from to samples[i].atMs; from = -1 }
         }
-        if (from >= 0) raw += from to min(endMs, looks.last().atMs + stepMs)
+        if (from >= 0) raw += from to min(endMs, samples.last().atMs + stepMs)
         val merged = ArrayList<Pair<Long, Long>>()
         for (r in raw) {
             val last = merged.lastOrNull()
@@ -205,7 +217,9 @@ object CatalogMath {
         looks: List<Look>, durationMs: Long, stepMs: Long = 1000,
         minActionMs: Long = 4000, gapMs: Long = 3000, closeArea: Float = 0.25f, minCloseMs: Long = 2000,
     ): List<Stretch> {
-        val action = runs(looks, stepMs, durationMs, { it.nudity }, 0.5f, 0.3f, minActionMs, gapMs)
+        val samples = samplesBeforeEnd(looks, durationMs)
+        if (samples.isEmpty()) return emptyList()
+        val action = runs(samples, stepMs, durationMs, { it.nudity }, 0.5f, 0.3f, minActionMs, gapMs)
         val out = ArrayList<Stretch>()
         var at = 0L
         for ((a, b) in action) {
@@ -213,9 +227,9 @@ object CatalogMath {
             out += Stretch(a, b, Kind.ACTION)
             at = b
         }
-        if (durationMs - at > 0 && looks.isNotEmpty()) out += Stretch(at, durationMs, Kind.BREAK)
-        runs(looks, stepMs, durationMs, { if (it.genitals >= closeArea) 1f else 0f }, 0.5f, 0.5f, minCloseMs, stepMs + 1).forEach { out += Stretch(it.first, it.second, Kind.CLOSE_GENITALS) }
-        runs(looks, stepMs, durationMs, { if (it.hips >= closeArea) 1f else 0f }, 0.5f, 0.5f, minCloseMs, stepMs + 1).forEach { out += Stretch(it.first, it.second, Kind.CLOSE_HIPS) }
+        if (durationMs > at) out += Stretch(at, durationMs, Kind.BREAK)
+        runs(samples, stepMs, durationMs, { if (it.genitals >= closeArea) 1f else 0f }, 0.5f, 0.5f, minCloseMs, stepMs + 1).forEach { out += Stretch(it.first, it.second, Kind.CLOSE_GENITALS) }
+        runs(samples, stepMs, durationMs, { if (it.hips >= closeArea) 1f else 0f }, 0.5f, 0.5f, minCloseMs, stepMs + 1).forEach { out += Stretch(it.first, it.second, Kind.CLOSE_HIPS) }
         return out.sortedWith(compareBy({ it.startMs }, { it.kind.ordinal }))
     }
 

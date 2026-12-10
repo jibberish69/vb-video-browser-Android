@@ -24,9 +24,12 @@ object Taste {
         Prefs.ready && !Prefs.incognito && !Store.isPrivate(ref.key) && !ref.uri.startsWith("android.resource:")
 
     /** A scanned video's looks, the scene of each and how far apart they are. */
-    class Scenes(val looks: List<Look>, val scenes: List<Scene>, val stepMs: Long, val durationMs: Long)
+    class Scenes(val looks: List<Look>, val scenes: List<Scene>, val stepMs: Long, val durationMs: Long) {
+        fun tally(fromMs: Long, toMs: Long): LongArray =
+            TasteMath.tally(looks, scenes, stepMs, fromMs, minOf(toMs, durationMs))
+    }
 
-    /** Scenes by video, for the videos playing now (several at once in the grid): the looks they were made from, and them. */
+    /** The original scan and the scenes within the current video, for the videos playing now. */
     private val scenesCache = object : LinkedHashMap<String, Pair<List<Look>, Scenes>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<List<Look>, Scenes>>?) = size > 24
     }
@@ -35,11 +38,15 @@ object Taste {
     fun scenesOf(c: Context, ref: VideoRef): Scenes? {
         val looks = Catalog.looks(c, ref.key) ?: return null
         if (looks.isEmpty()) return null
-        scenesCache[ref.key]?.takeIf { it.first === looks }?.let { return it.second }
-        val stretches = Catalog.stretches(c, ref) ?: return null
-        val step = if (looks.size >= 2) (looks[1].atMs - looks[0].atMs).coerceAtLeast(1) else CatalogMath.step(ref.durationMs)
-        val d = ref.durationMs.coerceAtLeast(looks.last().atMs + step)
-        return Scenes(looks, TasteMath.scenes(looks, stretches), step, d).also { scenesCache[ref.key] = looks to it }
+        val timing = CatalogMath.scanTiming(looks, ref.durationMs)
+        scenesCache[ref.key]?.let { (scan, cached) ->
+            if (scan === looks && cached.durationMs == timing.durationMs && cached.stepMs == timing.stepMs) return cached
+        }
+        val samples = CatalogMath.samplesBeforeEnd(looks, timing.durationMs)
+        if (samples.isEmpty()) return null
+        val stretches = CatalogMath.stretches(samples, timing.durationMs, timing.stepMs)
+        return Scenes(samples, TasteMath.scenes(samples, stretches), timing.stepMs, timing.durationMs)
+            .also { scenesCache[ref.key] = looks to it }
     }
 
     fun watching(): Map<Scene, Evidence> = watching ?: TasteMath.decode(Prefs.taste).also { watching = it }
@@ -48,7 +55,7 @@ object Taste {
     fun record(c: Context, ref: VideoRef, seen: TasteMath.Seen) {
         if (!counts(ref)) return
         val s = scenesOf(c, ref) ?: return
-        val ms = TasteMath.tally(s.looks, s.scenes, s.stepMs, seen.fromMs, seen.toMs)
+        val ms = s.tally(seen.fromMs, seen.toMs)
         val sum = ms.sum()
         if (sum <= 0) return
         watching = TasteMath.add(watching(), ms, seen.skipped)
@@ -72,7 +79,7 @@ object Taste {
     fun ratings(c: Context): Map<Scene, Evidence> {
         val rated = Store.allClips(private = false, withOff = true).filter { it.clip.rating > 0 && counts(it.video) }.mapNotNull { cr ->
             val s = scenesOf(c, cr.video) ?: return@mapNotNull null
-            cr.clip.rating to TasteMath.tally(s.looks, s.scenes, s.stepMs, cr.clip.start, cr.clip.end)
+            cr.clip.rating to s.tally(cr.clip.start, cr.clip.end)
         }
         val judged = if (!Prefs.ready || Prefs.incognito) emptyList() else verdicts().filter { !Store.isPrivate(it.key) }
         return TasteMath.ratings(rated + FoundMath.ratings(judged))
@@ -91,7 +98,7 @@ object Taste {
         if (Store.isPrivate(ref.key)) return
         // How much of each scene it holds, worked out now: it still counts if the video goes later.
         val sc = scenesOf(c, ref)
-        val ms = sc?.let { TasteMath.tally(it.looks, it.scenes, it.stepMs, s.startMs, s.endMs).toList() } ?: List(TasteMath.SCENES.size) { 0L }
+        val ms = sc?.tally(s.startMs, s.endMs)?.toList() ?: List(TasteMath.SCENES.size) { 0L }
         val now = FoundMath.set(verdicts(), ref.key, s, up, ms)
         verdicts = now
         Prefs.foundVerdicts = FoundMath.encode(now)
@@ -166,7 +173,7 @@ object Taste {
     /** The scene most of [fromMs] to [toMs] of [ref] is. */
     fun sceneIn(c: Context, ref: VideoRef, fromMs: Long, toMs: Long): Scene? {
         val s = scenesOf(c, ref) ?: return null
-        val ms = TasteMath.tally(s.looks, s.scenes, s.stepMs, fromMs, toMs)
+        val ms = s.tally(fromMs, toMs)
         val i = ms.indices.maxByOrNull { ms[it] } ?: return null
         return if (ms[i] > 0) TasteMath.SCENES[i] else null
     }
