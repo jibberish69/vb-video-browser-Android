@@ -18,7 +18,7 @@ On Android, open VB Player’s real private area, then PC vault. Create the key 
 
 ## Cut directly on the PC
 
-Unlock the vault and select a video. Use **Find by name or ID** to search or narrow the list to vault videos, registered PC sources, or finished masters. Choose **Make a cut…** and enter the start and end in seconds or clock time. For example, `1:03.250` means one minute and 3.250 seconds. The PC keeps the source and saves an encrypted master and a smaller encrypted phone copy. The window selects the finished master.
+Unlock the vault and select a video. Use **Find by name or ID** to search or narrow the list to vault videos, registered PC sources, or finished masters. Choose **Make a cut…** and enter the start and end in seconds or clock time. For example, `1:03.250` means one minute and 3.250 seconds. For a vault video exported from VB Player, select an enabled clip from **Saved phone clip** to fill in both times. You can adjust either time before rendering. The list uses the clips included with that export. The PC keeps the source and saves an encrypted master and a smaller encrypted phone copy. The window selects the finished master.
 
 Select **Save encrypted phone copy…** to put the verified `.vbv` on a USB drive or another folder. On the phone, open **Private → PC vault → Edit a video on the PC… → Import an encrypted PC video from a folder**. Both devices must use the same vault key. This also works for completed cuts requested over Wi-Fi. To create a regular MP4, select **Save master as MP4…** and confirm the export.
 

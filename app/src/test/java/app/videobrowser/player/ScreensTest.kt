@@ -127,6 +127,7 @@ import app.videobrowser.player.ui.StatsActivity
 import app.videobrowser.player.ui.DuplicatesActivity
 import app.videobrowser.player.player.Gesture
 import app.videobrowser.player.player.PracticePlan
+import app.videobrowser.player.player.StatsMath
 import app.videobrowser.player.ui.Walkthroughs
 import app.videobrowser.player.ui.Tips
 import app.videobrowser.player.ui.Coach
@@ -1608,15 +1609,19 @@ class ScreensTest {
         Store.addPlayTime(ref(2), 90 * 60_000L)
         Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
         Store.addMark(ref(1), 30_000)
+        val days = Store.dayTotals()
+        assertEquals("The daily buckets exclude private viewing", 55 * 60_000L, days.values.sum())
+        val dayBeforeOpen = StatsMath.day(System.currentTimeMillis())
         val a = open(Robolectric.buildActivity(StatsActivity::class.java))
+        val dayAfterOpen = StatsMath.day(System.currentTimeMillis())
         idle()
         shot(a, "95-watch-stats")
         val t = treeText(a.window.decorView)
-        // Play time is split at midnight: just after it, only the minutes since count as today.
-        val sinceMidnight = java.time.Duration.between(java.time.LocalDate.now().atStartOfDay(), java.time.LocalDateTime.now()).toMinutes()
-        val today = minOf(50L, sinceMidnight) + minOf(5L, sinceMidnight)
-        assertTrue(t, t.contains("Today: $today min") || t.contains("Today: ${today + 1} min") || t.contains("Today: ${today - 1} min"))
-        assertTrue(t.contains("In all: 55 min"))
+        // The screen can open across midnight, when either day can be the one it displayed.
+        val expectedLabels = setOf(dayBeforeOpen, dayAfterOpen).map { "Today: ${StatsMath.said(days[it] ?: 0L)}" }
+        val today = (named(a, "stats:today") as TextView).text.toString()
+        assertTrue("Expected one of $expectedLabels, saw $today", today in expectedLabels)
+        assertTrue(t.contains("Last 7 days: 55 min · In all: 55 min"))
         assertTrue("most watched first", treeText(named(a, "stats:top0")!!).contains(ref(0).name))
         assertTrue(!t.contains(ref(2).name) && !t.contains("2 h"))
         assertTrue(treeText(named(a, "stats:saved")!!).contains("✂ 1 clip · 📍 1 mark"))

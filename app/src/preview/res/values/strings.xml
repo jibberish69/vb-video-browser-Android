@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">VB Player Caption Preview</string>
-    <string name="widget_label">VB Player Caption Preview: continue watching</string>
+    <string name="app_name">VB Player Vault Preview</string>
+    <string name="widget_label">VB Player Vault Preview: continue watching</string>
     <string name="gallery_access_explanation">This preview has its own private library. If you allow gallery access, it can show gallery videos marked hidden in your other player. Use a test copy when trying edits.</string>
 </resources>

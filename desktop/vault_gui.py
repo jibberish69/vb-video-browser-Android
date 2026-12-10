@@ -64,7 +64,7 @@ def parse_time(text):
     fields = text.strip().split(":")
     if len(fields) > 3 or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,3})?", fields[-1]):
         raise ValueError("Enter seconds, minutes:seconds, or hours:minutes:seconds, with up to three decimal places.")
-    if any(not re.fullmatch(r"[0-9]{1,9}", part) for part in fields[:-1]):
+    if any(not re.fullmatch(r"[0-9]{1,12}", part) for part in fields[:-1]):
         raise ValueError("Each part of a clock time must be numeric.")
     whole, _, fraction = fields[-1].partition(".")
     parts = [int(field) for field in fields[:-1]] + [int(whole)]
@@ -76,6 +76,36 @@ def parse_time(text):
     return seconds * 1000 + int(fraction.ljust(3, "0"))
 
 
+def clock_time(ms):
+    seconds, fraction = divmod(ms, 1000)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    clock = f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+    return f"{clock}.{fraction:03}"
+
+
+def saved_clip_choices(metadata):
+    clips = metadata.get("clips")
+    if not isinstance(clips, list):
+        return []
+    duration = metadata.get("durationMs")
+    choices = []
+    for index, clip in enumerate(clips, 1):
+        if not isinstance(clip, dict) or clip.get("on", True) is False:
+            continue
+        start, end = clip.get("start"), clip.get("end")
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= (1 << 53):
+            continue
+        if type(duration) is int and duration > 0 and end > duration:
+            continue
+        title = clip.get("name")
+        name = "".join(c if c.isprintable() else " " for c in title[:120]).strip() if isinstance(title, str) else ""
+        name = name or f"Clip {index}"
+        label = f"{name}  ({clock_time(start)} to {clock_time(end)})"
+        choices.append((label, start, end))
+    return choices
+
+
 def filter_catalog(rows, query, kind):
     terms = query.casefold().split()
     return [row for row in rows if (kind == "All types" or kind == row[0])
@@ -83,24 +113,39 @@ def filter_catalog(rows, query, kind):
 
 
 class CutDialog(simpledialog.Dialog):
-    def __init__(self, parent, source_title):
+    def __init__(self, parent, source_title, choices=()):
         self.source_title = source_title
+        self.choices = choices
         super().__init__(parent, title="Make a vault cut")
 
     def body(self, frame):
         ttk.Label(frame, text=self.source_title, wraplength=400).grid(row=0, column=0, columnspan=2, sticky="w", pady=4)
-        ttk.Label(frame, text="Start").grid(row=1, column=0, sticky="w")
-        ttk.Label(frame, text="End").grid(row=2, column=0, sticky="w")
+        if self.choices:
+            ttk.Label(frame, text="Saved phone clip").grid(row=1, column=0, sticky="w")
+            self.clip_box = ttk.Combobox(frame, state="readonly", width=38,
+                                         values=[label for label, _, _ in self.choices])
+            self.clip_box.grid(row=1, column=1, sticky="ew", padx=8, pady=3)
+            self.clip_box.bind("<<ComboboxSelected>>", self.use_clip)
+        ttk.Label(frame, text="Start").grid(row=2, column=0, sticky="w")
+        ttk.Label(frame, text="End").grid(row=3, column=0, sticky="w")
         self.start = ttk.Entry(frame)
         self.start.insert(0, "0")
-        self.start.grid(row=1, column=1, padx=8, pady=3)
+        self.start.grid(row=2, column=1, padx=8, pady=3)
         self.end = ttk.Entry(frame)
-        self.end.grid(row=2, column=1, padx=8, pady=3)
+        self.end.grid(row=3, column=1, padx=8, pady=3)
         ttk.Label(frame, text="Use seconds or a clock time such as 1:03.250.").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=4)
+            row=4, column=0, columnspan=2, sticky="w", pady=4)
         ttk.Label(frame, text="The vault keeps an encrypted master and phone copy.").grid(
-            row=4, column=0, columnspan=2, sticky="w")
+            row=5, column=0, columnspan=2, sticky="w")
         return self.end
+
+    def use_clip(self, _event):
+        index = self.clip_box.current()
+        if index >= 0:
+            _, start, end = self.choices[index]
+            for field, value in ((self.start, start), (self.end, end)):
+                field.delete(0, tk.END)
+                field.insert(0, clock_time(value))
 
     def validate(self):
         try:
@@ -397,10 +442,24 @@ class VaultWindow:
         self.task("Stopping receiver after active transfers and cuts finish…", stop, stopped)
 
     def make_cut(self):
-        _, ident = self.selected()
+        kind, ident = self.selected()
         if not ident or not self.store:
             return
-        dialog = CutDialog(self.root, self.names.get(ident, "Selected video"))
+        if kind == "PC source":
+            self.choose_cut(ident, [])
+            return
+        store = self.store
+        def read_clips():
+            with store.path_for(ident).open("rb") as source:
+                return saved_clip_choices(read_metadata(store.key, source))
+        def opened(choices):
+            if not self.closing and self.store is store:
+                self.status.set("Choose the range to cut.")
+                self.choose_cut(ident, choices)
+        self.task("Reading saved clip times…", read_clips, opened)
+
+    def choose_cut(self, ident, choices):
+        dialog = CutDialog(self.root, self.names.get(ident, "Selected video"), choices)
         if dialog.result is None:
             return
         start, end = dialog.result

@@ -55,20 +55,73 @@ object PcVaultExport {
         return android.util.Base64.encodeToString(tag, android.util.Base64.NO_WRAP)
     }
 
-    /** Resolves a verified upload against the current unlocked real vault. Use off the UI thread. */
-    fun lastSource(context: Context, key: ByteArray, base: String, fileId: String): VideoRef? {
-        if (!Privacy.unlocked || Privacy.decoy) return null
-        val server = PcVaultExport.base(base) ?: return null
-        val prefs = context.getSharedPreferences("pcvault", Context.MODE_PRIVATE).all
-        val fingerprint = VaultCrypto.fingerprint(key)
-        if (prefs["lastSent_" + fingerprint] != fileId) return null
-        val expected = prefs["lastSource_" + fingerprint] as? String ?: return null
-        val net = VaultCrypto.netKey(key)
-        val match = Store.all(private = true).firstOrNull {
-            sourceTag(net, server, fileId, it.ref) == expected
-        }?.ref ?: return null
-        return match.takeIf { Privacy.unlocked && !Privacy.decoy && Store.isPrivateUri(it.uri) }
+    data class UploadedSource(val id: String, val ref: VideoRef)
+
+    private const val RECENT_LIMIT = 24
+    private val fileIdPattern = Regex("[0-9a-f]{32}")
+    private data class Receipt(val id: String, val proof: String, val localTag: String)
+
+    private fun receiptHistory(values: Map<String, *>, fingerprint: String): List<Receipt> {
+        val history = mutableListOf<Receipt>()
+        val raw = values["recentSources_$fingerprint"] as? String
+        val rows = raw?.let { runCatching { JSONArray(it) }.getOrNull() }
+        if (rows != null) {
+            for (i in 0 until minOf(rows.length(), RECENT_LIMIT)) {
+                val row = rows.optJSONArray(i) ?: continue
+                val id = row.optString(0)
+                if (fileIdPattern.matches(id)) history.add(Receipt(id, row.optString(1), row.optString(2)))
+            }
+        }
+        // Older installations saved one receipt. It can still be matched to the correct PC
+        // using its original proof, even though it predates the local lookup tag.
+        val oldId = values["lastSent_$fingerprint"] as? String
+        val oldProof = values["lastSource_$fingerprint"] as? String
+        if (oldId != null && oldProof != null && fileIdPattern.matches(oldId) && history.none { it.id == oldId }) {
+            history.add(0, Receipt(oldId, oldProof, ""))
+        }
+        return history
     }
+
+    /** Call only after the PC confirms the complete encrypted upload. No names or URIs are persisted. */
+    @Synchronized
+    internal fun rememberConfirmed(context: Context, key: ByteArray, server: String, fileId: String, ref: VideoRef) {
+        val prefs = context.getSharedPreferences("pcvault", Context.MODE_PRIVATE)
+        val fingerprint = VaultCrypto.fingerprint(key)
+        val net = VaultCrypto.netKey(key)
+        val latest = Receipt(fileId, sourceTag(net, server, fileId, ref), sourceTag(net, server, "", ref))
+        val rows = JSONArray()
+        val previous = receiptHistory(prefs.all, fingerprint).filter { it.id != fileId }
+        for (receipt in (listOf(latest) + previous).take(RECENT_LIMIT)) {
+            rows.put(JSONArray().put(receipt.id).put(receipt.proof).put(receipt.localTag))
+        }
+        prefs.edit().putString("recentSources_$fingerprint", rows.toString())
+            .putString("lastSent_$fingerprint", latest.id)
+            .putString("lastSource_$fingerprint", latest.proof).apply()
+    }
+
+    /** Matches receipts to this server and the exact files still in the unlocked private area. Use off the UI thread. */
+    fun recentSources(context: Context, key: ByteArray, base: String, fileId: String? = null): List<UploadedSource> {
+        if (!Privacy.unlocked || Privacy.decoy) return emptyList()
+        val server = PcVaultExport.base(base) ?: return emptyList()
+        val prefs = context.getSharedPreferences("pcvault", Context.MODE_PRIVATE)
+        val receipts = receiptHistory(prefs.all, VaultCrypto.fingerprint(key)).filter { fileId == null || it.id == fileId }
+        if (receipts.isEmpty()) return emptyList()
+        val net = VaultCrypto.netKey(key)
+        val refs = Store.all(private = true).map { it.ref }
+        val byTag = refs.associateBy { sourceTag(net, server, "", it) }
+        val found = receipts.mapNotNull { receipt ->
+            val ref = if (receipt.localTag.isEmpty()) {
+                refs.firstOrNull { sourceTag(net, server, receipt.id, it) == receipt.proof }
+            } else {
+                byTag[receipt.localTag]?.takeIf { sourceTag(net, server, receipt.id, it) == receipt.proof }
+            }
+            ref?.takeIf { Store.isPrivateUri(it.uri) }?.let { UploadedSource(receipt.id, it) }
+        }
+        return if (Privacy.unlocked && !Privacy.decoy) found.distinctBy { it.ref.uri } else emptyList()
+    }
+
+    fun lastSource(context: Context, key: ByteArray, base: String, fileId: String): VideoRef? =
+        recentSources(context, key, base, fileId).firstOrNull()?.ref
 
     private fun openVideo(context: Context, ref: VideoRef): InputStream =
         context.contentResolver.openInputStream(Uri.parse(ref.uri)) ?: throw java.io.IOException("can't be read")
@@ -197,10 +250,7 @@ object PcVaultExport {
             val want = VaultCrypto.hex(VaultCrypto.hmac(net, "stored".toByteArray(), fileId))
             if (!java.security.MessageDigest.isEqual(want.toByteArray(), o.optString("proof").lowercase().toByteArray()))
                 throw Refused("the PC vault didn't confirm it stored the video")
-            val fingerprint = VaultCrypto.fingerprint(key)
-            context.getSharedPreferences("pcvault", Context.MODE_PRIVATE).edit()
-                .putString("lastSent_" + fingerprint, idHex)
-                .putString("lastSource_" + fingerprint, sourceTag(net, base, idHex, ref)).apply()
+            rememberConfirmed(context, key, base, idHex, ref)
             return total
         } finally { c.disconnect() }
     }
