@@ -119,6 +119,8 @@ class TasteTest {
         val s = TasteMath.scenes(looks, stretches)
         val skip = TasteMath.skipStretches(looks, s, 1000, 20_000, setOf(Scene.TALK, Scene.CLOSE_HIPS))
         assertEquals(listOf(Stretch(0, 5_000, Kind.BREAK), Stretch(8_000, 12_000, Kind.BREAK)), skip)
+        assertEquals("a shorter video ends during the talking, before the old close-up",
+            listOf(Stretch(0, 4_500, Kind.BREAK)), TasteMath.skipStretches(looks, s, 1000, 4_500, setOf(Scene.TALK, Scene.CLOSE_HIPS)))
         assertTrue("shorter than 4 s plays", TasteMath.skipStretches(looks, s, 1000, 20_000, setOf(Scene.CLOSE_HIPS), minMs = 5_000).isEmpty())
         // Together with the breaks: touching stretches join.
         val all = TasteMath.union(listOf(Stretch(15_000, 20_000, Kind.BREAK)), TasteMath.skipStretches(looks, s, 1000, 20_000, setOf(Scene.ACTION, Scene.CLOSE_HIPS)))

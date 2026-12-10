@@ -2435,6 +2435,46 @@ class ScreensTest {
         }
     }
 
+    @Test fun foundEndsTheLastSampleAtTheVideoEndForPlaybackAndSavedClips() {
+        grant()
+        val video = ref(0).copy(durationMs = 10_500L)
+        FakeMedia.refs = listOf(video)
+        val looks = (0L..10_000L step 1_000L).map { CatalogMath.Look(it, 0.9f, 0f, 0.4f, faceOnly = false) }
+        Catalog.save(app, video.key, looks)
+        try {
+            // The same scan may first be opened before the player learns the duration.
+            val unknown = video.copy(durationMs = 0L)
+            assertEquals(11_000L, Catalog.stretches(app, unknown)!!.single { it.kind == CatalogMath.Kind.CLOSE_HIPS }.endMs)
+            assertEquals(11_000L, Taste.scenesOf(app, unknown)!!.durationMs)
+            assertEquals(video.durationMs, Taste.scenesOf(app, video)!!.durationMs)
+
+            val found = open(Robolectric.buildActivity(FoundActivity::class.java, FoundActivity.intent(app)))
+            idle()
+            assertEquals(video.durationMs, found.shownForTest().single().stretch.endMs)
+            named(found, "found:tile0")!!.performClick()
+            assertEquals(video.durationMs, shadowOf(found).nextStartedActivity.getLongExtra(PlayerActivity.EXTRA_LOOP_END, -1L))
+            named(found, "found:clip0")!!.performClick()
+            assertEquals(video.durationMs, Store.clips(video.key).single().end)
+        } finally {
+            Catalog.forget(app, video.key)
+        }
+    }
+
+    @Test fun foundSceneRatingsCountOnlyTheCurrentVideo() {
+        val video = ref(0).copy(durationMs = 4_500L)
+        // The old scan saw talking again at 5 s, after the current video's final half-second of break.
+        val looks = (0..7).map { i -> CatalogMath.Look(i * 1_000L, 0f, 0f, 0f, faceOnly = i != 4) }
+        Catalog.save(app, video.key, looks)
+        try {
+            Store.addClip(video, 0, 8_000, 1, 5, null)
+            val ratings = Taste.ratings(app)
+            assertEquals(4_000L, ratings.getValue(TasteMath.Scene.TALK).likedMs)
+            assertEquals(500L, ratings.getValue(TasteMath.Scene.BREAK).likedMs)
+        } finally {
+            Catalog.forget(app, video.key)
+        }
+    }
+
     @Test fun foundListsAPrivateFoldersVideosAndFollowsARename() {
         grant()
         Robolectric.setupContentProvider(FakeDocs::class.java, "fake.docs")
