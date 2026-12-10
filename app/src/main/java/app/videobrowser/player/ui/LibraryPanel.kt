@@ -11,6 +11,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -133,6 +134,8 @@ class LibraryPanel(
     private val search: EditText
     /** 🔍 Recent searches, under the search box while it's empty and in use. */
     private val recents: HorizontalScrollView
+    private var recentQueries: List<String> = emptyList()
+    private val recentFocusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ -> paintRecents() }
     private val chips: ChipGroup
     /** 🎓 How do I…?: shown with tutorial mode on. */
     private val howTo: View by lazy {
@@ -217,7 +220,6 @@ class LibraryPanel(
                         return
                     }
                     refresh()
-                    paintRecents()
                 }
             })
             // A long-press on the empty search box opens the private area with a fingerprint (when turned on).
@@ -227,7 +229,6 @@ class LibraryPanel(
                 rememberSearch()
                 true
             }
-            setOnFocusChangeListener { _, _ -> paintRecents() }
         }
         top.addView(search, lp(0, WRAP, 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
         top.addView(context.iconButton(R.drawable.ic_sort, "Sort") { showSort(it) })
@@ -374,6 +375,8 @@ class LibraryPanel(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         Store.addListener(storeListener)
+        viewTreeObserver.addOnGlobalFocusChangeListener(recentFocusListener)
+        paintRecents()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -385,6 +388,7 @@ class LibraryPanel(
     }
 
     override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnGlobalFocusChangeListener(recentFocusListener)
         Store.removeListener(storeListener)
         super.onDetachedFromWindow()
     }
@@ -1302,17 +1306,27 @@ class LibraryPanel(
 
     /** 🔍 Recent searches as chips while the search box is empty and in use; a tap searches again, ✕ forgets them. */
     private fun paintRecents() {
-        val history = if (keepsSearches()) SearchHistory.decode(Prefs.searchHistory) else emptyList()
-        val show = search.hasFocus() && query.isEmpty() && history.isNotEmpty()
-        recents.visibility = if (show) VISIBLE else GONE
-        if (!show) return
+        val usingSearch = search.hasFocus() || recents.hasFocus()
+        val history = if (usingSearch && query.isEmpty() && keepsSearches()) SearchHistory.decode(Prefs.searchHistory) else emptyList()
+        if (history == recentQueries) return
+        recentQueries = history
+        recents.visibility = if (history.isEmpty()) GONE else VISIBLE
         val row = recents.getChildAt(0) as LinearLayout
         row.removeAllViews()
+        if (history.isEmpty()) return
         history.forEachIndexed { i, q ->
-            row.addView(context.pill("🕘 $q") { search.setText(q); search.setSelection(q.length) }.named("lib:recent$i"),
+            row.addView(context.pill("🕘 $q") {
+                search.requestFocus()
+                search.setText(q)
+                search.setSelection(q.length)
+            }.named("lib:recent$i"),
                 lp(WRAP, WRAP).apply { marginEnd = dp(6) })
         }
-        row.addView(context.pill("✕ Clear") { Prefs.searchHistory = ""; paintRecents() }.named("lib:recentClear"))
+        row.addView(context.pill("✕ Clear") {
+            search.requestFocus()
+            Prefs.searchHistory = ""
+            paintRecents()
+        }.named("lib:recentClear"))
     }
 
     /** For tests: the recent searches showing. */
