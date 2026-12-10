@@ -22,6 +22,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import androidx.test.core.app.ActivityScenario
@@ -391,9 +392,7 @@ class DeviceTest {
     @Test fun anEditPlaysItsPartsInOrderAtTheirSpeeds() {
         val red = video("red.mp4")
         val green = video("green.mp4")
-        // The middle part plays 3 s (6 s at 2×): long enough to measure through a hiccup. This is the
-        // run's first test, and Android installs VB Player's start-up profile 5 s in, which can stall
-        // the screen for a few hundred milliseconds (a 1 s part was left with one moment to measure).
+        // The 6-second middle part gives three seconds of playback at 2×.
         val lens = listOf(3_000L, 6_000L, 2_000L)
         val e = Store.saveEdit(Edit(Store.newEditId(), "Mix", listOf(
             EditPart(red, 0, 3_000),
@@ -403,73 +402,65 @@ class DeviceTest {
         val a = player(PlayerActivity.editIntent(ctx, e.id))
         val t = main { a.tiles.single() }
         waitFor("edit playing") { t.player.isPlaying }
-        // Snapshots of which part plays, where in it, and at what speed, each taken at one moment, and
-        // in which time round the edit (it loops).
-        data class Snap(val at: Long, val part: Int, val pos: Long, val playing: Boolean, val speed: Float, val round: Int)
-        val snaps = mutableListOf<Snap>()
+        // First play the edit with its audio track. On the second loop use the player's normal
+        // mute action: the same playlist and video decoder then run without the emulator audio clock.
+        data class Snap(val at: Long, val part: Int, val pos: Long, val playing: Boolean,
+                        val speed: Float, val audio: Boolean)
+        val loops = listOf(mutableListOf<Snap>(), mutableListOf<Snap>())
+        val order = mutableListOf<Int>()
+        var pass = 0
         var greenSeen = false
-        var round = 0
-        val end = SystemClock.uptimeMillis() + 45_000
-        while (SystemClock.uptimeMillis() < end) {
-            val s = main { Snap(SystemClock.uptimeMillis(), t.editIndex(), t.player.currentPosition, t.player.isPlaying, t.player.playbackParameters.speed, round) }
-            if (s.part == 0 && snaps.lastOrNull()?.part == 2) round++
-            snaps += s.copy(round = round)
-            if (!greenSeen && s.part == 1 && s.pos in 300..1_500) greenSeen = near(centreColour(t), colors.getValue("green.mp4"))
-            // Done once it has come round to the first part after the last, twice.
-            if (round == 2) break
-            Thread.sleep(40)
-        }
-        val order = snaps.map { it.part }.fold(mutableListOf<Int>()) { acc, i -> if (acc.lastOrNull() != i) acc += i; acc }
-        // Speeds are measured the second time round. The first is the run's first moments with video:
-        // the emulator is still settling after starting (other apps busy, VB Player's code checked as it
-        // is first used, its start-up profile installed), and the screen stood still for up to 2.4 s
-        // at a time in the middle part (CI run on 650e17a: measured 1.5× for 2×).
-        fun inside(s: Snap, part: Int) = s.round == 1 && s.part == part && s.playing && s.pos in 250..(lens[part] - 250)
-        // Each moment (one snapshot to the next) inside a part.
-        fun moments(part: Int) = snaps.zipWithNext().filter { (a, b) -> inside(a, part) && inside(b, part) }
-        // Where the video's time stood still for a while. On the emulator the sound output now and
-        // then runs dry ("underrun" in the log), and the video's time, which follows the sound, waits
-        // for it: that says nothing about the part's speed. Short stops are kept: the player's clock
-        // runs a little ahead and then waits for the sound, so they are part of how fast it plays.
-        fun stalls(part: Int): List<List<Pair<Snap, Snap>>> {
-            val out = mutableListOf<List<Pair<Snap, Snap>>>()
-            var run = mutableListOf<Pair<Snap, Snap>>()
-            fun close() { if (run.sumOf { (a, b) -> b.at - a.at } >= STALL_MS) out += run }
-            for (m in moments(part)) {
-                val still = m.second.pos <= m.first.pos
-                if (still && (run.isEmpty() || run.last().second === m.first)) {
-                    run.add(m)
-                } else {
-                    close()
-                    run = if (still) mutableListOf(m) else mutableListOf()
+        val deadline = SystemClock.uptimeMillis() + 45_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val s = main {
+                Snap(SystemClock.uptimeMillis(), t.editIndex(), t.player.currentPosition,
+                    t.player.isPlaying, t.player.playbackParameters.speed,
+                    t.player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO))
+            }
+            if (s.part != order.lastOrNull()) {
+                val wrapped = order.lastOrNull() == 2 && s.part == 0
+                order += s.part
+                if (wrapped) {
+                    pass++
+                    if (pass == loops.size) break
+                    main {
+                        assertTrue("first loop played with sound enabled", a.isAudible(t))
+                        a.toggleSound(t)
+                    }
                 }
             }
-            close()
-            return out
+            loops[pass] += s
+            if (pass == 0 && !greenSeen && s.part == 1 && s.pos in 300..3_000) {
+                greenSeen = near(centreColour(t), colors.getValue("green.mp4"))
+            }
+            Thread.sleep(40)
         }
-        // How fast the video's own time goes by in a part, against the clock (2.0 = twice as fast).
-        fun rate(part: Int): Double {
-            val stalled = stalls(part).flatten().toSet()
-            val counted = moments(part).filter { it !in stalled }
-            val clock = counted.sumOf { (a, b) -> b.at - a.at }
-            if (clock < 300) return -1.0
-            return counted.sumOf { (a, b) -> b.pos - a.pos }.toDouble() / clock
+
+        assertEquals("both loops play each part in order", listOf(0, 1, 2, 0, 1, 2, 0), order)
+        assertTrue("the audible middle part shows the green video", greenSeen)
+        val speeds = listOf(1f, 2f, 1f)
+        for ((index, expected) in speeds.withIndex()) {
+            val audible = loops.first().filter { it.part == index && it.audio && it.playing && it.pos in 250..(lens[index] - 250) }
+            assertTrue("part $index has audible samples at ${expected}×",
+                audible.size >= 2 && audible.all { it.speed == expected })
+            val advanced = audible.last().pos - audible.first().pos
+            assertTrue("part $index advances with sound", advanced >= 300)
+            log("audible part $index: $advanced ms of media in ${audible.last().at - audible.first().at} ms")
         }
-        fun stalledMs(part: Int) = stalls(part).flatten().sumOf { (a, b) -> b.at - a.at }
-        fun stoodStill(part: Int) = moments(part).filter { (a, b) -> b.pos <= a.pos }.sumOf { (a, b) -> b.at - a.at }
-        val middle = snaps.filter { inside(it, 1) }
-        val last = snaps.filter { inside(it, 2) }
-        log("edit: parts $order, speeds ${middle.map { it.speed }.distinct()} / ${last.map { it.speed }.distinct()}, " +
-            "rates ${rate(1)} / ${rate(2)}, stood still ${stoodStill(1)} / ${stoodStill(2)} ms " +
-            "(left out as the sound running dry: ${stalledMs(1)} / ${stalledMs(2)} ms), green=$greenSeen")
-        // Each part's moments, for a look when it fails: clock ms : video ms.
-        for (p in 1..2) log("edit part $p: " + moments(p).joinToString(" ") { (a, b) -> "${b.at - a.at}:${b.pos - a.pos}" })
-        assertEquals("in order, then round again, twice", listOf(0, 1, 2, 0, 1, 2, 0), order.take(7))
-        assertTrue("the middle part shows the green video", greenSeen)
-        assertTrue("the middle part is set to 2×: ${middle.map { it.speed }}", middle.isNotEmpty() && middle.all { it.speed == 2f })
-        assertTrue("the last part is set back to 1×: ${last.map { it.speed }}", last.isNotEmpty() && last.all { it.speed == 1f })
-        assertEquals("the middle part plays twice as fast", 2.0, rate(1), 0.5)
-        assertEquals("the last part at its own speed", 1.0, rate(2), 0.35)
+        // Measure elapsed media against elapsed wall time over each interior span, including any
+        // temporary stalls. A stalled audio output can stretch video wall time at any configured speed.
+        for (index in 1..2) {
+            val samples = loops.last().filter { it.part == index && it.pos in 250..(lens[index] - 250) }
+            val expected = speeds[index]
+            assertTrue("part $index is muted and set to ${expected}×",
+                samples.size >= 2 && samples.all { !it.audio && it.speed == expected })
+            val elapsed = samples.last().at - samples.first().at
+            assertTrue("enough time to measure part $index", elapsed >= 300L)
+            val advanced = samples.last().pos - samples.first().pos
+            val rate = advanced.toDouble() / elapsed
+            log("muted part $index: $advanced ms of media in $elapsed ms (${rate}×)")
+            assertEquals("part $index plays at ${expected}×", expected.toDouble(), rate, if (index == 1) 0.5 else 0.35)
+        }
     }
 
     /** Makes a video file from [e] with the exporter itself, and waits for it. */
@@ -1799,8 +1790,4 @@ class DeviceTest {
         else -> ""
     }
 
-    private companion object {
-        /** The video's time standing still this long is the sound running dry, not the player's clock settling. */
-        const val STALL_MS = 150L
-    }
 }
