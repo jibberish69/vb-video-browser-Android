@@ -51,10 +51,11 @@ object CatalogUi {
         }.start()
     }
 
-    /** 🏷 Each close-up of [ref] as a clip in the categories close-up and groin or hips (none twice). */
+    /** 🏷 Each close-up of [ref] as a clip in the categories close-up and groin or hips (none twice, none turned down with 👎). */
     fun saveCloseUps(ref: VideoRef, s: List<CatalogMath.Stretch>): Int {
         val existing = Store.clips(ref.key).map { it.start..it.end }
-        val made = CatalogMath.closeUpClips(s, existing)
+        val down = if (Store.isPrivate(ref.key)) emptyList() else FoundMath.turnedDown(Taste.verdicts(), ref.key, s)
+        val made = CatalogMath.closeUpClips(s.filterNot { it in down }, existing)
         made.forEach { c ->
             val clip = Store.addClip(ref, c.startMs, c.endMs, 1, 0, null)
             Store.updateClip(ref.key, clip.copy(tags = c.tags))
@@ -120,6 +121,10 @@ object CatalogUi {
         if (closeUps > 0) b.setPositiveButton("🏷 Save all close-ups as clips") { _, _ ->
             closeUpsSaved(a, found.sumOf { (r, s) -> saveCloseUps(r, s) })
         }
+        // 🔎 Everything found, in every video looked through, in one list.
+        if (found.isNotEmpty()) b.setNeutralButton("🔎 See them") { _, _ ->
+            a.startActivity(FoundActivity.intent(a, private = videos.any { Store.isPrivate(it.key) }))
+        }
         b.setNegativeButton("Close", null)
         return shown(a, b.create())
     }
@@ -161,12 +166,12 @@ object CatalogUi {
         }
         rows += "🗑 Forget what watching taught" to {
             shown(a, AlertDialog.Builder(a).setTitle("Forget what watching taught?")
-                .setMessage("The time watched and skipped is cleared. Star ratings stay on their clips and still count; your own choices stay.")
+                .setMessage("The time watched and skipped is cleared. Star ratings stay on their clips and still count, and so do 👍 and 👎 in 🔎 Found; your own choices stay.")
                 .setPositiveButton("Forget") { _, _ -> Taste.forget(); showTaste(a) }
                 .setNegativeButton("Cancel", null).create())
         }
         val head = android.widget.TextView(a).apply {
-            text = "🧠 What you usually skip\n\nLearned on this phone from videos looked through with 🔎: the time you watch or jump over each kind of scene, and clips you rate (4–5 ★ for, 1–2 ★ against). " +
+            text = "🧠 What you usually skip\n\nLearned on this phone from videos looked through with 🔎: the time you watch or jump over each kind of scene, clips you rate (4–5 ★ for, 1–2 ★ against), and 👍 or 👎 in 🔎 Found. " +
                 "A scene is judged after ${app.videobrowser.player.util.Format.dur(TasteMath.MIN_EVIDENCE_MS)} of it; skipped ${(TasteMath.SKIP_SHARE * 100).toInt()} % of the time or more counts as usually skipped. " +
                 "Not the private area's, and nothing while watch history is off. Tap a scene to decide yourself."
             textSize = 14f

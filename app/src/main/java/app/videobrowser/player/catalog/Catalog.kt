@@ -86,6 +86,20 @@ object Catalog {
     /** Forgets what was found (the video was deleted, or is to be scanned again). */
     fun forget(c: Context, key: String) { read.remove(key); notYet -= key; file(c, key).delete() }
 
+    /**
+     * ✏ The video [from] was renamed or moved to [to]: what was found in it follows it (unless the
+     * video it now is was looked through itself). Main thread, as [Store.relocate]'s listeners are.
+     */
+    fun relocate(c: Context, from: String, to: String) {
+        if (from == to) return
+        val old = file(c, from)
+        if (!old.exists() || file(c, to).exists()) return
+        if (!old.renameTo(file(c, to))) return
+        read.remove(from)?.let { read[to] = it }
+        notYet -= to
+        notYet += from
+    }
+
     /** One look per [stepMs] through [ref]; [onChange] runs on the main thread as it goes and when done. */
     fun scan(c: Context, ref: VideoRef, onChange: (Scan) -> Unit): Scan {
         current?.takeIf { it.key == ref.key && !it.done && !it.cancelled }?.let { running ->

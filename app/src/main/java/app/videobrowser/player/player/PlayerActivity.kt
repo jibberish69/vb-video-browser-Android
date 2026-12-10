@@ -515,6 +515,22 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }
         val asked = IntentCompat.getParcelableArrayListExtra(i, EXTRA_REFS, VideoRef::class.java) ?: return false
         if (asked.isEmpty()) return false
+        // ✂ An edit made elsewhere (🔎 Found's ▶), not saved yet: opened to check, like ✂ Keep the action.
+        val starts = i.getLongArrayExtra(EXTRA_DRAFT_STARTS)
+        val ends = i.getLongArrayExtra(EXTRA_DRAFT_ENDS)
+        if (starts != null && ends != null) {
+            if (starts.size != asked.size || ends.size != asked.size) return false
+            val parts = asked.indices.filter { allowed(asked[it]) && ends[it] > starts[it] }.map { EditPart(asked[it], starts[it], ends[it]) }
+            if (parts.isEmpty()) { refusePrivate(); return true }
+            val name = EditPlan.freeName(i.getStringExtra(EXTRA_DRAFT_NAME)?.takeIf { it.isNotBlank() } ?: "Found", takenEditNames(), "found")
+            val tile = addTile()
+            tile.openEdit(Edit(Store.newEditId(), name, parts), atMs = 0, draft = true)
+            paintAllSound()
+            root.post { if (!isDestroyed && tile.mode == VideoTile.Mode.EDIT) onEdit(tile) }
+            val videos = parts.distinctBy { it.video.key }.size
+            Toast.makeText(this, "✂ ${parts.size} part${if (parts.size == 1) "" else "s"} from $videos video${if (videos == 1) "" else "s"}. Check it, then ⋯ → Save the edit as a video file", Toast.LENGTH_LONG).show()
+            return true
+        }
         val refs = asked.filter { allowed(it) }
         if (refs.isEmpty()) { refusePrivate(); return true }
         // 📃 A playlist: one tile, each video whole, one after another, round and round.
@@ -754,6 +770,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         val learnedLine = if (learned.isEmpty()) "" else
             "\n\n🧠 You usually skip ${app.videobrowser.player.util.Format.dur(learned.sumOf { it.lengthMs })} of it" +
             (if (Prefs.skipLearned) " (skipped as it plays)" else " (turn on skipping below)")
+        val down = app.videobrowser.player.catalog.Taste.turnedDown(this, ref).size
+        val downLine = if (down == 0) "" else "\n\n👎 $down part${if (down == 1) "" else "s"} turned down in 🔎 Found: left out of ✂ Keep the action"
         // What can be done with it, as a list (one tap each), under what was found.
         val choices = ArrayList<Pair<String, () -> Unit>>()
         if (action.isNotEmpty()) choices += "✂ Keep the action (the breaks taken out)" to { keepAction(tile, ref, s) }
@@ -766,8 +784,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             Toast.makeText(this, if (Prefs.skipBreaks) "⏭ Breaks are skipped as videos play (where they were looked through)" else "⏭ Breaks play as they are", Toast.LENGTH_SHORT).show()
         }
         choices += "🧠 What you usually skip (learned from your skips and ★)" to { app.videobrowser.player.catalog.CatalogUi.showTaste(this); Unit }
+        choices += "🔎 Found in all your videos: close-ups, action" to {
+            startActivity(app.videobrowser.player.catalog.FoundActivity.intent(this, private = isPrivate))
+        }
         val head = android.widget.TextView(this).apply {
-            text = "🔎 What's in this video\n\n$summary$learnedLine"
+            text = "🔎 What's in this video\n\n$summary$learnedLine$downLine"
             textSize = 16f
             val p = (20 * resources.displayMetrics.density).toInt()
             setPadding(p, p, p, p / 2)
@@ -784,8 +805,14 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
      */
     internal fun keepAction(tile: VideoTile, ref: VideoRef, s: List<app.videobrowser.player.catalog.CatalogMath.Stretch>, closeUps: Boolean = false) {
         val kinds = if (closeUps) app.videobrowser.player.catalog.CatalogMath.CLOSE_UPS else setOf(CatalogKind.ACTION)
-        val keep = app.videobrowser.player.catalog.CatalogMath.keep(s, ref.durationMs, kinds = kinds)
-        if (keep.isEmpty()) return
+        // 👎 Turned down in 🔎 Found: left out.
+        val verdicts = if (Store.isPrivate(ref.key)) emptyList() else app.videobrowser.player.catalog.Taste.verdicts()
+        val keep = app.videobrowser.player.catalog.FoundMath.keep(s, ref.durationMs, kinds, verdicts, ref.key)
+        if (keep.isEmpty()) {
+            if (app.videobrowser.player.catalog.FoundMath.turnedDown(verdicts, ref.key, s.filter { it.kind in kinds }).isNotEmpty())
+                Toast.makeText(this, "👎 Every part was turned down in 🔎 Found: nothing left to keep", Toast.LENGTH_LONG).show()
+            return
+        }
         if (clipPanel.tile === tile) hideClips()
         val name = EditPlan.uniqueName(ref.name.substringBeforeLast('.'), takenEditNames(), if (closeUps) "close-ups" else "action")
         val e = Edit(Store.newEditId(), name, keep.map { EditPart(ref, it.first, it.last) })
@@ -2608,6 +2635,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         const val EXTRA_MARK_REMOVE = "markRemove"
         const val EXTRA_EDIT = "edit"
         const val EXTRA_EDIT_AT = "editAt"
+        /** ✂ An edit not saved yet: its name, and each part's start and end (its video is the same place in [EXTRA_REFS]). */
+        const val EXTRA_DRAFT_NAME = "draftName"
+        const val EXTRA_DRAFT_STARTS = "draftStarts"
+        const val EXTRA_DRAFT_ENDS = "draftEnds"
         const val EXTRA_PRACTICE = "practice"
 
         /** 👆 VB Player's own practice video, with the gesture practice over it. */
@@ -2631,6 +2662,21 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 .apply {
                     c.clip.zoom?.let { z -> putExtra(EXTRA_ZOOM_S, z.s).putExtra(EXTRA_ZOOM_X, z.x).putExtra(EXTRA_ZOOM_Y, z.y) }
                 }
+
+        /** 🔎 Loops [startMs] to [endMs] of [ref] (a found stretch, not saved as a clip), round and round. */
+        fun partIntent(context: Context, ref: VideoRef, startMs: Long, endMs: Long, label: String): Intent =
+            intent(context, listOf(ref))
+                .putExtra(EXTRA_LOOP_START, startMs)
+                .putExtra(EXTRA_LOOP_END, endMs)
+                .putExtra(EXTRA_LOOP_TIMES, -1)
+                .putExtra(EXTRA_LOOP_LABEL, label)
+
+        /** ✂ An edit of [parts] (not saved yet), called [name], opened to check before saving it. */
+        fun draftIntent(context: Context, name: String, parts: List<EditPart>): Intent =
+            intent(context, parts.map { it.video })
+                .putExtra(EXTRA_DRAFT_NAME, name)
+                .putExtra(EXTRA_DRAFT_STARTS, parts.map { it.start }.toLongArray())
+                .putExtra(EXTRA_DRAFT_ENDS, parts.map { it.end }.toLongArray())
 
         /** 🎬 Plays a saved edit. */
         /** Plays an edit, from [atMs] into it. */
