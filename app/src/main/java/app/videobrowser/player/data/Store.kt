@@ -183,6 +183,8 @@ object Store {
         val snapshot = synchronized(this) {
             if (writeBlocked) return
             val target = file ?: return
+            // 💾 A timeline whose video now measures shorter than its parts would stop every save: mend it first.
+            healEdits()
             val text = try {
                 Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin)
             } catch (failure: PersistenceException) {
@@ -915,18 +917,66 @@ object Store {
      * the selected document is invalid. Callers must not create/truncate a destination first.
      */
     @Synchronized
-    fun backupText(withPrivate: Boolean): String {
+    fun backupText(withPrivate: Boolean): String = backup(withPrivate).text
+
+    /** 💾 A backup and what had to be done to make it: timelines mended, and any that still couldn't go in (by name). */
+    class Backup(val text: String, val mended: Int, val leftOut: List<String>)
+
+    /**
+     * 💾 The backup, mending first what would stop it: a timeline part (or caption) reaching past
+     * the length last recorded for its video means that record is out of date, so the record is
+     * raised to cover it. A timeline that still can't be written is left out and named, instead
+     * of the whole backup failing.
+     */
+    @Synchronized
+    fun backup(withPrivate: Boolean): Backup {
         blockedProblem?.let { lastError = it; throw PersistenceException(it) }
+        val mended = healEdits()
         val recs = records.filter { withPrivate || it.key !in privateKeys }
-        val eds = edits.values.filter { withPrivate || !isPrivateEdit(it) }
+        val all = edits.values.filter { withPrivate || !isPrivateEdit(it) }
+        val left = all.filter { editProblem(it) != null }
+        val eds = all - left.toSet()
         val lists = playlists.values.filter { withPrivate || (!it.private && it.videos.none { v -> v.key in privateKeys }) }
-        return try {
+        val text = try {
             Codec.encode(recs, if (withPrivate) privateKeys else emptySet(), eds, lists, days)
         } catch (failure: PersistenceException) {
             lastError = failure.problem
             throw failure
         }
+        return Backup(text, mended, left.map { it.name })
     }
+
+    /**
+     * 💾 Mends timelines whose parts or captions reach past the length recorded for their video
+     * (the record is out of date: the part was made on the video itself). Only that recorded
+     * length changes, never the parts. How many timelines were mended.
+     */
+    @Synchronized
+    internal fun healEdits(): Int {
+        var n = 0
+        for ((id, e) in edits.entries.toList()) {
+            var changed = false
+            val parts = e.parts.map { p ->
+                val known = p.video.durationMs
+                val reach = maxOf(p.end, p.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
+                if (known > 0 && reach > known) { changed = true; p.copy(video = p.video.copy(durationMs = reach)) } else p
+            }
+            if (changed) { edits[id] = e.copy(parts = parts); n++ }
+        }
+        return n
+    }
+
+    /** 💾 What a backup holds, read back the way a restore reads it (nothing is changed here). Null if it can't be read. */
+    fun inspect(text: String): BackupContents? = try {
+        val st = stage(text)
+        BackupContents(
+            videos = st.records.size, privateVideos = st.records.keys.count { it in st.privateKeys },
+            clips = st.records.values.sumOf { it.clips.size }, marks = st.records.values.sumOf { it.marks.size },
+            edits = st.edits.size, playlists = st.playlists.size,
+        )
+    } catch (_: Exception) { null }
+
+    class BackupContents(val videos: Int, val privateVideos: Int, val clips: Int, val marks: Int, val edits: Int, val playlists: Int)
 
     @Synchronized
     fun backupCount(withPrivate: Boolean) = BackupCount(
