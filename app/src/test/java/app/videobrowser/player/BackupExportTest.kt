@@ -140,4 +140,37 @@ class BackupExportTest {
         assertTrue(dialogText(), dialogText().contains("private area's records are NOT in it"))
         assertEquals(false, out.readText().contains("Private 1"))
     }
+
+    @Test fun aLockWhileThePickerIsOpenIsHonouredAndTheBackupUnlockEnds() {
+        seed()
+        Privacy.setPin("2468"); Privacy.unlock()
+        val a = settings()
+        a.window.decorView.findNamed("settings:backup")!!.performClick(); idle()
+        val asked = shadowOf(a).nextStartedActivityForResult
+        // The screen goes off while the picker is open.
+        Privacy.lock()
+        val out = File(app.cacheDir, "locked-meanwhile.json").apply { delete(); createNewFile() }
+        shadowOf(a).receiveResult(asked.intent, Activity.RESULT_OK, Intent().setData(Uri.fromFile(out))); idle()
+        assertTrue(dialogText(), dialogText().contains("The private area locked"))
+        (org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick(); idle()
+        assertEquals("nothing private written without unlocking again", false, out.readText().contains("Private 1"))
+        assertTrue(out.length() > 0)
+    }
+
+    @Test fun anUnlockForTheBackupIsClosedWhenItsDone() {
+        seed()
+        Privacy.setPin("2468")
+        val a = settings()
+        // As "Unlock and include it" does once the PIN is right.
+        Privacy.unlock()
+        val f = a.javaClass.getDeclaredField("unlockedForBackup").apply { isAccessible = true }
+        f.setBoolean(a, true)
+        a.javaClass.getDeclaredField("backupPrivate").apply { isAccessible = true }.setBoolean(a, true)
+        a.window.decorView.findNamed("settings:backup")!!.performClick(); idle()
+        val asked = shadowOf(a).nextStartedActivityForResult
+        val out = File(app.cacheDir, "with-private.json").apply { delete(); createNewFile() }
+        shadowOf(a).receiveResult(asked.intent, Activity.RESULT_OK, Intent().setData(Uri.fromFile(out))); idle()
+        assertTrue(out.readText().contains("Private 1"))
+        assertEquals("locked again after the backup", false, Privacy.unlocked)
+    }
 }

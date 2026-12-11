@@ -60,8 +60,37 @@ class SettingsActivity : VBActivity() {
      * private area's records go in when it was unlocked for this (asked before the file is picked).
      */
     private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri == null) return@registerForActivityResult
-        val withPrivate = backupPrivate && !Privacy.decoy
+        inPicker = false
+        if (uri == null) { endBackupUnlock(); return@registerForActivityResult }
+        // Asked for the private area, but it locked meanwhile (the screen went off): unlocked again first, or left out.
+        if (backupPrivate && (!Privacy.unlocked || Privacy.decoy)) {
+            val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔒 The private area locked")
+                .setMessage("Unlock it again to include its records, or save the backup without them.")
+                .setPositiveButton("🔒 Unlock") { _, _ -> Unlock.open(this) { unlockedForBackup = true; writeBackup(uri, true) } }
+                .setNegativeButton("Without it") { _, _ -> writeBackup(uri, false) }
+                .setCancelable(false).create()
+            PrivacyDialogs.protect(d, this); d.show()
+            return@registerForActivityResult
+        }
+        writeBackup(uri, backupPrivate)
+    }
+
+    /** Opened for this backup only: closed again once it's done (Settings isn't a private screen that would lock it). */
+    private var unlockedForBackup = false
+    private var inPicker = false
+
+    private fun endBackupUnlock() {
+        if (unlockedForBackup) { unlockedForBackup = false; Privacy.lock() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Left while it was open for a backup (not for the file picker): locked, as leaving a private screen would.
+        if (!inPicker && !isChangingConfigurations) endBackupUnlock()
+    }
+
+    private fun writeBackup(uri: android.net.Uri, wantPrivate: Boolean) {
+        val withPrivate = wantPrivate && Privacy.unlocked && !Privacy.decoy
         val result = runCatching {
             val b = Store.backup(withPrivate)
             val bytes = b.text.toByteArray()
@@ -72,6 +101,7 @@ class SettingsActivity : VBActivity() {
             val got = Store.inspect(String(back, Charsets.UTF_8)) ?: error("The file written can't be read back as a backup")
             b to got
         }
+        endBackupUnlock()
         result.onSuccess { (b, got) -> backupSaved(b, got, withPrivate) }.onFailure { e ->
             // Nothing usable there: the empty file Android made is taken away again where it allows.
             runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) }
@@ -99,11 +129,12 @@ class SettingsActivity : VBActivity() {
     /** 💾 Saves a backup: the private area is unlocked first if there is one, so its records go in too. */
     private fun startBackup() {
         val name = "VB Player backup ${java.time.LocalDate.now()}.json"
-        if (!Privacy.hasPin() || (Privacy.unlocked && !Privacy.decoy)) { backupPrivate = Privacy.unlocked && !Privacy.decoy; saveBackup.launch(name); return }
+        fun pick() { inPicker = true; saveBackup.launch(name) }
+        if (!Privacy.hasPin() || (Privacy.unlocked && !Privacy.decoy)) { backupPrivate = Privacy.unlocked && !Privacy.decoy; pick(); return }
         val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("💾 Include the private area?")
             .setMessage("Its clips, marks, playlists and timelines go in only after unlocking it.")
-            .setPositiveButton("🔒 Unlock and include it") { _, _ -> Unlock.open(this) { backupPrivate = !Privacy.decoy; saveBackup.launch(name) } }
-            .setNegativeButton("Without it") { _, _ -> backupPrivate = false; saveBackup.launch(name) }
+            .setPositiveButton("🔒 Unlock and include it") { _, _ -> Unlock.open(this) { unlockedForBackup = true; backupPrivate = !Privacy.decoy; pick() } }
+            .setNegativeButton("Without it") { _, _ -> backupPrivate = false; pick() }
             .create()
         PrivacyDialogs.protect(d, this); d.show()
     }
