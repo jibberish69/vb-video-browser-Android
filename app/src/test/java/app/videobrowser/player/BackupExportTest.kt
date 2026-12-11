@@ -189,4 +189,26 @@ class BackupExportTest {
         b.javaClass.getDeclaredMethod("endBackupUnlock").apply { isAccessible = true }.invoke(b)
         assertEquals("locked again", false, Privacy.unlocked)
     }
+
+    @Test fun aLongStayAwayInThePickerLocksTheBackupUnlock() {
+        seed()
+        Privacy.setPin("2468")
+        val c = Robolectric.buildActivity(SettingsActivity::class.java).setup(); idle()
+        val a = c.get()
+        Privacy.unlock()
+        a.javaClass.getDeclaredField("unlockedForBackup").apply { isAccessible = true }.setBoolean(a, true)
+        a.javaClass.getDeclaredField("backupPrivate").apply { isAccessible = true }.setBoolean(a, true)
+        a.window.decorView.findNamed("settings:backup")!!.performClick(); idle()
+        val asked = shadowOf(a).nextStartedActivityForResult
+        // The picker covers Settings; Home is pressed and the phone left on, for longer than a system screen is allowed.
+        c.pause().stop()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(Privacy.SYSTEM_SCREEN_MS + 1_000))
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(Privacy.SYSTEM_SCREEN_MS + 1_000))
+        c.start().resume()
+        val out = File(app.cacheDir, "late.json").apply { delete(); createNewFile() }
+        shadowOf(a).receiveResult(asked.intent, Activity.RESULT_OK, Intent().setData(Uri.fromFile(out))); idle()
+        assertEquals(false, Privacy.unlocked)
+        assertTrue(dialogText(), dialogText().contains("The private area locked"))
+        assertEquals(0L, out.length())
+    }
 }

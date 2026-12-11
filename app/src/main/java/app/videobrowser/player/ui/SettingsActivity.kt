@@ -53,6 +53,7 @@ class SettingsActivity : VBActivity() {
         // Recreated with the picker open (turned sideways): it still knows the unlock is its own to close.
         outState.putBoolean("unlockedForBackup", unlockedForBackup)
         outState.putBoolean("inPicker", inPicker)
+        outState.putLong("pickerSince", pickerSince)
     }
 
     /** 💾 Whether the backup being saved takes in the private area (decided when 💾 was tapped, after unlocking). */
@@ -64,6 +65,7 @@ class SettingsActivity : VBActivity() {
      */
     private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
         inPicker = false
+        pickerTookTooLong()
         if (uri == null) { endBackupUnlock(); return@registerForActivityResult }
         // Asked for the private area, but it locked meanwhile (the screen went off): unlocked again first, or left out.
         if (backupPrivate && (!Privacy.unlocked || Privacy.decoy)) {
@@ -86,10 +88,24 @@ class SettingsActivity : VBActivity() {
         if (unlockedForBackup) { unlockedForBackup = false; Privacy.lock() }
     }
 
+    /** When the file picker was opened with the area unlocked for the backup (0: not now). */
+    private var pickerSince = 0L
+
     override fun onStop() {
         super.onStop()
         // Left while it was open for a backup (not for the file picker): locked, as leaving a private screen would.
         if (!inPicker && !isChangingConfigurations) endBackupUnlock()
+        else if (inPicker && unlockedForBackup && pickerSince == 0L) pickerSince = android.os.SystemClock.elapsedRealtime()
+    }
+
+    /** Away in the picker longer than a system screen is allowed (as Privacy.Guard allows): locked, asked again. */
+    private fun pickerTookTooLong(): Boolean {
+        val since = pickerSince
+        pickerSince = 0L
+        if (!unlockedForBackup || since == 0L) return false
+        if (android.os.SystemClock.elapsedRealtime() - since < maxOf(Prefs.lockAfterMs, Privacy.SYSTEM_SCREEN_MS)) return false
+        endBackupUnlock()
+        return true
     }
 
     private fun writeBackup(uri: android.net.Uri, wantPrivate: Boolean) {
@@ -186,6 +202,7 @@ class SettingsActivity : VBActivity() {
         backupPrivate = savedInstanceState?.getBoolean("backupPrivate") ?: false
         unlockedForBackup = savedInstanceState?.getBoolean("unlockedForBackup") ?: false
         inPicker = savedInstanceState?.getBoolean("inPicker") ?: false
+        pickerSince = savedInstanceState?.getLong("pickerSince") ?: 0L
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)
