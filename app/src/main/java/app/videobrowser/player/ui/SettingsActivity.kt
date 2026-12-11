@@ -50,6 +50,9 @@ class SettingsActivity : VBActivity() {
         super.onSaveInstanceState(outState)
         outState.putInt("backupInterval", backupInterval)
         outState.putBoolean("backupPrivate", backupPrivate)
+        // Recreated with the picker open (turned sideways): it still knows the unlock is its own to close.
+        outState.putBoolean("unlockedForBackup", unlockedForBackup)
+        outState.putBoolean("inPicker", inPicker)
     }
 
     /** 💾 Whether the backup being saved takes in the private area (decided when 💾 was tapped, after unlocking). */
@@ -181,6 +184,8 @@ class SettingsActivity : VBActivity() {
         super.onCreate(savedInstanceState)
         backupInterval = savedInstanceState?.getInt("backupInterval", 1) ?: 1
         backupPrivate = savedInstanceState?.getBoolean("backupPrivate") ?: false
+        unlockedForBackup = savedInstanceState?.getBoolean("unlockedForBackup") ?: false
+        inPicker = savedInstanceState?.getBoolean("inPicker") ?: false
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)

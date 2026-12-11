@@ -173,4 +173,20 @@ class BackupExportTest {
         assertTrue(out.readText().contains("Private 1"))
         assertEquals("locked again after the backup", false, Privacy.unlocked)
     }
+
+    @Test fun aBackupUnlockSurvivesTurningThePhoneWhileThePickerIsOpen() {
+        seed()
+        Privacy.setPin("2468")
+        val c = Robolectric.buildActivity(SettingsActivity::class.java).setup(); idle()
+        val a = c.get()
+        Privacy.unlock()
+        a.javaClass.getDeclaredField("unlockedForBackup").apply { isAccessible = true }.setBoolean(a, true)
+        a.javaClass.getDeclaredField("backupPrivate").apply { isAccessible = true }.setBoolean(a, true)
+        a.window.decorView.findNamed("settings:backup")!!.performClick(); idle()
+        // Turned sideways with the picker open; then the picker is cancelled.
+        val b = c.recreate().get(); idle()
+        assertEquals(true, b.javaClass.getDeclaredField("unlockedForBackup").apply { isAccessible = true }.getBoolean(b))
+        b.javaClass.getDeclaredMethod("endBackupUnlock").apply { isAccessible = true }.invoke(b)
+        assertEquals("locked again", false, Privacy.unlocked)
+    }
 }
