@@ -26,8 +26,8 @@ android {
         applicationId = "app.videobrowser.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 73
-        versionName = "4.17.0"
+        versionCode = 80
+        versionName = "4.20.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -44,7 +44,7 @@ android {
 
     buildTypes {
         create("preview") {
-            applicationIdSuffix = ".vaultpreview417"
+            applicationIdSuffix = ".recoverypreview420"
             // Coexists with the signed release and earlier previews, whose debug keys may differ.
             // Each package has its own vault, UID, and key.
             signingConfig = signingConfigs.getByName("debug")

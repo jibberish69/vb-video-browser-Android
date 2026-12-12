@@ -21,10 +21,11 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("💾", "Check a backup in Settings before restoring. See new clips, cuts and timelines, review missing videos, and choose whether to keep both versions of changed items."),
+        Line("🔒", "Moving players? Keep the old app installed. Import encrypted originals in PC vault first. Then restore your library JSON. A zero-byte file has no saved records."),
+        Line("🖥", "Play a received video in VB PC Vault on your laptop. The desktop cut window shows duration and remembers your choice of 720p or 1080p for phone copies."),
         Line("🖥", "Cut on PC: choose a recent upload to this PC, then pick a saved clip or enter your own times. The Windows companion can also cut directly from a clip included with an encrypted video."),
         Line("🔎", "Found: everything the scene finder found in every video looked through, in one list (Clips → 🔎 Found). Close-ups of the groin or hips, or the action, the newest videos or the longest first. Tap one to play it round and round."),
-        Line("▶", "Play these in a row: the close-ups (or the action) shown, one after another, as an edit to check and save as a video. 🏷 Save these as clips keeps them as clips."),
-        Line("👍", "More like this / Less like this on each one teaches what you like, like stars on a clip. One turned down with 👎 is left out of ✂ Keep the action and of saved close-ups, and skipped while watching with 🧠 skipping on. Not in the private area."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {

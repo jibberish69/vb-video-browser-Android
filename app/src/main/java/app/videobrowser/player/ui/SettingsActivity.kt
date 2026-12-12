@@ -9,6 +9,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.R
+import app.videobrowser.player.data.BackupWriter
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.ScheduledBackup
 import app.videobrowser.player.data.Store
@@ -49,50 +50,215 @@ class SettingsActivity : VBActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("backupInterval", backupInterval)
+        outState.putBoolean("backupPrivate", backupPrivate)
+        // Recreated with the picker open (turned sideways): it still knows the unlock is its own to close.
+        outState.putBoolean("unlockedForBackup", unlockedForBackup)
+        outState.putBoolean("inPicker", inPicker)
+        outState.putLong("pickerSince", pickerSince)
     }
 
-    /** 💾 Writes the backup to the file picked (the private area's too only while it's unlocked). */
+    private val export by lazy { androidx.lifecycle.ViewModelProvider(this)[ManualBackup::class.java] }
+    private val savingBackup get() = inPicker || export.busy
+    private var backupProgress: AlertDialog? = null
+    private var lockedBackupPrompt: AlertDialog? = null
+    private val backupResolver get() = applicationContext.contentResolver
+    private var backupPrivate = false
+    private var unlockedForBackup = false
+    private var inPicker = false
+    private var pickerSince = 0L
+    private val pickerTimer = android.os.Handler(android.os.Looper.getMainLooper())
+    private val expirePicker = Runnable { if (inPicker) endBackupUnlock() }
+
     private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri == null) return@registerForActivityResult
-        val result = runCatching {
-            // Validate the complete document before opening/truncating the selected backup file.
-            val text = Store.backupText(Privacy.unlocked && !Privacy.decoy)
-            contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray()) }
+        inPicker = false
+        pickerTimer.removeCallbacks(expirePicker)
+        if (pickerSince > 0 && pickerRemaining() <= 0) endBackupUnlock()
+        pickerSince = 0L
+        if (uri == null) { endBackupUnlock(); return@registerForActivityResult }
+        export.picked(backupResolver, uri)
+        if (backupPrivate && !canExportPrivate()) {
+            privateLocked(uri)
+        } else {
+            // A selection may have changed while the picker was open. Recheck the current data.
+            export.check(backupResolver, backupPrivate, uri)
         }
-        val error = (result.exceptionOrNull() as? Store.PersistenceException)?.problem?.message
-        android.widget.Toast.makeText(this, if (result.isSuccess) "💾 Backup saved" else error ?: "The backup couldn't be saved there", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun canExportPrivate() = Privacy.unlocked && !Privacy.decoy
+
+    private fun pickerRemaining() = maxOf(Prefs.lockAfterMs, Privacy.SYSTEM_SCREEN_MS) -
+        (android.os.SystemClock.elapsedRealtime() - pickerSince)
+
+    private fun armPickerTimer() {
+        pickerTimer.removeCallbacks(expirePicker)
+        if (inPicker && unlockedForBackup) {
+            if (pickerSince == 0L) pickerSince = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1L)
+            pickerTimer.postDelayed(expirePicker, pickerRemaining().coerceAtLeast(0L))
+        }
+    }
+
+    private fun endBackupUnlock() {
+        pickerTimer.removeCallbacks(expirePicker)
+        if (unlockedForBackup) { unlockedForBackup = false; Privacy.lock() }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        export.onChange = ::backupChanged
+        armPickerTimer()
+        if (lockedBackupPrompt?.isShowing != true) export.awaitingChoice?.let { privateLocked(it) }
+        backupChanged()
+    }
+
+    override fun onStop() {
+        export.onChange = null
+        backupProgress?.dismiss()
+        backupProgress = null
+        if (!isChangingConfigurations) export.pauseCheck()
+        if (!inPicker && (!isChangingConfigurations || !export.busy)) endBackupUnlock()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        pickerTimer.removeCallbacks(expirePicker)
+        lockedBackupPrompt?.dismiss()
+        if (!isChangingConfigurations) endBackupUnlock()
+        super.onDestroy()
+    }
+
+    private fun privateLocked(uri: android.net.Uri) {
+        endBackupUnlock()
+        val d = AlertDialog.Builder(this).setTitle("🔒 The private area locked")
+            .setMessage("Unlock it and choose a file again to include private records, or save only public records here.")
+            .setPositiveButton("Unlock and choose again") { _, _ ->
+                // The PIN prompt can be cancelled. Don't strand the empty picker document.
+                export.discard()
+                unlockForExport()
+            }
+            .setNegativeButton("Without it") { _, _ -> export.check(backupResolver, false, uri) }
+            .setNeutralButton("Cancel") { _, _ -> export.discard() }
+            .setCancelable(false).create()
+        lockedBackupPrompt = d
+        PrivacyDialogs.protect(d, this); d.show()
+    }
+
+    private fun backupChanged() {
+        if (isFinishing || isDestroyed) return
+        val result = export.takeResult()
+        if (result == null) {
+            if (export.busy && backupProgress == null) {
+                val msg = if (export.writing) "Saving and checking the file…" else "Checking the selected records…"
+                val d = AlertDialog.Builder(this).setMessage(msg).setCancelable(false).create()
+                backupProgress = d
+                PrivacyDialogs.protect(d, this); d.show()
+            }
+            return
+        }
+        backupProgress?.dismiss()
+        backupProgress = null
+        when (result) {
+            is ManualBackup.Result.Pick -> {
+                export.preflight = result.report
+                if (result.report.omitted > 0) {
+                    val d = AlertDialog.Builder(this).setTitle("Save a partial backup?")
+                        .setMessage("This backup will omit ${result.report.omissions}. Keep your original library to preserve that work.")
+                        .setPositiveButton("Save partial backup") { _, _ -> pickBackup(result.report) }
+                        .setNegativeButton("Cancel") { _, _ -> endBackupUnlock() }
+                        .setOnCancelListener { endBackupUnlock() }.create()
+                    PrivacyDialogs.protect(d, this); d.show()
+                } else pickBackup(result.report)
+            }
+            is ManualBackup.Result.Ready -> {
+                val report = result.prepared.report
+                when {
+                    report.withPrivate && !canExportPrivate() -> privateLocked(result.uri)
+                    report.omitted > (export.preflight?.omitted ?: 0) -> {
+                        export.discard()
+                        backupFailed("More timelines would be omitted than expected. Start again to review the current selection.")
+                    }
+                    else -> {
+                        // The authorized snapshot is complete. A slow provider must not keep the vault open.
+                        endBackupUnlock()
+                        export.save(backupResolver, result.uri, result.prepared)
+                    }
+                }
+            }
+            is ManualBackup.Result.Saved -> backupSaved(result.report)
+            is ManualBackup.Result.Failed -> backupFailed(result.reason, result.unverified)
+        }
+    }
+
+    private fun pickBackup(report: BackupWriter.Report) {
+        if (report.withPrivate && !canExportPrivate()) {
+            backupFailed("The private area locked. Unlock it and start the backup again.")
+            return
+        }
+        backupPrivate = report.withPrivate
+        inPicker = true
+        armPickerTimer()
+        try {
+            saveBackup.launch("VB Player backup ${java.time.LocalDate.now()}.json")
+        } catch (_: Exception) {
+            inPicker = false
+            pickerSince = 0L
+            backupFailed("The file picker could not open. Check that a files app is available and try again.")
+        }
+    }
+
+    private fun backupFailed(reason: String, unverified: Boolean = false) {
+        endBackupUnlock()
+        val title = if (unverified) "Backup could not be verified" else "The backup wasn't saved"
+        val d = AlertDialog.Builder(this).setTitle(title).setMessage(reason).setPositiveButton("OK", null).create()
+        PrivacyDialogs.protect(d, this); d.show()
+    }
+
+    private fun backupSaved(report: BackupWriter.Report) {
+        val mended = report.mended + (export.preflight?.takeIf { it.withPrivate == report.withPrivate }?.mended ?: 0)
+        val msg = buildString {
+            if (report.omitted > 0) append("⚠ This backup omits ${report.omissions}. Keep your original library.\n\n")
+            append("The saved file matches the checked records.")
+            if (!report.withPrivate || canExportPrivate()) append("\n\n${report.summary}")
+            if (!report.withPrivate && Privacy.hasPin()) append("\n\n🔒 Private records were excluded.")
+            if (report.withPrivate) append("\n\nThe file is unencrypted. Anyone with access can read the included private records.")
+            if (mended > 0) append("\n\nCorrected the recorded duration in ${report.items(mended, "timeline")}. Each part kept its original timing.")
+            append("\n\nLibrary backups exclude video files, encrypted vault copies, saved pictures, save jobs and their output, scene results and ratings, settings, the PIN and the PC vault key.")
+        }
+        val title = if (report.omitted > 0) "Partial backup saved" else "💾 Backup saved"
+        val d = AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton("OK", null).create()
+        if (report.withPrivate) d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        PrivacyDialogs.protect(d, this); d.show()
+    }
+
+    private fun unlockForExport() {
+        Unlock.open(this) {
+            unlockedForBackup = true
+            if (isFinishing || isDestroyed || savingBackup || recovery.busy) endBackupUnlock()
+            else export.check(backupResolver, canExportPrivate())
+        }
+    }
+
+    private fun startBackup() {
+        if (savingBackup || recovery.busy) return
+        if (!Privacy.hasPin() || canExportPrivate()) {
+            export.check(backupResolver, canExportPrivate())
+            return
+        }
+        val d = AlertDialog.Builder(this).setTitle("💾 Include the private area?")
+            .setMessage("Unlock to include private clips, marks, playlists and timelines. The JSON file is unencrypted. Anyone with access can read it.")
+            .setPositiveButton("🔒 Unlock and include it") { _, _ -> unlockForExport() }
+            .setNegativeButton("Without it") { _, _ -> export.check(backupResolver, false) }
+            .create()
+        PrivacyDialogs.protect(d, this); d.show()
+    }
+
+    private val recovery by lazy { LibraryRecovery(this, { build() }, { chooseLibraryBackup() }) }
+
+    private fun chooseLibraryBackup() {
+        if (!savingBackup && !recovery.busy && !Privacy.decoy) openBackup.launch(arrayOf("*/*"))
     }
 
     private val openBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@registerForActivityResult
-        // Off the main thread, and no more than a backup can sensibly be (a video picked by mistake is refused, not read whole).
-        Thread {
-            val text = runCatching {
-                contentResolver.openInputStream(uri)!!.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf); if (n < 0) break
-                        out.write(buf, 0, n)
-                        if (out.size() > MAX_BACKUP_BYTES) return@use null
-                    }
-                    out.toString("UTF-8")
-                }
-            }.getOrNull()
-            runOnUiThread { if (!isDestroyed) restoreFrom(text) }
-        }.start()
-    }
-
-    /** 📂 Adds a backup's contents to what's here (nothing is taken away). */
-    internal fun restoreFrom(text: String?) {
-        val got = text?.let { Store.restore(it) }
-        android.widget.Toast.makeText(
-            this,
-            if (got == null) "That file isn't a VB Player backup"
-            else "📂 Restored: ${got.videos} videos' clips and history, ${got.edits} new edits, ${got.playlists} new playlists",
-            android.widget.Toast.LENGTH_LONG,
-        ).show()
-        if (got != null) { Store.flush(); build() }
+        if (uri != null && !savingBackup) recovery.open(uri)
     }
 
     /** One setting on the screen: its view, its words (to search), and the heading it's under. */
@@ -104,6 +270,10 @@ class SettingsActivity : VBActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         backupInterval = savedInstanceState?.getInt("backupInterval", 1) ?: 1
+        backupPrivate = savedInstanceState?.getBoolean("backupPrivate") ?: false
+        unlockedForBackup = savedInstanceState?.getBoolean("unlockedForBackup") ?: false
+        inPicker = savedInstanceState?.getBoolean("inPicker") ?: false
+        pickerSince = savedInstanceState?.getLong("pickerSince") ?: 0L
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)
@@ -407,15 +577,16 @@ class SettingsActivity : VBActivity() {
         note("Each dated JSON contains public clips, edits, playlists and watch history. Private records and video files are excluded. Android chooses the time within each interval. " + ScheduledBackup.last(this).orEmpty())
         val withPrivate = Privacy.unlocked && !Privacy.decoy
         val n = Store.backupCount(withPrivate)
-        add(text("Your clips, marks, categories, timelines, edits, playlists, favorites and history, in one file you keep (Drive, the PC, anywhere). " +
-            "Not the videos themselves: after a new phone or a reinstall, copy the videos over and Restore finds them by name and size. " +
-            (if (withPrivate) "The private area is unlocked, so its clips and names are included: keep the file somewhere safe."
-            else "The private area's aren't included unless it's unlocked first."), 13f, R.color.muted), "backup restore save file", lp(MATCH, WRAP))
+        add(text("Save clips, marks, categories, cuts, timelines, playlists and watch history in an unencrypted JSON file. Anyone who can open it can read the included records. Videos and render jobs stay separate. " +
+            (if (withPrivate) "Your unlocked private records will be included." else "Unlock to include private records."), 13f, R.color.muted),
+            "backup restore save file privacy", lp(MATCH, WRAP))
         add(pill("💾 Save a backup (${n.videos} videos, ${n.edits} edits)") {
-            saveBackup.launch("VB Player backup ${java.time.LocalDate.now()}.json")
+            startBackup()
         }.named("settings:backup"), "backup save file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
-        add(pill("📂 Restore a backup…") { openBackup.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }.named("settings:restore"),
-            "backup restore file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("📂 Check or restore a backup…") { chooseLibraryBackup() }.named("settings:restore"),
+            "backup restore check inspect review import file json", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("Move work from another player") { recovery.guide() }.named("settings:migrate"),
+            "backup restore migration move transfer clips old player help vault", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         section("🕘 History and reset")
         add(pill("Clear watch history") {
@@ -511,6 +682,6 @@ class SettingsActivity : VBActivity() {
 
     internal companion object {
         /** A backup is text about the videos, not the videos: far below this. */
-        const val MAX_BACKUP_BYTES = 32 * 1024 * 1024
+        const val MAX_BACKUP_BYTES = app.videobrowser.player.data.BackupWriter.LIMIT
     }
 }

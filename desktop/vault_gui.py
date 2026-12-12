@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from pcvault_crypto import fingerprint, read_metadata, restore_key_file, restore_words
 from pcvault_jobs import Busy, ChangedSource, CutJobs
+from pcvault_playback import Playback
 from pcvault_storage import VaultStore, make_server
 from vb_vault import export_phone_copy, extract_mp4
 
@@ -84,6 +85,25 @@ def clock_time(ms):
     return f"{clock}.{fraction:03}"
 
 
+def cut_range(start_text, end_text):
+    start, end = parse_time(start_text), parse_time(end_text)
+    if start >= end:
+        raise ValueError("The end time must be after the start.")
+    if end > (1 << 53):
+        raise ValueError("The end time is too large.")
+    return start, end
+
+
+def cut_duration(start_text, end_text):
+    if not start_text.strip() or not end_text.strip():
+        return "Enter both times to see the duration."
+    try:
+        start, end = cut_range(start_text, end_text)
+    except ValueError as error:
+        return str(error)
+    return clock_time(end - start)
+
+
 def saved_clip_choices(metadata):
     clips = metadata.get("clips")
     if not isinstance(clips, list):
@@ -113,13 +133,16 @@ def filter_catalog(rows, query, kind):
 
 
 class CutDialog(simpledialog.Dialog):
-    def __init__(self, parent, source_title, choices=()):
+    def __init__(self, parent, source_title, choices=(), phone_height=720):
         self.source_title = source_title
         self.choices = choices
+        self.applying_clip = False
+        self.phone_height = tk.IntVar(parent, value=phone_height)
         super().__init__(parent, title="Make a vault cut")
 
     def body(self, frame):
-        ttk.Label(frame, text=self.source_title, wraplength=400).grid(row=0, column=0, columnspan=2, sticky="w", pady=4)
+        frame.configure(padx=10, pady=6)
+        ttk.Label(frame, text=self.source_title, wraplength=420).grid(row=0, column=0, columnspan=2, sticky="w", pady=4)
         if self.choices:
             ttk.Label(frame, text="Saved phone clip").grid(row=1, column=0, sticky="w")
             self.clip_box = ttk.Combobox(frame, state="readonly", width=38,
@@ -128,34 +151,59 @@ class CutDialog(simpledialog.Dialog):
             self.clip_box.bind("<<ComboboxSelected>>", self.use_clip)
         ttk.Label(frame, text="Start").grid(row=2, column=0, sticky="w")
         ttk.Label(frame, text="End").grid(row=3, column=0, sticky="w")
-        self.start = ttk.Entry(frame)
-        self.start.insert(0, "0")
-        self.start.grid(row=2, column=1, padx=8, pady=3)
-        self.end = ttk.Entry(frame)
-        self.end.grid(row=3, column=1, padx=8, pady=3)
+        self.start_text = tk.StringVar(self, value="0")
+        self.end_text = tk.StringVar(self)
+        self.start = ttk.Entry(frame, textvariable=self.start_text)
+        self.start.grid(row=2, column=1, sticky="ew", padx=8, pady=3)
+        self.end = ttk.Entry(frame, textvariable=self.end_text)
+        self.end.grid(row=3, column=1, sticky="ew", padx=8, pady=3)
+        ttk.Label(frame, text="Cut duration").grid(row=4, column=0, sticky="nw", pady=3)
+        self.duration = ttk.Label(frame, wraplength=305)
+        self.duration.grid(row=4, column=1, sticky="w", padx=8, pady=3)
+        self.traces = [(var, var.trace_add("write", self.update_duration))
+                       for var in (self.start_text, self.end_text)]
+        self.update_duration()
         ttk.Label(frame, text="Use seconds or a clock time such as 1:03.250.").grid(
-            row=4, column=0, columnspan=2, sticky="w", pady=4)
-        ttk.Label(frame, text="The vault keeps an encrypted master and phone copy.").grid(
-            row=5, column=0, columnspan=2, sticky="w")
+            row=5, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Separator(frame).grid(row=6, column=0, columnspan=2, sticky="ew", pady=8)
+        ttk.Label(frame, text="Phone copy").grid(row=7, column=0, sticky="w")
+        sizes = ttk.Frame(frame)
+        sizes.grid(row=7, column=1, sticky="w", padx=8, pady=3)
+        for height, label in ((720, "720p (smaller)"), (1080, "1080p (more detail)")):
+            ttk.Radiobutton(sizes, text=label, variable=self.phone_height, value=height).pack(side="left", padx=(0, 8))
+        ttk.Label(frame, wraplength=420, text="The vault remembers this limit after a successful cut. "
+                  "Smaller videos keep their size. Both copies stay encrypted.").grid(
+            row=8, column=0, columnspan=2, sticky="w", pady=(4, 0))
         return self.end
+
+    def update_duration(self, *_):
+        if self.choices and not self.applying_clip and self.clip_box.current() >= 0:
+            self.clip_box.set("")
+        self.duration.configure(text=cut_duration(self.start_text.get(), self.end_text.get()))
+
+    def destroy(self):
+        for var, name in self.traces:
+            var.trace_remove("write", name)
+        super().destroy()
 
     def use_clip(self, _event):
         index = self.clip_box.current()
         if index >= 0:
             _, start, end = self.choices[index]
-            for field, value in ((self.start, start), (self.end, end)):
-                field.delete(0, tk.END)
-                field.insert(0, clock_time(value))
+            self.applying_clip = True
+            try:
+                self.start_text.set(clock_time(start))
+                self.end_text.set(clock_time(end))
+            finally:
+                self.applying_clip = False
 
     def validate(self):
         try:
-            start, end = parse_time(self.start.get()), parse_time(self.end.get())
-            if start >= end:
-                raise ValueError("The end time must be after the start.")
+            start, end = cut_range(self.start.get(), self.end.get())
         except ValueError as error:
             messagebox.showerror("Cut range", str(error), parent=self)
             return False
-        self.result = start, end
+        self.result = start, end, self.phone_height.get()
         return True
 
 
@@ -165,7 +213,7 @@ class VaultWindow:
         root.title("VB PC Vault")
         root.geometry("880x590")
         root.minsize(720, 530)
-        self.store = self.jobs = self.server = None
+        self.store = self.jobs = self.server = self.playback = None
         self.names = {}
         self.catalog_rows = []
         self.visible_rows = []
@@ -238,7 +286,8 @@ class VaultWindow:
         cut_tools.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self.cut = self.button(cut_tools, "Make a cut…", self.make_cut)
         self.phone_copy = self.button(cut_tools, "Save encrypted phone copy…", self.save_phone_copy)
-        self.export = self.button(cut_tools, "Save master as MP4…", self.export_master)
+        self.play = self.button(cut_tools, "Play on this PC", self.toggle_playback)
+        self.export = self.button(cut_tools, "Save video copy…", self.export_video_copy)
         self.query.trace_add("write", lambda *_: self.show_rows())
         self.kind.trace_add("write", lambda *_: self.show_rows())
         ttk.Label(area, textvariable=self.status, wraplength=770).grid(row=3, column=0, sticky="ew", pady=(8, 0))
@@ -270,13 +319,15 @@ class VaultWindow:
             self.choose: not unlocked, self.file_key: not unlocked, self.word_key: not unlocked,
             self.lock: unlocked, self.listen: unlocked, self.register: unlocked, self.ingest: unlocked,
             self.copy: unlocked and bool(ident), self.cut: unlocked and bool(ident),
-            self.export: unlocked and kind == "PC master", self.phone_copy: unlocked and kind == "PC master",
+            self.play: unlocked and (self.playback is not None or kind in ("Vault video", "PC master")),
+            self.export: unlocked and kind in ("Vault video", "PC master"), self.phone_copy: unlocked and kind == "PC master",
             self.reload: unlocked, self.search_box: unlocked, self.kind_box: unlocked,
         }
         for widget, allowed in enabled.items():
             widget.state(["!disabled" if allowed and not self.busy and not self.closing else "disabled"])
         self.host.configure(state="normal" if unlocked and not self.server and not self.busy and not self.closing else "disabled")
         self.listen.configure(text="Stop receiver" if self.server else "Start Wi-Fi receiver")
+        self.play.configure(text="Stop playback" if self.playback is not None else "Play on this PC")
 
     def task(self, message, action, done):
         if self.busy:
@@ -293,6 +344,11 @@ class VaultWindow:
         threading.Thread(target=work, name="vault-desktop", daemon=False).start()
 
     def poll(self):
+        if self.playback is not None and self.playback.process.poll() is not None:
+            code = self.playback.process.returncode
+            self.stop_playback()
+            self.status.set("Playback finished." if code == 0 else "Playback exited. Try saving a copy and using another player.")
+            self.controls()
         if self.busy:
             try:
                 done, result, error = self.inbox.get_nowait()
@@ -459,24 +515,33 @@ class VaultWindow:
         self.task("Reading saved clip times…", read_clips, opened)
 
     def choose_cut(self, ident, choices):
-        dialog = CutDialog(self.root, self.names.get(ident, "Selected video"), choices)
+        store, jobs = self.store, self.jobs
+        dialog = CutDialog(self.root, self.names.get(ident, "Selected video"), choices, jobs.desktop_phone_height())
         if dialog.result is None:
             return
-        start, end = dialog.result
-        store, jobs = self.store, self.jobs
+        start, end, height = dialog.result
         job_id = secrets.token_hex(16)
         def render():
             try:
-                result = jobs.run(store, ident, job_id, start, end)
+                result = jobs.run(store, ident, job_id, start, end, android_height=height)
             except Busy:
                 raise ValueError("The PC is rendering another cut. Try again when it finishes.") from None
             except ChangedSource:
                 raise ValueError("The PC source has changed. Add the current file and select it again.") from None
-            return (result.parent / "master-id").read_text(encoding="ascii").strip()
-        def finished(master_id):
-            self.status.set("Cut saved. Select Save encrypted phone copy to transfer it to Android.")
+            master_id = (result.parent / "master-id").read_text(encoding="ascii").strip()
+            try:
+                jobs.remember_desktop_phone_height(height)
+            except OSError:
+                return master_id, False
+            return master_id, True
+        def finished(result):
+            master_id, remembered = result
+            message = "Cut saved. Select Save encrypted phone copy to transfer it to Android."
+            if not remembered:
+                message += " The phone size preference could not be saved."
+            self.status.set(message)
             self.refresh(focus=master_id)
-        self.task("Rendering the PC master and phone copy…", render, finished)
+        self.task(f"Rendering the PC master and phone copy (up to {height}p)…", render, finished)
 
     def save_phone_copy(self):
         kind, ident = self.selected()
@@ -490,21 +555,58 @@ class VaultWindow:
             self.task("Copying and verifying encrypted video…", lambda: export_phone_copy(jobs, ident, Path(dest)),
                       lambda _: self.status.set("Phone copy saved. In VB Player, open PC vault, then Edit a video on the PC to import the .vbv."))
 
-    def export_master(self):
+    def stop_playback(self):
+        if self.playback is not None:
+            self.playback.close()
+            self.playback = None
+
+    def toggle_playback(self):
+        if self.playback is not None:
+            self.stop_playback()
+            self.status.set("Playback stopped.")
+            self.controls()
+            return
         kind, ident = self.selected()
-        if kind != "PC master":
-            return
-        dest = filedialog.asksaveasfilename(parent=self.root, title="Save an unencrypted copy of the PC master",
-                                            defaultextension=".mp4", filetypes=[("MP4 video", "*.mp4")])
-        if not dest:
-            return
-        if not messagebox.askokcancel("Save unencrypted copy", "This MP4 will be readable outside the vault. Save the copy?", parent=self.root):
+        if kind not in ("Vault video", "PC master") or not self.store:
             return
         store = self.store
-        self.task("Verifying and exporting master…", lambda: extract_mp4(store, ident, Path(dest)),
-                  lambda _: self.status.set("Exported the verified MP4."))
+
+        def started(playback):
+            if self.closing or self.store is not store:
+                playback.close()
+                return
+            self.playback = playback
+            self.status.set("Playing on this PC. The stored video remains encrypted.")
+
+        self.task("Starting private playback…", lambda: Playback(store, ident), started)
+
+    def export_video_copy(self):
+        kind, ident = self.selected()
+        if kind not in ("PC master", "Vault video") or not self.store:
+            return
+        suffix = ".mp4" if kind == "PC master" else ""
+        if kind == "Vault video":
+            try:
+                with self.store.path_for(ident).open("rb") as source:
+                    label = read_metadata(self.store.key, source).get("name")
+                ext = Path(label).suffix.lower() if isinstance(label, str) else ""
+                if ext in (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".wmv", ".mts", ".3gp"):
+                    suffix = ext
+            except (OSError, ValueError, KeyError):
+                pass
+        dest = filedialog.asksaveasfilename(parent=self.root, title="Save an unencrypted video copy",
+                                            initialfile=ident + suffix, defaultextension=suffix,
+                                            filetypes=[("All files", "*")])
+        if not dest:
+            return
+        if not messagebox.askokcancel("Save unencrypted copy", "This copy will be readable outside the vault. Save it?", parent=self.root):
+            return
+        store = self.store
+        self.task("Verifying and exporting video…", lambda: extract_mp4(store, ident, Path(dest)),
+                  lambda _: self.status.set("Saved the verified video copy."))
 
     def close_vault(self):
+        self.stop_playback()
         if self.server:
             self.stop_receiver(then=self.close_vault)
             return
@@ -520,6 +622,7 @@ class VaultWindow:
         self.controls()
 
     def close_window(self):
+        self.stop_playback()
         self.closing = True
         self.controls()
 

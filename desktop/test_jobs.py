@@ -14,9 +14,31 @@ import unittest
 from unittest.mock import patch
 
 from pcvault_crypto import net_key, open_container, seal_container
-from pcvault_jobs import ChangedSource, CutJobs
+from pcvault_jobs import ChangedSource, CutJobs, JobConflict
 from pcvault_storage import VaultStore, make_server
 from vb_vault import export_phone_copy, extract_mp4
+
+
+class PhonePreferenceTests(unittest.TestCase):
+    def test_preference_is_local_to_the_vault_and_invalid_values_fall_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = secrets.token_bytes(32)
+            jobs = CutJobs(Path(tmp) / "first", key)
+            self.assertEqual(jobs.desktop_phone_height(), 720)
+            jobs.remember_desktop_phone_height(1080)
+            self.assertEqual(CutJobs(jobs.root, key).desktop_phone_height(), 1080)
+            self.assertEqual(CutJobs(Path(tmp) / "second", key).desktop_phone_height(), 720)
+            for invalid in (None, "720", 720.0, 2160):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    jobs.remember_desktop_phone_height(invalid)
+                with self.assertRaises(ValueError):
+                    jobs.run(None, "a" * 32, "b" * 32, 0, 100, android_height=invalid)
+            self.assertEqual(jobs.desktop_phone_height(), 1080)
+            pref = jobs.root / "desktop-phone-height"
+            pref.write_bytes(b"1080junk")
+            self.assertEqual(jobs.desktop_phone_height(), 720)
+            jobs.remember_desktop_phone_height(720)
+            self.assertEqual(pref.read_bytes(), b"720")
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
@@ -117,3 +139,30 @@ class RoundTrip(unittest.TestCase):
         self.original.write_bytes(b"new revision")
         with self.assertRaises(ChangedSource):
             self.jobs.run(self.store, source, secrets.token_hex(16), 300, 1300)
+
+    def test_desktop_1080p_and_android_default_have_distinct_retry_signatures(self):
+        hd = self.root / "HD.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "color=blue:s=1920x1080:r=12:d=1", "-c:v", "libx264", str(hd)],
+                       check=True, timeout=30)
+        source = self.jobs.register(hd)
+        desktop, android = secrets.token_hex(16), secrets.token_hex(16)
+        high = self.jobs.run(self.store, source, desktop, 0, 750, android_height=1080)
+        with high.open("rb") as stream:
+            _, info = open_container(self.key, stream)
+        self.assertEqual((info["width"], info["height"]), (1920, 1080))
+        self.jobs.remember_desktop_phone_height(1080)
+        status, _, mobile = self.post(dict(source=source, jobId=android, startMs=0, endMs=750))
+        self.assertEqual(status, 200)
+        _, info = open_container(self.key, io.BytesIO(mobile))
+        self.assertEqual((info["width"], info["height"]), (1280, 720))
+        original = hmac.digest(self.jobs.index_key, f"{source}/0/750".encode(), "sha256")
+        self.assertEqual((self.jobs.results / android / "request").read_bytes(), original)
+        with patch("pcvault_jobs.render_cut", side_effect=AssertionError("unexpected re-render")):
+            reopened = CutJobs(self.jobs.root, self.key)
+            self.assertEqual(reopened.run(self.store, source, desktop, 0, 750, android_height=1080), high)
+            self.assertEqual(reopened.run(self.store, source, android, 0, 750).read_bytes(), mobile)
+            with self.assertRaises(JobConflict):
+                reopened.run(self.store, source, desktop, 0, 750)
+            with self.assertRaises(JobConflict):
+                reopened.run(self.store, source, android, 0, 750, android_height=1080)

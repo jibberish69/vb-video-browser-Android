@@ -37,6 +37,8 @@ object Vault {
     const val FOLDER = "Moved out of the gallery"
     private const val INFO = "info.json"
     private const val PART = ".part"
+    private const val PENDING_ARCHIVE = ".restoring"
+    private val imports = Collections.synchronizedSet(mutableSetOf<File>())
 
     fun dir(context: Context) = File(VideoFiles.privateDir(context), "moved")
 
@@ -105,12 +107,16 @@ object Vault {
 
     fun entryAt(context: Context, uri: String): Entry? = entries(context).firstOrNull { it.ref.uri == uri }
 
-    private fun read(folder: File): Entry? {
+    private fun read(folder: File, staging: Boolean = false): Entry? {
         if (!folder.isDirectory) return null
         val o = runCatching { JSONObject(File(folder, INFO).readText()) }.getOrNull() ?: return null
         val file = File(folder, o.optString("file").ifEmpty { return null })
         // Complete: every byte copied.
         if (!file.isFile || file.length() != o.optLong("bytes", -1)) return null
+        // A crash just after the library was committed can leave this marker behind.
+        // Until that commit a scan must never publish an unregistered archive copy.
+        if (!staging && folder.name.startsWith("archive-") && File(folder, PENDING_ARCHIVE).exists() &&
+            !Store.isPrivateUri(Uri.fromFile(file).toString())) return null
         val ref = VideoRef(
             uri = Uri.fromFile(file).toString(),
             name = o.optString("name").ifEmpty { file.name },
@@ -133,7 +139,60 @@ object Vault {
 
     /** Folders left by a move that stopped halfway (VB Player closed meanwhile): the original is still in the gallery. */
     fun tidy(context: Context) {
-        for (f in dir(context).listFiles() ?: emptyArray()) if (f.isDirectory && read(f) == null) f.deleteRecursively()
+        for (f in dir(context).listFiles() ?: emptyArray()) {
+            if (!f.isDirectory || f in imports || (f.name.startsWith("archive-") && Store.writeBlocked)) continue
+            if (read(f) == null) f.deleteRecursively()
+        }
+    }
+
+    internal class PendingArchive(private val folder: File, val ref: VideoRef) {
+        fun finish(saved: Boolean) {
+            try {
+                if (saved) File(folder, PENDING_ARCHIVE).delete() else folder.deleteRecursively()
+            } finally {
+                imports.remove(folder)
+            }
+        }
+    }
+
+    /** The original name is for display and backup matching only. This creates neither a
+     * public file nor a path from metadata. The caller must finish once Store has decided. */
+    internal fun stageArchive(context: Context, video: VideoRef, write: (FileOutputStream) -> Unit): PendingArchive {
+        require(video.uri.isEmpty() && video.size > 0)
+        val root = dir(context)
+        val privateRoot = File(context.filesDir.canonicalFile, "private-videos/moved")
+        if (root.canonicalFile != privateRoot || (!root.isDirectory && !root.mkdirs())) throw IOException()
+        val folder = File(root, "archive-" + UUID.randomUUID())
+        check(imports.add(folder))
+        if (!folder.mkdir()) {
+            imports.remove(folder)
+            throw IOException()
+        }
+        try {
+            if (!File(folder, PENDING_ARCHIVE).createNewFile()) throw IOException()
+            val media = File(folder, UUID.randomUUID().toString())
+            FileOutputStream(media).use { out ->
+                write(out)
+                out.fd.sync()
+            }
+            if (media.length() != video.size) throw IOException()
+            val description = JSONObject()
+                .put("file", media.name).put("bytes", video.size)
+                .put("name", video.name).put("size", video.size)
+                .put("durationMs", video.durationMs).put("width", video.width).put("height", video.height)
+                .put("modified", video.modified.takeIf { it > 0 } ?: media.lastModified())
+                .put("mime", mimeOf(video.name))
+            FileOutputStream(File(folder, INFO)).use {
+                it.write(description.toString().toByteArray())
+                it.fd.sync()
+            }
+            val ref = read(folder, staging = true)?.ref ?: throw IOException()
+            return PendingArchive(folder, ref)
+        } catch (failure: Throwable) {
+            folder.deleteRecursively()
+            imports.remove(folder)
+            throw failure
+        }
     }
 
     /** Bytes still to be copied for these videos (at most: ones already copied in need none). */
