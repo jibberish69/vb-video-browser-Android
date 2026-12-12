@@ -5,17 +5,20 @@ On Windows, extract the entire ZIP to a new writable folder. Keep the app
 folder separate from the folder containing your vault data.
 
 If you have VB-PC-Vault.exe, open it with its accompanying files. The
-portable app works without Python. For the source launcher, install Python 3.12 or newer with Tcl/Tk, pip and the Python launcher.
-For editing and playback, use a full FFmpeg installation. The app looks
+portable app works without Python. For the source launcher, install Python
+3.12 or newer with Tcl/Tk, pip and the Python launcher.
+For editing and playback, choose your full FFmpeg folder under Video tools
+and click Apply. This choice lasts until you close the app. The app also looks
 for ffmpeg.exe, ffprobe.exe and ffplay.exe on PATH or inside ffmpeg\bin
 beside the executable or source launcher. These programs are not bundled.
 
-For the source edition, double-click Start-VB-Vault.cmd. If needed, it asks before downloading the
+For the source edition, double-click Start-VB-Vault.cmd. If needed, it asks before
+downloading the
 Python cryptography dependency into a local environment.
 
 Choose Try sample video. Double-click Three horizons, then use Find scenes,
 Scan video and Add selected, or select Add all for the saved clips.
-Move Moonlit ridge up, set Plays to 2, and select Update clip. The sequence
+Move the last scene up, set Plays to 2, and select Update clip. The sequence
 should now be 12 seconds. Render it and choose Play on this PC. End demo
 removes the temporary project. You can try this without opening a real vault.
 

@@ -50,7 +50,7 @@ class DemoTests(unittest.TestCase):
             with self.subTest(failure=type(failure)), tempfile.TemporaryDirectory() as tmp:
                 owner = tempfile.TemporaryDirectory(dir=tmp)
                 (Path(owner.name) / "practice.mp4").write_bytes(b"partial")
-                with patch("studio_demo.tempfile.TemporaryDirectory", return_value=owner), \
+                with patch("studio_demo.require_tool", return_value="ffmpeg"), patch("studio_demo.tempfile.TemporaryDirectory", return_value=owner), \
                      patch("studio_demo.subprocess.run", side_effect=failure) as run:
                     with self.assertRaisesRegex(ValueError, "FFmpeg"):
                         make_demo()

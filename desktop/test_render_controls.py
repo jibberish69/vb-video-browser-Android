@@ -104,7 +104,7 @@ class RenderControlTests(unittest.TestCase):
         launch = subprocess.Popen
 
         def intercept(command, **kwargs):
-            if command[0] != "ffmpeg":
+            if Path(command[0]).stem.lower() != "ffmpeg":
                 return launch(command, **kwargs)
             # Pace the synthetic input so the real encoder cannot finish first.
             paced = list(command)

@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from pcvault_crypto import seal_container
 from pcvault_jobs import ChangedSource, CutJobs
-from pcvault_preview import FrameSource, PreviewError
+from pcvault_preview import FrameSource, PreviewError, _RegisteredVideo
 from pcvault_storage import VaultStore
 
 
@@ -83,6 +83,25 @@ class PreviewTests(unittest.TestCase):
             with FrameSource(self.store, self.jobs, ident):
                 self.fail("Opened a different revision")
 
+    def test_path_and_handle_stat_can_differ_but_each_must_stay_stable(self):
+        from types import SimpleNamespace
+        ident = self.fixture(encrypted=False, sound=False)
+        record = self.jobs._registered_source(ident)
+        st = self.movie.stat()
+        handle = SimpleNamespace(st_ino=st.st_ino, st_size=st.st_size,
+                                 st_dev=st.st_dev + 1, st_mtime_ns=st.st_mtime_ns,
+                                 st_ctime_ns=st.st_ctime_ns + 1)
+        with patch("pcvault_preview.os.fstat", return_value=handle):
+            video = _RegisteredVideo(record)
+            self.assertEqual(b"".join(video.blocks(0, 20)), self.movie.read_bytes()[:20])
+            handle.st_ino += 1
+            with self.assertRaises(OSError):
+                next(video.blocks(0, 20))
+            handle.st_ino -= 1
+            self.movie.write_bytes(b"different")
+            with self.assertRaises(ChangedSource):
+                video.check()
+
     def test_probe_timeout_does_not_leak_token_or_leave_listener_running(self):
         ident = self.fixture()
         source = FrameSource(self.store, self.jobs, ident)
@@ -99,7 +118,7 @@ class PreviewTests(unittest.TestCase):
         ident = self.fixture()
         with FrameSource(self.store, self.jobs, ident) as source:
             with patch("pcvault_preview.subprocess.Popen") as spawn, \
-                 patch("pcvault_preview.shutil.which", return_value="ffplay"):
+                 patch("media_process.shutil.which", return_value="ffplay"):
                 for args in ((-1, 50), (20, 20), (False, 500), (0, 3001)):
                     with self.assertRaises(PreviewError):
                         source.play(*args)
@@ -145,7 +164,7 @@ class PreviewTests(unittest.TestCase):
     def test_failed_player_launch_reaps_decoder(self):
         ident = self.fixture()
         with FrameSource(self.store, self.jobs, ident) as source, \
-             patch("pcvault_preview.shutil.which", return_value="ffmpeg"), \
+             patch("media_process.shutil.which", return_value="ffmpeg"), \
              patch("pcvault_preview.subprocess.Popen") as spawn:
             decoder = MagicMock()
             decoder.poll.return_value = None

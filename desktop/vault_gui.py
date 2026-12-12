@@ -15,6 +15,8 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from clip_time import clock_time, parse_time, saved_clip_choices
 from studio_demo import make_demo
+from media_process import TOOLS, selected_folder, select_folder, tool_path
+from video_tools import ToolPicker
 from clip_studio import Studio, INK, PAPER, WHITE, MUTED
 from pcvault_render import _temp_root, reap_workspaces, RenderCancelled
 from pcvault_crypto import fingerprint, read_metadata, restore_key_file, restore_words
@@ -245,6 +247,8 @@ class VaultWindow:
         self.lock = self.button(actions, "Lock", self.close_vault)
         self.try_demo = self.button(actions, "Try sample video", self.start_demo)
         self.file_key.configure(style="Action.TButton")
+        self.video_tools = self.button(actions, "Video tools...", self.choose_tools)
+        self.tools_status()
 
         network = ttk.LabelFrame(area, text="Phone connection", padding=9)
         network.grid(row=1, column=0, sticky="ew", pady=8)
@@ -336,6 +340,7 @@ class VaultWindow:
         unlocked = self.store is not None
         kind, ident = self.selected()
         enabled = {
+            self.video_tools: not self.server and not self.playback and not self.studio,
             self.try_demo: not unlocked, self.choose: not unlocked, self.file_key: not unlocked, self.word_key: not unlocked,
             self.lock: unlocked, self.listen: unlocked and not self.demo_owner,
             self.register: unlocked and not self.demo_owner, self.ingest: unlocked and not self.demo_owner,
@@ -419,6 +424,32 @@ class VaultWindow:
         elif self.server and not self.busy and not self.in_action and time.monotonic() >= self.next_refresh:
             self.refresh()
         self.poll_task = self.root.after(125, self.poll)
+
+    def tools_status(self):
+        missing = [name for name in TOOLS if not tool_path(name)]
+        self.video_tools.configure(text="Set up video tools..." if missing else "Video tools...")
+        if missing and not self.store:
+            self.status.set("Missing " + ", ".join(missing) + ". Choose Set up video tools to edit or play movies. "
+                            "Vault transfers are still available.")
+        return missing
+
+    def choose_tools(self):
+        if self.server or self.playback or self.studio or self.busy:
+            return
+        picker = ToolPicker(self.root, selected_folder())
+        if picker.result is None:
+            return
+        try:
+            select_folder(picker.result or None)
+        except (ValueError, OSError):
+            self.status.set("Could not open that FFmpeg folder. The existing choice is unchanged.")
+            return
+        missing = self.tools_status()
+        if missing:
+            self.status.set("Missing " + ", ".join(missing) + ". Choose a full build in Set up video tools.")
+        else:
+            self.status.set("Video programs located for this session." +
+                            ("" if self.store else " Choose Try sample video to test editing."))
 
     def start_demo(self):
         if self.store or self.busy:

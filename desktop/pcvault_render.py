@@ -12,7 +12,7 @@ import tempfile
 import time
 import uuid
 
-from media_process import process_options
+from media_process import process_options, require_tool
 from pcvault_crypto import open_container, seal_container
 
 
@@ -155,7 +155,9 @@ def private_workspace(root=None):
 
 def _run(args, cancel=None):
     check_cancel(cancel)
+    program = args[0]
     try:
+        args = [require_tool(program), *args[1:]]
         if cancel is None:
             result = subprocess.run(args, stdout=subprocess.PIPE, check=False, **process_options())
             output = result.stdout
@@ -177,10 +179,10 @@ def _run(args, cancel=None):
                     raise
             check_cancel(cancel)
     except FileNotFoundError as error:
-        raise RenderError(f"{args[0]} must be installed and on PATH.") from error
+        raise RenderError(f"{program} is missing. Select a full FFmpeg folder in Video tools, or install it on PATH.") from error
     if result.returncode:
         # FFmpeg's diagnostics can contain private paths or embedded media metadata.
-        raise RenderError(f"{args[0]} could not process this video (exit {result.returncode}).")
+        raise RenderError(f"{program} could not process this video (exit {result.returncode}).")
     return output
 
 

@@ -5,7 +5,7 @@ import secrets
 import subprocess
 import tempfile
 
-from media_process import process_options
+from media_process import process_options, require_tool
 from pcvault_crypto import seal_container
 from pcvault_jobs import CutJobs
 from pcvault_storage import VaultStore
@@ -52,7 +52,7 @@ def make_demo():
             clips.append(dict(name=title, start=i * 3000, end=(i + 1) * 3000, on=True))
         filters.append("[v0][v1][v2]concat=n=3:v=1:a=0[out]")
         try:
-            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-n",
+            subprocess.run([require_tool("ffmpeg"), "-nostdin", "-v", "error", "-n",
                             "-filter_complex_threads", "2", "-filter_complex", ";".join(filters),
                             "-map", "[out]", "-pix_fmt", "yuv420p", "-c:v", "libx264",
                             "-preset", "veryfast", "-threads", "2", "-g", "24",
@@ -60,7 +60,7 @@ def make_demo():
                            check=True, timeout=30, stdout=subprocess.DEVNULL, **process_options())
         except (OSError, subprocess.SubprocessError):
             raise ValueError("The demo needs a full FFmpeg build with gradients and libx264. "
-                             "Check your installation and try again.") from None
+                             "Choose your FFmpeg folder in Video tools and try again.") from None
         store = VaultStore(root / "vault", secrets.token_bytes(32))
         jobs = CutJobs(store.root / "edits", store.key)
         meta = dict(name="Three horizons.mp4", size=video.stat().st_size, durationMs=9000,

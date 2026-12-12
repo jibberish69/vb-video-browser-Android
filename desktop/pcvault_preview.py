@@ -2,18 +2,18 @@
 
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import subprocess
 import threading
 import time
 
-from media_process import process_options
-from pcvault_jobs import ChangedSource, _hash_file, _id
+from media_process import process_options, tool_path
+from pcvault_jobs import ChangedSource, _id
 from pcvault_playback import EncryptedVideo, media_type, playback_server
 
 
@@ -90,20 +90,29 @@ class _RegisteredVideo:
 
     def __init__(self, record):
         self.path = Path(record["path"])
-        self.revision = _revision(self.path.stat())
-        if not hmac.compare_digest(_hash_file(self.path), record["sha256"]):
-            raise ChangedSource
+        # Windows can report different device/file metadata for a path
+        # and its open descriptor. Compare each with its own baseline.
+        self.path_revision = _revision(self.path.stat())
         with self.path.open("rb") as source:
+            self.revision = _revision(os.fstat(source.fileno()))
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            if not hmac.compare_digest(digest, record["sha256"]):
+                raise ChangedSource
             self.check(os.fstat(source.fileno()))
             self.size = self.revision[2]
+            source.seek(0)
             self.mime, self.demuxer = media_type(source.read(16))
 
     def check(self, st=None):
-        if _revision(st or self.path.stat()) != self.revision:
+        if (_revision(self.path.stat()) != self.path_revision or
+                (st is not None and _revision(st) != self.revision)):
             raise ChangedSource
 
     def blocks(self, start, stop):
         with self.path.open("rb") as source:
+            if (_revision(os.fstat(source.fileno())) != self.revision or
+                    _revision(self.path.stat()) != self.path_revision):
+                raise OSError("Registered source changed")
             source.seek(start)
             while start < stop:
                 block = source.read(min(256 * 1024, stop - start))
@@ -114,9 +123,9 @@ class _RegisteredVideo:
 
 
 def _command(tool):
-    exe = shutil.which(tool)
+    exe = tool_path(tool)
     if not exe:
-        raise PreviewError(f"Install {tool} from the full FFmpeg build and reopen the vault.")
+        raise PreviewError(f"{tool} is missing. Open Video tools to select a full FFmpeg build.")
     return [os.path.abspath(exe), "-hide_banner", "-loglevel", "error"]
 
 

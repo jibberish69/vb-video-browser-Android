@@ -6,7 +6,7 @@ Cut, rearrange and repeat sections from one video. Keep the original, an editabl
 
 For the portable Windows app, extract the whole ZIP into a new folder and open **VB-PC-Vault.exe**. Keep the accompanying files together. This preview is unsigned. You do not need Python for the portable app.
 
-Editing needs FFmpeg and FFprobe. Playing a clip also needs FFplay. Install a full build with libx264, AAC, ALAC, the concat demuxer, scdet and the gradients filter. Put ffmpeg.exe, ffprobe.exe and ffplay.exe on PATH or under `ffmpeg\bin` beside the executable or source launcher. Restart the app after installing them. The media tools are separate installations. You can receive and import encrypted videos without them.
+Editing needs FFmpeg and FFprobe. Playing a clip also needs FFplay. Install a full build with libx264, AAC, ALAC, the concat demuxer, scdet and the gradients filter. Choose **Video tools** or **Set up video tools**, select the trusted FFmpeg folder or its bin directory, check all three paths and click **Apply**. This choice lasts until the app closes. To use the same installation each time, put ffmpeg.exe, ffprobe.exe and ffplay.exe on PATH or under `ffmpeg\bin` beside the executable or source launcher. Restart the app after installing them. The media tools are separate installations. You can receive and import encrypted videos without them.
 
 To run the source on Windows, install Python 3.12 with Tcl/Tk, pip and the Python launcher. Extract the source to a writable folder, open the desktop directory and run **Start-VB-Vault.cmd**. Setup asks before installing the cryptography package in a private environment inside that directory.
 
