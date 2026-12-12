@@ -73,19 +73,33 @@ object Store {
     /** Invalidates queued writes when a document is loaded/restored or the test instance is reset. */
     private var writeGeneration = 0L
 
-    private data class StagedDocument(
+    /** Track live changes while a restore is being encoded and checked off the UI thread. */
+    private var revision = 0L
+
+    internal data class StagedDocument(
         val records: Map<String, VideoRecord>,
         val privateKeys: Set<String>,
         val edits: List<Edit>,
         val playlists: List<Playlist>,
         val days: Map<String, Long>,
         val bin: Map<String, VideoRecord>,
-    )
+    ) {
+        val empty get() = records.isEmpty() && edits.isEmpty() && playlists.isEmpty()
+        fun contents() = BackupContents(
+            videos = records.size, privateVideos = records.keys.count { it in privateKeys },
+            clips = records.values.sumOf { it.clips.size }, marks = records.values.sumOf { it.marks.size },
+            edits = edits.size, playlists = playlists.size,
+        )
+    }
 
     private fun stage(text: String): StagedDocument = try {
         // Optional legacy sections may be absent, but a present section cannot silently
         // become empty because it has the wrong JSON shape.
         val root = JSONObject(text)
+        if (root.has("version") && root.opt("version") != 1 && root.opt("version") != 1L) {
+            throw PersistenceException(PersistenceProblem(ProblemKind.INVALID_DOCUMENT,
+                "This library uses a different backup version. Open it with a compatible VB Player."))
+        }
         for (name in listOf("videos", "days", "bin")) {
             if (root.has(name) && root.opt(name) !is JSONObject) throw PersistenceException(
                 PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "$name must be an object.", path = name),
@@ -96,8 +110,8 @@ object Store {
                 PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "$name must be an array.", path = name),
             )
         }
-        StagedDocument(Codec.decode(text), Codec.decodePrivate(text), Codec.decodeEdits(text),
-            Codec.decodePlaylists(text), Codec.decodeDays(text), Codec.decodeBin(text))
+        StagedDocument(Codec.decode(root), Codec.decodePrivate(root), Codec.decodeEdits(root),
+            Codec.decodePlaylists(root), Codec.decodeDays(root), Codec.decodeBin(root))
     } catch (failure: PersistenceException) {
         throw failure
     } catch (_: Exception) {
@@ -168,6 +182,7 @@ object Store {
     fun removeListener(l: () -> Unit) { listeners -= l }
 
     private fun changed() {
+        synchronized(this) { revision++ }
         main.removeCallbacks(saveSoon)
         if (!writeBlocked) main.postDelayed(saveSoon, 600)
         listeners.toList().forEach { it() }
@@ -183,6 +198,8 @@ object Store {
         val snapshot = synchronized(this) {
             if (writeBlocked) return
             val target = file ?: return
+            // 💾 A timeline whose video now measures shorter than its parts would stop every save: mend it first.
+            healEdits()
             val text = try {
                 Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin)
             } catch (failure: PersistenceException) {
@@ -201,10 +218,8 @@ object Store {
                 runCatching {
                     val tmp = File(target.parentFile, "$FILE.tmp")
                     tmp.writeText(text)
-                    if (!tmp.renameTo(target)) {
-                        target.writeText(text)
-                        tmp.delete()
-                    }
+                    // Never truncate the only valid document if the atomic replacement fails.
+                    check(tmp.renameTo(target))
                 }.onFailure {
                     lastError = PersistenceProblem(ProblemKind.IO, "Saved data could not be written. Please check available storage.")
                 }
@@ -218,8 +233,9 @@ object Store {
     /** The record for a video, created if needed; keeps the newest uri/details. */
     @Synchronized
     fun touch(ref: VideoRef): VideoRecord {
-        val r = records.getOrPut(ref.key) { VideoRecord(ref) }
+        val r = records.getOrPut(ref.key) { revision++; VideoRecord(ref) }
         if (r.ref != ref) {
+            revision++
             // Keep known details when the new reference lacks them (a link has no size or length).
             r.ref = ref.copy(
                 durationMs = if (ref.durationMs > 0) ref.durationMs else r.ref.durationMs,
@@ -236,37 +252,24 @@ object Store {
      * the clip wall and the lists still play it.
      */
     fun syncWithLibrary(videos: List<VideoRef>) {
-        lastLibrary = videos
+        val links = LibraryLinks(videos)
         var any = false
         synchronized(this) {
-            val byKey = videos.associateBy { it.key }
+            if (lastLibrary != videos) {
+                revision++
+                lastLibrary = videos.toList()
+            }
             for (r in records.values) {
-                if (r.ref.isRemote) continue
-                val now = byKey[r.ref.key] ?: continue
-                if (now.uri != r.ref.uri) {
-                    r.ref = r.ref.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified)
-                    any = true
-                }
+                val linked = links.link(r.ref)
+                if (linked !== r.ref) { r.ref = linked; any = true }
             }
-            // Edits keep their own copy of each video's address: point those at the new one too.
-            for ((id, e) in edits.entries.toList()) {
-                var moved = false
-                val parts = e.parts.map { p ->
-                    val now = byKey[p.video.key]
-                    if (now == null || p.video.isRemote || now.uri == p.video.uri) p
-                    else { moved = true; p.copy(video = p.video.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified)) }
-                }
-                if (moved) { edits[id] = e.copy(parts = parts); any = true }
+            for (entry in edits.entries) {
+                val linked = links.link(entry.value)
+                if (linked !== entry.value) { entry.setValue(linked); any = true }
             }
-            // 📃 So do playlists.
-            for ((id, p) in playlists.entries.toList()) {
-                var moved = false
-                val vids = p.videos.map { v ->
-                    val now = byKey[v.key]
-                    if (now == null || v.isRemote || now.uri == v.uri) v
-                    else { moved = true; v.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified) }
-                }
-                if (moved) { playlists[id] = p.copy(videos = vids); any = true }
+            for (entry in playlists.entries) {
+                val linked = links.link(entry.value)
+                if (linked !== entry.value) { entry.setValue(linked); any = true }
             }
         }
         if (any) changed()
@@ -888,9 +891,14 @@ object Store {
     internal fun absorb(into: VideoRecord, from: VideoRecord) {
         into.clips.addAll(from.clips.filter { c -> into.clips.none { it.id == c.id } })
         for (m in from.marks) MarkMath.add(into.marks, m)?.let { into.marks.clear(); into.marks.addAll(it) }
-        into.fav = into.fav || from.fav
         into.views += from.views
         into.playMs += from.playMs
+        absorbDetails(into, from)
+    }
+
+    /** Scalar preferences shared by duplicate-file consolidation and backup merging. */
+    internal fun absorbDetails(into: VideoRecord, from: VideoRecord) {
+        into.fav = into.fav || from.fav
         if (from.last > into.last) { into.pos = from.pos; into.last = from.last }
         into.loopClips = into.loopClips || from.loopClips
         if (into.subs.isEmpty() && from.subs.isNotEmpty()) { into.subs = from.subs; into.subsShiftMs = from.subsShiftMs }
@@ -905,7 +913,10 @@ object Store {
     /* ---------- 💾 backup ---------- */
 
     /** How many videos, edits and playlists a backup or a restore held. */
-    class BackupCount(val videos: Int, val edits: Int, val playlists: Int)
+    class BackupCount(
+        val videos: Int, val edits: Int, val playlists: Int,
+        val newClips: Int = 0, val newMarks: Int = 0, val newRemovals: Int = 0, val conflicts: Int = 0,
+    )
 
     /**
      * 💾 Everything saved about the videos (clips, marks, favorites, history, edits and timelines,
@@ -915,71 +926,209 @@ object Store {
      * the selected document is invalid. Callers must not create/truncate a destination first.
      */
     @Synchronized
-    fun backupText(withPrivate: Boolean): String {
+    fun backupText(withPrivate: Boolean): String = backup(withPrivate).text
+
+    /** 💾 A backup and what had to be done to make it: timelines mended, and any that still couldn't go in (by name). */
+    class Backup(val text: String, val mended: Int, val leftOut: List<String>)
+
+    /**
+     * 💾 The backup, mending first what would stop it: a timeline part (or caption) reaching past
+     * the length last recorded for its video means that record is out of date, so the record is
+     * raised to cover it. A timeline that still can't be written is left out and named, instead
+     * of the whole backup failing.
+     */
+    @Synchronized
+    fun backup(withPrivate: Boolean): Backup {
         blockedProblem?.let { lastError = it; throw PersistenceException(it) }
+        val mended = healEdits(withPrivate)
         val recs = records.filter { withPrivate || it.key !in privateKeys }
-        val eds = edits.values.filter { withPrivate || !isPrivateEdit(it) }
+        val all = edits.values.filter { withPrivate || !isPrivateEdit(it) }
+        val left = all.filter { editProblem(it) != null }
+        val eds = all - left.toSet()
         val lists = playlists.values.filter { withPrivate || (!it.private && it.videos.none { v -> v.key in privateKeys }) }
-        return try {
+        val text = try {
             Codec.encode(recs, if (withPrivate) privateKeys else emptySet(), eds, lists, days)
         } catch (failure: PersistenceException) {
             lastError = failure.problem
             throw failure
         }
+        return Backup(text, mended, left.map { it.name })
     }
+
+    /**
+     * 💾 Mends timelines whose parts or captions reach past the length recorded for their video
+     * (the record is out of date: the part was made on the video itself). Only that recorded
+     * length changes, never the parts. How many timelines were mended.
+     */
+    @Synchronized
+    internal fun healEdits(withPrivate: Boolean = true): Int {
+        var n = 0
+        for ((id, e) in edits.entries.toList()) {
+            if (!withPrivate && isPrivateEdit(e)) continue
+            var changed = false
+            val parts = e.parts.map { p ->
+                val known = p.video.durationMs
+                val reach = maxOf(p.end, p.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
+                if (known > 0 && reach > known) { changed = true; p.copy(video = p.video.copy(durationMs = reach)) } else p
+            }
+            if (changed) { edits[id] = e.copy(parts = parts); n++ }
+        }
+        if (n > 0) revision++
+        return n
+    }
+
+    /** 💾 What a backup holds, read back the way a restore reads it (nothing is changed here). Null if it can't be read. */
+    fun inspect(text: String, allowEmpty: Boolean = false): BackupContents? = try {
+        stage(text).takeIf { allowEmpty || !it.empty }?.contents()
+    } catch (_: Exception) { null }
+
+    class BackupContents(val videos: Int, val privateVideos: Int, val clips: Int, val marks: Int, val edits: Int, val playlists: Int)
 
     @Synchronized
     fun backupCount(withPrivate: Boolean) = BackupCount(
         records.count { withPrivate || it.key !in privateKeys },
         edits.values.count { withPrivate || !isPrivateEdit(it) },
-        playlists.values.count { withPrivate || !it.private },
+        playlists.values.count { withPrivate || !isPrivatePlaylist(it) },
     )
 
+    /** New counts assume existing versions win. A Keep both restore also adds a copy of each conflict. */
+    data class RestorePreview(
+        val contents: BackupContents, val newVideos: Int, val newClips: Int,
+        val newEdits: Int, val newPlaylists: Int, val newMarks: Int, val newRemovals: Int,
+        val conflicts: Int, val matched: Int, val missing: Int, val ambiguous: Int,
+        val libraryScanned: Boolean, val hasPrivate: Boolean,
+    )
+
+    private fun sourceForRestore(text: String): StagedDocument = stage(text).also {
+        if (it.empty) throw PersistenceException(PersistenceProblem(
+            ProblemKind.INVALID_DOCUMENT, "This backup contains no videos, edits or playlists.",
+        ))
+    }
+
+    private class Draft(
+        val plan: RestorePlan, val destination: RestoreFile?, val generation: Long, val revision: Long,
+        val preserveOriginal: Boolean, val importing: VideoRef?,
+    )
+
+    @Synchronized
+    private fun draft(importing: VideoRef? = null) = Draft(
+        RestorePlan(
+            records.mapValuesTo(LinkedHashMap()) { it.value.detached() },
+            LinkedHashSet(privateKeys), LinkedHashMap(edits), LinkedHashMap(playlists),
+            HashMap(days), bin.mapValues { it.value.detached() }, lastLibrary,
+        ),
+        file?.let { RestoreFile(it) }, writeGeneration, revision, writeBlocked, importing,
+    )
+
+    /** Inspect a backup against this installation, without altering any records or scheduling a save. */
+    fun previewRestore(text: String): RestorePreview? = try {
+        val source = sourceForRestore(text)
+        draft().plan.merge(source, keepBoth = false)
+    } catch (failure: PersistenceException) {
+        lastError = failure.problem
+        null
+    }
+
+    private fun prepareRestore(draft: Draft, text: String, keepBoth: Boolean): RestorePreview {
+        val source = sourceForRestore(text)
+        draft.importing?.let { ref ->
+            check(!draft.preserveOriginal && source.records.size == 1 &&
+                source.records[ref.key]?.ref == ref && source.privateKeys == setOf(ref.key) &&
+                source.edits.isEmpty() && source.playlists.isEmpty() && source.days.isEmpty() && source.bin.isEmpty())
+        }
+        val plan = draft.plan
+        val report = plan.merge(source, keepBoth)
+        draft.destination?.let { destination ->
+            val serialized = Codec.encode(plan.records, plan.privateKeys, plan.edits.values.toList(),
+                plan.playlists.values.toList(), plan.days, plan.bin)
+            // Check the complete candidate, including pre-existing edits and Recently deleted.
+            stage(serialized)
+            destination.prepare(serialized, draft.preserveOriginal)
+        }
+        return report
+    }
+
     /**
-     * 💾 A backup read back in. Nothing here is taken away: clips and marks are added to what a
-     * video has, the higher views and play time are kept, edits and playlists not here yet are
-     * added, and what was private in the backup is private here. Null on failure, with [lastError].
-     * All sections and all edits are staged first; a rejected import changes no live collections
-     * and never writes the source backup. A successful restore clears an initial-load write block.
+     * Commit on the main thread only if the candidate still describes the current library.
+     * No write block is cleared and no record is published until the checked file replaces
+     * its predecessor. Older queued writes then become obsolete.
      */
-    fun restore(text: String): BackupCount? {
-        val staged = try {
-            stage(text)
-        } catch (failure: PersistenceException) {
-            lastError = failure.problem
-            return null
+    @Synchronized
+    private fun commitRestore(draft: Draft, report: RestorePreview, checkUnlock: Boolean): BackupCount {
+        if (draft.generation != writeGeneration || draft.revision != revision) {
+            throw PersistenceException(PersistenceProblem(ProblemKind.IO,
+                "Your library changed during restore. Review the backup again. Nothing was imported."))
         }
-        val (recs, priv, eds, lists, dayMs) = staged
-        if (recs.isEmpty() && eds.isEmpty() && lists.isEmpty()) {
-            lastError = PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "This backup contains no videos, edits or playlists.")
-            return null
+        if (checkUnlock && report.hasPrivate &&
+            (Privacy.decoy || (!Privacy.unlocked && (draft.importing != null || (Prefs.ready && Privacy.hasPin()))))) {
+            throw PersistenceException(PersistenceProblem(ProblemKind.IO,
+                "The private area locked. Unlock it and try again. Nothing was imported."))
         }
-        var e = 0
-        var p = 0
-        synchronized(this) {
-            for ((key, r) in recs) {
-                val have = records[key]
-                if (have == null) { records[key] = r; continue }
-                val views = maxOf(have.views, r.views)
-                val play = maxOf(have.playMs, r.playMs)
-                absorb(have, r)
-                have.views = views
-                have.playMs = play
+        draft.importing?.let { ref ->
+            if (writeBlocked || ref.key in records || ref.key in bin || ref.key in privateKeys ||
+                lastLibrary?.any { it.key == ref.key } == true) {
+                throw PersistenceException(PersistenceProblem(ProblemKind.IO,
+                    "A matching video may already be here. No vault item was replaced."))
             }
-            privateKeys.addAll(priv)
-            records.filterKeys { it !in privateKeys }.values.forEach { it.vaultFolder = "" }
-            for (x in eds) if (x.id !in edits) { edits[x.id] = x; e++ }
-            for (x in lists) if (x.id !in playlists) { playlists[x.id] = x; p++ }
-            for ((d, ms) in dayMs) days[d] = maxOf(days[d] ?: 0L, ms)
-            blockedProblem = null
-            lastError = null
-            writeGeneration++
         }
-        // From another phone or install: the same videos have other addresses here.
-        lastLibrary?.let { syncWithLibrary(it) }
-        changed()
+        draft.destination?.commit()
+        val plan = draft.plan
+        main.removeCallbacks(saveSoon)
+        writeGeneration++
+        records.clear(); records.putAll(plan.records)
+        privateKeys.clear(); privateKeys.addAll(plan.privateKeys)
+        edits.clear(); edits.putAll(plan.edits)
+        playlists.clear(); playlists.putAll(plan.playlists)
+        days.clear(); days.putAll(plan.days)
+        blockedProblem = null
+        lastError = null
+        listeners.toList().forEach { runCatching { it() } }
         privacyChanged()
-        return BackupCount(recs.size, e, p)
+        return BackupCount(report.contents.videos, report.newEdits, report.newPlaylists,
+            report.newClips, report.newMarks, report.newRemovals, report.conflicts)
+    }
+
+    private fun restoreFailed(draft: Draft, error: Throwable) {
+        draft.destination?.discard()
+        lastError = (error as? PersistenceException)?.problem ?: PersistenceProblem(ProblemKind.IO,
+            "The restored library could not be saved and checked. Check free space. Your previous library was kept.")
+    }
+
+    /** Synchronous entry for existing callers and in-memory tests. Settings uses [restoreAsync]. */
+    fun restore(text: String, keepBoth: Boolean = false): BackupCount? {
+        val draft = draft()
+        return try {
+            commitRestore(draft, prepareRestore(draft, text, keepBoth), checkUnlock = false)
+        } catch (failure: Exception) {
+            restoreFailed(draft, failure)
+            null
+        }
+    }
+
+    /** File IO and JSON handling stay off the UI thread. Both [active] and [done] run on the main thread. */
+    fun restoreAsync(
+        text: String, keepBoth: Boolean, importing: VideoRef? = null,
+        active: () -> Boolean = { true }, done: (BackupCount?) -> Unit,
+    ) {
+        val draft = draft(importing)
+        writer.execute {
+            val result = runCatching {
+                checkNotNull(draft.destination)
+                prepareRestore(draft, text, keepBoth)
+            }
+            main.post {
+                val saved = try {
+                    val report = result.getOrThrow()
+                    if (!active()) throw PersistenceException(PersistenceProblem(ProblemKind.IO,
+                        "The restore was canceled. Nothing was imported."))
+                    commitRestore(draft, report, checkUnlock = true)
+                } catch (failure: Throwable) {
+                    restoreFailed(draft, failure)
+                    null
+                }
+                done(saved)
+            }
+        }
     }
 
     /** Forgets resume points, views and play time; keeps favorites and clips. */
@@ -1025,6 +1174,41 @@ object Store {
 
     /** JSON in and out, kept apart so it can be tested on its own. */
     object Codec {
+        private fun invalid(path: String, message: String): Nothing = throw PersistenceException(
+            PersistenceProblem(ProblemKind.INVALID_DOCUMENT, message, path = path),
+        )
+
+        // Android's optLong silently rounds fractions and accepts strings. Never use a
+        // converted value as evidence for repairing a source or as an authored time.
+        private fun integer(value: Any?): Long? = when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }
+
+        /** Legacy sections can be absent. Present but unreadable collections must not disappear. */
+        private fun JSONObject.arrayOrEmpty(name: String): JSONArray = when {
+            !has(name) -> JSONArray()
+            else -> optJSONArray(name) ?: invalid(name, "The saved $name must be an array.")
+        }
+
+        private fun JSONObject.requiredId(path: String): String =
+            (opt("id") as? String)?.takeIf { it.isNotBlank() }
+                ?: invalid("$path.id", "A saved item is missing its identifier.")
+
+        private fun JSONArray.strings(path: String): List<String> = List(length()) { i ->
+            opt(i) as? String ?: invalid("$path[$i]", "A saved $path entry must be text.")
+        }
+
+        private fun savedRef(o: JSONObject): VideoRef {
+            if ((o.opt("uri") as? String).isNullOrBlank() || (o.opt("name") as? String).isNullOrBlank()) {
+                invalid("video", "A video is missing its name or location.")
+            }
+            if (o.has("size") && integer(o.opt("size")) == null) invalid("size", "A video size is invalid.")
+            if (o.has("dur") && integer(o.opt("dur")) == null) invalid("dur", "A video duration is invalid.")
+            return refOf(o)
+        }
+
         internal fun putRef(o: JSONObject, ref: VideoRef): JSONObject {
             o.put("uri", ref.uri)
             o.put("name", ref.name)
@@ -1152,26 +1336,36 @@ object Store {
         }
 
         /** 🗑 What's set aside for videos in Recently deleted, read like the videos themselves. */
-        fun decodeBin(text: String): Map<String, VideoRecord> {
-            val o = JSONObject(text).optJSONObject("bin") ?: return emptyMap()
-            return decode(JSONObject().put("videos", o).toString())
+        fun decodeBin(text: String): Map<String, VideoRecord> = decodeBin(JSONObject(text))
+
+        internal fun decodeBin(root: JSONObject): Map<String, VideoRecord> = decodeVideos(root.optJSONObject("bin"))
+
+        fun decodeDays(text: String): Map<String, Long> = decodeDays(JSONObject(text))
+
+        internal fun decodeDays(root: JSONObject): Map<String, Long> {
+            val o = root.optJSONObject("days") ?: return emptyMap()
+            return o.keys().asSequence().associateWith {
+                integer(o.opt(it))?.takeIf { ms -> ms >= 0 } ?: invalid("days", "A daily watch time is invalid.")
+            }.filterValues { it > 0 }
         }
 
-        fun decodeDays(text: String): Map<String, Long> {
-            val o = JSONObject(text).optJSONObject("days") ?: return emptyMap()
-            return o.keys().asSequence().associateWith { o.optLong(it) }.filterValues { it > 0 }
-        }
+        fun decodePlaylists(text: String): List<Playlist> = decodePlaylists(JSONObject(text))
 
-        fun decodePlaylists(text: String): List<Playlist> {
-            val arr = JSONObject(text).optJSONArray("playlists") ?: return emptyList()
-            return (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                val vs = o.optJSONArray("videos") ?: JSONArray()
+        internal fun decodePlaylists(root: JSONObject): List<Playlist> {
+            val arr = root.optJSONArray("playlists") ?: return emptyList()
+            val ids = HashSet<String>()
+            return List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                val id = o.requiredId("playlists[$i]")
+                if (!ids.add(id)) invalid("playlists[$i].id", "Two playlists have the same identifier.")
+                if (o.has("private") && o.opt("private") !is Boolean) {
+                    invalid("playlists[$i].private", "A playlist's privacy setting is invalid.")
+                }
+                val vs = o.arrayOrEmpty("videos")
                 Playlist(
                     id = id,
                     name = o.optString("name").ifEmpty { "Playlist" },
-                    videos = (0 until vs.length()).mapNotNull { j -> vs.optJSONObject(j)?.let { refOf(it) } },
+                    videos = List(vs.length()) { j -> savedRef(vs.getJSONObject(j)) },
                     private = o.optBoolean("private", false),
                     created = o.optLong("created"),
                     updated = o.optLong("updated"),
@@ -1186,10 +1380,30 @@ object Store {
             val edit = edits.getJSONObject(0)
             require(edit.getString("id") == expectedId)
             val parts = edit.getJSONArray("parts")
-            return List(parts.length()) { i -> requireNotNull(partOf(parts.getJSONObject(i), expectedId, i)) }
+            return List(parts.length()) { i -> partOf(parts.getJSONObject(i), expectedId, i) }
         }
 
-        private fun partOf(p: JSONObject, editId: String, index: Int): EditPart? {
+        /**
+         * Older edits copied a VideoRef when each part was created. The library record
+         * may have gained a better duration later. Repair only a contradicted copy and
+         * only from that exact local source in this document. An endpoint, a matching
+         * filename, another edit or an unrelated current library is not evidence.
+         */
+        private fun recoverDuration(part: EditPart, videos: JSONObject?): EditPart {
+            val source = part.video
+            if (videos == null || source.durationMs <= 0 || source.size <= 0 || source.name.isBlank()) return part
+            val reach = maxOf(part.end, part.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
+            if (reach <= source.durationMs) return part
+            if (!source.uri.startsWith("content://") && !source.uri.startsWith("file://")) return part
+            val record = videos.optJSONObject(source.key) ?: return part
+            if (record.opt("uri") != source.uri || record.opt("name") != source.name ||
+                integer(record.opt("size")) != source.size) return part
+            val duration = integer(record.opt("dur")) ?: return part
+            if (duration < reach || duration > ClipCaptionCodec.MAX_SOURCE_MS) return part
+            return part.copy(video = source.copy(durationMs = duration))
+        }
+
+        private fun partOf(p: JSONObject, editId: String, index: Int): EditPart {
             // Even an otherwise unusable old part must not conceal a new extension.
             val captions = when (val result = ClipCaptionCodec.readPart(p)) {
                 is ClipCaptionCodec.DecodeResult.Valid -> result.captions
@@ -1201,15 +1415,18 @@ object Store {
                     ProblemKind.INVALID_CAPTIONS, result.reason, editId, index, "parts[$index].${ClipCaptionCodec.FIELD}",
                 ))
             }
-            val v = p.optJSONObject("v") ?: if (p.has(ClipCaptionCodec.FIELD)) {
-                throw PersistenceException(PersistenceProblem(
-                    ProblemKind.INVALID_EDIT, "A part with clip captions is missing its video source.", editId, index, "parts[$index].v",
-                ))
-            } else return null
+            val v = p.optJSONObject("v") ?: throw PersistenceException(PersistenceProblem(
+                ProblemKind.INVALID_EDIT, "A timeline part is missing its video source.", editId, index, "parts[$index].v",
+            ))
+            val start = integer(p.opt("start"))
+            val end = integer(p.opt("end"))
+            if (start == null || end == null) throw PersistenceException(PersistenceProblem(
+                ProblemKind.INVALID_EDIT, "A timeline part is missing a whole millisecond time.", editId, index, "parts[$index]",
+            ))
             return EditPart(
-                video = refOf(v),
-                start = p.optLong("start"),
-                end = p.optLong("end"),
+                video = savedRef(v),
+                start = start,
+                end = end,
                 speed = p.optDouble("speed", 1.0).toFloat(),
                 volume = p.optDouble("vol", 1.0).toFloat().coerceIn(0f, 2f),
                 zoom = zoomOf(p.optJSONObject("zoom")),
@@ -1217,20 +1434,24 @@ object Store {
             )
         }
 
-        fun decodeEdits(text: String): List<Edit> {
-            val arr = JSONObject(text).optJSONArray("edits") ?: return emptyList()
+        fun decodeEdits(text: String): List<Edit> = decodeEdits(JSONObject(text))
+
+        internal fun decodeEdits(root: JSONObject): List<Edit> {
+            val arr = root.optJSONArray("edits") ?: return emptyList()
+            val videos = root.optJSONObject("videos")
+            val ids = HashSet<String>()
             val out = ArrayList<Edit>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                val editId = o.optString("id")
-                if (o.has("parts") && o.opt("parts") !is JSONArray) throw PersistenceException(PersistenceProblem(
+                val editId = o.requiredId("edits[$i]")
+                if (!ids.add(editId)) invalid("edits[$i].id", "Two timelines have the same identifier.")
+                val pa = o.optJSONArray("parts") ?: throw PersistenceException(PersistenceProblem(
                     ProblemKind.INVALID_EDIT, "The edit's parts must be an array.", editId, path = "parts",
                 ))
                 if (o.has("layers") && o.opt("layers") !is JSONObject) throw PersistenceException(PersistenceProblem(
                     ProblemKind.INVALID_EDIT, "The edit's layers must be an object.", editId, path = "layers",
                 ))
-                val pa = o.optJSONArray("parts") ?: JSONArray()
-                val parts = (0 until pa.length()).mapNotNull { j -> partOf(pa.getJSONObject(j), editId, j) }
+                val parts = List(pa.length()) { j -> recoverDuration(partOf(pa.getJSONObject(j), editId, j), videos) }
                 if (parts.isEmpty()) continue
                 val edit = Edit(
                     id = editId,
@@ -1249,12 +1470,12 @@ object Store {
                         TimelineLayers(
                             title = layers.optString("title").take(120),
                             captions = (0 until cues.length()).map { j ->
-                                val cue = cues.optJSONArray(j) ?: throw PersistenceException(PersistenceProblem(
+                                val cue = cues.optJSONArray(j)?.takeIf { it.length() == 3 } ?: throw PersistenceException(PersistenceProblem(
                                     ProblemKind.INVALID_EDIT, "A fixed caption must be a time/text array.", editId,
                                     path = "layers.captions[$j]", code = "FIXED_SHAPE",
                                 ))
-                                val a = cue.optLong(0, -1)
-                                val b = cue.optLong(1, -1)
+                                val a = integer(cue.opt(0)) ?: -1L
+                                val b = integer(cue.opt(1)) ?: -1L
                                 // Keep authored text and all cues; the whole-edit gate rejects
                                 // invalid values/limits instead of silently sanitizing a backup.
                                 val text = cue.opt(2) as? String ?: ""
@@ -1271,33 +1492,58 @@ object Store {
             return out
         }
 
-        fun decodePrivate(text: String): Set<String> {
-            val arr = JSONObject(text).optJSONArray("private") ?: return emptySet()
-            return (0 until arr.length()).map { arr.getString(it) }.toSet()
+        fun decodePrivate(text: String): Set<String> = decodePrivate(JSONObject(text))
+
+        internal fun decodePrivate(root: JSONObject): Set<String> {
+            val arr = root.optJSONArray("private") ?: return emptySet()
+            return arr.strings("private").toSet()
         }
 
-        fun decode(text: String): Map<String, VideoRecord> {
+        fun decode(text: String): Map<String, VideoRecord> = decode(JSONObject(text))
+
+        internal fun decode(root: JSONObject): Map<String, VideoRecord> = decodeVideos(root.optJSONObject("videos"))
+
+        private fun decodeRemovals(ranges: JSONArray) = MutableList(ranges.length()) { i ->
+            val pair = ranges.optJSONArray(i)
+            val start = integer(pair?.opt(0))
+            val end = integer(pair?.opt(1))
+            if (pair?.length() != 2 || start == null || end == null || start < 0 || end <= start) {
+                invalid("removals[$i]", "A saved removal range is invalid.")
+            }
+            start..end
+        }
+
+        private fun decodeVideos(vids: JSONObject?): Map<String, VideoRecord> {
+            if (vids == null) return emptyMap()
             val out = LinkedHashMap<String, VideoRecord>()
-            val vids = JSONObject(text).optJSONObject("videos") ?: return out
             for (key in vids.keys()) {
                 val o = vids.getJSONObject(key)
-                val ref = refOf(o)
+                val ref = savedRef(o)
+                if (key != ref.key) invalid("videos", "A saved video identifier does not match its name and size.")
                 val clips = mutableListOf<Clip>()
-                val arr = o.optJSONArray("clips") ?: JSONArray()
+                val arr = o.arrayOrEmpty("clips")
+                val ids = HashSet<String>()
                 for (i in 0 until arr.length()) {
                     val c = arr.getJSONObject(i)
+                    val id = c.requiredId("clips[$i]")
+                    if (!ids.add(id)) invalid("clips[$i].id", "Two clips on the same video have the same identifier.")
+                    val start = integer(c.opt("start"))
+                    val end = integer(c.opt("end"))
+                    if (start == null || end == null || start < 0 || end <= start) {
+                        invalid("clips[$i]", "A saved clip's start or end time is invalid.")
+                    }
                     val z = zoomOf(c.optJSONObject("zoom"))
                     clips += Clip(
-                        id = c.optString("id"),
-                        start = c.optLong("start"),
-                        end = c.optLong("end"),
+                        id = id,
+                        start = start,
+                        end = end,
                         repeat = c.optInt("repeat", 1),
                         rating = c.optInt("rating"),
                         zoom = z,
                         on = c.optBoolean("on", true),
                         created = c.optLong("created"),
                         name = c.optString("name"),
-                        tags = c.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
+                        tags = c.arrayOrEmpty("tags").strings("tags").filter { it.isNotBlank() },
                     )
                 }
                 out[key] = VideoRecord(
@@ -1309,19 +1555,21 @@ object Store {
                     playMs = o.optLong("playMs"),
                     done = o.optLong("done"),
                     speed = o.optDouble("speed", 0.0).toFloat().takeIf { it in 0.1f..8f } ?: 0f,
-                    tags = o.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
+                    tags = o.arrayOrEmpty("tags").strings("tags").filter { it.isNotBlank() },
                     vaultFolder = o.optString("vaultFolder").take(80),
-                    log = o.optJSONArray("log")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toMutableList() } ?: mutableListOf(),
+                    log = o.arrayOrEmpty("log").strings("log").filterTo(mutableListOf()) { it.isNotBlank() },
                     clips = clips,
                     loopClips = o.optBoolean("loopClips"),
                     subs = o.optString("subs"),
                     subsShiftMs = o.optLong("subsShift"),
                     look = o.optJSONObject("look")?.let { l -> Look(l.optString("shape"), l.optInt("turn"), l.optBoolean("mirror")) } ?: Look(),
                     sound = o.optInt("sound"),
-                    marks = o.optJSONArray("marks")?.let { a -> (0 until a.length()).map { a.optLong(it) }.filter { it >= 0 }.sorted().toMutableList() } ?: mutableListOf(),
-                    removals = o.optJSONArray("removals")?.let { a -> (0 until a.length()).mapNotNull { i ->
-                        a.optJSONArray(i)?.let { p -> p.optLong(0, -1)..p.optLong(1, -1) }?.takeIf { it.first >= 0 && it.last > it.first }
-                    }.toMutableList() } ?: mutableListOf(),
+                    marks = o.arrayOrEmpty("marks").let { a ->
+                        MutableList(a.length()) { i ->
+                            integer(a.opt(i))?.takeIf { it >= 0 } ?: invalid("marks[$i]", "A saved mark is invalid.")
+                        }.apply { sort() }
+                    },
+                    removals = decodeRemovals(o.arrayOrEmpty("removals")),
                 )
             }
             return out

@@ -4,6 +4,7 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="private-videos/" />
+        <exclude domain="file" path="library-recovery/" />
         <!-- 🔑 The PC vault key is wrapped by this phone's Keystore: no use anywhere else. -->
         <exclude domain="sharedpref" path="pcvault.xml" />
     </cloud-backup>

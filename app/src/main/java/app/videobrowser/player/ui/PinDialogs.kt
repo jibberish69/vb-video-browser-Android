@@ -25,13 +25,18 @@ object PinDialogs {
 
     /** Choose a new PIN (typed twice). [onDone] runs once it is set. */
     fun setPin(context: Context, onDone: () -> Unit = {}) {
+        pinSetup(context, onDone = onDone).show()
+    }
+
+    internal fun pinSetup(context: Context, allowed: () -> Boolean = { true }, onDone: () -> Unit): AlertDialog.Builder {
         val a = pinField(context, "New PIN (4 to 8 digits)")
         val b = pinField(context, "The same PIN again")
-        AlertDialog.Builder(context)
+        return AlertDialog.Builder(context)
             .setTitle(if (Privacy.hasPin()) "Change the PIN" else "Set a PIN for the private area")
             .setMessage("To open the private area, type this PIN in the library's search box. If you forget it, the only way back in is to clear VB Player's storage in Android settings, which also forgets your clips and history.")
             .setView(box(context, a, b))
             .setPositiveButton("Save") { _, _ ->
+                if (!allowed()) return@setPositiveButton
                 val p = a.text.toString()
                 when {
                     !Privacy.isValidPin(p) -> Toast.makeText(context, "Use 4 to 8 digits", Toast.LENGTH_LONG).show()
@@ -45,7 +50,6 @@ object PinDialogs {
                 }
             }
             .setNegativeButton("Cancel", null)
-            .show()
     }
 
     /**

@@ -29,6 +29,11 @@ class JobConflict(Exception):
     pass
 
 
+def _check_phone_height(height):
+    if type(height) is not int or height not in (720, 1080):
+        raise ValueError("Choose a 720p or 1080p phone copy.")
+
+
 def _id(value):
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{32}", value):
         raise ValueError("Invalid ID")
@@ -131,11 +136,28 @@ class CutJobs:
     def source_name(self, source_id):
         return Path(self._registered_source(source_id)["path"]).name
 
-    def run(self, store, source_id, job_id, start, end):
+    def desktop_phone_height(self):
+        """This per-vault preference is only used by the desktop cut dialog."""
+        try:
+            with (self.root / "desktop-phone-height").open("rb") as pref:
+                return 1080 if pref.read(5) == b"1080" else 720
+        except OSError:
+            return 720
+
+    def remember_desktop_phone_height(self, height):
+        _check_phone_height(height)
+        _atomic_file(self.root / "desktop-phone-height", str(height).encode("ascii"))
+
+    def run(self, store, source_id, job_id, start, end, *, android_height=720):
         source_id, job_id = _id(source_id), _id(job_id)
         if type(start) is not int or type(end) is not int or not 0 <= start < end <= (1 << 53):
             raise ValueError("Choose valid in and out times in milliseconds.")
-        signature = hmac.digest(self.index_key, f"{source_id}/{start}/{end}".encode(), "sha256")
+        _check_phone_height(android_height)
+        # Existing jobs and Android requests use the original 720p signature.
+        request = f"{source_id}/{start}/{end}"
+        if android_height != 720:
+            request += f"/{android_height}"
+        signature = hmac.digest(self.index_key, request.encode(), "sha256")
         final = self.results / job_id
         with _render_lock(self.root / "render.lock"):
             self._clear_interrupted()
@@ -155,7 +177,8 @@ class CutJobs:
                         source = store.path_for(source_id)
                     bundle = working / "complete"
                     bundle.mkdir(mode=0o700)
-                    render_cut(source, start, end, bundle / "master.vbv", android_copy=bundle / "android.vbv", key=self.key)
+                    render_cut(source, start, end, bundle / "master.vbv", android_copy=bundle / "android.vbv",
+                               key=self.key, android_height=android_height)
                     _atomic_file(bundle / "request", signature)
                     os.replace(bundle, final)
                     _sync_directory(self.results)

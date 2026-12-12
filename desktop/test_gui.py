@@ -9,7 +9,7 @@ from pcvault_jobs import CutJobs
 from pcvault_storage import VaultStore
 
 try:
-    from vault_gui import CutDialog, VaultWindow, catalog, filter_catalog, parse_time, saved_clip_choices
+    from vault_gui import CutDialog, VaultWindow, catalog, cut_duration, filter_catalog, parse_time, saved_clip_choices
 except ImportError as exc:
     if exc.name not in ("tkinter", "_tkinter"):
         raise
@@ -54,23 +54,64 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(filter_catalog(rows, "123", "All types"), [rows[0]])
         self.assertEqual(filter_catalog(rows, "beach", "PC master"), [])
 
+    def test_cut_duration_shows_only_valid_ranges_to_the_millisecond(self):
+        self.assertEqual(cut_duration("1:03.250", "64.001"), "0:00.751")
+        self.assertEqual(cut_duration("0.999", "1:00:01"), "1:00:00.001")
+        self.assertIn("both times", cut_duration("0", ""))
+        self.assertIn("after", cut_duration("3", "2"))
+        self.assertIn("after", cut_duration("2.0", "2"))
+        self.assertIn("Enter seconds", cut_duration("3", "4."))
+        self.assertIn("too large", cut_duration("0", "999999999999:59:59"))
+
     def test_cut_renders_selected_range_and_selects_master(self):
         window = MagicMock()
         window.selected.return_value = ("PC source", "source-id")
         window.choose_cut.side_effect = lambda ident, choices: VaultWindow.choose_cut(window, ident, choices)
         with tempfile.TemporaryDirectory() as tmp, patch("vault_gui.CutDialog") as dialog:
-            dialog.return_value.result = (1100, 2400)
+            window.jobs.desktop_phone_height.return_value = 720
+            dialog.return_value.result = (1100, 2400, 1080)
             result = Path(tmp) / "android.vbv"
             (result.parent / "master-id").write_text("finished-master", encoding="ascii")
             window.jobs.run.return_value = result
             VaultWindow.make_cut(window)
             window.choose_cut.assert_called_once_with("source-id", [])
+            self.assertEqual(dialog.call_args.args[3], 720)
             _, action, done = window.task.call_args.args
             done(action())
             store, source, job, start, end = window.jobs.run.call_args.args
             self.assertEqual((store, source, start, end), (window.store, "source-id", 1100, 2400))
             self.assertRegex(job, r"^[0-9a-f]{32}$")
+            self.assertEqual(window.jobs.run.call_args.kwargs, {"android_height": 1080})
+            window.jobs.remember_desktop_phone_height.assert_called_once_with(1080)
             window.refresh.assert_called_once_with(focus="finished-master")
+
+    def test_cancelling_or_failing_a_cut_leaves_the_preference_alone(self):
+        window = MagicMock()
+        window.jobs.desktop_phone_height.return_value = 1080
+        with patch("vault_gui.CutDialog") as dialog:
+            dialog.return_value.result = None
+            VaultWindow.choose_cut(window, "source-id", [])
+            self.assertEqual(dialog.call_args.args[3], 1080)
+            window.task.assert_not_called()
+            dialog.return_value.result = (100, 900, 720)
+            window.jobs.run.side_effect = ValueError("Render failed")
+            VaultWindow.choose_cut(window, "source-id", [])
+            with self.assertRaisesRegex(ValueError, "Render failed"):
+                window.task.call_args.args[1]()
+        window.jobs.remember_desktop_phone_height.assert_not_called()
+
+    def test_preference_write_failure_still_selects_finished_master(self):
+        window = MagicMock()
+        with tempfile.TemporaryDirectory() as tmp, patch("vault_gui.CutDialog") as dialog:
+            dialog.return_value.result = (0, 1000, 720)
+            (Path(tmp) / "master-id").write_text("finished-master", encoding="ascii")
+            window.jobs.run.return_value = Path(tmp) / "android.vbv"
+            window.jobs.remember_desktop_phone_height.side_effect = OSError
+            VaultWindow.choose_cut(window, "source-id", [])
+            _, action, done = window.task.call_args.args
+            done(action())
+            window.refresh.assert_called_once_with(focus="finished-master")
+            self.assertIn("preference could not be saved", window.status.set.call_args.args[0])
 
     def test_saved_clip_ranges_accept_legacy_and_enabled_clips_only(self):
         metadata = {"durationMs": 6000, "clips": [
@@ -93,8 +134,24 @@ class GuiTests(unittest.TestCase):
         ]})
         dialog.clip_box.current.return_value = 1
         CutDialog.use_clip(dialog, None)
-        dialog.start.insert.assert_called_once_with(0, "1:00:00.007")
-        dialog.end.insert.assert_called_once_with(0, "1:06:40.123")
+        dialog.start_text.set.assert_called_once_with("1:00:00.007")
+        dialog.end_text.set.assert_called_once_with("1:06:40.123")
+
+    def test_editing_a_saved_clip_clears_its_selection_and_updates_duration(self):
+        dialog = MagicMock()
+        dialog.choices = [("Example", 100, 1500)]
+        dialog.clip_box.current.return_value = 0
+        dialog.start_text.get.return_value = "0:00.100"
+        dialog.end_text.get.return_value = "0:01.500"
+        dialog.applying_clip = True
+        CutDialog.update_duration(dialog)
+        dialog.clip_box.set.assert_not_called()
+        dialog.duration.configure.assert_called_once_with(text="0:01.400")
+        dialog.applying_clip = False
+        dialog.end_text.get.return_value = "1.111"
+        CutDialog.update_duration(dialog)
+        dialog.clip_box.set.assert_called_once_with("")
+        dialog.duration.configure.assert_called_with(text="0:01.011")
 
     def test_window_loads_choices_from_the_selected_encrypted_video(self):
         key = bytes(range(32))
@@ -122,11 +179,11 @@ class GuiTests(unittest.TestCase):
         window.selected.return_value = ("PC master", "a" * 32)
         with patch("vault_gui.filedialog.asksaveasfilename", return_value="Example.mp4"), \
              patch("vault_gui.messagebox.askokcancel", return_value=False):
-            VaultWindow.export_master(window)
+            VaultWindow.export_video_copy(window)
         window.task.assert_not_called()
         with patch("vault_gui.filedialog.asksaveasfilename", return_value="Example.mp4"), \
              patch("vault_gui.messagebox.askokcancel", return_value=True), \
              patch("vault_gui.extract_mp4") as extract:
-            VaultWindow.export_master(window)
+            VaultWindow.export_video_copy(window)
             window.task.call_args.args[1]()
             extract.assert_called_once_with(window.store, "a" * 32, Path("Example.mp4"))

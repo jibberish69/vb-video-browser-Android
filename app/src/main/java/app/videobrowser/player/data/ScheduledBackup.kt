@@ -28,8 +28,8 @@ object ScheduledBackup {
 
     fun configure(c: Context, tree: Uri, days: Int): Boolean = synchronized(mutex) {
         require(days == 1 || days == 7)
-        val folder = DocumentFile.fromTreeUri(c, tree)
-        if (folder?.canWrite() != true) return false
+        val folder = DocumentFile.fromTreeUri(c, tree) ?: return false
+        if (!folder.canWrite() || !folder.canRead()) return false
         val token = UUID.randomUUID().toString()
         val extras = android.os.PersistableBundle().apply { putString("generation", token) }
         val job = JobInfo.Builder(JOB, ComponentName(c, BackupJob::class.java))
@@ -56,30 +56,49 @@ object ScheduledBackup {
         }
         var created: DocumentFile? = null
         val now = Instant.now()
-        val ok = runCatching {
+        val result = runCatching {
             Store.init(c)
-            val bytes = Store.backupText(withPrivate = false).toByteArray(Charsets.UTF_8)
-            check(bytes.size <= app.videobrowser.player.ui.SettingsActivity.MAX_BACKUP_BYTES) { "Backup exceeds the restore limit" }
+            val prepared = BackupWriter.prepare(withPrivate = false)
             if (stopped() || !current(c, generation)) return true
             val folder = DocumentFile.fromTreeUri(c, Uri.parse(tree)) ?: error("Folder unavailable")
             val name = "VB-Player-${stamp.format(now)}-${UUID.randomUUID().toString().take(6)}.json"
             val doc = folder.createFile("application/json", name) ?: error("Could not create backup")
             created = doc
-            requireNotNull(c.contentResolver.openOutputStream(doc.uri, "w")).use { it.write(bytes) }
+            check(!stopped() && current(c, generation))
+            BackupWriter.write(c.contentResolver, doc.uri, prepared)
             synchronized(mutex) {
                 check(!stopped() && current(c, generation))
-                prefs(c).edit().putString("status", "Last saved " + stamp.format(now) + " UTC").apply()
+                prefs(c).edit().putString("status", verifiedStatus(prepared.report, now)).apply()
                 created = null
             }
-        }.isSuccess
-        if (!ok) {
-            runCatching { created?.delete() }
-            synchronized(mutex) {
-                if (!stopped() && current(c, generation))
-                    prefs(c).edit().putString("status", "Last backup failed. Check folder access and free space.").apply()
-            }
         }
-        return ok
+        val failure = result.exceptionOrNull() ?: return true
+        val problem = (failure as? BackupWriter.Failure)?.problem
+        // Read permission can fail after a successful upload. Keep that copy for inspection.
+        if (problem != BackupWriter.Problem.READ) runCatching { created?.delete() }
+        val status = when (problem) {
+            BackupWriter.Problem.EMPTY -> "Last backup skipped. No public items were available."
+            BackupWriter.Problem.READ -> "Last backup unverified. Choose a folder that allows reading and writing."
+            BackupWriter.Problem.TOO_LARGE -> "Last backup skipped. Public records exceed the 32 MiB restore limit."
+            null -> if (failure is Store.PersistenceException) "Last backup skipped. The library needs attention."
+                else "Last backup failed. Check folder access and free space."
+            else -> "Last backup failed. ${problem.explanation}"
+        }
+        synchronized(mutex) {
+            if (!stopped() && current(c, generation))
+                prefs(c).edit().putString("status", status).apply()
+        }
+        // Retrying an empty or oversize export immediately cannot help. Try the next interval.
+        return problem == BackupWriter.Problem.EMPTY || problem == BackupWriter.Problem.TOO_LARGE ||
+            problem == BackupWriter.Problem.INVALID || problem == BackupWriter.Problem.ALL_OMITTED ||
+            failure is Store.PersistenceException
+    }
+
+    internal fun verifiedStatus(report: BackupWriter.Report, now: Instant): String = buildString {
+        if (report.omitted > 0) append("Partial backup. ${report.omissions} omitted. ")
+        append("Last verified ${stamp.format(now)} UTC. ")
+        append(report.summary)
+        if (report.mended > 0) append(" Corrected ${report.mended} timeline ${if (report.mended == 1) "duration" else "durations"}.")
     }
 }
 

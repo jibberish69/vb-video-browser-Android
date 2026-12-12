@@ -36,7 +36,9 @@ import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.named
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.text
-import org.json.JSONObject
+import app.videobrowser.player.data.Vault
+import app.videobrowser.player.edits.VideoFiles
+import java.util.concurrent.atomic.AtomicReference
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -140,8 +142,14 @@ class PcVaultActivity : VBActivity() {
         val generation = archiveGeneration
         archiveGeneration = null
         if (uri == null || generation == null || !compatibleResult(generation)) return@registerForActivityResult
-        val key = VaultKey.get(this) ?: return@registerForActivityResult
-        checkArchive(uri, key, generation)
+        // Only the document explicitly chosen here is ever opened. Never follow a URI in its metadata.
+        val source = uri.scheme == "content" && !uri.authority.isNullOrBlank() &&
+            uri.authority !in setOf("$packageName.files", "$packageName.vault")
+        val cached = uri.scheme == "file" && runCatching {
+            java.io.File(requireNotNull(uri.path)).canonicalFile.parentFile == cacheDir.canonicalFile
+        }.getOrDefault(false)
+        if (source || cached) readArchive(uri, generation)
+        else message("Choose a .vbv file with the Android document picker.")
     }
 
     private fun chooseArchive() {
@@ -151,65 +159,136 @@ class PcVaultActivity : VBActivity() {
         openArchive.launch(arrayOf("*/*"))
     }
 
-    private fun checkArchive(uri: Uri, key: ByteArray, generation: String) {
+    private class CheckedArchive(val checked: VaultArchiveCheck.Result, val record: VaultArchiveRecord)
+
+    private fun archiveProblem(video: VideoRef): String? {
+        val app = applicationContext
+        val space = Vault.freeBytes(app)
+        return when {
+            Store.writeBlocked -> "Resolve the library error before restoring a video."
+            Store.get(video.key) != null || Store.isPrivate(video.key) || Store.inBin(video.key) ||
+                VideoFiles.privateVideos(app) { 0L }.any { it.key == video.key } ->
+                "A video or saved record with this name and size already exists. Nothing will be replaced."
+            space > 0 && space < video.size -> "This phone needs more free space to keep a copy."
+            else -> null
+        }
+    }
+
+    private fun archiveMessage(title: String, text: String) {
+        protectedDialog(AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("Done", null))
+    }
+
+    private fun reviewArchive(uri: Uri, generation: String, checked: VaultArchiveCheck.Result,
+                              record: VaultArchiveRecord?, problem: String?) {
+        val details = buildString {
+            if (record != null) append(record.video.name).append("\n\n")
+            append("The vault key verified all ${java.text.NumberFormat.getIntegerInstance().format(checked.mediaBytes)} bytes of video.")
+            if (record != null) {
+                append("\nSaved clips · ${record.clips.size}     Marks · ${record.marks.size}")
+            }
+            append("\n\n")
+            append(problem ?: "Restore creates a decrypted copy in VB Player’s private storage. It stays out of the gallery. The encrypted .vbv file remains unchanged. Use the Settings backup for timelines.")
+        }
+        if (record == null || problem != null) {
+            archiveMessage("File verified", details)
+            return
+        }
+        protectedDialog(AlertDialog.Builder(this)
+            .setTitle("File verified")
+            .setMessage(details)
+            .setNegativeButton("Done", null)
+            .setPositiveButton("Restore to Private") { _, _ ->
+                if (compatibleResult(generation)) readArchive(uri, generation, CheckedArchive(checked, record))
+            })
+    }
+
+    /** First authenticate and discard. Only a user-confirmed second pass can create a private copy. */
+    private fun readArchive(uri: Uri, generation: String, approved: CheckedArchive? = null) {
         val stopped = AtomicBoolean(false)
         val signal = CancellationSignal()
+        val source = AtomicReference<java.io.InputStream?>()
         val dialog = protectedDialog(AlertDialog.Builder(this)
-            .setTitle("Checking encrypted video")
+            .setTitle(if (approved == null) "Checking encrypted video" else "Restoring to Private")
             .setMessage("Reading the file…")
             .setNegativeButton("Stop", null)) {
             stopped.set(true)
-            Thread { signal.cancel() }.start()
+            Thread {
+                signal.cancel()
+                runCatching { source.getAndSet(null)?.close() }
+            }.start()
         }
-        // Progress and results live only in this secure dialog. Leaving the screen cancels it.
+        fun active() = !stopped.get() && dialog.isShowing && compatibleResult(generation)
+        val app = applicationContext
+        fun cancelled() = stopped.get() || !Privacy.unlocked || Privacy.decoy || VaultKey.generation(app) != generation
         Thread {
             var lastUpdate = 0L
-            val result = try {
-                val descriptor = contentResolver.openAssetFileDescriptor(uri, "r", signal)
-                    ?: throw IOException()
+            val progress: (Long) -> Unit = { count ->
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastUpdate >= 250L) {
+                    lastUpdate = now
+                    runOnUiThread {
+                        if (active()) dialog.setMessage(if (approved == null) "${Format.size(count)} checked"
+                            else "${Format.size(count)} of ${Format.size(approved.checked.mediaBytes)} restored")
+                    }
+                }
+            }
+            var pending: Vault.PendingArchive? = null
+            val key = VaultKey.get(app)
+            val failure = try {
+                if (key == null || cancelled()) throw VaultCrypto.Cancelled()
+                val descriptor = app.contentResolver.openAssetFileDescriptor(uri, "r", signal) ?: throw IOException()
                 val checked = descriptor.use {
                     it.createInputStream().use { input ->
-                        VaultArchiveCheck.verify(key, input, stopped::get) { count ->
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastUpdate >= 250L) {
-                                lastUpdate = now
-                                runOnUiThread {
-                                    if (dialog.isShowing && compatibleResult(generation)) {
-                                        dialog.setMessage("${Format.size(count)} of video checked")
-                                    }
-                                }
+                        source.set(input)
+                        if (approved == null) VaultArchiveCheck.verify(key, input, ::cancelled, progress)
+                        else {
+                            if (archiveProblem(approved.record.video) != null) throw IOException()
+                            pending = Vault.stageArchive(app, approved.record.video) { out ->
+                                VaultArchiveCheck.copyVerified(key, input, out, approved.checked, ::cancelled, progress)
                             }
+                            approved.checked
                         }
                     }
                 }
-                val metadata = runCatching { JSONObject(String(checked.metadata, Charsets.UTF_8)) }.getOrNull()
-                val name = metadata?.optString("name").orEmpty().filterNot { it.isISOControl() }.take(200)
-                val size = metadata?.optLong("size", -1L) ?: -1L
-                "File verified" to buildString {
-                    if (name.isNotBlank()) append(name).append("\n\n")
-                    append("The vault key authenticated the entire file. Video data: ${java.text.NumberFormat.getIntegerInstance().format(checked.mediaBytes)} bytes.")
-                    if (size >= 0 && size != checked.mediaBytes) {
-                        append("\n\nThe stored description lists a different size. Compare this export with your original.")
+                if (cancelled()) throw VaultCrypto.Cancelled()
+                if (approved == null) {
+                    val record = runCatching { VaultArchiveRecord.parse(checked) }.getOrNull()
+                    val problem = if (record == null) "The size, video name or clip details could not be safely restored. The file was left unchanged."
+                        else archiveProblem(record.video)
+                    runOnUiThread { if (active()) reviewArchive(uri, generation, checked, record, problem) }
+                } else {
+                    val copy = checkNotNull(pending)
+                    val ref = copy.ref
+                    val text = Store.Codec.encode(mapOf(ref.key to approved.record.at(ref)), setOf(ref.key))
+                    runOnUiThread {
+                        if (!active()) {
+                            copy.finish(false)
+                            return@runOnUiThread
+                        }
+                        Store.restoreAsync(text, keepBoth = false, importing = ref, active = ::active) { result ->
+                            copy.finish(result != null)
+                            if (!active()) return@restoreAsync
+                            if (result == null) archiveMessage("Video not restored",
+                                Store.lastError?.message ?: "No saved record was replaced. The encrypted file is unchanged.")
+                            else archiveMessage("Restored to Private",
+                                "${ref.name}\n\nSaved clips · ${result.newClips}     Marks · ${result.newMarks}\n\nThe encrypted file is unchanged.")
+                        }
                     }
                 }
-            } catch (_: VaultCrypto.Cancelled) {
                 return@Thread
             } catch (_: VaultCrypto.UnsupportedChunkSize) {
-                "Check this file on the PC" to "The file uses larger chunks than the phone checker supports."
+                "Check this file on the PC" to "The file uses larger chunks than this phone supports."
             } catch (_: VaultCrypto.Damaged) {
-                "File could not be verified" to "Choose a complete .vbv file exported with this vault key."
+                "File could not be verified" to "Choose a complete, unchanged .vbv file exported with this vault key."
             } catch (_: Exception) {
-                "File could not be read" to "Check that the file is available, then choose it again."
+                if (approved == null) "File could not be read" to "Check that the file is available, then choose it again."
+                else "Video not restored" to "Check available space and whether a matching video already exists. The encrypted file is unchanged."
             } finally {
-                key.fill(0)
+                source.set(null)
+                key?.fill(0)
             }
-            runOnUiThread {
-                if (stopped.get() || !dialog.isShowing || !compatibleResult(generation)) return@runOnUiThread
-                protectedDialog(AlertDialog.Builder(this)
-                    .setTitle(result.first)
-                    .setMessage(result.second)
-                    .setPositiveButton("Done", null))
-            }
+            pending?.finish(false)
+            runOnUiThread { if (active()) archiveMessage(failure.first, failure.second) }
         }.start()
     }
 
@@ -364,10 +443,10 @@ class PcVaultActivity : VBActivity() {
             if (canOperate()) startActivity(Intent(this, PcRemoteCutActivity::class.java))
         }.named("pcv:remoteEdit"), lp(WRAP, WRAP))
 
-        list.addView(pill("Check an encrypted video file…") { chooseArchive() }.named("pcv:checkArchive"), lp(WRAP, WRAP))
-        note("Choose an exported .vbv file to verify its contents without saving a decrypted copy.")
+        list.addView(pill("Check or restore a .vbv video…") { chooseArchive() }.named("pcv:checkArchive"), lp(WRAP, WRAP))
+        note("Verify first. You can then restore a private copy with its saved clips and marks. Restore originals before the Settings backup.")
 
-        head("📤 Send to the PC vault")
+        head("📤 Send phone videos to your laptop")
         val job = PcVaultExport.current
         if (job != null && !job.finished) {
             val r = job.refs.getOrNull(job.index)
@@ -385,6 +464,9 @@ class PcVaultActivity : VBActivity() {
                 if (job.failed.isNotEmpty()) "⚠ ${job.failed.size} failed: " + job.failed.take(3).joinToString("; ") { "${it.first.name} (${it.second})" } else null,
             )
             list.addView(text(parts.joinToString(" · "), 14f, R.color.text).named("pcv:result"), lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            if (job.sent > 0 && job.where == "the PC vault") {
+                note("On your laptop, select the received video in VB PC Vault and choose Play on this PC. To keep a separate, unencrypted file, use Save video copy.")
+            }
         }
         if (loadingSelection) {
             note("Loading the selected videos…")
@@ -404,7 +486,7 @@ class PcVaultActivity : VBActivity() {
             named("pcv:address")
         }
         list.addView(address, lp(MATCH, WRAP))
-        list.addView(pill("📶 Send over Wi-Fi", primary = true) {
+        list.addView(pill("📶 Send encrypted to laptop", primary = true) {
             if (!canOperate()) return@pill
             val base = PcVaultExport.base(address.text.toString())
             if (base == null) { Toast.makeText(this, "Type the address the PC vault shows, like 192.168.1.20:${PcVaultExport.DEFAULT_PORT}", Toast.LENGTH_LONG).show(); return@pill }
@@ -412,7 +494,7 @@ class PcVaultActivity : VBActivity() {
             PcVaultExport.start(this, refs, key, base = base)
             paint()
         }.named("pcv:wifi"), lp(WRAP, WRAP).apply { topMargin = dp(4); bottomMargin = dp(6) })
-        note("The phone and the PC must be on the same Wi-Fi, with the PC vault program open and holding this key.")
+        note("Open VB PC Vault on the laptop, unlock it with the matching key, and start its receiver. Use the displayed address on trusted Wi-Fi or your private network. Select the received video on the laptop to play it.")
         list.addView(pill("📁 Save encrypted files to a folder…") {
             if (canOperate()) {
                 folderGeneration = VaultKey.generation(this)
