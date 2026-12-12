@@ -1,16 +1,24 @@
 """Desktop interface for VB PC Vault. Launch with python vault_gui.py."""
 
 import ipaddress
+import os
 import queue
 import re
 import secrets
 import socket
+import sys
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from clip_time import clock_time, parse_time, saved_clip_choices
+from studio_demo import make_demo
+from media_process import TOOLS, selected_folder, select_folder, tool_path
+from video_tools import ToolPicker
+from clip_studio import Studio, INK, PAPER, WHITE, MUTED
+from pcvault_render import _temp_root, reap_workspaces, RenderCancelled
 from pcvault_crypto import fingerprint, read_metadata, restore_key_file, restore_words
 from pcvault_jobs import Busy, ChangedSource, CutJobs
 from pcvault_playback import Playback
@@ -60,31 +68,6 @@ def catalog(store, jobs, names):
     return sorted(rows, key=lambda r: (r[0] != "PC master", r[1].casefold(), r[2]))
 
 
-def parse_time(text):
-    """Accept elapsed seconds or a clock time with up to three fractional digits."""
-    fields = text.strip().split(":")
-    if len(fields) > 3 or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,3})?", fields[-1]):
-        raise ValueError("Enter seconds, minutes:seconds, or hours:minutes:seconds, with up to three decimal places.")
-    if any(not re.fullmatch(r"[0-9]{1,12}", part) for part in fields[:-1]):
-        raise ValueError("Each part of a clock time must be numeric.")
-    whole, _, fraction = fields[-1].partition(".")
-    parts = [int(field) for field in fields[:-1]] + [int(whole)]
-    if any(part >= 60 for part in parts[1:]):
-        raise ValueError("Seconds and minutes after a colon must be below 60.")
-    seconds = 0
-    for part in parts:
-        seconds = seconds * 60 + part
-    return seconds * 1000 + int(fraction.ljust(3, "0"))
-
-
-def clock_time(ms):
-    seconds, fraction = divmod(ms, 1000)
-    minutes, seconds = divmod(seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-    clock = f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
-    return f"{clock}.{fraction:03}"
-
-
 def cut_range(start_text, end_text):
     start, end = parse_time(start_text), parse_time(end_text)
     if start >= end:
@@ -102,28 +85,6 @@ def cut_duration(start_text, end_text):
     except ValueError as error:
         return str(error)
     return clock_time(end - start)
-
-
-def saved_clip_choices(metadata):
-    clips = metadata.get("clips")
-    if not isinstance(clips, list):
-        return []
-    duration = metadata.get("durationMs")
-    choices = []
-    for index, clip in enumerate(clips, 1):
-        if not isinstance(clip, dict) or clip.get("on", True) is False:
-            continue
-        start, end = clip.get("start"), clip.get("end")
-        if type(start) is not int or type(end) is not int or not 0 <= start < end <= (1 << 53):
-            continue
-        if type(duration) is int and duration > 0 and end > duration:
-            continue
-        title = clip.get("name")
-        name = "".join(c if c.isprintable() else " " for c in title[:120]).strip() if isinstance(title, str) else ""
-        name = name or f"Clip {index}"
-        label = f"{name}  ({clock_time(start)} to {clock_time(end)})"
-        choices.append((label, start, end))
-    return choices
 
 
 def filter_catalog(rows, query, kind):
@@ -207,25 +168,68 @@ class CutDialog(simpledialog.Dialog):
         return True
 
 
+def setup_theme(root):
+    style = ttk.Style(root)
+    if "clam" in style.theme_names():
+        style.theme_use("clam")
+    color = "#087565"
+    style.configure(".", background=PAPER, foreground=INK, bordercolor="#c7d4de", focuscolor=color,
+                    lightcolor=PAPER, darkcolor=PAPER)
+    style.configure("TLabelframe", relief="flat", background=PAPER)
+    style.configure("TLabelframe.Label", foreground=MUTED, font="TkHeadingFont")
+    style.configure("TButton", padding=(9, 5), background=WHITE, borderwidth=1, width=-1)
+    style.map("TButton", background=[("active", "#e0f2ef"), ("disabled", "#edf2f5")],
+              foreground=[("disabled", "#7b8c99")])
+    style.configure("Action.TButton", background=color, foreground=WHITE)
+    style.map("Action.TButton", background=[("active", INK), ("disabled", "#dce6eb")],
+              foreground=[("disabled", MUTED), ("!disabled", WHITE)])
+    style.configure("Treeview", background=WHITE, fieldbackground=WHITE, rowheight=29)
+    style.configure("Treeview.Heading", padding=(4, 6), background="#dce6eb", foreground=INK)
+    style.map("Treeview", background=[("selected", color)], foreground=[("selected", WHITE)])
+    style.configure("TEntry", padding=4)
+    style.configure("TCombobox", padding=3, arrowsize=14)
+
+
+def draft_ids(store):
+    folder = store.root / "drafts"
+    if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
+        return set()
+    try:
+        return {p.stem for p in folder.glob("*.vbedit") if ID.fullmatch(p.stem) and p.is_file() and not p.is_symlink()}
+    except OSError:
+        return set()
+
+
 class VaultWindow:
     def __init__(self, root):
         self.root = root
         root.title("VB PC Vault")
-        root.geometry("880x590")
-        root.minsize(720, 530)
+        setup_theme(root)
+        root.geometry("990x700")
+        root.minsize(780, 565)
+        self.studio = self.demo_owner = None
+        self.drafts = set()
+        self.sort_column = None
+        self.descending = False
         self.store = self.jobs = self.server = self.playback = None
         self.names = {}
         self.catalog_rows = []
         self.visible_rows = []
         self.busy = self.closing = self.in_action = False
         self.inbox = queue.SimpleQueue()
+        self.render_cancel = None
+        self.render_events = queue.SimpleQueue()
         self.next_refresh = 0
         self.folder = tk.StringVar(value=str(Path.home() / "VB-PC-Vault"))
         self.key_label = tk.StringVar(value="Locked")
         self.address = tk.StringVar()
         self.listener = tk.StringVar(value="Receiver off")
-        self.status = tk.StringVar(value="Open your phone’s vault using a key backup or recovery words.")
-        area = ttk.Frame(root, padding=14)
+        self.status = tk.StringVar(value="Open a key backup or enter recovery words to unlock this PC vault.")
+        header = tk.Frame(root, bg=INK, padx=18, pady=12)
+        header.pack(fill="x")
+        tk.Label(header, text="VB  /  PC Vault", font=("Helvetica", 15, "bold"), bg=INK, fg=WHITE).pack(side="left")
+        tk.Label(header, textvariable=self.key_label, bg=INK, fg="#a8e8d9").pack(side="right")
+        area = ttk.Frame(root, padding=(12, 10))
         area.pack(fill="both", expand=True)
         area.columnconfigure(0, weight=1)
         area.rowconfigure(2, weight=1)
@@ -234,14 +238,17 @@ class VaultWindow:
         access.grid(row=0, column=0, sticky="ew")
         access.columnconfigure(0, weight=1)
         ttk.Entry(access, textvariable=self.folder, state="readonly").grid(row=0, column=0, sticky="ew")
-        self.choose = ttk.Button(access, text="Choose folder…", command=self.choose_folder)
+        self.choose = ttk.Button(access, text="Choose folder...", command=self.choose_folder)
         self.choose.grid(row=0, column=1, padx=(8, 0))
         actions = ttk.Frame(access)
         actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        self.file_key = self.button(actions, "Open key backup…", lambda: self.unlock(True))
-        self.word_key = self.button(actions, "Enter recovery words…", lambda: self.unlock(False))
+        self.file_key = self.button(actions, "Open key backup...", lambda: self.unlock(True))
+        self.word_key = self.button(actions, "Enter recovery words...", lambda: self.unlock(False))
         self.lock = self.button(actions, "Lock", self.close_vault)
-        ttk.Label(actions, textvariable=self.key_label).pack(side="right")
+        self.try_demo = self.button(actions, "Try sample video", self.start_demo)
+        self.file_key.configure(style="Action.TButton")
+        self.video_tools = self.button(actions, "Video tools...", self.choose_tools)
+        self.tools_status()
 
         network = ttk.LabelFrame(area, text="Phone connection", padding=9)
         network.grid(row=1, column=0, sticky="ew", pady=8)
@@ -265,12 +272,15 @@ class VaultWindow:
         self.kind_box = ttk.Combobox(filters, textvariable=self.kind, width=12, state="readonly",
                                      values=("All types", "Vault video", "PC source", "PC master"))
         self.kind_box.pack(side="left")
+        self.only_drafts = tk.BooleanVar(value=False)
+        self.draft_filter = ttk.Checkbutton(filters, text="Drafts only", variable=self.only_drafts, command=self.show_rows)
+        self.draft_filter.pack(side="left", padx=(8, 0))
         self.count = tk.StringVar()
         ttk.Label(filters, textvariable=self.count).pack(side="left", padx=6)
-        self.view = ttk.Treeview(library, columns=("kind", "id"), selectmode="browse")
-        for column, label, size in (("#0", "Video", 255), ("kind", "Type", 110), ("id", "Source / master ID", 265)):
-            self.view.heading(column, text=label, anchor="w")
-            self.view.column(column, width=size, minwidth=85, stretch=(column != "kind"))
+        self.view = ttk.Treeview(library, columns=("kind", "edit", "id"), selectmode="browse")
+        for column, label, size in (("#0", "Video", 255), ("kind", "Type", 130), ("edit", "Draft", 90), ("id", "Source / master ID", 270)):
+            self.view.heading(column, text=label, anchor="w", command=lambda col=column: self.sort(col))
+            self.view.column(column, width=size, minwidth=85, stretch=(column not in ("kind", "edit")))
         self.view.grid(row=1, column=0, sticky="nsew")
         bar = ttk.Scrollbar(library, command=self.view.yview)
         self.view.configure(yscrollcommand=bar.set)
@@ -278,22 +288,36 @@ class VaultWindow:
         self.view.bind("<<TreeviewSelect>>", lambda event: self.controls())
         tools = ttk.Frame(library)
         tools.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        self.register = self.button(tools, "Add PC video…", lambda: self.add_video(False))
-        self.ingest = self.button(tools, "Import .vbv…", lambda: self.add_video(True))
+        self.register = self.button(tools, "Add PC video...", lambda: self.add_video(False))
+        self.ingest = self.button(tools, "Import .vbv...", lambda: self.add_video(True))
+        self.edit = self.button(tools, "Clip studio...", self.open_studio)
+        self.edit.configure(style="Action.TButton")
+        self.view.bind("<Double-1>", self.open_row)
+        self.view.bind("<Return>", lambda _: self.edit.invoke())
+        root.bind("<Control-f>", lambda _: self.focus_search())
         self.copy = self.button(tools, "Copy ID", self.copy_id)
         self.reload = self.button(tools, "Refresh", self.refresh)
         cut_tools = ttk.Frame(library)
         cut_tools.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        self.cut = self.button(cut_tools, "Make a cut…", self.make_cut)
-        self.phone_copy = self.button(cut_tools, "Save encrypted phone copy…", self.save_phone_copy)
+        self.cut = self.button(cut_tools, "Make a cut...", self.make_cut)
+        self.phone_copy = self.button(cut_tools, "Save encrypted phone copy...", self.save_phone_copy)
         self.play = self.button(cut_tools, "Play on this PC", self.toggle_playback)
-        self.export = self.button(cut_tools, "Save video copy…", self.export_video_copy)
+        self.export = self.button(cut_tools, "Save video copy...", self.export_video_copy)
         self.query.trace_add("write", lambda *_: self.show_rows())
         self.kind.trace_add("write", lambda *_: self.show_rows())
         ttk.Label(area, textvariable=self.status, wraplength=770).grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.progress_box = ttk.Frame(area)
+        self.progress_box.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        self.cancel_button = ttk.Button(self.progress_box, text="Cancel render", command=self.cancel_render)
+        self.cancel_button.pack(side="right")
+        self.elapsed = ttk.Label(self.progress_box, width=10, anchor="center")
+        self.elapsed.pack(side="right", padx=4)
+        self.progress = ttk.Progressbar(self.progress_box, mode="determinate")
+        self.progress.pack(side="left", fill="x", expand=True)
+        self.progress_box.grid_remove()
         root.protocol("WM_DELETE_WINDOW", self.close_window)
         self.controls()
-        root.after(125, self.poll)
+        self.poll_task = root.after(125, self.poll)
 
     def button(self, parent, text, command):
         def invoke():
@@ -316,16 +340,19 @@ class VaultWindow:
         unlocked = self.store is not None
         kind, ident = self.selected()
         enabled = {
-            self.choose: not unlocked, self.file_key: not unlocked, self.word_key: not unlocked,
-            self.lock: unlocked, self.listen: unlocked, self.register: unlocked, self.ingest: unlocked,
-            self.copy: unlocked and bool(ident), self.cut: unlocked and bool(ident),
+            self.video_tools: not self.server and not self.playback and not self.studio,
+            self.try_demo: not unlocked, self.choose: not unlocked, self.file_key: not unlocked, self.word_key: not unlocked,
+            self.lock: unlocked, self.listen: unlocked and not self.demo_owner,
+            self.register: unlocked and not self.demo_owner, self.ingest: unlocked and not self.demo_owner,
+            self.edit: unlocked and bool(ident), self.copy: unlocked and bool(ident) and not self.demo_owner, self.cut: unlocked and bool(ident),
             self.play: unlocked and (self.playback is not None or kind in ("Vault video", "PC master")),
-            self.export: unlocked and kind in ("Vault video", "PC master"), self.phone_copy: unlocked and kind == "PC master",
-            self.reload: unlocked, self.search_box: unlocked, self.kind_box: unlocked,
+            self.export: unlocked and kind in ("Vault video", "PC master"), self.phone_copy: unlocked and kind == "PC master" and not self.demo_owner,
+            self.draft_filter: unlocked, self.reload: unlocked, self.search_box: unlocked, self.kind_box: unlocked,
         }
         for widget, allowed in enabled.items():
             widget.state(["!disabled" if allowed and not self.busy and not self.closing else "disabled"])
-        self.host.configure(state="normal" if unlocked and not self.server and not self.busy and not self.closing else "disabled")
+        self.lock.configure(text="End demo" if self.demo_owner else "Lock")
+        self.host.configure(state="normal" if unlocked and not self.demo_owner and not self.server and not self.busy and not self.closing else "disabled")
         self.listen.configure(text="Stop receiver" if self.server else "Start Wi-Fi receiver")
         self.play.configure(text="Stop playback" if self.playback is not None else "Play on this PC")
 
@@ -343,7 +370,26 @@ class VaultWindow:
                 self.inbox.put((done, None, error))
         threading.Thread(target=work, name="vault-desktop", daemon=False).start()
 
+    def cancel_render(self):
+        if self.render_cancel:
+            self.render_cancel.set()
+            self.cancel_button.state(["disabled"])
+            self.status.set("Canceling the render and cleaning up temporary files...")
+
+    def _render_status(self):
+        elapsed = int(time.monotonic() - self.render_start)
+        self.elapsed.configure(text=f"{elapsed // 60}:{elapsed % 60:02d}")
+        while not self.render_events.empty():
+            count, total, stage = self.render_events.get()
+            self.progress.configure(maximum=total, value=count)
+            if not self.render_cancel.is_set():
+                self.status.set(f"{stage}   /   {count} of {total} sections processed")
+            if stage in ("Saving to vault", "Using saved copies"):
+                self.cancel_button.state(["disabled"])
+
     def poll(self):
+        if self.render_cancel:
+            self._render_status()
         if self.playback is not None and self.playback.process.poll() is not None:
             code = self.playback.process.returncode
             self.stop_playback()
@@ -356,7 +402,13 @@ class VaultWindow:
                 pass
             else:
                 self.busy = False
-                if error:
+                if self.render_cancel:
+                    self.progress_box.grid_remove()
+                    self.render_cancel = None
+                if isinstance(error, RenderCancelled):
+                    self.status.set("Render canceled. Your source and saved drafts are unchanged.")
+                    self.refresh()
+                elif error:
                     self.status.set(str(error) or "Operation failed.")
                     if not self.closing:
                         messagebox.showerror("VB PC Vault", str(error) or "Operation failed.", parent=self.root)
@@ -365,12 +417,63 @@ class VaultWindow:
                 self.controls()
         if self.closing and not self.busy:
             if not self.server:
+                self.end_demo()
                 self.root.destroy()
                 return
             self.stop_receiver()
         elif self.server and not self.busy and not self.in_action and time.monotonic() >= self.next_refresh:
             self.refresh()
-        self.root.after(125, self.poll)
+        self.poll_task = self.root.after(125, self.poll)
+
+    def tools_status(self):
+        missing = [name for name in TOOLS if not tool_path(name)]
+        self.video_tools.configure(text="Set up video tools..." if missing else "Video tools...")
+        if missing and not self.store:
+            self.status.set("Missing " + ", ".join(missing) + ". Choose Set up video tools to edit or play movies. "
+                            "Vault transfers are still available.")
+        return missing
+
+    def choose_tools(self):
+        if self.server or self.playback or self.studio or self.busy:
+            return
+        picker = ToolPicker(self.root, selected_folder())
+        if picker.result is None:
+            return
+        try:
+            select_folder(picker.result or None)
+        except (ValueError, OSError):
+            self.status.set("Could not open that FFmpeg folder. The existing choice is unchanged.")
+            return
+        missing = self.tools_status()
+        if missing:
+            self.status.set("Missing " + ", ".join(missing) + ". Choose a full build in Set up video tools.")
+        else:
+            self.status.set("Video programs located for this session." +
+                            ("" if self.store else " Choose Try sample video to test editing."))
+
+    def start_demo(self):
+        if self.store or self.busy:
+            return
+
+        def show(sample):
+            self.demo_owner, self.store, self.jobs, ident = sample
+            self.before_demo = self.folder.get()
+            self.folder.set("Temporary sample only. Drafts and renders are removed when the demo ends.")
+            self.key_label.set("Demo  /  No vault key needed")
+            self.listener.set("Disabled in demo")
+            self.status.set("Choose Clip studio and Add all to try three saved clips. No phone or personal vault is connected.")
+            self.refresh(focus=ident)
+        self.task("Creating a sample movie on this PC...", make_demo, show)
+
+    def end_demo(self):
+        if self.demo_owner:
+            owner, self.demo_owner = self.demo_owner, None
+            self.folder.set(self.before_demo)
+            self.listener.set("Receiver off")
+            try:
+                owner.cleanup()
+            except OSError:
+                messagebox.showwarning("End demo", "Some temporary sample files could not be removed.", parent=self.root)
 
     def choose_folder(self):
         chosen = filedialog.askdirectory(parent=self.root, title="Choose a private PC vault folder")
@@ -379,7 +482,7 @@ class VaultWindow:
 
     def unlock(self, use_file):
         if use_file:
-            path = filedialog.askopenfilename(parent=self.root, title="Open the phone’s key backup", filetypes=[("VB key backup", "*.vbkey"), ("All files", "*")])
+            path = filedialog.askopenfilename(parent=self.root, title="Open the phone's key backup", filetypes=[("VB key backup", "*.vbkey"), ("All files", "*")])
             if not path:
                 return
             secret = simpledialog.askstring("Key backup", "Backup passphrase", show="*", parent=self.root)
@@ -390,34 +493,64 @@ class VaultWindow:
         folder = Path(self.folder.get())
         def open_vault():
             key = restore_key_file(path, secret) if use_file else restore_words(secret)
-            return VaultStore(folder, key), CutJobs(folder / "edits", key), local_addresses()
+            cleanup_error = False
+            scratch = _temp_root()
+            try:
+                if scratch.is_dir() and not scratch.is_symlink() and not scratch.is_junction():
+                    reap_workspaces(scratch)
+            except OSError:
+                cleanup_error = True
+            return VaultStore(folder, key), CutJobs(folder / "edits", key), local_addresses(), cleanup_error
         def opened(result):
-            self.store, self.jobs, addresses = result
+            self.store, self.jobs, addresses, cleanup_error = result
             self.key_label.set("Key " + fingerprint(self.store.key))
             self.host.configure(values=addresses)
             self.address.set(addresses[0])
-            self.status.set("Vault open. Choose the PC’s Wi-Fi address to receive from the phone.")
+            self.status.set("Double-click a video to edit it, or start the receiver to accept a phone upload.")
+            if cleanup_error:
+                messagebox.showwarning("Render cleanup", "Could not finish cleaning temporary video files from an earlier render.", parent=self.root)
             self.refresh()
-        self.task("Opening vault…", open_vault, opened)
+        self.task("Opening vault...", open_vault, opened)
 
     def refresh(self, focus=None):
         if not self.store:
             return
         self.next_refresh = time.monotonic() + 8
         store, jobs, names = self.store, self.jobs, self.names.copy()
-        def show(rows):
+        def show(snapshot):
+            rows, drafts = snapshot
+            if drafts != self.drafts:
+                self.visible_rows = None
+                self.drafts = drafts
             self.catalog_rows = rows
             for _, title, ident in rows:
                 if title not in ("Unavailable encrypted video", "Unavailable registered video"):
                     self.names[ident] = title
             if focus:
+                self.only_drafts.set(False)
                 self.query.set("")
                 self.kind.set("All types")
             self.show_rows(focus)
-        self.task(None, lambda: catalog(store, jobs, names), show)
+        self.task(None, lambda: (catalog(store, jobs, names), draft_ids(store)), show)
+
+    def sort(self, column):
+        self.descending = not self.descending if self.sort_column == column else column == "edit"
+        self.sort_column = column
+        for col, title in (("#0", "Video"), ("kind", "Type"), ("edit", "Draft"), ("id", "Source / master ID")):
+            marker = ("  -" if self.descending else "  +") if col == column else ""
+            self.view.heading(col, text=title + marker)
+        self.show_rows()
 
     def show_rows(self, focus=None):
         rows = filter_catalog(self.catalog_rows, self.query.get(), self.kind.get())
+        if self.only_drafts.get():
+            rows = [row for row in rows if row[2] in self.drafts]
+        if self.sort_column is not None:
+            def value(row):
+                kind, name, ident = row
+                field = {"#0": name.casefold(), "kind": kind, "id": ident, "edit": ident in self.drafts}
+                return field[self.sort_column], name.casefold(), ident
+            rows.sort(key=value, reverse=self.descending)
         self.count.set(f"{len(rows)} of {len(self.catalog_rows)}" if self.store else "")
         if rows != self.visible_rows:
             previous = self.view.selection()
@@ -427,7 +560,7 @@ class VaultWindow:
                 self.view.delete(*items)
             for kind, title, ident in rows:
                 row = kind + ":" + ident
-                self.view.insert("", "end", iid=row, text=title, values=(kind, ident))
+                self.view.insert("", "end", iid=row, text=title, values=(kind, "Saved" if ident in self.drafts else "", ident))
                 if row in previous:
                     self.view.selection_set(row)
         if focus:
@@ -450,7 +583,7 @@ class VaultWindow:
             self.status.set("Video ready. Select Copy ID to use it for a cut on the phone.")
             self.refresh(focus=ident)
         function = self.store.import_file if encrypted else self.jobs.register
-        self.task("Verifying encrypted video…" if encrypted else "Identifying the PC video…", lambda: function(Path(source)), added)
+        self.task("Verifying encrypted video..." if encrypted else "Identifying the PC video...", lambda: function(Path(source)), added)
 
     def copy_id(self):
         kind, ident = self.selected()
@@ -460,6 +593,8 @@ class VaultWindow:
             self.status.set("Copied " + kind.lower() + " ID.")
 
     def toggle_receiver(self):
+        if self.demo_owner:
+            return
         if self.server:
             self.stop_receiver()
             return
@@ -482,7 +617,7 @@ class VaultWindow:
             self.listener.set(f"http://{host}:{server.server_port}")
             self.status.set("Enter the displayed address in VB Player on the same trusted network."
                             if not host.is_loopback else "Listening on this PC only. Select the Wi-Fi address for a phone.")
-        self.task("Starting receiver…", start, started)
+        self.task("Starting receiver...", start, started)
 
     def stop_receiver(self, then=None):
         server = self.server
@@ -495,7 +630,77 @@ class VaultWindow:
             self.status.set("Receiver stopped.")
             if then:
                 then()
-        self.task("Stopping receiver after active transfers and cuts finish…", stop, stopped)
+        self.task("Stopping receiver after active transfers and cuts finish...", stop, stopped)
+
+    def focus_search(self):
+        if self.store and not self.studio:
+            self.search_box.focus_set()
+            self.search_box.select_range(0, "end")
+        return "break"
+
+    def open_row(self, event):
+        row = self.view.identify_row(event.y)
+        if row and self.view.identify_region(event.x, event.y) in ("tree", "cell"):
+            self.view.selection_set(row)
+            self.controls()
+            self.edit.invoke()
+            return "break"
+
+    def open_studio(self):
+        kind, ident = self.selected()
+        if not ident or self.busy or self.studio or self.closing or not self.store:
+            return
+        self.stop_playback()
+        store, jobs = self.store, self.jobs
+        try:
+            title = self.names.get(ident, "Selected video")
+            if self.demo_owner:
+                title = "Temporary demo  /  " + title
+            self.studio = Studio(self.root, store, jobs, ident, title,
+                                 kind == "PC source", demo=bool(self.demo_owner))
+            self.root.wait_window(self.studio)
+            result = self.studio.result
+        finally:
+            self.studio = None
+            self.controls()
+        if result is None or self.closing:
+            if not self.closing:
+                self.refresh()
+            return
+        ranges, height, labels, mute = result
+        self.render_cancel = cancel = threading.Event()
+        self.render_events = events = queue.SimpleQueue()
+        self.render_start = time.monotonic()
+        self.progress.configure(maximum=len(ranges), value=0)
+        self.elapsed.configure(text="0:00")
+        self.cancel_button.state(["!disabled"])
+        self.progress_box.grid()
+        job_id = secrets.token_hex(16)
+
+        def render():
+            try:
+                path = jobs.run_sequence(store, ident, job_id, ranges, android_height=height, names=labels,
+                                         progress=lambda *event: events.put(event), cancel=cancel, mute=mute)
+            except Busy:
+                raise ValueError("Another job is rendering. Reopen your draft when it finishes.") from None
+            except ChangedSource:
+                raise ValueError("This PC video changed. Register the new file to edit it.") from None
+            master_id = (path.parent / "master-id").read_text(encoding="ascii").strip()
+            try:
+                jobs.remember_desktop_phone_height(height)
+            except OSError:
+                return master_id, False
+            return master_id, True
+
+        def rendered(result):
+            master_id, remembered = result
+            self.status.set("Sample render ready. Choose Play on this PC to review it." if self.demo_owner else
+                            f"Sequence saved. Select Save encrypted phone copy to transfer the {height}p version.")
+            if not remembered:
+                self.status.set(self.status.get() + " The phone size preference could not be saved.")
+            self.refresh(focus=master_id)
+
+        self.task(f"Rendering {len(ranges)} sections into an encrypted master and phone copy...", render, rendered)
 
     def make_cut(self):
         kind, ident = self.selected()
@@ -512,7 +717,7 @@ class VaultWindow:
             if not self.closing and self.store is store:
                 self.status.set("Choose the range to cut.")
                 self.choose_cut(ident, choices)
-        self.task("Reading saved clip times…", read_clips, opened)
+        self.task("Reading saved clip times...", read_clips, opened)
 
     def choose_cut(self, ident, choices):
         store, jobs = self.store, self.jobs
@@ -552,7 +757,7 @@ class VaultWindow:
                                             filetypes=[("VB encrypted video", "*.vbv")])
         if dest:
             jobs = self.jobs
-            self.task("Copying and verifying encrypted video…", lambda: export_phone_copy(jobs, ident, Path(dest)),
+            self.task("Copying and verifying encrypted video...", lambda: export_phone_copy(jobs, ident, Path(dest)),
                       lambda _: self.status.set("Phone copy saved. In VB Player, open PC vault, then Edit a video on the PC to import the .vbv."))
 
     def stop_playback(self):
@@ -578,7 +783,7 @@ class VaultWindow:
             self.playback = playback
             self.status.set("Playing on this PC. The stored video remains encrypted.")
 
-        self.task("Starting private playback…", lambda: Playback(store, ident), started)
+        self.task("Starting private playback...", lambda: Playback(store, ident), started)
 
     def export_video_copy(self):
         kind, ident = self.selected()
@@ -611,7 +816,10 @@ class VaultWindow:
             self.stop_receiver(then=self.close_vault)
             return
         self.store = self.jobs = None
+        self.end_demo()
         self.names.clear()
+        self.only_drafts.set(False)
+        self.drafts.clear()
         self.catalog_rows = []
         self.query.set("")
         self.kind.set("All types")
@@ -622,12 +830,24 @@ class VaultWindow:
         self.controls()
 
     def close_window(self):
+        if self.studio:
+            self.studio.lift()
+            return
+        if self.render_cancel and not self.render_cancel.is_set():
+            if not messagebox.askokcancel("Close PC Vault", "Cancel the active render and close when cleanup finishes?",
+                                          parent=self.root):
+                return
+            self.cancel_render()
         self.stop_playback()
         self.closing = True
         self.controls()
 
 
 if __name__ == "__main__":
+    if getattr(sys, "frozen", False):
+        tools = Path(sys.executable).resolve().parent / "ffmpeg" / "bin"
+        if tools.is_dir():
+            os.environ["PATH"] = os.pathsep.join([str(tools), os.environ.get("PATH") or os.defpath])
     window = tk.Tk()
     VaultWindow(window)
     window.mainloop()

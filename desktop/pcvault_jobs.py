@@ -11,10 +11,12 @@ import tempfile
 import time
 from pathlib import Path
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from pcvault_crypto import net_key
-from pcvault_render import RenderError, private_workspace, render_cut
+from pcvault_render import (RenderError, check_cancel, checked_sequence, private_workspace,
+                            render_cut, render_sequence, report_progress, sequence_names)
 
 
 class Busy(Exception):
@@ -82,10 +84,11 @@ def _render_lock(path):
         yield
 
 
-def _hash_file(path, copy=None):
+def _hash_file(path, copy=None, *, cancel=None):
     digest = hashlib.sha256()
     with path.open("rb") as source:
         while block := source.read(1024 * 1024):
+            check_cancel(cancel)
             digest.update(block)
             if copy is not None:
                 copy.write(block)
@@ -130,8 +133,14 @@ class CutJobs:
 
     def _registered_source(self, source_id):
         blob = (self.sources / _id(source_id)).read_bytes()
-        raw = AESGCM(self.index_key).decrypt(blob[:12], blob[12:], bytes.fromhex(source_id))
-        return json.loads(raw)
+        try:
+            raw = AESGCM(self.index_key).decrypt(blob[:12], blob[12:], bytes.fromhex(source_id))
+            result = json.loads(raw)
+            if not isinstance(result, dict) or not all(isinstance(result.get(key), str) for key in ("path", "sha256")):
+                raise ValueError("Invalid source record")
+            return result
+        except InvalidTag:
+            raise ValueError("The PC video registration could not be verified.") from None
 
     def source_name(self, source_id):
         return Path(self._registered_source(source_id)["path"]).name
@@ -158,7 +167,33 @@ class CutJobs:
         if android_height != 720:
             request += f"/{android_height}"
         signature = hmac.digest(self.index_key, request.encode(), "sha256")
+        return self._finish(store, source_id, job_id, signature, render_cut, (start, end), android_height)
+
+    def run_sequence(self, store, source_id, job_id, ranges, android_height=720, *,
+                     names=None, cancel=None, progress=None, mute=False):
+        """Local desktop only. The Android receiver still accepts one cut.
+
+        Progress counts expanded sections, including repetitions. Once the
+        encrypted bundle is published, indexing completes even if cancel is set.
+        """
+        if type(mute) is not bool:
+            raise RenderError("Mute must be enabled or disabled.")
+        source_id, job_id = _id(source_id), _id(job_id)
+        parts = checked_sequence(ranges, android_height)
+        labels = sequence_names(parts, names)
+        payload = json.dumps([source_id, android_height, parts, labels], separators=(",", ":")).encode("ascii")
+        # Keep the original request digest for every existing unmuted edit.
+        domain = b"vb-desktop-sequence-muted-v1/" if mute else b"vb-desktop-sequence-v1/"
+        signature = hmac.digest(self.index_key, domain + payload, "sha256")
+        return self._finish(store, source_id, job_id, signature, render_sequence, (parts,), android_height,
+                            names=labels, cancel=cancel, progress=progress, mute=mute)
+
+    def _finish(self, store, source_id, job_id, signature, render, args, android_height, **options):
         final = self.results / job_id
+        cancel = options.get("cancel")
+        progress = options.get("progress")
+        total = len(args[0]) if progress is not None else 0
+        report_progress(cancel, progress, 0, total, "Checking source")
         with _render_lock(self.root / "render.lock"):
             self._clear_interrupted()
             if not final.exists():
@@ -171,19 +206,24 @@ class CutJobs:
                         original = Path(record["path"])
                         source = stack.enter_context(private_workspace()) / original.name
                         with source.open("xb") as output:
-                            if not hmac.compare_digest(_hash_file(original, output), record["sha256"]):
+                            if not hmac.compare_digest(_hash_file(original, output, cancel=cancel), record["sha256"]):
                                 raise ChangedSource
                     else:
                         source = store.path_for(source_id)
                     bundle = working / "complete"
                     bundle.mkdir(mode=0o700)
-                    render_cut(source, start, end, bundle / "master.vbv", android_copy=bundle / "android.vbv",
-                               key=self.key, android_height=android_height)
+                    render(source, *args, bundle / "master.vbv", android_copy=bundle / "android.vbv",
+                           key=self.key, android_height=android_height, **options)
                     _atomic_file(bundle / "request", signature)
+                    # This rename is the commit point. Never report cancellation
+                    # after it or remove a previously completed job on a retry.
+                    report_progress(cancel, progress, total, total, "Saving to vault")
                     os.replace(bundle, final)
                     _sync_directory(self.results)
             elif not hmac.compare_digest((final / "request").read_bytes(), signature):
                 raise JobConflict
+            else:
+                report_progress(cancel, progress, total, total, "Using saved copies")
             # The two sealed files are published together. A retry after a crash here
             # re-indexes the identical master without creating or rendering another one.
             if not (final / "android.vbv").is_file():

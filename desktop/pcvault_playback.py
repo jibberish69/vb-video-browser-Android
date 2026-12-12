@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 
+from media_process import process_options, tool_path
 from pcvault_crypto import TAG, _decrypt, _open_header, _read, VaultError
 
 
@@ -131,9 +132,9 @@ def playback_server(video, token):
 
 class Playback:
     def __init__(self, store, asset_id):
-        player = shutil.which("ffplay")
+        player = tool_path("ffplay")
         if not player:
-            raise RuntimeError("FFplay is required for private playback. Install the FFmpeg full build or save a copy.")
+            raise RuntimeError("FFplay is required for private playback. Choose a full FFmpeg build in Video tools or save a copy.")
         player = os.path.abspath(player)
         video = EncryptedVideo(store, asset_id)
         token = secrets.token_urlsafe(32)
@@ -143,14 +144,10 @@ class Playback:
         self.thread.start()
         try:
             url = f"http://127.0.0.1:{self.server.server_port}/{token}"
-            # Keep the temporary playback URL out of proxy requests and FFmpeg reports.
-            env = {key: value for key, value in os.environ.items()
-                   if key.lower() not in ("http_proxy", "https_proxy", "all_proxy", "ffreport")}
             self.process = subprocess.Popen(
                 [player, "-hide_banner", "-loglevel", "error", "-autoexit", "-window_title", "VB PC Vault playback",
                  "-protocol_whitelist", "http,tcp", "-f", video.demuxer, url],
-                env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, **process_options(),
             )
         except BaseException:
             self.close()
