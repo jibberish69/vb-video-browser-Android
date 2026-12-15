@@ -10,6 +10,7 @@
     <string name="tab_wall">Wall</string>
     <string name="tab_private">🔒 Private (coming soon)</string>
     <string name="tab_forget">Forget phone</string>
+    <string name="tab_forget_confirm">Press OK again to forget</string>
     <string name="row_clips">Clips</string>
     <string name="row_videos">Videos</string>
 </resources>

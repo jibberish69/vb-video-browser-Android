@@ -4,7 +4,7 @@ import android.content.Context
 
 /**
  * 🧠 What VB TV knows while it runs: the link to the paired phone, the phone's public library and
- * the pictures. All of it is in memory: it is fetched again each time the app starts.
+ * the pictures. All of it is in memory: it is fetched again each time Home opens after Back.
  */
 object TvSession {
     @Volatile var link: PhoneLink? = null
@@ -33,6 +33,16 @@ object TvSession {
         val l = link ?: return null
         l.library(library?.rev)?.let { library = it }
         return library
+    }
+
+    /**
+     * Lets go of the library and the pictures but keeps the link (which holds no names): for when
+     * the user leaves VB TV with Back, so nothing of the phone's stays in memory meanwhile.
+     */
+    fun dropContent() {
+        thumbs?.clear()
+        thumbs = link?.let { Thumbs(it) }
+        library = null
     }
 
     fun clear() {

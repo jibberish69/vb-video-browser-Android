@@ -7,6 +7,10 @@ import androidx.media3.datasource.DataSpec
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DataSourceException
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -60,5 +64,19 @@ class PhoneDataSourceTest {
         assertEquals(mid, PhoneDataSource.midOf(uri))
         assertNull(PhoneDataSource.midOf(android.net.Uri.parse("vbtv://media/holiday.mp4")))
         assertNull(PhoneDataSource.midOf(android.net.Uri.parse("https://media/$mid")))
+    }
+
+    @Test fun aLostPhoneReachesMedia3WithoutItsAddress() {
+        val gone = FakePhone { FakePhone.Response(404) }
+        val phone = gone.phone()
+        gone.close()
+        val src = PhoneDataSource(PhoneLink(TvIdentity.software(), phone, FakePhone.loopbackOk))
+        val e = assertThrows(DataSourceException::class.java) {
+            src.open(DataSpec.Builder().setUri(PhoneDataSource.uriOf(mid)).build())
+        }
+        assertEquals(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, e.reason)
+        assertNull(e.cause)
+        assertFalse(e.toString().contains("127.0.0.1"))
+        assertFalse(e.toString().contains(phone.port.toString()))
     }
 }

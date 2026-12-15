@@ -6,6 +6,9 @@ import androidx.recyclerview.widget.RecyclerView
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,5 +45,38 @@ class HomeFocusTest {
         assertFalse(priv.isEnabled)
         assertFalse(priv.isFocusable)
         assertEquals(WindowManager.LayoutParams.FLAG_SECURE, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    @Test fun forgetPhoneTakesASecondOk() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        PairedPhone.save(context, PairedPhone("ab".repeat(32), "VB-TEST", "192.168.1.20", 39418))
+        TvSession.library = TvLibrary("r", emptyList())
+        val activity = Robolectric.buildActivity(HomeActivity::class.java).setup().get()
+        val forget = activity.findViewById<Button>(R.id.forget)
+
+        forget.performClick()
+        assertTrue(activity.forgetArmed)
+        assertEquals(activity.getString(R.string.tab_forget_confirm), forget.text.toString())
+        assertNotNull(PairedPhone.load(context))
+        assertFalse(activity.isFinishing)
+
+        // Moving away, or waiting, puts it back: the next OK only arms it again.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(HomeActivity.FORGET_WINDOW_MS + 1))
+        assertFalse(activity.forgetArmed)
+        assertEquals(activity.getString(R.string.tab_forget), forget.text.toString())
+        forget.performClick()
+        assertNotNull(PairedPhone.load(context))
+
+        forget.performClick()
+        assertNull(PairedPhone.load(context))
+        assertTrue(activity.isFinishing)
+    }
+
+    @Test fun backOutOfHomeDropsTheLibrary() {
+        TvSession.library = TvLibrary("r", emptyList())
+        val controller = Robolectric.buildActivity(HomeActivity::class.java).setup()
+        controller.get().finish()
+        controller.pause().stop().destroy()
+        assertNull(TvSession.library)
     }
 }

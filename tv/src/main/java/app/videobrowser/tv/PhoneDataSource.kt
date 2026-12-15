@@ -12,6 +12,7 @@ import androidx.media3.datasource.DataSpec
 import app.videobrowser.player.desk.DeskMath
 import java.io.IOException
 import java.io.InputStream
+import java.net.SocketTimeoutException
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -37,6 +38,20 @@ class PhoneDataSource(private val link: PhoneLink) : BaseDataSource(/* isNetwork
         transferInitializing(dataSpec)
         val from = dataSpec.position
         val to = if (dataSpec.length == C.LENGTH_UNSET.toLong()) null else from + dataSpec.length - 1
+        try {
+            openStream(dataSpec, mid, from, to)
+        } catch (e: DataSourceException) {
+            throw e
+        } catch (e: IOException) {
+            close()
+            throw quiet(e)
+        }
+        opened = true
+        transferStarted(dataSpec)
+        return remaining
+    }
+
+    private fun openStream(dataSpec: DataSpec, mid: String, from: Long, to: Long?) {
         val c = link.media(mid, from, to)
         connection = c
         when (c.responseCode) {
@@ -56,18 +71,13 @@ class PhoneDataSource(private val link: PhoneLink) : BaseDataSource(/* isNetwork
             else -> sent
         }
         remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else body
-        opened = true
-        transferStarted(dataSpec)
-        return remaining
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         val want = if (remaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), remaining).toInt()
-        val n = try { stream!!.read(buffer, offset, want) } catch (e: IOException) {
-            throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
-        }
+        val n = try { stream!!.read(buffer, offset, want) } catch (e: IOException) { throw quiet(e) }
         if (n < 0) {
             // The phone's file got shorter while we read it (§8.5): an error, never padding.
             if (remaining != C.LENGTH_UNSET.toLong()) throw DataSourceException(PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
@@ -96,6 +106,16 @@ class PhoneDataSource(private val link: PhoneLink) : BaseDataSource(/* isNetwork
 
         fun midOf(uri: Uri): String? =
             uri.lastPathSegment?.takeIf { uri.scheme == SCHEME && uri.host == "media" && DeskMath.validMid(it) }
+
+        /**
+         * 🤫 A network failure as Media3 sees it: only its kind, never the original exception.
+         * Media3 logs every playback error with its cause, and a socket's message names the
+         * phone's and the TV's addresses and ports ("failed to connect to /192.168.1.20 …").
+         */
+        fun quiet(e: IOException): DataSourceException = DataSourceException(
+            if (e is SocketTimeoutException) PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+            else PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        )
 
         private fun skipFully(s: InputStream, n: Long) {
             var left = n

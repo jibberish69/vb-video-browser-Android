@@ -31,12 +31,17 @@ class WallActivity : SecureActivity() {
         window.decorView.keepScreenOn = true
     }
 
+    @Volatile private var alive = false
+    private var loading = false
+
     override fun onStart() {
         super.onStart()
+        alive = true
         build()
     }
 
     override fun onStop() {
+        alive = false
         release()
         super.onStop()
     }
@@ -50,7 +55,9 @@ class WallActivity : SecureActivity() {
     private fun build() {
         release()
         val link = TvSession.link ?: run { finish(); return }
-        val clips = TvSession.library?.clips.orEmpty()
+        val lib = TvSession.library
+        if (lib == null) { load(); return }
+        val clips = lib.clips
         if (clips.isEmpty()) { show("No public clips yet. Save some clips on the phone first.", keep = true); return }
         val n = tiles.coerceIn(1, MAX_TILES)
         val order = clips.shuffled()
@@ -76,6 +83,22 @@ class WallActivity : SecureActivity() {
             players += p
         }
         show("$n of $MAX_TILES tiles · up/down for more or fewer")
+    }
+
+    /** Opened before Home's first library came: fetch it here, then build (never a false "no clips"). */
+    private fun load() {
+        if (loading) return
+        loading = true
+        show("Loading the phone's clips…", keep = true)
+        Thread {
+            val result = runCatching { TvSession.refresh() }
+            runOnUiThread {
+                loading = false
+                if (!alive) return@runOnUiThread
+                if (result.getOrNull() != null) build()
+                else show("Can't reach the phone. Is it on the same Wi-Fi, with Use on a PC turned on?", keep = true)
+            }
+        }.start()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

@@ -16,7 +16,11 @@ import androidx.media3.exoplayer.ExoPlayer
  * to pause, left and right to step 10 s, rewind and fast-forward for 30 s, Back to leave.
  */
 class PlayerActivity : SecureActivity() {
-    private var player: ExoPlayer? = null
+    internal var player: ExoPlayer? = null
+        private set
+    /** Where to pick up after a stop (Home, another app, a system screen); -1 is from the start. */
+    private var resumeMs = -1L
+    private var resumePlaying = true
     private lateinit var osd: TextView
     private val main = Handler(Looper.getMainLooper())
     private val hideOsd = Runnable { osd.visibility = View.GONE }
@@ -26,6 +30,11 @@ class PlayerActivity : SecureActivity() {
         setContentView(R.layout.activity_player)
         osd = findViewById(R.id.osd)
         window.decorView.keepScreenOn = true
+        // Just a position and a play/pause flag: nothing of the library.
+        savedInstanceState?.let {
+            resumeMs = it.getLong(RESUME_MS, -1)
+            resumePlaying = it.getBoolean(RESUME_PLAYING, true)
+        }
     }
 
     override fun onStart() {
@@ -38,7 +47,9 @@ class PlayerActivity : SecureActivity() {
         val p = TvPlayers.make(this, link)
         player = p
         p.setVideoSurfaceView(findViewById<SurfaceView>(R.id.surface))
-        p.setMediaItem(TvPlayers.item(mid, start, end))
+        // A clip's position counts from its own start, as the player reports it.
+        if (resumeMs >= 0) p.setMediaItem(TvPlayers.item(mid, start, end), resumeMs)
+        else p.setMediaItem(TvPlayers.item(mid, start, end))
         // A clip loops, as on the phone's wall; a whole video plays once.
         p.repeatMode = if (end > 0) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         p.addListener(object : Player.Listener {
@@ -50,14 +61,25 @@ class PlayerActivity : SecureActivity() {
             }
         })
         p.prepare()
-        p.playWhenReady = true
+        p.playWhenReady = resumePlaying
         show(TvSession.library?.video(mid)?.name.orEmpty())
     }
 
     override fun onStop() {
+        player?.let {
+            resumeMs = it.currentPosition
+            resumePlaying = it.playWhenReady
+        }
         player?.release()
         player = null
         super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val p = player
+        outState.putLong(RESUME_MS, p?.currentPosition ?: resumeMs)
+        outState.putBoolean(RESUME_PLAYING, p?.playWhenReady ?: resumePlaying)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -85,5 +107,7 @@ class PlayerActivity : SecureActivity() {
         const val MID = "mid"
         const val START = "start"
         const val END = "end"
+        private const val RESUME_MS = "resume_ms"
+        private const val RESUME_PLAYING = "resume_playing"
     }
 }

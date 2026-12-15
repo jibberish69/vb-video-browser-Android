@@ -2,6 +2,8 @@ package app.videobrowser.tv
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
@@ -18,6 +20,11 @@ class HomeActivity : SecureActivity() {
     private val clips = TileAdapter(widthDp = 172) { TvSession.thumbs }
     private lateinit var status: TextView
     @Volatile private var alive = false
+    private val main = Handler(Looper.getMainLooper())
+    private val disarm = Runnable { disarmForget() }
+    /** True after the first OK on Forget phone, for [FORGET_WINDOW_MS]: the second OK unpairs. */
+    internal var forgetArmed = false
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,11 +46,10 @@ class HomeActivity : SecureActivity() {
             itemAnimator = null
         }
         findViewById<Button>(R.id.wall).setOnClickListener { startActivity(Intent(this, WallActivity::class.java)) }
-        findViewById<Button>(R.id.forget).setOnClickListener {
-            PairedPhone.forget(applicationContext)
-            TvSession.clear()
-            startActivity(Intent(this, PairActivity::class.java))
-            finish()
+        findViewById<Button>(R.id.forget).apply {
+            // A stray OK (Up from a right-hand clip lands here) must not unpair: it takes a second OK.
+            setOnClickListener { if (forgetArmed) forget() else armForget(this) }
+            setOnFocusChangeListener { _, has -> if (!has) disarmForget() }
         }
         TvSession.link?.phone?.let { findViewById<TextView>(R.id.title).text = "VB TV · ${it.name}" }
         show(TvSession.library)
@@ -70,7 +76,37 @@ class HomeActivity : SecureActivity() {
 
     override fun onStop() {
         alive = false
+        disarmForget()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        // Back out of Home leaves VB TV: let go of the names and pictures now, not when Android ends the process.
+        if (isFinishing) TvSession.dropContent()
+        main.removeCallbacks(disarm)
+        super.onDestroy()
+    }
+
+    private fun armForget(button: Button) {
+        forgetArmed = true
+        button.setText(R.string.tab_forget_confirm)
+        main.removeCallbacks(disarm)
+        main.postDelayed(disarm, FORGET_WINDOW_MS)
+    }
+
+    private fun disarmForget() {
+        main.removeCallbacks(disarm)
+        if (!forgetArmed) return
+        forgetArmed = false
+        findViewById<Button>(R.id.forget)?.setText(R.string.tab_forget)
+    }
+
+    private fun forget() {
+        disarmForget()
+        PairedPhone.forget(applicationContext)
+        TvSession.clear()
+        startActivity(Intent(this, PairActivity::class.java))
+        finish()
     }
 
     private fun show(lib: TvLibrary?) {
@@ -101,5 +137,7 @@ class HomeActivity : SecureActivity() {
 
     companion object {
         const val COLUMNS = 5
+        /** How long Forget phone waits for its second OK. */
+        const val FORGET_WINDOW_MS = 5000L
     }
 }

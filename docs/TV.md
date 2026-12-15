@@ -127,10 +127,13 @@ private content.
 
 - **Videos:** they stream into the player's memory buffer. There is no Media3 cache, and nothing
   goes under the app's files or cache folders.
-- **Thumbnails:** they are held in a memory cache of about 24 MB and are gone when the app closes.
-- **The library:** video names, clips and lengths are held in memory only. They are fetched again
-  each time VB TV starts.
-- **Logs:** VB TV writes no log lines with names, media ids or addresses.
+- **Thumbnails:** they are held in a memory cache of about 24 MB. Leaving VB TV with Back drops
+  them at once; pressing Home keeps them until you come back or Android ends the app.
+- **The library:** video names, clips and lengths are held in memory only, and dropped the same
+  way. They are fetched again when the library opens after Back, and each time VB TV starts.
+- **Logs:** VB TV writes no log lines of its own. Media3 logs playback errors, so a network error
+  reaches it only as its kind (connection failed or timed out), never the socket's message, which
+  would name the phone's and the TV's addresses.
 - **Screens:** every screen is `FLAG_SECURE`, so there are no screenshots, no screen recording or
   casting of VB TV, and no picture in the recent-apps list.
 - **Backups:** `allowBackup` is off, and the backup and data-extraction rules leave out every
