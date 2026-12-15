@@ -41,8 +41,8 @@ These rules hold in every milestone:
 | Side | Piece | What it is |
 |---|---|---|
 | Phone | `net/HttpCore.kt` | Request parsing, `BridgeMath.range`, the 200/206/416/HEAD answer and the streaming loop, moved out of `net/Bridge.kt`. Bridge keeps its loopback binding and its link format. |
-| Phone | `desk/DeskMath.kt` | Pure rules: the peer allowlist, `mid`, constant-time equality, the pairing proofs, code normalising, size caps. |
-| Phone | `desk/DerCert.kt` | A small hand-written X.509 DER builder (§3.2). The desktop uses the same file. |
+| Phone | `desk/core/DeskMath.kt` | Pure rules: the peer allowlist, `mid`, constant-time equality, the pairing proofs, code normalising, size caps. |
+| Phone | `desk/core/DerCert.kt` | A small hand-written X.509 DER builder (§3.2). The desktop and VB TV (docs/TV.md) use the same file. |
 | Phone | `desk/DeskIdentity.kt` | The phone's AndroidKeyStore key and certificate. |
 | Phone | `desk/DeskPairing.kt` | The one-time code, checking proofs, and the wrapped list of paired PCs. |
 | Phone | `desk/DeskSnapshot.kt` | The PUBLIC library JSON (§8.3). |

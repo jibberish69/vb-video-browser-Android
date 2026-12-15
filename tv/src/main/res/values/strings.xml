@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VB TV</string>
+    <string name="pair_title">Pair with VB Player on your phone</string>
+    <string name="pair_steps">On the phone: Settings → Use on a PC → turn it on → Pair a PC. Type the address it shows, then the code.</string>
+    <string name="pair_host_hint">Phone address, like 192.168.1.20</string>
+    <string name="pair_look">Connect</string>
+    <string name="pair_code_hint">Pairing code, like 7Q2K9-M4XHT</string>
+    <string name="pair_go">Pair</string>
+    <string name="tab_wall">Wall</string>
+    <string name="tab_private">🔒 Private (coming soon)</string>
+    <string name="tab_forget">Forget phone</string>
+    <string name="row_clips">Clips</string>
+    <string name="row_videos">Videos</string>
+</resources>

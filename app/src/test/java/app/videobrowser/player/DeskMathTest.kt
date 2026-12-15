@@ -53,7 +53,7 @@ class DeskMathTest {
         assertFalse(DeskMath.same(a, a.copyOf(31)))
         assertFalse(DeskMath.same(null, a))
         // Built on MessageDigest.isEqual, which compares every byte whatever the first difference.
-        val src = java.io.File(System.getProperty("user.dir"), "src/main/java/app/videobrowser/player/desk/DeskMath.kt").readText()
+        val src = java.io.File(System.getProperty("user.dir"), "src/main/java/app/videobrowser/player/desk/core/DeskMath.kt").readText()
         assertTrue(src.contains("MessageDigest.isEqual(a, b)"))
         assertTrue("the proof check uses it", Regex("fun checkDesktopProof[\\s\\S]*?same\\(").containsMatchIn(src))
     }
