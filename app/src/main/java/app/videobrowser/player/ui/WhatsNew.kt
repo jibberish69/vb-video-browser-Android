@@ -21,6 +21,8 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("📺", "Watch on a TV: Settings → 🖥 Desktop access lets VB TV on a Fire TV or Android TV (and soon the VB Desk app on a PC) stream your public videos and clips over home Wi-Fi. Off until you turn it on; pairing takes a one-time code; nothing private is sent."),
+        Line("☁", "Nothing of VB Player's goes into Google's cloud backup any more. Keep your own backups with 💾 Save a backup."),
         Line("💾", "Save a backup works again: a timeline whose video was recorded as shorter than its parts no longer stops it (or the phone's own saving). It asks to unlock the private area so its records go in, reads the file back to check it, and says what it holds and what it leaves out."),
         Line("🔎", "Found: everything the scene finder found in every video looked through, in one list (Clips → 🔎 Found). Close-ups of the groin or hips, or the action, the newest videos or the longest first. Tap one to play it round and round."),
         Line("▶", "Play these in a row: the close-ups (or the action) shown, one after another, as an edit to check and save as a video. 🏷 Save these as clips keeps them as clips."),

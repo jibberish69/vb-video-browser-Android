@@ -480,7 +480,7 @@ class SettingsActivity : VBActivity() {
         }
 
         section("🖥 Desktop access")
-        deskSwitch = toggle("🖥 Desktop access", "VB Desk on a Windows PC on the same Wi-Fi sees this phone's public videos, clips, edits and playlists, as the library shows them. Private videos never go to it. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
+        deskSwitch = toggle("🖥 Desktop access", "VB TV on a Fire TV or Android TV, or VB Desk on a Windows PC, on the same Wi-Fi sees this phone's public videos, clips, edits and playlists, as the library shows them. Private videos never go to it. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
             if (deskSyncing) return@toggle
             if (on && !DeskDialogs.phoneUnlocked(this)) {
                 android.widget.Toast.makeText(this, "Unlock the phone first", android.widget.Toast.LENGTH_SHORT).show()
