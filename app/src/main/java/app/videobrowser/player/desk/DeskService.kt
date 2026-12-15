@@ -6,9 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -27,7 +30,6 @@ import app.videobrowser.player.data.Store
 import app.videobrowser.player.ui.SettingsActivity
 import java.net.BindException
 import java.net.Inet4Address
-import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
@@ -41,6 +43,10 @@ class DeskService : Service() {
         private const val CHANNEL = "desk"
         private const val NOTE = 39418
         const val ACTION_STOP = "app.videobrowser.player.desk.STOP"
+        /** Android's own (hidden) names for the hotspot and tethering broadcasts, both sticky. */
+        private const val ACTION_AP = "android.net.wifi.WIFI_AP_STATE_CHANGED"
+        private const val ACTION_TETHER = "android.net.conn.TETHER_STATE_CHANGED"
+        private const val WAKE_MS = 2 * 60 * 60_000L
 
         @Volatile var running = false; private set
         /** Where PCs reach it ("192.168.1.20:39418"), or null while it isn't listening. */
@@ -56,9 +62,15 @@ class DeskService : Service() {
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-desk-service").apply { isDaemon = true } }
-    /** Touched on the worker thread only. */
-    private var server: DeskServer? = null
-    private var bound: InetAddress? = null
+    /** Set on the worker thread only; read on the main one too (a server that's gone no longer holds the locks). */
+    @Volatile private var server: DeskServer? = null
+    private var bound: LinkAddress? = null
+    /** Touched on the worker thread only: each Wi-Fi network's own address, and the one served on. */
+    private val nets = LinkedHashMap<Network, LinkAddress?>()
+    private var boundNet: Network? = null
+    /** The phone is a hotspot, or shares its connection over USB or Bluetooth: the server stays off then. */
+    @Volatile private var sharing = false
+    private var sharingReceiver: BroadcastReceiver? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -85,6 +97,7 @@ class DeskService : Service() {
         if (!running) {
             running = true
             set(null, "Waiting for Wi-Fi…")
+            watchSharing()
             watchWifi()
         }
         return START_NOT_STICKY
@@ -103,56 +116,114 @@ class DeskService : Service() {
             .build()
     }
 
+    /**
+     * Watches whether the phone is a hotspot or tethered (docs/DESK.md §4.2: the server stays off
+     * then). Both broadcasts are sticky, so the state now comes at once.
+     */
+    private fun watchSharing() {
+        var ap = false
+        var tether = false
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                when (i.action) {
+                    // 12 enabling, 13 on.
+                    ACTION_AP -> ap = i.getIntExtra("wifi_state", 0) in 12..13
+                    ACTION_TETHER -> tether = !i.getStringArrayListExtra("tetherArray").isNullOrEmpty()
+                }
+                val now = ap || tether
+                if (now != sharing) { sharing = now; worker.execute { pick() } }
+            }
+        }
+        sharingReceiver = r
+        // One action at a time, so each sticky state is read here at once, before any Wi-Fi network is served on.
+        for (action in listOf(ACTION_AP, ACTION_TETHER)) {
+            runCatching { ContextCompat.registerReceiver(this, r, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED) }
+                .getOrNull()?.let { r.onReceive(this, it) }
+        }
+    }
+
     private fun watchWifi() {
         val cm = getSystemService(ConnectivityManager::class.java)
+        // Each event is for one network: losing an old one (a switch is make-before-break) leaves the new one served.
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) { worker.execute { rebind(addressOf(lp)) } }
-            override fun onLost(network: Network) { worker.execute { rebind(null) } }
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) { worker.execute { nets[network] = addressOf(lp); pick() } }
+            override fun onLost(network: Network) { worker.execute { nets.remove(network); pick() } }
         }
         callback = cb
         val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
-        runCatching { cm.registerNetworkCallback(req, cb) }.onFailure { set(null, "Can't watch the Wi-Fi on this phone"); main.post { stopSelf() } }
+        runCatching { cm.registerNetworkCallback(req, cb) }.onFailure { fail("Can't watch the Wi-Fi on this phone") }
     }
 
-    /** The Wi-Fi's own private IPv4 address (never loopback, cellular or a public address). */
-    private fun addressOf(lp: LinkProperties): InetAddress? =
-        lp.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address && DeskMath.bindable(it) }
+    /** The Wi-Fi's own private IPv4 address and its subnet (never loopback, cellular or a public address). */
+    private fun addressOf(lp: LinkProperties): LinkAddress? =
+        lp.linkAddresses.firstOrNull { it.address is Inet4Address && DeskMath.bindable(it.address) }
 
-    /** On the worker thread: listens on [addr], or stops listening when there's none. */
-    private fun rebind(addr: InetAddress?) {
+    /** On the worker thread: stays on the network served on while it has an address, else moves to another Wi-Fi one. */
+    private fun pick() {
+        val keep = boundNet?.takeIf { nets[it] != null }
+        val net = keep ?: nets.entries.firstOrNull { it.value != null }?.key
+        if (sharing) { rebind(null, null, "Off while this phone is a hotspot"); return }
+        rebind(net, net?.let { nets[it] })
+    }
+
+    /** On the worker thread: listens on [addr] of [net], or stops listening when there's none. */
+    private fun rebind(net: Network?, addr: LinkAddress?, waiting: String = "Waiting for Wi-Fi…") {
         if (!running) return
-        if (addr != null && addr == bound && server?.running == true) return
-        server?.stop(); server = null; bound = null
+        if (addr != null && addr == bound && net == boundNet && server?.running == true) return
+        server?.stop(); server = null; bound = null; boundNet = null
         main.post { hold(false) }
-        if (addr == null) { set(null, "Waiting for Wi-Fi…"); return }
+        if (net == null || addr == null) { set(null, waiting); return }
         val s = try {
-            DeskServer(DeskIdentity.get(this), DeskPairing.get(this), PhoneLibrary(this)).apply {
-                onActive = { on -> main.post { hold(on) } }
-                start(addr)
-            }
-        } catch (_: BindException) {
-            set(null, "Port ${DeskMath.PORT} is in use"); main.post { stopSelf() }; return
+            DeskServer(DeskIdentity.get(this), DeskPairing.get(this), PhoneLibrary(this))
         } catch (e: Exception) {
-            set(null, "Couldn't start (${e.javaClass.simpleName})"); main.post { stopSelf() }; return
+            fail("Couldn't start (${e.javaClass.simpleName})"); return
         }
-        server = s; bound = addr
-        set("${addr.hostAddress}:${DeskMath.PORT}", "On")
+        // Only the server now serving holds the locks (one stopped meanwhile is ignored).
+        s.onActive = { on -> main.post { if (server === s) hold(on) } }
+        server = s
+        try {
+            s.start(addr.address, prefix = addr.prefixLength)
+        } catch (_: BindException) {
+            server = null; fail("Port ${DeskMath.PORT} is in use"); return
+        } catch (e: Exception) {
+            server = null; fail("Couldn't start (${e.javaClass.simpleName})"); return
+        }
+        bound = addr; boundNet = net
+        set("${addr.address.hostAddress}:${DeskMath.PORT}", "On")
     }
+
+    /** Why it stopped itself: still shown under the switch once it's off. */
+    @Volatile private var failure: String? = null
+
+    private fun fail(text: String) { failure = text; set(null, text); main.post { stopSelf() } }
 
     private fun set(addr: String?, text: String) {
         address = addr; status = text
         listeners.forEach { runCatching { it() } }
     }
 
-    /** Wi-Fi and the processor kept awake only while a paired PC has a connection open. */
+    /** The wake lock's time out is renewed every hour while it's held, so a long film doesn't lose it. */
+    private val renew = object : Runnable {
+        override fun run() {
+            wakeLock?.let { runCatching { it.acquire(WAKE_MS) } }
+            if (wakeLock != null) main.postDelayed(this, WAKE_MS / 2)
+        }
+    }
+
+    /** Wi-Fi and the processor kept awake only while a paired PC has a connection open (on the main thread). */
     @Suppress("DEPRECATION")
     private fun hold(on: Boolean) {
-        if (on) {
+        if (on && running) {
             if (wifiLock == null) wifiLock = applicationContext.getSystemService(WifiManager::class.java)
                 .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "vb:desk").apply { setReferenceCounted(false); acquire() }
-            if (wakeLock == null) wakeLock = getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vb:desk").apply { setReferenceCounted(false); acquire(2 * 60 * 60_000L) }
-        } else {
+            if (wakeLock?.isHeld != true) {
+                wakeLock = wakeLock ?: getSystemService(PowerManager::class.java)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vb:desk").apply { setReferenceCounted(false) }
+                wakeLock?.acquire(WAKE_MS)
+                main.removeCallbacks(renew); main.postDelayed(renew, WAKE_MS / 2)
+            }
+        } else if (!on) {
+            main.removeCallbacks(renew)
             runCatching { wifiLock?.release() }; wifiLock = null
             runCatching { wakeLock?.release() }; wakeLock = null
         }
@@ -162,11 +233,13 @@ class DeskService : Service() {
         running = false
         callback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
         callback = null
+        sharingReceiver?.let { r -> runCatching { unregisterReceiver(r) } }
+        sharingReceiver = null
         // After any move still under way on the worker, so no server is left listening.
         worker.execute { server?.stop(); server = null; bound = null }
         worker.shutdown()
         hold(false)
-        set(null, "Off")
+        set(null, failure ?: "Off")
         super.onDestroy()
     }
 }

@@ -106,6 +106,23 @@ class DeskMathTest {
         assertFalse(DeskMath.bindable(ip("0.0.0.0")))
     }
 
+    @Test fun onlyTheWiFisOwnSubnetAndNoneOfThePhonesOwnAddresses() {
+        val self = ip("192.168.1.20")
+        val own = listOf(self, ip("10.8.0.2"), ip("192.168.43.1"), ip("127.0.0.1"))
+        assertTrue(DeskMath.peerAllowed(ip("192.168.1.30"), self, 24, own))
+        assertFalse("a hotspot's client", DeskMath.peerAllowed(ip("192.168.43.5"), self, 24, own))
+        assertFalse("from the phone's own VPN address", DeskMath.peerAllowed(ip("10.8.0.2"), ip("10.8.0.9"), 8, own))
+        assertFalse("link-local", DeskMath.peerAllowed(ip("169.254.1.1"), self, 24, own))
+        assertFalse("the phone itself", DeskMath.peerAllowed(self, self, 24, own))
+        assertFalse("public, whatever the prefix", DeskMath.peerAllowed(ip("8.8.8.8"), self, 8, own))
+        assertTrue(DeskMath.peerAllowed(ip("10.1.200.3"), ip("10.1.2.3"), 16, emptyList()))
+        assertFalse(DeskMath.peerAllowed(ip("10.2.0.3"), ip("10.1.2.3"), 16, emptyList()))
+        assertFalse("no subnet that wide", DeskMath.peerAllowed(ip("10.2.0.3"), ip("10.1.2.3"), 4, emptyList()))
+        assertTrue(DeskMath.sameSubnet(ip("192.168.1.255").address, ip("192.168.1.0").address, 24))
+        assertFalse(DeskMath.sameSubnet(ip("192.168.1.21").address, ip("192.168.1.20").address, 32))
+        assertTrue(DeskMath.sameSubnet(ip("172.16.5.1").address, ip("172.31.0.1").address, 12))
+    }
+
     @Test fun rateWindowsCountPerKeyAndForget() {
         var now = 0L
         val w = DeskMath.Window(5, 60_000) { now }

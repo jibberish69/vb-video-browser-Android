@@ -66,7 +66,7 @@ class DeskSnapshotTest {
         Store.newPlaylist("MADE PRIVATE", listOf(pub), private = true)
     }
 
-    @After fun tearDown() { Store.resetForTest(); Privacy.resetForTest() }
+    @After fun tearDown() { Store.resetForTest(); Privacy.resetForTest(); Prefs.hiddenFolders = emptySet() }
 
     private val candidates get() = listOf(pub, other, hidden, namesake, binned, remote, vaultFile, fromApps)
 
@@ -129,14 +129,37 @@ class DeskSnapshotTest {
     }
 
     @Test fun aVideoHiddenAfterTheSnapshotIsNoLongerPublic() {
-        val names = Store.privateNames()
-        assertTrue(DeskSnapshot.isPublic(pub, names) { DeskSnapshot.privateFile(ctx, it) })
+        assertTrue(DeskSnapshot.isPublic(pub, Store.privateIndex(), emptySet()) { DeskSnapshot.privateFile(ctx, it) })
         Store.setPrivate(listOf(pub), true)
-        assertFalse(DeskSnapshot.isPublic(pub, Store.privateNames()) { DeskSnapshot.privateFile(ctx, it) })
+        assertFalse(DeskSnapshot.isPublic(pub, Store.privateIndex(), emptySet()) { DeskSnapshot.privateFile(ctx, it) })
         assertTrue(DeskSnapshot.privateFile(ctx, vaultFile))
         assertTrue(DeskSnapshot.privateFile(ctx, fromApps))
         assertFalse(DeskSnapshot.privateFile(ctx, other))
         assertTrue("a path that climbs out is still judged where it lands",
             DeskSnapshot.privateFile(ctx, VideoRef("file://" + File(ctx.filesDir, "x/../private-videos/a.mp4").path, "a.mp4", 1)))
+    }
+
+    @Test fun foldersLeftOutOfTheLibraryAreLeftOutOnThePcToo() {
+        val o = JSONObject(String(DeskSnapshot.encode(DeskSnapshot.collect(candidates, setOf("Camera")) { DeskSnapshot.privateFile(ctx, it) }, midKey, 1).body))
+        val videos = o.getJSONArray("videos")
+        val names = (0 until videos.length()).map { videos.getJSONObject(it).getString("name") }
+        assertFalse(names.contains("holiday.mp4") || names.contains("beach.mp4"))
+        assertEquals("their edit goes too", 0, o.getJSONArray("edits").length())
+        val summer = o.getJSONArray("playlists").getJSONObject(0)
+        assertEquals("and they leave the playlist", 0, summer.getJSONArray("videos").length())
+        assertFalse(DeskSnapshot.isPublic(pub, Store.privateIndex(), setOf("Camera")) { false })
+        assertTrue(DeskSnapshot.isPublic(pub, Store.privateIndex(), setOf("Other")) { false })
+    }
+
+    @Test fun thePrivateIndexAnswersAsTheStoreDoes() {
+        val idx = Store.privateIndex()
+        for (v in candidates) {
+            assertEquals(v.name, Store.isPrivate(v.key), idx.isPrivate(v.key))
+            assertEquals(v.name, Store.isPrivateNow(v), idx.isPrivateNow(v))
+            assertEquals(v.name, Store.isPrivateUri(v.uri), idx.isPrivateUri(v.uri))
+            assertEquals(v.name, Store.inBin(v.key), idx.inBin(v.key))
+        }
+        assertEquals(Store.privateNames(), idx.names)
+        assertTrue("another name at a private address", idx.isPrivateNow(hidden.copy(name = "renamed.mp4")))
     }
 }

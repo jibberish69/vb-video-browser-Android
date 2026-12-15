@@ -480,7 +480,8 @@ class SettingsActivity : VBActivity() {
         }
 
         section("🖥 Desktop access")
-        toggle("🖥 Desktop access", "VB Desk on a Windows PC on the same Wi-Fi sees this phone's public videos, clips, edits and playlists. Private videos never go to it. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
+        deskSwitch = toggle("🖥 Desktop access", "VB Desk on a Windows PC on the same Wi-Fi sees this phone's public videos, clips, edits and playlists, as the library shows them. Private videos never go to it. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
+            if (deskSyncing) return@toggle
             if (on && !DeskDialogs.phoneUnlocked(this)) {
                 android.widget.Toast.makeText(this, "Unlock the phone first", android.widget.Toast.LENGTH_SHORT).show()
                 build(); return@toggle
@@ -585,10 +586,15 @@ class SettingsActivity : VBActivity() {
     private var deskStatus: android.widget.TextView? = null
     private val deskChanged: () -> Unit = { runOnUiThread { showDeskStatus() } }
 
+    /** 🖥 The switch, kept to the service's own state (it can stop itself: port taken, ⏹ Stop in the notification). */
+    private var deskSwitch: MaterialSwitch? = null
+    private var deskSyncing = false
+
     private fun showDeskStatus() {
         val s = app.videobrowser.player.desk.DeskService
+        deskSwitch?.let { sw -> if (sw.isChecked != s.running) { deskSyncing = true; sw.isChecked = s.running; deskSyncing = false } }
         deskStatus?.text = when {
-            !s.running -> "Off"
+            !s.running -> s.status.ifEmpty { "Off" }
             s.address != null -> "On at ${s.address}"
             else -> s.status
         }
@@ -629,7 +635,7 @@ class SettingsActivity : VBActivity() {
         }, label + " " + options.joinToString(" "))
     }
 
-    private fun toggle(label: String, hint: String?, value: Boolean, onChange: (Boolean) -> Unit) {
+    private fun toggle(label: String, hint: String?, value: Boolean, onChange: (Boolean) -> Unit): MaterialSwitch {
         val sw = MaterialSwitch(this).apply {
             isChecked = value
             setOnCheckedChangeListener { _, v -> onChange(v) }
@@ -648,6 +654,7 @@ class SettingsActivity : VBActivity() {
             setOnClickListener { sw.toggle() }
         }
         add(row, label + " " + (hint ?: ""))
+        return sw
     }
 
     internal companion object {

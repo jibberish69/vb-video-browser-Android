@@ -820,6 +820,40 @@ object Store {
     @Synchronized
     fun isPrivateUri(uri: String): Boolean = records.values.any { it.ref.uri == uri && it.ref.key in privateKeys }
 
+    /**
+     * 🔒 Who's private at one moment, copied out once, so a long list can be checked against it
+     * quickly (VB Desk's library): the same answers as [isPrivate], [isPrivateNow], [isPrivateUri],
+     * [privateNames] and [inBin], by set lookups.
+     */
+    class PrivateIndex internal constructor(
+        private val keys: Set<String>, private val uris: Set<String>, private val binned: Set<String>,
+        private val movedKeys: Map<String, String>, private val movedUris: Map<String, String>,
+    ) {
+        val names: Set<String> = keys.mapTo(HashSet()) { it.substringBeforeLast('|') }
+        fun isPrivate(key: String) = key in keys
+        fun isPrivateUri(uri: String) = uri in uris
+        fun inBin(key: String) = key in binned
+        fun isPrivateNow(v: VideoRef): Boolean {
+            var key = v.key
+            var uri = v.uri
+            repeat(16) {
+                if (key in keys || uri in uris) return true
+                val nk = movedKeys[key]
+                val nu = movedUris[uri]
+                if (nk == null && nu == null) return false
+                key = nk ?: key
+                uri = nu ?: uri
+            }
+            return false
+        }
+    }
+
+    @Synchronized
+    fun privateIndex(): PrivateIndex = PrivateIndex(
+        HashSet(privateKeys), records.values.filter { it.ref.key in privateKeys }.mapTo(HashSet()) { it.ref.uri },
+        HashSet(bin.keys), HashMap(movedKeys), HashMap(movedUris),
+    )
+
     fun vaultFolders(): List<String> = synchronized(this) {
         if (!Privacy.unlocked || Privacy.decoy) emptyList()
         else privateKeys.mapNotNull { records[it]?.vaultFolder?.takeIf(String::isNotBlank) }.distinct().sortedBy { it.lowercase() }

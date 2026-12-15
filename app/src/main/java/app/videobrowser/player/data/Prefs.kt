@@ -237,7 +237,10 @@ object Prefs {
     /** 🙈 Folders left out of the library (their names, as the phone gives them). The videos stay on the phone. */
     var hiddenFolders: Set<String>
         get() = sp.getStringSet("hiddenFolders", emptySet())?.toSet() ?: emptySet()
-        set(v) = sp.edit().putStringSet("hiddenFolders", v).apply()
+        set(v) { sp.edit().putStringSet("hiddenFolders", v).apply(); hiddenFoldersChanged.forEach { runCatching { it() } } }
+
+    /** Told when [hiddenFolders] changes (VB Desk leaves those folders out at once). */
+    val hiddenFoldersChanged = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
     var privateFolders: Set<String>
         get() = sp.getStringSet("privateFolders", emptySet())?.toSet() ?: emptySet()

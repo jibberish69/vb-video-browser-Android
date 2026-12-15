@@ -212,22 +212,32 @@ TBSCertificate ::= SEQUENCE {
   - that address is not private (`10/8`, `172.16/12`, `192.168/16`), or
   - the phone is a hotspot.
 
-  It stops when Wi-Fi is lost and rebinds when the address changes, dropping its connections.
+  It stops when the Wi-Fi network it serves on is lost (losing another, as in a
+  make-before-break switch, changes nothing) and rebinds when the address changes, dropping its
+  connections. The hotspot and tethering state come from Android's sticky
+  `WIFI_AP_STATE_CHANGED` and `TETHER_STATE_CHANGED` broadcasts.
   IPv6 (ULA) is reserved for a later version.
 - **Peer allowlist** (`DeskMath.peerAllowed`): checked on `accept()`, *before* the TLS
   handshake. A refused peer gets its socket closed with no bytes sent. IPv4-mapped IPv6
   addresses are unwrapped first.
-  - Allowed: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`.
-  - Refused: everything else, including `100.64/10` (CGNAT), `127/8`, `0/8`, multicast,
-    broadcast, and **the phone's own bound address**. Without that last rule, other apps on the
-    phone could connect through the Wi-Fi address.
+  - Allowed: `10/8`, `172.16/12`, `192.168/16`, and only inside the bound Wi-Fi address's own
+    subnet (its `LinkAddress` prefix), so a hotspot's or a VPN's clients never get in.
+  - Refused: everything else, including `169.254/16`, `100.64/10` (CGNAT), `127/8`, `0/8`,
+    multicast, broadcast, and **every address of the phone's own** (any interface: Wi-Fi, VPN,
+    hotspot, USB). Without that last rule, other apps on the phone could connect through the
+    Wi-Fi address, or send from another of the phone's addresses.
 - **Caps:**
   - 32 connections at once in total, and 24 per peer address, enough for a 12-tile wall plus
     thumbnails and the API.
   - 2 at once from certificates that are not paired.
-  - 10 s to finish the handshake, 30 s idle on a keep-alive connection, 30 s read timeout, at
-    most 1000 requests per connection.
+  - Still in the TLS handshake: 8 at once in total and 2 per peer address, counted apart from
+    the caps above, so strangers can't take paired PCs' places. The desktop opens at most 2 new
+    connections at a time (TLS session resumption keeps that quick).
+  - 300 new connections per minute per peer address.
+  - 10 s to finish the whole handshake (a deadline, however slowly the bytes come), 30 s idle on
+    a keep-alive connection, 30 s read timeout, at most 1000 requests per connection.
   - Over a cap, new sockets are closed after `accept()`.
+  - 2 pictures (`/v1/thumb`) made at once; over that, `503 busy` with `Retry-After: 1`.
 - **Foreground service:** `DeskService` runs while the server is on. Its notification says
   "VB Player is open to your PCs on Wi-Fi" and has a Stop button. WifiLock and the partial wake
   lock are held only while a paired PC has a connection open.
@@ -237,7 +247,8 @@ TBSCertificate ::= SEQUENCE {
 - The request line plus headers can be at most 16 KiB, with at most 100 header lines and at most
   8 KiB per line, as in Bridge. Over that: close the connection.
 - Methods are GET, HEAD and POST only. Anything else gets 405.
-- The only request body in v1 is `POST /v1/pair`.
+- The only request body in v1 is `POST /v1/pair`. Any other request that comes with a body
+  (`Content-Length` other than 0, or `Transfer-Encoding`) is answered and the connection closed.
   - `Content-Length` is required (411 without it), and `Transfer-Encoding` gets 400.
   - At most 4 KiB (413 over that).
   - `Content-Type: application/json`.
@@ -469,6 +480,9 @@ many videos there are.
     scope it gets the same shape as below. Under DECOY the arrays are empty, as they are for a
     real but empty private area.
 - `If-None-Match: "<rev>"` MUST be honoured: `304` with `ETag`, and no body.
+- The public view is kept, and built again only when saved data, the media library or the hidden
+  folders change (or after 30 s), one build at a time: a 304 or a repeat poll costs the phone
+  nothing. Who's private is read once per build (`Store.privateIndex()`).
 
 ```json
 {"area":"public",
@@ -512,14 +526,18 @@ replaced by a **`mid`**.
 **What counts as public** (`DeskSnapshot.build`): the snapshot is taken on the main Handler, and
 the JSON is encoded off that thread.
 
-1. Candidates are `MediaRepo.load(context)`, plus local refs in `Store.all(false)`. Remote refs
-   (`VideoRef.isRemote`: PC and share links) are left out in v1.
+1. Candidates are `MediaRepo.loadOrNull(context)`, plus local refs in `Store.all(false)`. Remote
+   refs (`VideoRef.isRemote`: PC and share links) are left out in v1. When the media library
+   can't be read (`null`, not an empty list), there's no new snapshot: `503 busy`, and each PC's
+   last one stays, so its media ids keep working.
 2. A video is dropped when **any** of these hold:
    - `Store.isPrivate(key)`
    - `Store.isPrivateNow(ref)`
    - `Store.isPrivateUri(uri)`
    - its lower-case name is in `Store.privateNames()`
    - `Store.inBin(key)`
+   - its folder is one left out of the library (🙈 `Prefs.hiddenFolders`), as the phone's own
+     library leaves it out
    - its file is under `VideoFiles.privateDir`, `Vault.dir` or `VideoFiles.fromAppsDir`
 
    Hidden-in-place videos are in `privateKeys`, so they always fall here. Dropping by name only

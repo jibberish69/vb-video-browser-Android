@@ -31,6 +31,9 @@ import java.net.Socket
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509ExtendedTrustManager
@@ -53,22 +56,36 @@ class DeskServerTest {
     private inner class Fake : DeskServer.Library {
         @Volatile var hidden = false
         val listeners = CopyOnWriteArrayList<() -> Unit>()
-        override fun snapshot() = DeskSnapshot.Public(
+        /** How many times the public view was built. */
+        val builds = AtomicInteger()
+        /** When set, the first read of a video waits for it ([firstRead] says it got there). */
+        @Volatile var readGate: CountDownLatch? = null
+        val firstRead = CountDownLatch(1)
+        /** When set, every picture waits for it ([thumbsIn] counts them in). */
+        @Volatile var thumbGate: CountDownLatch? = null
+        val thumbsIn = CountDownLatch(DeskMath.MAX_THUMBS)
+        fun changed() = listeners.forEach { it() }
+        override fun snapshot() = builds.incrementAndGet().let { DeskSnapshot.Public(
             listOf(DeskSnapshot.Video(pub, false, 0, 1, 0, 0f, emptyList(), app.videobrowser.player.data.Look(), emptyList(), emptyList(), emptyList())),
             listOf(Playlist("pl000001", "Summer", listOf(pub), created = 1, updated = 1)),
             listOf(Edit("ed000001", "Best", listOf(EditPart(pub, 0, 1000)), created = 1, updated = 1)),
-        )
+        ) }
         override fun isPublic(ref: VideoRef) = ref.key == pub.key && !hidden
         override fun open(ref: VideoRef): HttpCore.Source? = if (ref.key != pub.key) null else object : HttpCore.Source {
             override val size = data.size.toLong()
             override fun read(pos: Long, buf: ByteArray, len: Int): Int {
                 if (pos >= size) return -1
                 val n = minOf(len.toLong(), size - pos).toInt()
-                System.arraycopy(data, pos.toInt(), buf, 0, n); return n
+                System.arraycopy(data, pos.toInt(), buf, 0, n)
+                if (pos == 0L) readGate?.let { firstRead.countDown(); it.await(10, TimeUnit.SECONDS) }
+                return n
             }
             override fun close() {}
         }
-        override fun thumb(ref: VideoRef, atMs: Long, w: Int) = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), w.toByte(), atMs.toByte())
+        override fun thumb(ref: VideoRef, atMs: Long, w: Int): ByteArray {
+            thumbGate?.let { thumbsIn.countDown(); it.await(10, TimeUnit.SECONDS) }
+            return byteArrayOf(0xFF.toByte(), 0xD8.toByte(), w.toByte(), atMs.toByte())
+        }
         override fun addListener(l: () -> Unit) { listeners += l }
         override fun removeListener(l: () -> Unit) { listeners -= l }
     }
@@ -133,10 +150,14 @@ class DeskServerTest {
             val n = if (method == "HEAD" || status.contains(" 304 ")) 0 else h["content-length"]!!.toInt()
             val b = ByteArray(n); var got = 0
             while (got < n) { val r = input.read(b, got, n - got); if (r < 0) break; got += r }
-            return Response(status.split(' ')[1].toInt(), h, b)
+            // Cut short (the server stopped the stream): only what came.
+            return Response(status.split(' ')[1].toInt(), h, if (got < n) b.copyOf(got) else b)
         }
 
         fun close() = socket.close()
+
+        /** Has the server closed this connection? (The next request gets nothing.) */
+        fun closedByServer(): Boolean = runCatching { request("GET", "/v1/hello"); false }.getOrDefault(true)
     }
 
     class Response(val code: Int, val headers: Map<String, String>, val body: ByteArray) {
@@ -301,5 +322,117 @@ class DeskServerTest {
         assertFalse("no client certificate", runCatching { Client(null).request("GET", "/v1/hello"); true }.getOrDefault(false))
         server.peerCheck = { _, _ -> false }
         assertFalse("refused before TLS", runCatching { Client(desktop); true }.getOrDefault(false))
+    }
+
+    @Test fun aBodyOnAnyOtherRouteClosesTheConnectionRatherThanBeReadAsTheNextRequest() {
+        val c = paired()
+        // Read on as a request, this body would be answered (and the next answer would be out of step).
+        val body = "GET /v1/hello HTTP/1.1\r\nHost: phone\r\n\r\n".toByteArray()
+        assertEquals(405, c.request("POST", "/v1/library?area=public", json, body).code)
+        assertTrue("closed, not read on", c.closedByServer())
+        val c2 = Client(desktop)
+        assertEquals(405, c2.request("POST", "/v1/hello", json, body).code)
+        assertTrue(c2.closedByServer())
+        val c3 = Client(desktop)
+        assertEquals(405, c3.request("PUT", "/v1/hello", body = body).code)
+        assertTrue(c3.closedByServer())
+        val stranger = Client(this.stranger)
+        assertEquals(401, stranger.request("POST", "/v1/library?area=public", json, body).code)
+        assertTrue(stranger.closedByServer())
+        val c4 = Client(desktop)
+        assertEquals("no body: kept open", 405, c4.request("POST", "/v1/library?area=public", json, ByteArray(0)).code)
+        assertEquals(200, c4.request("GET", "/v1/hello").code)
+        c4.close()
+    }
+
+    @Test fun aVideoHiddenWhileItPlaysStopsThere() {
+        val c = paired()
+        val mid = DeskMath.mid(pairing.devices().single().midKey, pub.key)
+        c.request("GET", "/v1/library?area=public")
+        val gate = CountDownLatch(1)
+        lib.readGate = gate
+        var got: Response? = null
+        val t = Thread { got = c.request("GET", "/v1/media/$mid") }.apply { start() }
+        assertTrue(lib.firstRead.await(10, TimeUnit.SECONDS))
+        lib.hidden = true
+        lib.changed()
+        gate.countDown()
+        t.join(10_000)
+        assertEquals(200, got!!.code)
+        assertTrue("cut short: ${got!!.body.size}", got!!.body.size < data.size)
+        assertTrue(c.closedByServer())
+    }
+
+    @Test fun onlyAFewPicturesAreMadeAtOnce() {
+        val c = paired()
+        val mid = DeskMath.mid(pairing.devices().single().midKey, pub.key)
+        c.request("GET", "/v1/library?area=public")
+        val gate = CountDownLatch(1)
+        lib.thumbGate = gate
+        val codes = CopyOnWriteArrayList<Int>()
+        val busy = (1..DeskMath.MAX_THUMBS).map { Client(desktop) }
+        val threads = busy.map { b -> Thread { codes += b.request("GET", "/v1/thumb/$mid").code }.apply { start() } }
+        assertTrue(lib.thumbsIn.await(10, TimeUnit.SECONDS))
+        val over = c.request("GET", "/v1/thumb/$mid")
+        assertEquals(503, over.code)
+        assertEquals("1", over.headers["retry-after"])
+        gate.countDown()
+        threads.forEach { it.join(10_000) }
+        assertEquals(List(DeskMath.MAX_THUMBS) { 200 }, codes.toList())
+        lib.thumbGate = null
+        assertEquals("free again", 200, c.request("GET", "/v1/thumb/$mid").code)
+    }
+
+    @Test fun theLibraryIsBuiltOncePerChangeNotPerPoll() {
+        val c = paired()
+        val first = c.request("GET", "/v1/library?area=public")
+        val tag = first.headers["etag"]!!
+        repeat(3) { assertEquals(304, c.request("GET", "/v1/library?area=public", mapOf("If-None-Match" to tag)).code) }
+        assertEquals(200, c.request("GET", "/v1/library?area=public").code)
+        assertEquals(1, lib.builds.get())
+        lib.changed()
+        assertEquals(304, c.request("GET", "/v1/library?area=public", mapOf("If-None-Match" to tag)).code)
+        assertEquals("built again after a change", 2, lib.builds.get())
+        c.close()
+    }
+
+    @Test fun connectionsStillInTheHandshakeAreFewAndTimed() {
+        server.handshakeMs = 3000
+        // Two that never finish their handshake: a third is closed at once, a real PC too.
+        val idle = (1..DeskMath.MAX_HANDSHAKES_PER_PEER).map { Socket("127.0.0.1", server.port).apply { soTimeout = 300 } }
+        Thread.sleep(200)
+        val third = Socket("127.0.0.1", server.port).apply { soTimeout = 2000 }
+        assertEquals("closed after accept", -1, runCatching { third.getInputStream().read() }.getOrDefault(-1))
+        assertFalse(runCatching { Client(desktop); true }.getOrDefault(false))
+        for (s in idle) assertTrue("still waiting", runCatching { s.getInputStream().read(); false }.getOrElse { it is java.net.SocketTimeoutException })
+        // A byte now and then doesn't keep one open past the deadline.
+        val drip = idle[0]
+        val t0 = System.currentTimeMillis()
+        var closed = false
+        drip.soTimeout = 50
+        // A TLS record that says 16 KiB follow, then a byte at a time.
+        drip.getOutputStream().write(byteArrayOf(0x16, 0x03, 0x01, 0x40, 0x00))
+        while (System.currentTimeMillis() - t0 < 6000 && !closed) {
+            runCatching { drip.getOutputStream().write(0); drip.getOutputStream().flush() }.onFailure { closed = true }
+            closed = closed || runCatching { drip.getInputStream().read() == -1 }.getOrDefault(false)
+        }
+        assertTrue("cut at the deadline", closed)
+        assertTrue(System.currentTimeMillis() - t0 < 5000)
+        idle.forEach { it.close() }
+        Thread.sleep(300)
+        val c = Client(desktop)
+        assertEquals(200, c.request("GET", "/v1/hello").code)
+        c.close()
+    }
+
+    @Test fun afterStopNothingIsServedAndTheLocksAreLeftAlone() {
+        val events = CopyOnWriteArrayList<Boolean>()
+        server.onActive = { events += it }
+        val c = paired()
+        assertEquals(200, c.request("GET", "/v1/hello").code)
+        assertEquals(listOf(true), events.toList())
+        server.stop()
+        assertTrue(c.closedByServer())
+        assertEquals("the service lets go of its locks itself", listOf(true), events.toList())
     }
 }

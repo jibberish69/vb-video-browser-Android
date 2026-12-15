@@ -24,6 +24,14 @@ object DeskMath {
     const val MAX_CONNECTIONS = 32
     const val MAX_PER_PEER = 24
     const val MAX_UNPAIRED = 2
+    /** Connections still in the TLS handshake (not yet known paired or not), apart from the caps above. */
+    const val MAX_HANDSHAKES = 8
+    const val MAX_HANDSHAKES_PER_PEER = 2
+    /** New connections from one address in a minute. */
+    const val MAX_ACCEPTS_PER_MINUTE = 300
+    /** Pictures made at once (each decodes a frame); over it, 503 busy. */
+    const val MAX_THUMBS = 2
+    /** The whole handshake, however slowly its bytes come. */
     const val HANDSHAKE_MS = 10_000
     const val IDLE_MS = 30_000
     const val MAX_REQUESTS = 1000
@@ -157,6 +165,31 @@ object DeskMath {
         // Multicast, broadcast, 0/8, 127/8 and 100.64/10 all fall outside these (a TCP peer is never a broadcast address).
         return isPrivateV4(b) || (u(b[0]) == 169 && u(b[1]) == 254)
     }
+
+    /**
+     * [peerAllowed], and also inside the Wi-Fi's own subnet ([self] with [prefix] bits: a hotspot's
+     * or a VPN's clients are in another), and none of this phone's own addresses ([own]: another
+     * app on the phone can send from its VPN, hotspot or USB address).
+     */
+    fun peerAllowed(peer: InetAddress, self: InetAddress, prefix: Int, own: Collection<InetAddress>): Boolean {
+        if (!peerAllowed(peer, self)) return false
+        val b = v4(peer) ?: return false
+        if (own.any { a -> v4(a)?.contentEquals(b) == true }) return false
+        return sameSubnet(b, v4(self) ?: return false, prefix)
+    }
+
+    /** Do IPv4 addresses [a] and [b] share their first [prefix] bits (8 to 32 counted; less is no home subnet)? */
+    fun sameSubnet(a: ByteArray, b: ByteArray, prefix: Int): Boolean {
+        if (a.size != 4 || b.size != 4 || prefix !in 8..32) return false
+        val mask = if (prefix == 32) -1 else ((1 shl prefix) - 1) shl (32 - prefix)
+        fun n(x: ByteArray) = (u(x[0]) shl 24) or (u(x[1]) shl 16) or (u(x[2]) shl 8) or u(x[3])
+        return (n(a) and mask) == (n(b) and mask)
+    }
+
+    /** Every IPv4 address this computer or phone has, on any interface (VPN, hotspot, USB too). */
+    fun ownAddresses(): List<InetAddress> = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().flatMap { it.inetAddresses.toList() }.filter { v4(it) != null }
+    }.getOrDefault(emptyList())
 
     /* ---------- ⏱ rate limits ---------- */
 

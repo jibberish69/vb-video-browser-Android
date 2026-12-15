@@ -9,6 +9,7 @@ import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Playlist
+import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
@@ -41,21 +42,27 @@ object DeskSnapshot {
     class Snapshot(val body: ByteArray, val rev: String, val mids: Map<String, VideoRef>)
 
     /**
-     * Is [ref] public now? Not when it, its address or its name is private, it's in 🗑 Recently
-     * deleted, or its file is in VB Player's private folders. [privateNames] from Store.privateNames().
+     * Is [ref] public now? Not when it, its address or its name is private ([index]), it's in 🗑
+     * Recently deleted, it's in a folder left out of the library (🙈 [hiddenFolders], as the
+     * phone's own library leaves it out), or its file is in VB Player's private folders.
      */
-    fun isPublic(ref: VideoRef, privateNames: Set<String>, privateFile: (VideoRef) -> Boolean): Boolean =
-        !(Store.isPrivate(ref.key) || Store.isPrivateNow(ref) || Store.isPrivateUri(ref.uri) ||
-            ref.name.lowercase(java.util.Locale.ROOT) in privateNames || Store.inBin(ref.key) || privateFile(ref))
+    fun isPublic(ref: VideoRef, index: Store.PrivateIndex, hiddenFolders: Set<String>, privateFile: (VideoRef) -> Boolean): Boolean =
+        !(index.isPrivate(ref.key) || index.isPrivateNow(ref) || index.isPrivateUri(ref.uri) ||
+            ref.name.lowercase(java.util.Locale.ROOT) in index.names || index.inBin(ref.key) ||
+            (ref.folder.isNotEmpty() && ref.folder in hiddenFolders) || privateFile(ref))
 
     /** A file under VB Player's private folders (the vault and videos from other apps are inside them). */
-    fun privateFile(context: Context, ref: VideoRef): Boolean {
-        val u = runCatching { Uri.parse(ref.uri) }.getOrNull() ?: return true
-        if (u.scheme != "file") return false
-        val path = runCatching { File(u.path ?: return true).canonicalPath }.getOrNull() ?: return true
-        return listOf(VideoFiles.privateDir(context), Vault.dir(context), VideoFiles.fromAppsDir(context)).any { d ->
-            val dir = runCatching { d.canonicalPath }.getOrNull() ?: return true
-            path == dir || path.startsWith(dir + File.separator)
+    fun privateFile(context: Context, ref: VideoRef): Boolean = privateFiles(context)(ref)
+
+    /** [privateFile] with the private folders' real paths worked out once, for a long list. */
+    fun privateFiles(context: Context): (VideoRef) -> Boolean {
+        val dirs = listOf(VideoFiles.privateDir(context), Vault.dir(context), VideoFiles.fromAppsDir(context))
+            .map { d -> runCatching { d.canonicalPath }.getOrNull() }
+        return check@{ ref ->
+            val u = runCatching { Uri.parse(ref.uri) }.getOrNull() ?: return@check true
+            if (u.scheme != "file") return@check false
+            val path = runCatching { File(u.path ?: return@check true).canonicalPath }.getOrNull() ?: return@check true
+            dirs.any { dir -> dir == null || path == dir || path.startsWith(dir + File.separator) }
         }
     }
 
@@ -65,10 +72,11 @@ object DeskSnapshot {
     /**
      * The public view, from the library's [candidates] and the Store's local videos. Reads the
      * Store only (never Privacy.decoy or Privacy.unlocked), so the phone's lock changes nothing.
+     * Who's private is read once ([Store.privateIndex]), so a big library stays quick.
      */
-    fun collect(candidates: List<VideoRef>, privateFile: (VideoRef) -> Boolean): Public {
-        val names = Store.privateNames()
-        fun public(ref: VideoRef) = isPublic(ref, names, privateFile)
+    fun collect(candidates: List<VideoRef>, hiddenFolders: Set<String> = emptySet(), privateFile: (VideoRef) -> Boolean): Public {
+        val index = Store.privateIndex()
+        fun public(ref: VideoRef) = isPublic(ref, index, hiddenFolders, privateFile)
         val refs = (candidates + Store.all(false).map { it.ref }).filter(::local).distinctBy { it.key }.filter(::public)
         val videos = refs.sortedBy { it.key }.map { r ->
             val rec = Store.get(r.key)
@@ -83,15 +91,24 @@ object DeskSnapshot {
         return Public(videos, playlists, edits)
     }
 
-    /** [collect] for this phone: the media library read here, the Store read on the main thread. Null when it took too long. */
+    /**
+     * [collect] for this phone: the media library read here, the Store read on the main thread.
+     * Null when it took too long, or when the media library couldn't be read (not the same as no
+     * videos: the PC keeps what it has rather than see most of its library vanish).
+     */
     fun take(context: Context): Public? {
-        val candidates = MediaRepo.load(context)
+        val candidates = MediaRepo.loadOrNull(context) ?: return null
         val app = context.applicationContext
-        if (Looper.myLooper() == Looper.getMainLooper()) return collect(candidates) { privateFile(app, it) }
+        val hidden = Prefs.hiddenFolders
+        // The files' real paths off the main thread; only the Store copy needs it.
+        val files = privateFiles(app)
+        val known = HashMap<String, Boolean>().apply { candidates.forEach { put(it.uri, files(it)) } }
+        val check: (VideoRef) -> Boolean = { known[it.uri] ?: files(it) }
+        if (Looper.myLooper() == Looper.getMainLooper()) return collect(candidates, hidden, check)
         var out: Public? = null
         val done = CountDownLatch(1)
         Handler(Looper.getMainLooper()).post {
-            try { out = collect(candidates) { privateFile(app, it) } } finally { done.countDown() }
+            try { out = collect(candidates, hidden, check) } finally { done.countDown() }
         }
         return if (done.await(10, TimeUnit.SECONDS)) out else null
     }

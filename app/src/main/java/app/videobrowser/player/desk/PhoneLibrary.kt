@@ -1,15 +1,17 @@
 package app.videobrowser.player.desk
 
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.util.Size
+import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.net.HttpCore
-import app.videobrowser.player.player.Frames
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -23,7 +25,7 @@ class PhoneLibrary(context: Context) : DeskServer.Library {
     override fun snapshot(): DeskSnapshot.Public? = DeskSnapshot.take(app)
 
     override fun isPublic(ref: VideoRef): Boolean =
-        DeskSnapshot.isPublic(ref, Store.privateNames()) { DeskSnapshot.privateFile(app, it) }
+        DeskSnapshot.isPublic(ref, Store.privateIndex(), Prefs.hiddenFolders, DeskSnapshot.privateFiles(app))
 
     override fun open(ref: VideoRef): HttpCore.Source? {
         val u = Uri.parse(ref.uri)
@@ -46,15 +48,24 @@ class PhoneLibrary(context: Context) : DeskServer.Library {
         }
     }
 
+    /**
+     * Made at about [w] wide, never at the video's full size: a 4K frame is some 33 MB, and the
+     * server makes at most two of these at once. Every picture in between is recycled.
+     */
     override fun thumb(ref: VideoRef, atMs: Long, w: Int): ByteArray? {
-        val bmp = (if (atMs < 0) poster(ref, w) else Frames.exact(app, ref.uri, atMs)) ?: return null
+        val bmp = (if (atMs < 0) poster(ref, w) else frame(Uri.parse(ref.uri), atMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST, w)) ?: return null
         val scaled = if (bmp.width == w) bmp else Bitmap.createScaledBitmap(bmp, w, maxOf(1, bmp.height * w / maxOf(1, bmp.width)), true)
-        for (q in intArrayOf(80, 60, 40)) {
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
-            if (out.size() <= DeskMath.MAX_THUMB_BYTES) return out.toByteArray()
+        try {
+            for (q in intArrayOf(80, 60, 40)) {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+                if (out.size() <= DeskMath.MAX_THUMB_BYTES) return out.toByteArray()
+            }
+            return null
+        } finally {
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
         }
-        return null
     }
 
     /** The picture the phone's own library shows: MediaStore's thumbnail, else the frame at 1 s. */
@@ -63,10 +74,17 @@ class PhoneLibrary(context: Context) : DeskServer.Library {
         if (Build.VERSION.SDK_INT >= 29 && uri.scheme == "content") {
             runCatching { app.contentResolver.loadThumbnail(uri, Size(w, maxOf(1, w * 9 / 16)), null) }.getOrNull()?.let { return it }
         }
+        return frame(uri, 1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, w)
+    }
+
+    /** One frame, decoded at about [w] wide where Android can (8.1 and later). */
+    private fun frame(uri: Uri, atUs: Long, option: Int, w: Int): Bitmap? {
         val r = MediaMetadataRetriever()
         return try {
             r.setDataSource(app, uri)
-            r.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            // Fits w × 4w, so the width is what limits it (a tall phone video too).
+            if (Build.VERSION.SDK_INT >= 27) r.getScaledFrameAtTime(atUs.coerceAtLeast(0), option, w, w * 4)
+            else r.getFrameAtTime(atUs.coerceAtLeast(0), option)
         } catch (_: Exception) {
             null
         } finally {
@@ -74,8 +92,23 @@ class PhoneLibrary(context: Context) : DeskServer.Library {
         }
     }
 
-    // The Store's listeners are the main thread's.
+    // The Store's listeners are the main thread's. The media library and 🙈 hidden folders count as changes too.
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
-    override fun addListener(l: () -> Unit) { main.post { Store.addListener(l) } }
-    override fun removeListener(l: () -> Unit) { main.post { Store.removeListener(l) } }
+    private val observers = HashMap<() -> Unit, ContentObserver>()
+    override fun addListener(l: () -> Unit) {
+        main.post {
+            Store.addListener(l)
+            Prefs.hiddenFoldersChanged += l
+            val o = object : ContentObserver(main) { override fun onChange(selfChange: Boolean) = l() }
+            observers[l] = o
+            runCatching { app.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, o) }
+        }
+    }
+    override fun removeListener(l: () -> Unit) {
+        main.post {
+            Store.removeListener(l)
+            Prefs.hiddenFoldersChanged -= l
+            observers.remove(l)?.let { o -> runCatching { app.contentResolver.unregisterContentObserver(o) } }
+        }
+    }
 }
