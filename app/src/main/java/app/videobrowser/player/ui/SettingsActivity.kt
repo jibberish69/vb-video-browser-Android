@@ -93,6 +93,7 @@ class SettingsActivity : VBActivity() {
 
     override fun onStop() {
         super.onStop()
+        app.videobrowser.player.desk.DeskService.listeners -= deskChanged
         // Left while it was open for a backup (not for the file picker): locked, as leaving a private screen would.
         if (!inPicker && !isChangingConfigurations) endBackupUnlock()
         else if (inPicker && unlockedForBackup && pickerSince == 0L) pickerSince = android.os.SystemClock.elapsedRealtime()
@@ -478,6 +479,28 @@ class SettingsActivity : VBActivity() {
             add(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, "set a pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         }
 
+        section("🖥 Desktop access")
+        toggle("🖥 Desktop access", "VB Desk on a Windows PC on the same Wi-Fi sees this phone's public videos, clips, edits and playlists. Private videos never go to it. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
+            if (on && !DeskDialogs.phoneUnlocked(this)) {
+                android.widget.Toast.makeText(this, "Unlock the phone first", android.widget.Toast.LENGTH_SHORT).show()
+                build(); return@toggle
+            }
+            if (on) app.videobrowser.player.desk.DeskService.start(this) else app.videobrowser.player.desk.DeskService.stop(this)
+        }
+        deskStatus = text("", 12f, R.color.muted).apply { setPadding(0, dp(4), 0, 0) }
+        add(deskStatus!!, "desktop access pc windows vb desk address")
+        showDeskStatus()
+        add(pill("🤝 Pair a PC") {
+            if (!app.videobrowser.player.desk.DeskService.running) android.widget.Toast.makeText(this, "Turn on Desktop access first", android.widget.Toast.LENGTH_SHORT).show()
+            else DeskDialogs.pair(this)
+        }.named("settings:deskPair"), "pair a pc desktop vb desk code", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        val pcs = runCatching { app.videobrowser.player.desk.DeskPairing.get(this).devices() }.getOrDefault(emptyList())
+        for (d in pcs) {
+            add(pill("🖥 ${d.name} · Forget") { DeskDialogs.forget(this, d) { build() } }, "paired pc forget desktop " + d.name, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        }
+        if (pcs.isNotEmpty()) add(pill("Forget all PCs and make a new key") { DeskDialogs.forgetAll(this) { build() } },
+            "forget all pcs new key desktop", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
         section("💡 Help and tips")
         add(text("Any time: tap ? on a screen to see what its buttons do. In the player it's next to ♡ on the first video, and in ⋯ → 💡 What the buttons do.", 13f, R.color.muted), "help tips question mark buttons")
         toggle("🎓 Tutorial mode", "A 🎓 button on the library opens How do I…?: step-by-step guides that ring each button to tap and move on as you do it. (Also in the player's ⋯ → Help.)", Prefs.tutorialMode) {
@@ -556,6 +579,25 @@ class SettingsActivity : VBActivity() {
         ) {
             Unlock.fingerprint(this, "Turn on face or fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
         }
+    }
+
+    /** 🖥 Where desktop access listens, kept current while Settings is open. */
+    private var deskStatus: android.widget.TextView? = null
+    private val deskChanged: () -> Unit = { runOnUiThread { showDeskStatus() } }
+
+    private fun showDeskStatus() {
+        val s = app.videobrowser.player.desk.DeskService
+        deskStatus?.text = when {
+            !s.running -> "Off"
+            s.address != null -> "On at ${s.address}"
+            else -> s.status
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.videobrowser.player.desk.DeskService.listeners += deskChanged
+        showDeskStatus()
     }
 
     private fun section(title: String) {
