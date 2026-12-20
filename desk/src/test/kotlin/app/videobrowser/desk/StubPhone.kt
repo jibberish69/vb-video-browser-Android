@@ -98,6 +98,37 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
     /** Something changed on the phone (a `/changes` waiter looks again). */
     fun poke() = synchronized(scopeLock) { scopeLock.notifyAll() }
 
+    /* ---------- routes added by later features' tests ---------- */
+
+    /** A request from a paired PC, as the stub read it (the whole body). */
+    class Call(val req: HttpCore.Request, val body: ByteArray, val clientHex: String) {
+        val method: String get() = req.method
+        val path: String get() = req.path
+        val text: String get() = String(body, Charsets.UTF_8)
+        fun header(name: String): String? = req.header(name)
+        fun query(name: String): String? = req.query.orEmpty().split('&').firstOrNull { it.substringBefore('=') == name }?.substringAfter('=', "")
+    }
+
+    /** An answer: [status], [headers], [body]; [close] ends the connection after it. */
+    class Reply(val status: Int, val body: ByteArray = ByteArray(0), val headers: List<Pair<String, String>> = emptyList(), val close: Boolean = false) {
+        fun write(out: OutputStream) {
+            val ct = if (body.isNotEmpty() && headers.none { it.first.equals("Content-Type", true) }) listOf("Content-Type" to "application/json; charset=utf-8") else emptyList()
+            out.write(HttpCore.head(status, "S", ct + headers + listOf("Content-Length" to "${body.size}", "Cache-Control" to "no-store") + (if (close) listOf("Connection" to "close") else emptyList())))
+            out.write(body)
+        }
+        companion object {
+            fun json(status: Int, text: String) = Reply(status, text.toByteArray(Charsets.UTF_8))
+            fun error(status: Int, code: String, close: Boolean = false) = Reply(status, """{"error":{"code":"$code","message":"x"}}""".toByteArray(Charsets.UTF_8), close = close)
+        }
+    }
+
+    /** Tried in order before the stub's own routes, for paired PCs: the first answer that isn't null is sent. */
+    val extra = CopyOnWriteArrayList<(Call) -> Reply?>()
+    /** Tried with the headers only, before any body byte is read: an answer is sent and the connection closed. */
+    val early = CopyOnWriteArrayList<(HttpCore.Request, String) -> Reply?>()
+    /** Every request the [extra] routes saw (paired PCs only). */
+    val calls = CopyOnWriteArrayList<Call>()
+
     private val server: SSLServerSocket
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "stub-phone").apply { isDaemon = true } }
     val port: Int get() = server.localPort
@@ -128,9 +159,22 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
         while (true) {
             val req = HttpCore.readRequest(input) ?: return
             requests += "${req.method} ${req.target} ${req.header("Range") ?: "-"}"
-            val len = req.header("Content-Length")?.toIntOrNull() ?: 0
-            val body = ByteArray(len).also { var o = 0; while (o < len) { val n = input.read(it, o, len - o); if (n < 0) return; o += n } }
-            route(req, String(body, Charsets.UTF_8), DeskMath.hex(clientFp), clientFp, out)
+            val clientHex = DeskMath.hex(clientFp)
+            // A route that answers from the headers alone (and closes, never reading the body).
+            if (clientHex in paired) for (h in early) {
+                val reply = h(req, clientHex) ?: continue
+                reply.write(out); out.flush(); return
+            }
+            val len = req.header("Content-Length")?.toLongOrNull() ?: 0
+            if (len > MAX_STUB_BODY) return
+            val body = ByteArray(len.toInt()).also { var o = 0; while (o < len) { val n = input.read(it, o, len.toInt() - o); if (n < 0) return; o += n } }
+            if (clientHex in paired) {
+                val call = Call(req, body, clientHex)
+                calls += call
+                val reply = extra.firstNotNullOfOrNull { it(call) }
+                if (reply != null) { reply.write(out); out.flush(); if (reply.close) return else continue }
+            }
+            route(req, String(body, Charsets.UTF_8), clientHex, clientFp, out)
             out.flush()
         }
     }
@@ -286,6 +330,8 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
     }
 
     override fun close() { runCatching { server.close() }; pool.shutdownNow() }
+
+    companion object { const val MAX_STUB_BODY = 64L * 1024 * 1024 }
 
     private class ServerKeys(private val id: DesktopIdentity) : X509ExtendedKeyManager() {
         override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String>? = null

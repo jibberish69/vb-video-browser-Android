@@ -139,6 +139,109 @@ class PhoneClient(
         return LoopbackProxy.Answer(r.statusCode(), headers, body)
     }
 
+    /* ---------- 🧰 any route, for the features that come after M3 ---------- */
+
+    /** What [call] got back: the status, the headers (names in lower case) and the whole body. */
+    class Answer(val status: Int, private val headers: Map<String, List<String>>, val body: ByteArray) {
+        val text: String get() = String(body, Charsets.UTF_8)
+        fun header(name: String): String? = headers[name.lowercase()]?.firstOrNull()
+        /** The `error.code` of an error answer, "" when there is none. */
+        val code: String get() = errorCode(text)
+        /** A [PhoneError] for this answer (for callers that treat it as one). */
+        fun error(): PhoneError = error(status, text)
+    }
+
+    /** How a [call] goes out. */
+    enum class Lane {
+        /** Holds one of the 2 places for new connections until the headers are back (§4.2). */
+        NORMAL,
+        /** Long waits (`/v1/events`, `/v1/changes`): their own client, never one of those places. */
+        WAIT,
+    }
+
+    /**
+     * 🧰 Any request to the phone: [method] on [path] (it MUST start with `/v1/`), with [body]
+     * (sent with its `Content-Length`; JSON unless [contentType] says otherwise), and any [headers].
+     * [background] marks work nobody is watching (`X-VB-Bg: 1`, ROADMAP-5 §1.9), so it never keeps
+     * a private scope open. Every status comes back as it is; only I/O failures throw. The whole
+     * answer is read into memory, so this is for small answers (at most [maxAnswer] bytes, or the
+     * call fails): streamed bodies go through [stream] and [upload].
+     */
+    fun call(
+        method: String,
+        path: String,
+        body: ByteArray? = null,
+        headers: List<Pair<String, String>> = emptyList(),
+        contentType: String = "application/json",
+        timeoutMs: Long = 30_000,
+        background: Boolean = false,
+        lane: Lane = Lane.NORMAL,
+        maxAnswer: Int = MAX_ANSWER,
+    ): Answer {
+        val b = request(method, path, timeoutMs, background, headers)
+        if (body != null) b.header("Content-Type", contentType).method(method, HttpRequest.BodyPublishers.ofByteArray(body))
+        else b.method(method, HttpRequest.BodyPublishers.noBody())
+        val handler = HttpResponse.BodyHandlers.ofInputStream()
+        val r = if (lane == Lane.WAIT) sendWait(b, handler) else send(b, handler)
+        val bytes = r.body().use { readCapped(it, maxAnswer) }
+        return Answer(r.statusCode(), lowerHeaders(r), bytes)
+    }
+
+    /** A streamed answer: its status, headers, and the body to read (cut when it stalls or the client closes). */
+    class Stream(val status: Int, private val headers: Map<String, List<String>>, val body: InputStream) : AutoCloseable {
+        fun header(name: String): String? = headers[name.lowercase()]?.firstOrNull()
+        override fun close() = runCatching { body.close() }.let { }
+    }
+
+    /**
+     * `GET` [path] with its body as a stream (for `/v1/sealed`, `/v1/backup/records`, media a
+     * worker copies): with [range] as the `Range` header. The caller closes it.
+     */
+    fun stream(path: String, range: String? = null, background: Boolean = true, timeoutMs: Long = 30_000): Stream {
+        val b = request("GET", path, timeoutMs, background, emptyList()).GET()
+        if (range != null) b.header("Range", range)
+        val r = send(b, HttpResponse.BodyHandlers.ofInputStream())
+        val body = Tracked(r.body())
+        if (closed) { body.close(); throw IOException("Closed") }
+        return Stream(r.statusCode(), lowerHeaders(r), body)
+    }
+
+    /**
+     * `POST` [path] with exactly [length] bytes read from [body] (never chunked: the phone wants
+     * `Content-Length`, ROADMAP-5 §1.4), for `/v1/put`. The bytes are read as they go, never into
+     * one array. A [body] that ends before [length] fails the request.
+     */
+    fun upload(
+        path: String,
+        length: Long,
+        body: () -> InputStream,
+        headers: List<Pair<String, String>> = emptyList(),
+        background: Boolean = true,
+        timeoutMs: Long = 120_000,
+    ): Answer {
+        require(length >= 0)
+        val b = request("POST", path, timeoutMs, background, headers)
+            .header("Content-Type", "application/octet-stream")
+            .POST(HttpRequest.BodyPublishers.fromPublisher(HttpRequest.BodyPublishers.ofInputStream(body), length))
+        val r = send(b, HttpResponse.BodyHandlers.ofInputStream())
+        val bytes = r.body().use { readCapped(it, MAX_ANSWER) }
+        return Answer(r.statusCode(), lowerHeaders(r), bytes)
+    }
+
+    private fun request(method: String, path: String, timeoutMs: Long, background: Boolean, headers: List<Pair<String, String>>): HttpRequest.Builder {
+        require(path.startsWith("/v1/") && path.none { it.isWhitespace() || it.code < 0x21 }) { "Not a phone route" }
+        require(method.isNotEmpty() && method.all { it in 'A'..'Z' }) { "Not a method" }
+        val b = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofMillis(timeoutMs))
+        if (background) b.header(BG_HEADER, "1")
+        for ((k, v) in headers) b.header(k, v)
+        return b
+    }
+
+    private fun <T> sendWait(b: HttpRequest.Builder, body: HttpResponse.BodyHandler<T>): HttpResponse<T> {
+        if (closed) throw IOException("Closed")
+        return waitHttp.send(b.build(), body)
+    }
+
     /**
      * A body that's cut when the client closes, or when a read has waited too long for bytes
      * ([watchdog]), and forgotten once it's closed itself.
@@ -414,6 +517,25 @@ class PhoneClient(
         const val STALL_MS = 20_000L
         private val WATCHDOG = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "vbdesk-stall").apply { isDaemon = true } }
         private const val THUMB_TRIES = 4
+        /** The most [call] reads of one answer. */
+        const val MAX_ANSWER = 4 * 1024 * 1024
+        /** Marks a request nobody is watching (ROADMAP-5 §1.9): the phone's touch skips it. */
+        const val BG_HEADER = "X-VB-Bg"
+
+        private fun lowerHeaders(r: HttpResponse<*>): Map<String, List<String>> =
+            r.headers().map().entries.associate { (k, v) -> k.lowercase() to v }
+
+        /** Reads all of [input], failing once it passes [max] bytes. */
+        internal fun readCapped(input: InputStream, max: Int): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) return out.toByteArray()
+                if (out.size() + n > max) throw IOException("Answer too large")
+                out.write(buf, 0, n)
+            }
+        }
         /** What VB Desk M2 needs from the phone. */
         val NEEDED = listOf("library", "media", "thumb")
 
