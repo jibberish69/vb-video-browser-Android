@@ -68,6 +68,15 @@ class Finder(
         return cur.sameNetworkAs(rec)
     }
 
+    /** [phoneFp] was forgotten: its home network goes, and the search starts over. */
+    @Synchronized fun forget(phoneFp: String) {
+        home.forget(phoneFp)
+        state = State.UNKNOWN
+        failingSince = 0
+        nextProbeAt = 0
+        nextSweepAt = 0
+    }
+
     /** The phone answered (to anything): this network is home, and the search rests. */
     @Synchronized fun reached(phone: PairedPhone) {
         network.current()?.let { home.set(phone.fp, it) }

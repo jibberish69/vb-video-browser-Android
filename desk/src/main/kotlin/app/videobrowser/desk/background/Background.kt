@@ -13,11 +13,15 @@ import java.nio.file.Path
  * touch the store folder.
  *
  * [attach] follows the client VB Desk uses (a new phone, a new address, none). [tick] runs the
- * finder and starts or stops the mailbox; [start] calls it on a daemon thread.
+ * finder and starts or stops the mailbox; [start] calls it on a daemon thread. Each phone's
+ * mailbox [Mailbox.Progress] (its `run`, `after` and owners' lanes) is kept here, so a mailbox made
+ * again (away and home again, a new client) resumes where the last one got to. Every mailbox
+ * polls only while [mayTalk] says so, checked right before each poll.
  */
 class Background(
     private val finder: Finder,
-    private val mailboxFor: (PhoneClient) -> Mailbox = Mailbox::forPhone,
+    /** A mailbox for a client, resuming a phone's progress, polling only while the gate allows. */
+    private val mailboxFor: (PhoneClient, Mailbox.Progress, () -> Boolean) -> Mailbox = { c, progress, gate -> Mailbox.forPhone(c, progress, gate) },
     private val sync: SyncFolders = SyncFolders(),
     /** The phone answered at another address (found by the sweep): VB Desk should move there. */
     private val onMoved: (PairedPhone, String) -> Unit = { _, _ -> },
@@ -36,19 +40,41 @@ class Background(
     private var phone: PairedPhone? = null
     @Volatile var mailbox: Mailbox? = null; private set
     private var thread: Thread? = null
+    /** Each phone's mailbox progress (by fingerprint), kept across mailboxes. */
+    private val progress = HashMap<String, Mailbox.Progress>()
 
     /** [owner] gets [type]'s events from every mailbox from now on. */
     @Synchronized fun own(type: String, owner: (Mailbox.Event) -> Unit) { owners[type] = owner; mailbox?.own(type, owner) }
 
-    /** VB Desk now talks to [phone] through [client] (both null: no phone). */
+    /**
+     * VB Desk now talks to [phone] through [client]. Both null means no phone: the phone was
+     * forgotten (VB Desk drops its phone only then), so what VB Desk kept about it goes too ([forget]).
+     */
     @Synchronized fun attach(client: PhoneClient?, phone: PairedPhone?) {
         if (client === this.client && phone == this.phone) return
+        val was = this.phone
         mailbox?.stop()
         mailbox = null
         this.client = client
         this.phone = phone
+        if (phone == null && was != null) forget(was.fp)
         set(Status.IDLE)
     }
+
+    /** A phone forgotten: its home network and its mailbox progress go (its lanes stop). */
+    @Synchronized fun forget(fp: String) {
+        progress.remove(fp)?.close()
+        finder.forget(fp)
+    }
+
+    /**
+     * True while VB Desk may send anything to [phone] (ROADMAP-5 §1.7): on its home network, or
+     * before one is recorded. Every background request, and VB Desk's own polls, ask this first.
+     */
+    fun mayTalk(phone: PairedPhone): Boolean = finder.atHome(phone)
+
+    /** [phone] answered (to anything): this network is its home, and the finder rests. */
+    fun reached(phone: PairedPhone) = finder.reached(phone)
 
     /** One look: at home the mailbox runs, away it stops (and nothing is sent). */
     fun tick() {
@@ -62,13 +88,16 @@ class Background(
         }
         val m = synchronized(this) {
             if (this.client !== c) return
-            mailbox ?: mailboxFor(c).also { nm ->
+            val m = mailbox ?: mailboxFor(c, progress.getOrPut(p.fp) { Mailbox.Progress() }, { finder.atHome(p) }).also { nm ->
                 for ((t, o) in owners) nm.own(t, o)
                 nm.onPoll = { ok -> if (ok) finder.reached(p) }
                 mailbox = nm
             }
+            // Started under the lock, and only while it is still the current one: an attach or a
+            // stop on another thread can't leave a dropped mailbox polling.
+            if (autoPoll && !m.running) m.start()
+            m
         }
-        if (autoPoll && !m.running) m.start()
         // While the mailbox answers, the phone is where VB Desk thinks; otherwise look for it.
         if (m.failures == 0 && finder.state == Finder.State.FOUND) { set(Status.CONNECTED); return }
         val r = finder.tick(p)

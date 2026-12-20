@@ -38,6 +38,8 @@ class BlobLinkTest {
     private val bytes = ByteArray(3 * 1024 * 1024 + 777) { (it * 13).toByte() }
     /** How many more `/stored` reports the phone refuses (a PC whose copy the phone doesn't trust). */
     private val refuse = AtomicInteger(0)
+    /** How many more `/stored` reports get a 503 (the phone busy, the report never confirmed). */
+    private val busy = AtomicInteger(0)
     /** Cut the next `/sealed` body after this many bytes (the window closed mid-file). */
     @Volatile private var cutAfter = -1
     private val storedBodies = CopyOnWriteArrayList<String>()
@@ -66,7 +68,8 @@ class BlobLinkTest {
                     storedBodies += c.text
                     val o = J.parse(c.text)!!
                     val ok = o.long("size") == bytes.size.toLong() && TransferMath.sameHex(o.str("sha256"), wholeHash(bytes))
-                    if (refuse.getAndDecrement() > 0 || !ok) StubPhone.Reply.error(409, "conflict") else StubPhone.Reply.json(200, """{"ok":true}""")
+                    if (busy.getAndDecrement() > 0) StubPhone.Reply.error(503, "busy")
+                    else if (refuse.getAndDecrement() > 0 || !ok) StubPhone.Reply.error(409, "conflict") else StubPhone.Reply.json(200, """{"ok":true}""")
                 }
                 c.path.startsWith("/v1/verify/") -> { verifyBodies += c.text; StubPhone.Reply(204) }
                 c.path.startsWith("/v1/put/") -> { puts[c.path.removePrefix("/v1/put/")] = c; StubPhone.Reply(204) }
@@ -100,6 +103,32 @@ class BlobLinkTest {
         assertTrue(phone.calls.all { it.header("X-VB-Bg") == "1" })
     }
 
+    @Test fun `a file stored but never confirmed is reported again, not pulled again`() = client().use { c ->
+        val rel = "backup/seg/$segId.seg"
+        busy.set(1)
+        val l = link(c)
+        val first = l.pull("/v1/sealed/$segId?store=backup", rel, bytes.size.toLong(), "backup", segId)
+        assertTrue(first is BlobLink.Pulled.Failed)
+        assertEquals(1, phone.calls.count { it.path.startsWith("/v1/sealed/") })
+        // The next window: the copy in place is read back and reported; no byte is fetched again.
+        val r = l.pull("/v1/sealed/$segId?store=backup", rel, bytes.size.toLong(), "backup", segId)
+        assertTrue(r is BlobLink.Pulled.Verified)
+        assertEquals(1, phone.calls.count { it.path.startsWith("/v1/sealed/") })
+        assertEquals(wholeHash(bytes), J.parse(storedBodies.last())!!.str("sha256"))
+        assertArrayEquals(bytes, Files.readAllBytes(store.path(rel)))
+    }
+
+    @Test fun `a file in place that the phone refuses is pulled again`() = client().use { c ->
+        val rel = "backup/seg/$segId.seg"
+        busy.set(1)
+        val l = link(c)
+        l.pull("/v1/sealed/$segId?store=backup", rel, bytes.size.toLong(), "backup", segId)
+        refuse.set(1)
+        val r = l.pull("/v1/sealed/$segId?store=backup", rel, bytes.size.toLong(), "backup", segId)
+        assertTrue(r is BlobLink.Pulled.Verified)
+        assertEquals(2, phone.calls.count { it.path.startsWith("/v1/sealed/") })
+    }
+
     @Test fun `a pull cut by a closing window resumes from its last whole MiB`() = client().use { c ->
         cutAfter = 2 * 1024 * 1024 + 4000
         val l = link(c)
@@ -117,8 +146,11 @@ class BlobLinkTest {
         assertEquals(3, storedBodies.size)
         refuse.set(5)
         storedBodies.clear()
+        val gets = phone.calls.count { it.path.startsWith("/v1/sealed/") }
         assertEquals(BlobLink.Pulled.Refused, link(c).pull("/v1/sealed/$segId", "backup/seg/$segId.seg", bytes.size.toLong(), "backup", segId))
-        assertEquals(3, storedBodies.size)
+        // The copy already in place is reported first (refused, so deleted), then 3 pulls, each refused.
+        assertEquals(4, storedBodies.size)
+        assertEquals(gets + 3, phone.calls.count { it.path.startsWith("/v1/sealed/") })
         assertTrue(!store.exists("backup/seg/$segId.seg"))
     }
 

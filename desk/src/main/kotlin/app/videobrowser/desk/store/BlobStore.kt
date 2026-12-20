@@ -267,8 +267,18 @@ class BlobLink(
      * Pulls `GET [path]` into [rel] ([size] bytes), resuming a `.part` from its last whole MiB,
      * then reports it with `POST /v1/stored` for [storeName] and [fileId]. A 409 deletes it and
      * pulls again, at most [MAX_PULLS] times in all. I/O failures throw (the next window resumes).
+     * A file already in place at its full size (stored before, its report never answered) is read
+     * back and reported again, not pulled again.
      */
     fun pull(path: String, rel: String, size: Long, storeName: String, fileId: String): Pulled {
+        if (store.size(rel) == size) {
+            val st = store.hashOf(rel)
+            when (stored(storeName, fileId, st, full = false)) {
+                200 -> return Pulled.Verified(st)
+                409 -> store.delete(rel)
+                else -> return Pulled.Failed(0)
+            }
+        }
         repeat(MAX_PULLS) {
             val from = store.partSize(rel).coerceAtMost(size).let { it - it % TransferMath.SLICE }
             val w = try { store.writer(rel, size, from) } catch (e: BlobStore.Full) {

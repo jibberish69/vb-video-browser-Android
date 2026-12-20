@@ -140,7 +140,8 @@ private fun desk(args: Array<String>) = application {
     if (TrayRules.showTray(values, tray)) DeskTray(status.text, onOpen = { shown = true }, onQuit = quitAll)
     val chrome = WindowChrome(ui, shown, onClose = {
         when (TrayRules.onClose(values, tray)) {
-            // To the tray: the owner's own lock (what's queued goes first), and the player stops.
+            // To the tray: the owner's own lock (what's queued goes first), and the player stops;
+            // the window's content leaves the composition, so the wall's tiles stop too.
             TrayRules.Close.HIDE -> { app.priv.lockByOwner(); app.playing = null; shown = false }
             TrayRules.Close.QUIT -> quitAll()
         }
@@ -180,7 +181,12 @@ private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp)
                     awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); app.priv.touch() } }
                 },
                 color = MaterialTheme.colorScheme.background,
-            ) { Shell(app, ui) }
+            ) {
+                // In the tray nothing is composed: a hidden window keeps its content, so the wall's
+                // tiles would go on streaming the phone's clips. Leaving the composition releases
+                // every tile (each screen's DisposableEffect lets its players go).
+                if (shown) Shell(app, ui)
+            }
         }
     }
 }

@@ -231,6 +231,32 @@ class OpsQueueTest {
         assertEquals(0, q.waiting)
     }
 
+    @Test fun `a lock the owner starts keeps to 2 s while a batch is already out`() = client().use { c ->
+        val sends = java.util.concurrent.CopyOnWriteArrayList<Long>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val out = java.util.concurrent.CountDownLatch(1)
+        val q = queue(c, DeskLibrary.PRIVATE, send = { _, _ ->
+            sends += System.nanoTime()
+            out.countDown()
+            // The first batch hangs (a phone that stopped answering mid-send, up to its 15 s timeout).
+            release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            throw IOException("timed out")
+        })
+        q.add(Ops.markAdd("pT0wq2vX8sY1nC4dE5fG6h", 10))
+        val pumping = Thread { q.pump(force = true) }.apply { start() }
+        assertTrue(out.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val t0 = System.nanoTime()
+        q.drainThenWipe(2_000)
+        val took = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("took $took ms", took < 2_600)
+        assertEquals(0, q.waiting)
+        release.countDown()
+        pumping.join(5_000)
+        // Nothing else went out: only the batch that was already on its way.
+        assertEquals(1, sends.size)
+        assertEquals(OpsQueue.Sent.NOTHING, q.pump(force = true))
+    }
+
     @Test fun `a lock it didn't start drops the private queue silently`() = client().use { c ->
         val q = queue(c, DeskLibrary.PRIVATE)
         val notices = ArrayList<String>()

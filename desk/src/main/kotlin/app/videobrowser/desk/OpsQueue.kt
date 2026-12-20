@@ -25,6 +25,9 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * ✍ The ops VB Desk sends to `POST /v1/ops` (ROADMAP-5 §1.2), made the way the phone reads them:
@@ -152,7 +155,8 @@ class OpsQueue(
     enum class Sent { NOTHING, ACKED, CONFLICT_REBASED, DROPPED, RETRY_LATER, WIPED }
 
     private val lock = Object()
-    private val sending = Object()
+    /** Held while a batch is out (one at a time); [drainThenWipe] waits for it only until its deadline. */
+    private val sending = ReentrantLock()
     private val ops = ArrayList<JsonObject>()
     /** The first [inflight] ops are the batch the phone was last sent and hasn't acknowledged. */
     private var inflight = 0
@@ -217,7 +221,10 @@ class OpsQueue(
     }
 
     /** Sends a batch when one is [due] (or at once with [force]); blocks for the answer. */
-    fun pump(force: Boolean = false, timeoutMs: Long = 15_000): Sent = synchronized(sending) {
+    fun pump(force: Boolean = false, timeoutMs: Long = 15_000): Sent = sending.withLock { pumpHeld(force, timeoutMs) }
+
+    /** [pump]'s work, with [sending] held. */
+    private fun pumpHeld(force: Boolean, timeoutMs: Long): Sent {
         if (!force && !due()) return Sent.NOTHING
         val (gen, batch) = synchronized(lock) {
             if (ops.isEmpty()) return Sent.NOTHING
@@ -385,14 +392,26 @@ class OpsQueue(
      */
     fun drainThenWipe(timeoutMs: Long = 2_000) {
         val end = System.nanoTime() + timeoutMs * 1_000_000
-        while (waiting > 0) {
-            val left = (end - System.nanoTime()) / 1_000_000
-            if (left <= 0) break
-            synchronized(lock) { retryAt = 0 }
-            val r = pump(force = true, timeoutMs = left)
-            if (r == Sent.RETRY_LATER || r == Sent.NOTHING || r == Sent.WIPED) break
-        }
-        wipe()
+        fun left() = (end - System.nanoTime()) / 1_000_000
+        try {
+            while (waiting > 0) {
+                val wait = left()
+                if (wait <= 0) break
+                // A batch already out (up to 15 s) is waited for only until the deadline.
+                val got = try { sending.tryLock(wait, TimeUnit.MILLISECONDS) } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt(); false
+                }
+                if (!got) break
+                val r = try {
+                    // Worked out again: the wait for the lock used some of it.
+                    val now = left()
+                    if (now <= 0) break
+                    synchronized(lock) { retryAt = 0 }
+                    pumpHeld(force = true, timeoutMs = now)
+                } finally { sending.unlock() }
+                if (r == Sent.RETRY_LATER || r == Sent.NOTHING || r == Sent.WIPED) break
+            }
+        } finally { wipe() }
     }
 
     private fun save() {

@@ -10,12 +10,16 @@ import app.videobrowser.desk.store.SyncFolders
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
 import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -54,16 +58,18 @@ class BackgroundTest {
             m.own("backup.due") { got += "due ${it.body.str("setId")}" }
             m.own("fetch") { got += "fetch ${it.seq}"; throw IllegalStateException("an owner that fails") }
             assertTrue(m.step())
+            assertTrue(m.progress.settle())
             assertEquals(listOf("due S1", "fetch 2"), got)
             assertEquals(3L, m.after)
             assertEquals("run1", m.run)
             // The next poll says what was handled; nothing comes twice.
             assertTrue(m.step())
+            assertTrue(m.progress.settle())
             assertEquals(2, got.size)
             assertEquals("run1" to 3L, ev.polls.last())
-            // A mailbox made again (VB Desk reconnected) starts from scratch and the phone gives what it still holds.
             ev.queue(me.fingerprintHex, "backup.due", """{"setId":"S2"}""")
             assertTrue(m.step())
+            assertTrue(m.progress.settle())
             assertEquals("due S2", got.last())
             assertEquals(4L, m.after)
         }
@@ -82,6 +88,7 @@ class BackgroundTest {
             ev.restart("run2")
             ev.queue(me.fingerprintHex, "backup.due", """{"setId":"B"}""")
             m.step()
+            assertTrue(m.progress.settle())
             assertEquals("run2", m.run)
             assertEquals(listOf("A", "B"), got)
             assertEquals(2L, m.after)
@@ -264,6 +271,163 @@ class BackgroundTest {
             assertEquals(before, s.requests.size)
             bg.stop()
         }
+    }
+
+    /* ---------- review fixes: the gate, resuming, slow owners, forgetting, the tray ---------- */
+
+    @Test fun `a mailbox polling on its own sends nothing once the PC is on another network`() {
+        val s = stub()
+        val ev = s.serveEvents(StubPhone.StubEvents(waitMs = 150))
+        val home = HomeNetwork(dir, Sealer.Plain)
+        val f = finder(pinned(s), home = home)
+        client(s).use { c ->
+            val bg = Background(f, autoPoll = true)
+            bg.attach(c, s.phone())
+            bg.tick()
+            val until = System.currentTimeMillis() + 5_000
+            while (ev.polls.size < 3 && System.currentTimeMillis() < until) Thread.sleep(20)
+            assertTrue(ev.polls.size >= 3)
+            assertEquals(homeNet.network, home.get(s.phone().fp)!!.network)
+            // The PC moves to the cafe's network, and no tick comes to stop the mailbox.
+            here = cafe
+            Thread.sleep(400) // the poll in flight comes back
+            val before = s.requests.count { it.contains("/v1/events") }
+            Thread.sleep(Mailbox.GATE_MS + 1_000)
+            assertEquals(before, s.requests.count { it.contains("/v1/events") })
+            assertTrue(bg.mailbox!!.held)
+            assertFalse(bg.mayTalk(s.phone()))
+            bg.stop()
+        }
+    }
+
+    @Test fun `away and home again, the new mailbox resumes and no event comes twice`() {
+        val s = stub()
+        val ev = s.serveEvents(StubPhone.StubEvents(waitMs = 100))
+        ev.queue(me.fingerprintHex, "backup.due", """{"setId":"S1"}""")
+        ev.queue(me.fingerprintHex, "store.delete", """{"store":"offload","fileId":"f"}""")
+        val f = finder(pinned(s))
+        client(s).use { c ->
+            val bg = Background(f, autoPoll = false)
+            val got = CopyOnWriteArrayList<Long>()
+            bg.own("backup.due") { got += it.seq }
+            bg.own("store.delete") { got += it.seq }
+            bg.attach(c, s.phone())
+            bg.tick()
+            val first = bg.mailbox!!
+            assertTrue(first.step())
+            assertTrue(first.progress.settle())
+            assertEquals(listOf(1L, 2L), got)
+            // Away before the next poll could tell the phone what was handled.
+            here = cafe
+            bg.tick()
+            assertNull(bg.mailbox)
+            here = homeNet
+            bg.tick()
+            val second = bg.mailbox!!
+            assertNotSame(first, second)
+            ev.queue(me.fingerprintHex, "backup.due", """{"setId":"S3"}""")
+            assertTrue(second.step())
+            assertTrue(second.progress.settle())
+            assertEquals("run1" to 2L, ev.polls.last())
+            assertEquals(listOf(1L, 2L, 3L), got)
+            // The first one, were it still finishing a poll, hands nothing over (and sends nothing).
+            val polls = ev.polls.size
+            assertFalse(first.step())
+            assertEquals(polls, ev.polls.size)
+            bg.stop()
+        }
+    }
+
+    @Test fun `a stopped mailbox never starts again`() {
+        val polls = AtomicInteger()
+        val m = Mailbox(poll = { _, _ -> polls.incrementAndGet(); throw IOException("gone") }, sleep = { Thread.sleep(10) })
+        m.stop()
+        m.start()
+        Thread.sleep(200)
+        assertEquals(0, polls.get())
+        assertFalse(m.running)
+    }
+
+    @Test fun `an attach while a mailbox is being made never leaves it polling`() {
+        val s = stub()
+        s.serveEvents(StubPhone.StubEvents(waitMs = 100))
+        client(s).use { c ->
+            lateinit var bg: Background
+            var made: Mailbox? = null
+            var other: Thread? = null
+            bg = Background(finder(pinned(s)), mailboxFor = { cl, progress, gate ->
+                // Another thread moves VB Desk to no phone right while the mailbox is made.
+                other = Thread { bg.attach(null, null) }.apply { start() }
+                Thread.sleep(100)
+                Mailbox.forPhone(cl, progress, gate).also { made = it }
+            }, autoPoll = true)
+            bg.attach(c, s.phone())
+            bg.tick()
+            other!!.join(5_000)
+            assertNull(bg.mailbox)
+            assertFalse(made!!.running)
+            bg.stop()
+        }
+    }
+
+    @Test fun `a slow owner never holds up the next poll, and each type keeps its order`() {
+        val s = stub()
+        val ev = s.serveEvents(StubPhone.StubEvents(waitMs = 100))
+        ev.queue(me.fingerprintHex, "fetch", """{"n":1}""")
+        client(s).use { c ->
+            val m = Mailbox.forPhone(c)
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val order = CopyOnWriteArrayList<Long>()
+            m.own("fetch") { started.countDown(); release.await(5, TimeUnit.SECONDS); order += it.seq }
+            val t0 = System.nanoTime()
+            assertTrue(m.step())
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            ev.queue(me.fingerprintHex, "fetch", """{"n":2}""")
+            ev.queue(me.fingerprintHex, "fetch", """{"n":3}""")
+            // The owner is still at work on the first; the poll goes out anyway, and says so.
+            assertTrue(m.step())
+            assertTrue((System.nanoTime() - t0) / 1_000_000 < 2_000)
+            assertEquals("run1" to 1L, ev.polls.last())
+            assertEquals(3L, m.after)
+            release.countDown()
+            assertTrue(m.progress.settle())
+            assertEquals(listOf(1L, 2L, 3L), order)
+        }
+    }
+
+    @Test fun `forgetting the phone forgets its home network`() {
+        val s = stub()
+        s.serveEvents(StubPhone.StubEvents(waitMs = 100))
+        val home = HomeNetwork(dir, Sealer.Plain)
+        val f = finder(pinned(s), home = home)
+        val fp = s.phone().fp
+        client(s).use { c ->
+            val bg = Background(f, autoPoll = false)
+            bg.attach(c, s.phone())
+            bg.tick()
+            assertTrue(bg.mailbox!!.step())
+            assertEquals(homeNet.network, home.get(fp)!!.network)
+            // A new client for the same phone (a new address) keeps it.
+            client(s).use { c2 ->
+                bg.attach(c2, s.phone())
+                assertEquals(homeNet.network, home.get(fp)!!.network)
+                // Forgotten: VB Desk has no phone now.
+                bg.attach(null, null)
+            }
+            assertNull(home.get(fp))
+            assertNull(HomeNetwork(dir, Sealer.Plain).get(fp))
+            bg.stop()
+        }
+    }
+
+    @Test fun `in the tray the window composes nothing, so no wall tile keeps playing`() {
+        val main = Files.readString(Path.of("src/main/kotlin/app/videobrowser/desk/Main.kt"))
+        assertTrue(main.contains("if (shown) Shell(app, ui)"))
+        assertEquals(1, Regex("""Shell\(app, ui\)""").findAll(main).count())
+        // Leaving the composition lets every tile go: each one is released when its screen goes.
+        val player = Files.readString(Path.of("src/main/kotlin/app/videobrowser/desk/PlayerScreen.kt"))
+        assertTrue(player.contains("DisposableEffect(tile) { onDispose { players.unregister(tile) } }"))
     }
 
     /* ---------- Start with Windows ---------- */
