@@ -37,6 +37,11 @@ import java.util.concurrent.Executors
  * 🖥 Keeps VB Desk's server up while desktop access is on: in the foreground, with a notification
  * and its ⏹ Stop. It listens on the home Wi-Fi's own address only, moves when that changes, and
  * waits while there's no Wi-Fi. Never started on its own: only from ⚙ Settings → 🖥 Desktop access.
+ *
+ * The server is the one of [DeskServerHolder]: turned on while the night window for the store PC
+ * is open, it takes that server over on the same socket instead of binding a second one
+ * (docs/ROADMAP-5.md §1.6.3). On Android 13 and older it also runs a transfer the owner tapped
+ * ([transfer], §1.6.2) for as long as it lasts, with or without desktop access.
  */
 class DeskService : Service() {
     companion object {
@@ -58,8 +63,27 @@ class DeskService : Service() {
         /** Told (on any thread) when [running], [address] or [status] change. */
         val listeners = CopyOnWriteArrayList<() -> Unit>()
 
+        /** A transfer the owner started (Android 13 and older): the [EXTRA_TASK] runs to its end. */
+        const val ACTION_TRANSFER = "app.videobrowser.player.desk.TRANSFER"
+        const val EXTRA_TASK = "task"
+        /** The transfer notification's Stop: the transfer stops at its next slice. */
+        const val ACTION_STOP_TRANSFER = "app.videobrowser.player.desk.STOP_TRANSFER"
+
+        /** True while a transfer runs in the service (desktop access may be off meanwhile). */
+        @Volatile var transferring = false; private set
+
         fun start(context: Context) = ContextCompat.startForegroundService(context, Intent(context, DeskService::class.java))
-        fun stop(context: Context) { context.stopService(Intent(context, DeskService::class.java)) }
+
+        /** Desktop access off. A transfer running in the service goes on to its end. */
+        fun stop(context: Context) {
+            if (transferring) runCatching { context.startService(Intent(context, DeskService::class.java).setAction(ACTION_STOP)) }
+            else context.stopService(Intent(context, DeskService::class.java))
+        }
+
+        /** Runs transfer task [taskId] in the foreground (from a tap, while the app is visible). */
+        fun transfer(context: Context, taskId: String) = ContextCompat.startForegroundService(
+            context, Intent(context, DeskService::class.java).setAction(ACTION_TRANSFER).putExtra(EXTRA_TASK, taskId),
+        )
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -77,12 +101,17 @@ class DeskService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
-    /** 🔒 Which PC or TV has the private area open: memory only, kept while the service runs (across rebinds). */
-    private val scopes = DeskScopes(clock = android.os.SystemClock::elapsedRealtime, lockAfterMs = { if (Prefs.ready) Prefs.lockAfterMs else 0L })
+    /** The one server, shared with the store window and transfers. */
+    private lateinit var holder: DeskServerHolder
+    /** 🔒 Which PC or TV has the private area open: the holder's, memory only (across rebinds). */
+    private lateinit var scopes: DeskScopes
     private lateinit var confirm: DeskConfirm
     /** The phone's own lock: its lock button, quick lock and PIN changes (and screen off, when set) close devices' private areas. */
-    private val phoneLock = DeskScopes.phoneLockHook(scopes) { Prefs.ready && Prefs.deskLockOnScreenOff }
+    private lateinit var phoneLock: (app.videobrowser.player.data.LockCause) -> Unit
     private val scopesChanged: () -> Unit = { main.post { if (running) runCatching { getSystemService(NotificationManager::class.java).notify(NOTE, note()) } } }
+    /** Set to stop the running transfer ([transfer]). */
+    @Volatile private var transferStop = false
+    private var transferThread: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,6 +119,9 @@ class DeskService : Service() {
         super.onCreate()
         Prefs.init(this)
         Store.init(this)
+        holder = DeskServerHolder.get(this)
+        scopes = holder.scopes
+        phoneLock = DeskScopes.phoneLockHook(scopes) { Prefs.ready && Prefs.deskLockOnScreenOff }
         confirm = DeskConfirm(this, scopes)
         DeskConfirm.current = confirm
         app.videobrowser.player.data.Privacy.lockHooks += phoneLock
@@ -103,11 +135,15 @@ class DeskService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A transfer's own notification from the first moment, when desktop access is off.
+        if (intent?.action == ACTION_TRANSFER && transferThread?.isAlive != true && intent.getStringExtra(EXTRA_TASK) != null) transferring = true
         // Straight to Android, as ExportService does (AndroidX's helper drops newer types).
         if (Build.VERSION.SDK_INT >= 29) startForeground(NOTE, note(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         else startForeground(NOTE, note())
-        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
-        if (intent?.action == ACTION_LOCK) { scopes.endAll(EndReason.PHONE_LOCK); if (!running) stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_STOP) { stopAccess(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_LOCK) { scopes.endAll(EndReason.PHONE_LOCK); if (!running && !transferring) stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_TRANSFER) { startTransfer(intent.getStringExtra(EXTRA_TASK)); return START_NOT_STICKY }
+        if (intent?.action == ACTION_STOP_TRANSFER) { transferStop = true; if (!running && !transferring) stopSelf(); return START_NOT_STICKY }
         if (!running) {
             running = true
             set(null, "Waiting for Wi-Fi…")
@@ -117,7 +153,44 @@ class DeskService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Desktop access off: the server is given back to the holder (a store window or a transfer
+     * still using it keeps it, store-only), and the service ends unless a transfer still runs.
+     */
+    private fun stopAccess() {
+        if (!transferring) { stopSelf(); return }
+        if (!running) return
+        running = false
+        unwatch()
+        worker.execute { releaseServer() }
+        hold(false)
+        set(null, failure ?: "Off")
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTE, note()) }
+    }
+
+    /** On the main thread: runs transfer [taskId] on its own thread, once at a time. */
+    private fun startTransfer(taskId: String?) {
+        if (transferThread?.isAlive == true) return
+        if (taskId == null) { transferring = false; if (!running) stopSelf(); return }
+        transferring = true
+        transferStop = false
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTE, note()) }
+        transferThread = Thread({
+            runCatching { app.videobrowser.player.jobs.UserTransferJob.work(this, taskId) { transferStop } }
+            main.post { transferDone() }
+        }, "vb-desk-transfer").apply { isDaemon = true; start() }
+    }
+
+    private fun transferDone() {
+        transferring = false
+        transferThread = null
+        if (!running) stopSelf()
+        else runCatching { getSystemService(NotificationManager::class.java).notify(NOTE, note()) }
+    }
+
     private fun note(): Notification {
+        if (!running && transferring) return app.videobrowser.player.jobs.UserTransferJob.note(this, CHANNEL,
+            PendingIntent.getService(this, 4, Intent(this, DeskService::class.java).setAction(ACTION_STOP_TRANSFER), PendingIntent.FLAG_IMMUTABLE))
         val stop = PendingIntent.getService(this, 1, Intent(this, DeskService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 2, Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
         val title = "VB Player is open to your PCs on Wi-Fi"
@@ -194,32 +267,41 @@ class DeskService : Service() {
     private fun rebind(net: Network?, addr: LinkAddress?, waiting: String = "Waiting for Wi-Fi…") {
         if (!running) return
         if (addr != null && addr == bound && net == boundNet && server?.running == true) return
-        server?.stop(); server = null; bound = null; boundNet = null
-        main.post { hold(false) }
-        if (net == null || addr == null) { set(null, waiting); return }
-        val s = try {
-            DeskServer(DeskIdentity.get(this), DeskPairing.get(this), PhoneLibrary(this), scopes = scopes, confirmer = confirm)
-        } catch (e: Exception) {
-            fail("Couldn't start (${e.javaClass.simpleName})"); return
+        if (net == null || addr == null) {
+            releaseServer()
+            main.post { hold(false) }
+            set(null, waiting); return
         }
+        // The holder's server: a store window's running one is taken over on the same socket,
+        // and moved only when the address is another.
+        val s = try {
+            holder.acquire(DeskServerHolder.User.SERVICE, addr.address, addr.prefixLength)
+        } catch (_: BindException) {
+            releaseServer(); fail("Port ${DeskMath.PORT} is in use"); return
+        } catch (e: Exception) {
+            releaseServer(); fail("Couldn't start (${e.javaClass.simpleName})"); return
+        }
+        s.confirmer = confirm
         // Only the server now serving holds the locks (one stopped meanwhile is ignored).
         s.onActive = { on -> main.post { if (server === s) hold(on) } }
+        if (server !== s) main.post { hold(false) }
         server = s
-        try {
-            s.start(addr.address, prefix = addr.prefixLength)
-        } catch (_: BindException) {
-            server = null; fail("Port ${DeskMath.PORT} is in use"); return
-        } catch (e: Exception) {
-            server = null; fail("Couldn't start (${e.javaClass.simpleName})"); return
-        }
         bound = addr; boundNet = net
+        // Taken over with a PC already connected: the locks are held from now on.
+        if (s.active) main.post { if (server === s) hold(true) }
         set("${addr.address.hostAddress}:${DeskMath.PORT}", "On")
+    }
+
+    /** On the worker thread: this service no longer holds the server. */
+    private fun releaseServer() {
+        if (::holder.isInitialized) holder.release(DeskServerHolder.User.SERVICE)
+        server = null; bound = null; boundNet = null
     }
 
     /** Why it stopped itself: still shown under the switch once it's off. */
     @Volatile private var failure: String? = null
 
-    private fun fail(text: String) { failure = text; set(null, text); main.post { stopSelf() } }
+    private fun fail(text: String) { failure = text; set(null, text); main.post { stopAccess() } }
 
     private fun set(addr: String?, text: String) {
         address = addr; status = text
@@ -253,18 +335,24 @@ class DeskService : Service() {
         }
     }
 
-    override fun onDestroy() {
-        running = false
-        app.videobrowser.player.data.Privacy.lockHooks -= phoneLock
-        scopes.changeListeners -= scopesChanged
-        scopes.endAll(EndReason.STOPPED)
-        if (DeskConfirm.current === confirm) DeskConfirm.current = null
+    /** Stops watching the Wi-Fi and the hotspot. */
+    private fun unwatch() {
         callback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
         callback = null
         sharingReceiver?.let { r -> runCatching { unregisterReceiver(r) } }
         sharingReceiver = null
-        // After any move still under way on the worker, so no server is left listening.
-        worker.execute { server?.stop(); server = null; bound = null }
+    }
+
+    override fun onDestroy() {
+        running = false
+        transferStop = true
+        app.videobrowser.player.data.Privacy.lockHooks -= phoneLock
+        scopes.changeListeners -= scopesChanged
+        scopes.endAll(EndReason.STOPPED)
+        if (DeskConfirm.current === confirm) DeskConfirm.current = null
+        unwatch()
+        // After any move still under way on the worker, so no server of this service's is left listening.
+        worker.execute { releaseServer() }
         worker.shutdown()
         hold(false)
         set(null, failure ?: "Off")

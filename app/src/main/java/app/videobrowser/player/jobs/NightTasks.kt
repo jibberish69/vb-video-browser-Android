@@ -1,0 +1,12 @@
+package app.videobrowser.player.jobs
+
+/**
+ * 🌙 Every night task, in the order each run takes them (docs/ROADMAP-5.md §1.6.1). One line per
+ * task file; the lines are added by each wave's lane Z (§14.2).
+ */
+object NightTasks {
+    val all: List<NightTask> = listOf()
+
+    /** The task with [id], or null. */
+    fun find(id: String, tasks: List<NightTask> = all): NightTask? = tasks.firstOrNull { it.id == id }
+}

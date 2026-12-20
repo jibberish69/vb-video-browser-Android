@@ -64,8 +64,14 @@ class DeskScopes(
     val listeners = CopyOnWriteArrayList<(fp: String, epoch: Long, why: EndReason) -> Unit>()
     /** Told on every change at all (a scope opened too): the phone's notification redraws. */
     val changeListeners = CopyOnWriteArrayList<() -> Unit>()
+    /**
+     * Told (after the lock is let go) on every end with the epoch that ENDED, so what was bound to
+     * it (replay entries, render ids, private events, docs/ROADMAP-5.md §0.3) goes with it.
+     * [listeners] gets the new number instead, as docs/DESK.md §8.7 has it.
+     */
+    val endedListeners = CopyOnWriteArrayList<(fp: String, ended: Long, why: EndReason) -> Unit>()
 
-    private class Ended(val fp: String, val epoch: Long, val why: EndReason)
+    private class Ended(val fp: String, val epoch: Long, val ended: Long, val why: EndReason)
 
     private fun newEpoch(): Long = rnd.nextLong() ushr 1
 
@@ -91,11 +97,14 @@ class DeskScopes(
     private fun endLocked(fp: String, why: EndReason, out: MutableList<Ended>) {
         val e = scopes.remove(fp) ?: return
         e.pending?.decided?.countDown()
-        out += Ended(fp, newEpoch(), why)
+        out += Ended(fp, newEpoch(), e.epoch, why)
     }
 
     private fun tell(ended: List<Ended>, changed: Boolean = ended.isNotEmpty()) {
-        for (x in ended) listeners.forEach { l -> runCatching { l(x.fp, x.epoch, x.why) } }
+        for (x in ended) {
+            listeners.forEach { l -> runCatching { l(x.fp, x.epoch, x.why) } }
+            endedListeners.forEach { l -> runCatching { l(x.fp, x.ended, x.why) } }
+        }
         if (changed) changeListeners.forEach { l -> runCatching { l() } }
     }
 
@@ -175,6 +184,31 @@ class DeskScopes(
         return hit
     }
 
+    /**
+     * The epoch of [fp]'s open scope (REAL or DECOY) for [deviceId], or null (NONE, PENDING, run
+     * out, or opened for another device id). What a route binds to it lives only while [isOpen].
+     */
+    fun epochOf(fp: String, deviceId: String): Long? =
+        scope(fp, deviceId)?.takeIf { it.state == ScopeState.REAL || it.state == ScopeState.DECOY }?.epoch
+
+    /** Is [fp]'s scope still open (REAL or DECOY) and the one of [epoch]? What has run out is taken away first. */
+    fun isOpen(fp: String, epoch: Long): Boolean = openState(fp, epoch) != null
+
+    /** Is [fp]'s scope still REAL and the one of [epoch]? */
+    fun isReal(fp: String, epoch: Long): Boolean = openState(fp, epoch) == ScopeState.REAL
+
+    private fun openState(fp: String, epoch: Long): ScopeState? = locked { out ->
+        val e = scopes[fp] ?: return@locked null
+        expire(fp, e, clock(), out)
+        scopes[fp]?.takeIf { it.epoch == epoch && (it.state == ScopeState.REAL || it.state == ScopeState.DECOY) }?.state
+    }
+
+    /**
+     * [fp]'s scope was used now, unless the request was [background] (`X-VB-Bg: 1`,
+     * docs/ROADMAP-5.md §1.9): work nobody watches never keeps a scope open.
+     */
+    fun touch(fp: String, background: Boolean) { if (!background) touch(fp) }
+
     /** [fp]'s scope was used now (a private library answer, picture or stream). */
     fun touch(fp: String) = locked { out ->
         val e = scopes[fp] ?: return@locked
@@ -208,6 +242,12 @@ class DeskScopes(
     internal fun pendingKindForTest(fp: String): PinKind? = synchronized(this) { scopes[fp]?.takeIf { it.state == ScopeState.PENDING }?.kind }
 
     companion object {
+        /** The header a device sends on work the owner isn't watching (docs/ROADMAP-5.md §1.9). */
+        const val BG_HEADER = "X-VB-Bg"
+
+        /** Does [value] of [BG_HEADER] mark the request as background work? Only the exact "1" does. */
+        fun background(value: String?): Boolean = value?.trim() == "1"
+
         /** The phone's notification line while devices ([labels]) have it open; the same for REAL and DECOY. */
         fun noteLine(labels: List<String>): String? = when (labels.size) {
             0 -> null
@@ -239,4 +279,54 @@ class DeskScopes(
             LockCause.AUTO -> null
         }
     }
+}
+
+/**
+ * What a route keeps per device for one scope epoch (docs/ROADMAP-5.md §0.3: replay entries,
+ * render ids, private events): put only while that epoch is open, read back only while it still
+ * is, and dropped the moment it ends, whatever the reason. Memory only.
+ */
+class ScopeBound<K, V>(private val scopes: DeskScopes) {
+    private class Slot<K, V>(val epoch: Long, val values: LinkedHashMap<K, V> = LinkedHashMap())
+    private val slots = HashMap<String, Slot<K, V>>()
+    private val onEnd: (String, Long, EndReason) -> Unit = { fp, ended, _ ->
+        synchronized(this) { if (slots[fp]?.epoch == ended) slots.remove(fp) }
+    }
+
+    init { scopes.endedListeners += onEnd }
+
+    /** Stops listening (the server holding it stopped); everything goes. */
+    fun close() {
+        scopes.endedListeners -= onEnd
+        synchronized(this) { slots.clear() }
+    }
+
+    /** Keeps [value] under [key] for [fp]'s scope of [epoch]. False (not kept) when that scope isn't open now. */
+    fun put(fp: String, epoch: Long, key: K, value: V): Boolean {
+        if (!scopes.isOpen(fp, epoch)) return false
+        synchronized(this) {
+            val slot = slots[fp]?.takeIf { it.epoch == epoch } ?: Slot<K, V>(epoch).also { slots[fp] = it }
+            slot.values[key] = value
+        }
+        // Ended meanwhile: the end listener may have run before the put, so look again.
+        if (!scopes.isOpen(fp, epoch)) { synchronized(this) { if (slots[fp]?.epoch == epoch) slots.remove(fp) }; return false }
+        return true
+    }
+
+    /** What was kept under [key] for [fp]'s scope of [epoch], while that scope is still open. */
+    fun get(fp: String, epoch: Long, key: K): V? {
+        if (!scopes.isOpen(fp, epoch)) { synchronized(this) { if (slots[fp]?.epoch == epoch) slots.remove(fp) }; return null }
+        return synchronized(this) { slots[fp]?.takeIf { it.epoch == epoch }?.values?.get(key) }
+    }
+
+    /** Everything kept for [fp]'s scope of [epoch], oldest first (empty once it has ended). */
+    fun all(fp: String, epoch: Long): List<Pair<K, V>> {
+        if (!scopes.isOpen(fp, epoch)) return emptyList()
+        return synchronized(this) { slots[fp]?.takeIf { it.epoch == epoch }?.values?.map { it.key to it.value }.orEmpty() }
+    }
+
+    fun remove(fp: String, epoch: Long, key: K): V? = synchronized(this) { slots[fp]?.takeIf { it.epoch == epoch }?.values?.remove(key) }
+
+    /** How many devices have something kept (tests). */
+    internal fun size(): Int = synchronized(this) { slots.size }
 }

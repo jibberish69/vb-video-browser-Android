@@ -51,11 +51,28 @@ class DeskServer(
     private val mono: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     /** Which device has the private area open (the service's one, kept across rebinds). */
     val scopes: DeskScopes = DeskScopes(mono),
-    private val confirmer: Confirmer = Confirmer.None,
+    /** Asks the owner to allow an unlock; swapped when Desktop access takes over a store window's server. */
+    @Volatile var confirmer: Confirmer = Confirmer.None,
     private val pins: Pins = Pins.Phone,
     /** The routes beyond M1 to M3 (docs/ROADMAP-5.md §1.1): the registry, or a test's own. */
     private val routes: List<DeskRoute> = DeskRoutes.all,
+    /** The store PC's device id (docs/ROADMAP-5.md §0.3), or null when none is picked: the only device [Mode.STORE_ONLY] serves. */
+    private val storePc: () -> String? = { null },
+    mode: Mode = Mode.FULL,
 ) {
+    /**
+     * What the server answers (docs/ROADMAP-5.md §1.6.3). [FULL]: everything, to every paired
+     * device. [STORE_ONLY]: the night window's server, with `hello` and the registry routes marked
+     * [DeskRoute.storeOnly] only, and only to the store PC: every other paired device is answered
+     * exactly as if it weren't paired, and the server's own routes (library, media, pictures,
+     * changes, pairing, unlock, lock) are the store PC's `404 not_found`.
+     */
+    enum class Mode { FULL, STORE_ONLY }
+
+    /** What it answers now; changed only through [switchTo]. */
+    @Volatile var mode: Mode = mode
+        private set
+
     /** Asks the phone's owner to allow a device's request (the notification, §8.8.1). */
     interface Confirmer {
         /** Shows the request of [device], answered with [token]. The same for every right PIN. */
@@ -247,6 +264,41 @@ class DeskServer(
         wake()
     }
 
+    /**
+     * The paired device [fpHex] is, as this server's [mode] sees it: under [Mode.STORE_ONLY] only
+     * the store PC is; everyone else is a stranger.
+     */
+    private fun served(fpHex: String): DeskPairing.Device? {
+        val d = pairing.byFingerprint(fpHex) ?: return null
+        if (mode == Mode.STORE_ONLY && d.id != runCatching { storePc() }.getOrNull()) return null
+        return d
+    }
+
+    /** True while a paired device has a connection open (what [onActive] last said). */
+    val active: Boolean get() = pairedOpen.get() > 0
+
+    /**
+     * Changes what the server answers, on the same socket (docs/ROADMAP-5.md §1.6.3: Desktop
+     * access taking over a store window's server, or giving it back). Going to [Mode.STORE_ONLY]
+     * ends every private scope first, then closes every connection that isn't the store PC's
+     * and drops what was kept for the library; going to [Mode.FULL] changes nothing that's open.
+     */
+    @Synchronized
+    fun switchTo(m: Mode) {
+        if (mode == m) return
+        if (m == Mode.STORE_ONLY) scopes.endAll(EndReason.STOPPED)
+        mode = m
+        if (m == Mode.STORE_ONLY) {
+            val store = runCatching { storePc() }.getOrNull()
+            conns.filter { c -> c.shaking || c.fp?.let { pairing.byFingerprint(it)?.id } != store || store == null }.forEach { close(it) }
+            snapshots.clear()
+            privateSnaps.clear()
+            privateThumbs.clear()
+            synchronized(buildLock) { cached = null }
+        }
+        wake()
+    }
+
     private fun acceptLoop(s: ServerSocket, self: InetAddress) {
         while (!s.isClosed) {
             val c = runCatching { s.accept() }.getOrNull() ?: continue
@@ -312,14 +364,14 @@ class DeskServer(
         val peerCert = ssl.session.peerCertificates.firstOrNull() as? X509Certificate ?: return false
         val desktopFp = DeskMath.fingerprint(peerCert.encoded)
         val fpHex = DeskMath.hex(desktopFp)
-        val isPaired = pairing.byFingerprint(fpHex) != null
+        val isPaired = served(fpHex) != null
         val ok = synchronized(conns) {
             if (conn !in conns) return false
             conn.fp = fpHex
             conn.shaking = false
             val open = conns.filter { !it.shaking }
             open.size <= DeskMath.MAX_CONNECTIONS && open.count { it.peer == conn.peer } <= DeskMath.MAX_PER_PEER &&
-                (isPaired || open.count { it.fp?.let { f -> pairing.byFingerprint(f) == null } == true } <= DeskMath.MAX_UNPAIRED)
+                (isPaired || open.count { it.fp?.let { f -> served(f) == null } == true } <= DeskMath.MAX_UNPAIRED)
         }
         if (!ok) return false
         raw.soTimeout = DeskMath.IDLE_MS
@@ -337,7 +389,7 @@ class DeskServer(
         while (conn.served < DeskMath.MAX_REQUESTS) {
             conn.served++
             val req = HttpCore.readRequest(input, maxTotal = DeskMath.MAX_HEAD_BYTES) ?: return false
-            val device = pairing.byFingerprint(conn.fpHex)
+            val device = served(conn.fpHex)
             if (device != null && !conn.paired) {
                 conn.paired = true
                 if (pairedOpen.incrementAndGet() == 1 && !isStopped()) runCatching { onActive?.invoke(true) }
@@ -442,6 +494,7 @@ class DeskServer(
     private fun route(req: HttpCore.Request, input: InputStream, out: OutputStream, conn: Conn, device: DeskPairing.Device?, desktopFp: ByteArray): Boolean {
         val hasBody = req.header("Content-Length")?.let { it != "0" } == true || req.header("Transfer-Encoding") != null
         val path = decodePath(req.path)
+        if (mode == Mode.STORE_ONLY) return storeOnly(req, input, out, conn, device, path, hasBody)
         if (req.method == "POST" && path == "/v1/pair") return pair(req, input, out, conn, desktopFp)
         if (req.method == "POST" && device != null && path == "/v1/unlock") return unlock(req, input, out, device)
         if (req.method == "POST" && device != null && path == "/v1/lock") return lock(req, input, out, device)
@@ -449,6 +502,30 @@ class DeskServer(
             routes.firstOrNull { it.matches(req.method, path) }?.let { return dispatch(it, req, input, out, conn, device, path) }
         }
         return answer(req, out, conn, device, hasBody) && !hasBody
+    }
+
+    /**
+     * [Mode.STORE_ONLY] (docs/ROADMAP-5.md §1.6.3): `hello` for anyone (a device that isn't the
+     * store PC gets the unpaired one), the store-only routes for the store PC, and the very same
+     * answers as before for the rest: `401 not_paired` to anyone else, `404 not_found` to the store PC.
+     */
+    private fun storeOnly(req: HttpCore.Request, input: InputStream, out: OutputStream, conn: Conn, device: DeskPairing.Device?, path: String?, hasBody: Boolean): Boolean {
+        if (device != null && path != null && !DeskRoutes.builtIn(path)) {
+            routes.firstOrNull { it.storeOnly && it.matches(req.method, path) }?.let { return dispatch(it, req, input, out, conn, device, path) }
+        }
+        val m = req.method
+        if (m != "GET" && m != "HEAD" && m != "POST") return error(out, 405, "method_not_allowed", listOf("Allow" to "GET, HEAD, POST")) && !hasBody
+        if (m != "POST" && hasBody) { error(out, 400, "bad_request"); return false }
+        if (path == "/v1/hello") {
+            if (m != "GET") return error(out, 405, "method_not_allowed", listOf("Allow" to "GET")) && !hasBody
+            if (device == null) helloLimit.take(conn.peer).let { if (it > 0) return error(out, 429, "rate_limited", listOf("Retry-After" to "$it")) }
+            return hello(out, device)
+        }
+        if (device == null) {
+            unpairedLimit.take(conn.peer).let { if (it > 0) return error(out, 429, "rate_limited", listOf("Retry-After" to "$it")) && !hasBody }
+            return error(out, 401, "not_paired") && !hasBody
+        }
+        return notFound(out) && !hasBody
     }
 
     private fun answer(req: HttpCore.Request, out: OutputStream, conn: Conn, device: DeskPairing.Device?, hasBody: Boolean): Boolean {
@@ -564,13 +641,16 @@ class DeskServer(
         }
         if (snap.body.size > DeskMath.maxLibraryBytes) return error(out, 503, "busy", listOf("Retry-After" to "60"))
         val tag = "\"${snap.rev}\""
-        if (q["area"] == "private") scopes.touch(device.fp)
+        if (q["area"] == "private") scopes.touch(device.fp, background(req))
         if (req.header("If-None-Match") == tag) { send(out, 304, extra = listOf("ETag" to tag)); return true }
         send(out, 200, snap.body, JSON, listOf("ETag" to tag))
         return true
     }
 
     /* ---------- 🔒 the private area (§8.7 to §8.11) ---------- */
+
+    /** Work the owner isn't watching (`X-VB-Bg: 1`, docs/ROADMAP-5.md §1.9): it never counts as use. */
+    private fun background(req: HttpCore.Request) = DeskScopes.background(req.header(DeskScopes.BG_HEADER))
 
     /** [device]'s scope when it's REAL or DECOY, else null. */
     private fun openScope(device: DeskPairing.Device): Scope? =
@@ -751,7 +831,8 @@ class DeskServer(
         val found = video(device, mid) ?: return notFound(out)
         val ref = found.ref
         val src = runCatching { library.open(ref) }.getOrNull() ?: return notFound(out)
-        if (found.private) { scopes.touch(device.fp); conn.privateStream = true }
+        val bg = background(req)
+        if (found.private) { scopes.touch(device.fp, bg); conn.privateStream = true }
         try {
             src.use { f ->
                 var seen = changes.get()
@@ -767,7 +848,7 @@ class DeskServer(
                         val now = changes.get()
                         val ok = stillReal(device, found.epoch) &&
                             (now == seen || runCatching { library.isPrivateNow(ref) }.getOrDefault(false).also { seen = now })
-                        if (ok && System.nanoTime() - touched >= DeskMath.STREAM_TOUCH_MS * 1_000_000) { touched = System.nanoTime(); scopes.touch(device.fp) }
+                        if (ok && System.nanoTime() - touched >= DeskMath.STREAM_TOUCH_MS * 1_000_000) { touched = System.nanoTime(); scopes.touch(device.fp, bg) }
                         ok
                     }
                 }
@@ -803,7 +884,7 @@ class DeskServer(
             if (kept == null) privateThumbs.put(device.fp, found.epoch, mid, atMs, width, jpeg)
             // Ended meanwhile: not kept.
             if (!stillReal(device, found.epoch)) privateThumbs.drop(device.fp)
-            scopes.touch(device.fp)
+            scopes.touch(device.fp, background(req))
         }
         send(out, 200, jpeg, "image/jpeg")
         return true
