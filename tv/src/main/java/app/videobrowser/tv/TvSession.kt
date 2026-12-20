@@ -20,8 +20,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * 🌙 Its idle timer counts only the owner's keys and the private playback the owner watches. The
  * private requests the owner didn't ask for (reading the private library again because the phone
- * said it changed, or to check after a 404) go as background requests, which the phone doesn't
- * count as use either (docs/ROADMAP-5.md §1.9), so neither side's scope outlives the owner.
+ * said it changed, or to check after a 404, and the pictures fetched when no key came lately, such
+ * as those of an item that just arrived) go as background requests, which the phone doesn't count
+ * as use either (docs/ROADMAP-5.md §1.9), so neither side's scope outlives the owner.
  *
  * 📺 [onScreen] says whether a VB TV screen is on the TV's screen, and [addScreenListener] hears
  * when that changes: for work that runs only while VB TV is in front (the phone's remote).
@@ -119,6 +120,7 @@ object TvSession {
         lockPrivate(PrivateArea.STOPPED, tellPhone = false)
         val area = PrivateArea(l, open.idleMs, open.until, clock())
         privateArea = area
+        l.picturesInBackground = area::quiet
         val app = context.applicationContext
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, i: Intent?) { lockPrivate(PrivateArea.STOPPED) }
@@ -175,6 +177,7 @@ object TvSession {
         val area = privateArea ?: return
         privateArea = null
         area.open = false
+        area.link.picturesInBackground = { false }
         main.removeCallbacks(idleCheck)
         receiver?.let { (c, r) -> runCatching { c.unregisterReceiver(r) } }
         receiver = null
@@ -268,7 +271,7 @@ object TvSession {
             try {
                 if (!hasChanges) {
                     // An older phone: look at the private library every 30 s instead.
-                    Thread.sleep(POLL_MS)
+                    Thread.sleep(pollMs)
                     if (!area.open) return
                     if (refreshPrivate(background = true) != null) main.post { screens.forEach { s -> runCatching { s.privateChanged() } } }
                     continue
@@ -306,7 +309,8 @@ object TvSession {
 
     private const val IDLE_TICK_MS = 1000L
     private const val BUSY_MS = 5000L
-    private const val POLL_MS = 30_000L
+    /** How often the private library is read on a phone that doesn't offer `changes`. Tests shorten it. */
+    @Volatile internal var pollMs = 30_000L
 }
 
 /**
@@ -329,7 +333,16 @@ class PrivateArea internal constructor(
      * private picture): its own idle timer runs from here, so the TV keeps it in step (§8.7).
      */
     @Volatile var phoneUsedAt: Long = openedAt
-    val thumbs = Thumbs(link, secret = true, gone = { TvSession.checkPrivate() }, fetched = { phoneUsedAt = TvSession.clock() })
+    /** A picture sent as a background one ([quiet]) wasn't counted by the phone, so it doesn't move [phoneUsedAt]. */
+    val thumbs = Thumbs(link, secret = true, gone = { TvSession.checkPrivate() }, fetched = {
+        if (!link.lastThumbWasBackground()) phoneUsedAt = TvSession.clock()
+    })
+
+    /**
+     * True when no key (or watched private playback) came for [QUIET_MS]: a picture fetched now is
+     * nobody's doing (the redraw after the phone's news), so it goes as a background request.
+     */
+    internal fun quiet(): Boolean = open && TvSession.clock() - lastUse >= QUIET_MS
     /** The cap on the TV's own clock, so a wrong wall clock can't stretch it. */
     val capAt: Long = openedAt + app.videobrowser.player.desk.DeskMath.SCOPE_CAP_MS
     @Volatile var open = true
@@ -340,6 +353,8 @@ class PrivateArea internal constructor(
         const val IDLE = "idle"
         const val CANCEL = "cancel"
         const val STOPPED = "stopped"
+        /** How long after the last key a picture still counts as the owner's doing. */
+        internal const val QUIET_MS = 5_000L
     }
 }
 

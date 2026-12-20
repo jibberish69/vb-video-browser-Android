@@ -24,7 +24,10 @@ import javax.net.ssl.SSLSocketFactory
  * 🌙 Private requests the owner didn't ask for (the private library read again because the phone
  * said it changed, the check after a 404) pass `background = true` and carry [BG_HEADER]: the
  * phone never counts them as use, so they can't keep a private scope open (docs/ROADMAP-5.md
- * §1.9). Routes added later (the mailbox, the remote's state) go through [request].
+ * §1.9). Routes added later (the mailbox, the remote's state) go through [request]. A picture
+ * goes as a background one too when [picturesInBackground] says so: while the private area is
+ * open, that is when no key came lately, so a picture of an item that just arrived on the phone
+ * isn't counted as use either.
  */
 class PhoneLink(
     identity: TvIdentity,
@@ -34,6 +37,18 @@ class PhoneLink(
     private val factory: SSLSocketFactory = TvTls.socketFactory(identity, TvTls.Pinned(phone.fpBytes))
     private val verifier = TvTls.hostnameVerifier(phone.fpBytes)
     private val base: String = baseUrl(phone.host, phone.port, addressAllowed)
+
+    /**
+     * Asked before each picture not already marked background: true sends it as a background one.
+     * [TvSession.openPrivate] sets it while the private area is open; it is false otherwise.
+     */
+    @Volatile internal var picturesInBackground: () -> Boolean = { false }
+
+    /** Whether the last [thumb] on this thread went as a background request (null: none yet). */
+    private val thumbWasBackground = ThreadLocal<Boolean>()
+
+    /** True when the last [thumb] asked on this thread went as a background request. */
+    internal fun lastThumbWasBackground(): Boolean = thumbWasBackground.get() == true
 
     /** The phone answered with an error ([status] and its [code], e.g. `not_paired`). */
     class PhoneError(val status: Int, val code: String) : IOException("The phone said $status $code")
@@ -189,14 +204,16 @@ class PhoneLink(
 
     /**
      * A JPEG of [mid] at [atMs] (-1: the poster frame), [w] pixels wide; null when there is none.
-     * Waits and asks again while the phone is busy. [gone] hears of a 404. With [background] the
-     * phone doesn't count it as use.
+     * Waits and asks again while the phone is busy. [gone] hears of a 404. With [background], or
+     * when [picturesInBackground] says so, the phone doesn't count it as use.
      */
     fun thumb(mid: String, atMs: Long = -1, w: Int = 320, gone: () -> Unit = {}, background: Boolean = false): ByteArray? {
         require(DeskMath.validMid(mid))
+        val bg = background || runCatching { picturesInBackground() }.getOrDefault(false)
+        thumbWasBackground.set(bg)
         repeat(THUMB_TRIES) {
             val got: Pair<ByteArray?, Long> = call("/v1/thumb/$mid?atMs=$atMs&w=${w.coerceIn(64, 640)}", { c ->
-                if (background) markBackground(c)
+                if (bg) markBackground(c)
             }) { c ->
                 when (c.responseCode) {
                     200 -> readBytes(c.inputStream, DeskMath.MAX_THUMB_BYTES) to 0L

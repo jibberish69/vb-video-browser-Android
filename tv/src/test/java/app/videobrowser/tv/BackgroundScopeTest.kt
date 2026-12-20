@@ -1,6 +1,7 @@
 package app.videobrowser.tv
 
 import android.content.Context
+import android.content.Intent
 import android.os.Looper
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
@@ -77,6 +78,65 @@ class BackgroundScopeTest {
             if (TvSession.privateArea == null) return SystemClock.elapsedRealtime() - openedAt
         }
         return -1
+    }
+
+    private fun thumbsOf(p: M3Phone, mid: String) = p.fake.requests.filter { it.path.startsWith("/v1/thumb/$mid") }
+
+    /** The private library with one more video, [mid], at the front, as rev [rev]. */
+    private fun withVideo(mid: String, rev: String) = M3Phone.PRIVATE_LIB.replace("privR1", rev)
+        .replace(""""videos":[""", """"videos":[{"mid":"$mid","name":"new.mp4","durationMs":30000,"clips":[]},""")
+
+    @Test fun picturesOfItemsThatArriveWithNoKeyAreBackground(): Unit = M3Phone().use { p ->
+        val area = open(p, phoneIdleMs = 600_000, tvIdleMs = 600_000)
+        val home = Robolectric.buildActivity(HomeActivity::class.java, Intent(context, HomeActivity::class.java).putExtra(HomeActivity.PRIVATE, true)).setup()
+        idle()
+        waitFor("the first private picture") { thumbsOf(p, M3Phone.PRIVATE_MID).isNotEmpty() }
+        assertFalse("a picture as the private Home opens is the owner's", thumbsOf(p, M3Phone.PRIVATE_MID).first().background)
+        Thread.sleep(300)
+        idle()
+
+        // Ten seconds with no key, then a video arrives on the phone: its picture is nobody's doing.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        val touches = p.touches.get()
+        val usedAt = area.phoneUsedAt
+        val arrived = "nEw1q2vX8sY1nC4dE5fG6h"
+        p.privateLib = withVideo(arrived, "privR2")
+        waitFor("the new video's picture") { thumbsOf(p, arrived).isNotEmpty() }
+        Thread.sleep(300)
+        idle()
+        assertTrue("the new video's picture is background", thumbsOf(p, arrived).all { it.background })
+        assertEquals("the phone counted nothing", touches, p.touches.get())
+        assertEquals("the TV knows the phone didn't count it", usedAt, area.phoneUsedAt)
+        assertNotNull(TvSession.privateArea)
+
+        // Right after a key, a picture is the owner's again.
+        TvSession.touchPrivate()
+        val next = "nExT1q2vX8sY1nC4dE5fG6"
+        p.privateLib = withVideo(next, "privR3")
+        waitFor("the next video's picture") { thumbsOf(p, next).isNotEmpty() }
+        waitFor("the phone counting it") { p.touches.get() > touches }
+        assertFalse(thumbsOf(p, next).first().background)
+        waitFor("the TV knowing the phone counted it") { area.phoneUsedAt > usedAt }
+        home.pause().stop().destroy()
+    }
+
+    @Test fun anOlderPhonesPollIsBackground(): Unit = M3Phone().use { p ->
+        // No `changes` in hello: the TV reads the private library on a timer instead.
+        p.features = listOf("library", "media", "thumb", "private")
+        val poll = TvSession.pollMs
+        TvSession.pollMs = 50
+        try {
+            val area = open(p, phoneIdleMs = 600_000, tvIdleMs = 600_000)
+            val usedAt = area.phoneUsedAt
+            waitFor("two polls") { privateReads(p).size >= 2 }
+            assertTrue("every poll is background", privateReads(p).all { it.background })
+            assertTrue("no long poll on a phone that doesn't offer it", p.fake.requests.none { it.path.startsWith("/v1/changes") })
+            assertEquals("the TV knows the phone didn't count them", usedAt, area.phoneUsedAt)
+            assertEquals(0, p.touches.get())
+            assertTrue(p.backgroundSkips.get() >= 2)
+        } finally {
+            TvSession.pollMs = poll
+        }
     }
 
     @Test fun backgroundRequestsCarryTheMarkAndTheOwnersDont(): Unit = M3Phone().use { p ->
