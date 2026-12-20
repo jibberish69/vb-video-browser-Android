@@ -23,8 +23,15 @@ object DecoyMemory {
 
     init { Privacy.lockHooks += onLock }
 
-    /** Open with the decoy PIN now. Reading [Privacy.unlocked] may lock (the lock timer), which clears this. */
-    private fun inSession(): Boolean = Privacy.unlocked && Privacy.decoy
+    /**
+     * Open with the decoy PIN now. Reading [Privacy.unlocked] may lock (the lock timer), which clears
+     * this. The lock hook is put back first if something emptied the list of hooks, so a value kept
+     * from here on is always let go at the next lock.
+     */
+    private fun inSession(): Boolean {
+        if (onLock !in Privacy.lockHooks) Privacy.lockHooks.addIfAbsent(onLock)
+        return Privacy.unlocked && Privacy.decoy
+    }
 
     /** The slot's value for this decoy session, made on first use; a fresh one (kept nowhere) outside it. */
     fun <T : Any> get(slot: Slot<T>): T {

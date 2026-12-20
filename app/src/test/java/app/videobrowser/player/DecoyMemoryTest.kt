@@ -76,6 +76,14 @@ class DecoyMemoryTest {
         assertTrue(DecoyMemory.isEmpty())
     }
 
+    @Test fun stillDroppedOnLockAfterTheLockHooksWereEmptied() {
+        Privacy.lockHooks.clear()
+        Privacy.unlock(decoy = true)
+        DecoyMemory.set(words, listOf("x"))
+        Privacy.lock(LockCause.MANUAL)
+        assertTrue(DecoyMemory.isEmpty())
+    }
+
     @Test fun keysAreZeroedWhenLetGo() {
         Privacy.unlock(decoy = true)
         val first = byteArrayOf(1, 2, 3)
