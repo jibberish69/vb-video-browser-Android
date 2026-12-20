@@ -26,6 +26,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -509,9 +510,15 @@ class DeskServerTest {
         assertTrue("cut at the deadline", closed)
         assertTrue(System.currentTimeMillis() - t0 < 5000)
         idle.forEach { it.close() }
-        Thread.sleep(300)
-        val c = Client(desktop)
-        assertEquals(200, c.request("GET", "/v1/hello").code)
+        // The server frees their slots once it sees them close; on a busy machine that can take
+        // longer than a moment, so a real PC is let in again within a few seconds, not at once.
+        val until = System.currentTimeMillis() + 3000
+        var c: Client? = null
+        while (c == null && System.currentTimeMillis() < until) {
+            c = runCatching { Client(desktop) }.getOrNull() ?: run { Thread.sleep(100); null }
+        }
+        assertNotNull("a real PC gets in again once the stuck ones are gone", c)
+        assertEquals(200, c!!.request("GET", "/v1/hello").code)
         c.close()
     }
 

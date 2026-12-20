@@ -105,7 +105,15 @@ internal class TimelineHistory(private val capacity: Int = 30) {
     fun clear() { current = null; past.clear(); future.clear() }
 
     companion object {
-        fun sameContent(a: Edit?, b: Edit?): Boolean =
-            a?.copy(updated = 0) == b?.copy(updated = 0)
+        /**
+         * The same timeline as the owner sees it. ⏱ A part's copy of its video's length is left
+         * out: raising it (the player measured the video, a save or write mended it) changes
+         * nothing the owner chose, and must not read as "changed elsewhere" or lose undo.
+         */
+        fun sameContent(a: Edit?, b: Edit?): Boolean = plain(a) == plain(b)
+
+        private fun plain(e: Edit?): Edit? = e?.copy(updated = 0, parts = e.parts.map { p ->
+            if (p.video.durationMs == 0L) p else p.copy(video = p.video.copy(durationMs = 0))
+        })
     }
 }

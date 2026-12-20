@@ -9,6 +9,8 @@ object Prefs {
 
     fun init(context: Context) {
         sp = context.applicationContext.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+        // ✂ Was: the videos already asked where they really start and end. Nothing asks by itself any more.
+        if (sp.contains("mainAsked")) sp.edit().remove("mainAsked").apply()
     }
 
     /** Whether [init] has run (the saved-data code also runs in tests without settings). */
@@ -154,19 +156,6 @@ object Prefs {
 
     /** The stars a clip needs to show, while ★ ratings are on. */
     val clipMinStarsNow: Int get() = if (clipStars) clipMinStars else 0
-
-    /** ✂ The first time a video opens: set where it really starts and ends (its "Main part" clip). */
-    var askMainPart: Boolean
-        get() = sp.getBoolean("askMainPart", true)
-        set(v) = sp.edit().putBoolean("askMainPart", v).apply()
-
-    /** ✂ Videos already asked about (kept, or skipped for good), by key. */
-    fun mainPartAsked(key: String): Boolean = key in sp.getStringSet("mainAsked", emptySet()).orEmpty()
-
-    fun setMainPartAsked(key: String) {
-        val now = sp.getStringSet("mainAsked", emptySet()).orEmpty().toMutableSet()
-        if (now.add(key)) sp.edit().putStringSet("mainAsked", now).apply()
-    }
 
     /** ✂ The nudge buttons' steps (ms), for whole videos ([fine] false) or inside a clip. */
     fun nudgeSteps(fine: Boolean): List<Long> = app.videobrowser.player.player.NudgeMath.decode(

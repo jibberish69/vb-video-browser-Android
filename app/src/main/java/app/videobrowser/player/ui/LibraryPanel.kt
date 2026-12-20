@@ -598,7 +598,6 @@ class LibraryPanel(
                         val range = app.videobrowser.player.player.MainPartMath.series(r.durationMs, a, z) ?: return@mapNotNull null
                         if (app.videobrowser.player.player.KeptMath.whole(range.first, range.last, r.durationMs)) null else Triple(r, range.first, range.last)
                     }
-                    trims.forEach { Prefs.setMainPartAsked(it.first.key) }
                     if (trims.isEmpty()) android.widget.Toast.makeText(context, "Nothing to trim (too short, or their length isn't known)", android.widget.Toast.LENGTH_LONG).show()
                     else listener.onTrimFiles(trims)
                     return@setPositiveButton
@@ -608,7 +607,6 @@ class LibraryPanel(
                     Store.clips(r.key).filter { it.name == app.videobrowser.player.player.ClipNames.MAIN }.forEach { Store.deleteClip(r.key, it.id) }
                     val c = Store.addClip(r, range.first, range.last, 1, 0, null)
                     Store.updateClip(r.key, c.copy(name = app.videobrowser.player.player.ClipNames.MAIN))
-                    Prefs.setMainPartAsked(r.key)
                     done++
                 }
                 android.widget.Toast.makeText(context, "✓ Main part set for $done of ${refs.size}" + if (done < refs.size) " (the others are too short, or their length isn't known)" else "", android.widget.Toast.LENGTH_LONG).show()

@@ -136,6 +136,12 @@ class VideoRecord(
     var playMs: Long = 0,
     /** When the video itself (not a clip loop or an edit of it) was last played to its end; 0: never. */
     var done: Long = 0,
+    /**
+     * ⏱ The longest length the player played it at (ms; 0: not measured). Kept apart from the
+     * listed length so a move of the same bytes (renamed, into or out of the vault) keeps it after a
+     * restart, when the new place lists it a little short again.
+     */
+    var played: Long = 0,
     /** ⏱ The speed chosen for it (1: normal), to open at again; 0: none chosen, so the usual starting speed. */
     var speed: Float = 0f,
     /** 🏷 The video's own tags (its clips have theirs). */

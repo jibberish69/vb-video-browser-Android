@@ -104,8 +104,13 @@ class ExportService : Service() {
             stopAll()
             return
         }
-        // 🧩 A grid isn't an edit: what it's made of came with it.
-        val saved = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: job.render?.edit ?: Store.edit(job.editId)
+        // 🧩 A grid isn't an edit: what it's made of came with it. ✂ Nor is a file made from the clip
+        // tools (Keep the Main part for good, Trim the file to a clip, a cut From the file, Split, a
+        // batch trim): its parts carry the tile's or library's own copy of the video, whose listed
+        // length can be a little short of what the player plays. Brought up to date as a save would
+        // (Store.mendLengths) before the check, so B at the player's end is no reason to refuse it.
+        val saved = (job.grid ?: job.source)?.let { Store.mendLengths(app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false)) }
+            ?: job.render?.edit ?: Store.edit(job.editId)
         if (saved == null) {
             finish(job, null, "the edit was deleted")
             return
@@ -288,9 +293,8 @@ class ExportService : Service() {
                         val baked = r.videoConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSCODED
                         if ((job.made == Exports.Made.TRIM || job.made == Exports.Made.CUT) && part != null) {
                             Store.carryOverKept(o, ref, parts.map { it.start..it.end }, baked = baked)
-                            // ✂ It is its own main part now: no "Main part" clip, and never asked where it starts and ends.
+                            // ✂ It is its own main part now: no "Main part" clip.
                             Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
-                            if (Prefs.ready) Prefs.setMainPartAsked(ref.key)
                         } else Store.carryOver(o, ref, turned = job.made == Exports.Made.TURN, baked = baked && job.made != Exports.Made.TURN)
                         what?.let { Store.addLog(ref, it) }
                     }

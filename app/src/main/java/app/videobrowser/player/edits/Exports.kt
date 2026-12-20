@@ -280,7 +280,8 @@ object Exports {
     /** Saves [e] as a video file (or a GIF), after any already waiting, in the background with a notification. */
     fun start(context: Context, e: Edit, options: ExportPlan.Options = ExportPlan.Options()): Boolean {
         if (job(e.id) != null) return false
-        val captured = runCatching { AcceptedRender.capture(e) }.getOrElse {
+        // ⏱ A saved edit is already so; one not saved (or saved before 4.20.1) gets its videos' lengths brought up to date.
+        val captured = runCatching { AcceptedRender.capture(Store.mendLengths(e)) }.getOrElse {
             android.widget.Toast.makeText(context, "Cannot queue this edit: ${it.message}", android.widget.Toast.LENGTH_LONG).show()
             return false
         }
