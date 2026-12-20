@@ -31,10 +31,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,9 +111,13 @@ private fun Picture(tile: VlcTile?, look: Look, modifier: Modifier = Modifier) {
     }
 }
 
-/** A libVLC player for as long as the screen shows it, or null (with [Vlc.MISSING] shown) when there's no libVLC. */
+/**
+ * A libVLC player for as long as the screen shows it (a new one only when [key] changes), or null
+ * (with [Vlc.MISSING] shown) when there's no libVLC.
+ */
 @Composable
 private fun rememberTile(app: DeskApp, maxW: Int, key: Any?): VlcTile? {
+    if (!Vlc.ready) return null
     val factory = Vlc.factory.getOrNull() ?: return null
     val tile = remember(key) { VlcTile(factory, maxW).also(app::register) }
     DisposableEffect(tile) { onDispose { app.unregister(tile) } }
@@ -130,9 +134,13 @@ internal fun PlayerScreen(app: DeskApp, v: DeskVideo, onBack: () -> Unit) {
             Text(v.ref.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val missing = Vlc.trouble()
+        if (!Vlc.ready) { Starting(); return@Column }
         if (missing != null || client == null) { Message(missing ?: "Not connected to the phone."); return@Column }
         val tile = rememberTile(app, 1920, v.mid) ?: return@Column
-        LaunchedEffect(tile) { tile.play(client, app.links(), v.mid, v.ref.size, ":start-time=${Vlc.secs(v.pos)}") }
+        LaunchedEffect(tile) {
+            val links = app.links()
+            tile.player.submit { if (!tile.closed) tile.play(client, links, v.mid, v.ref.size, ":start-time=${Vlc.secs(v.pos)}") }
+        }
         Picture(tile, v.look, Modifier.weight(1f).fillMaxWidth())
         var muted by remember { mutableStateOf(false) }
         var dragging by remember { mutableStateOf<Float?>(null) }
@@ -156,6 +164,10 @@ internal fun PlayerScreen(app: DeskApp, v: DeskVideo, onBack: () -> Unit) {
     }
 }
 
+/** libVLC is still loading (the first moments after VB Desk opens). */
+@Composable
+private fun Starting() = Message("Starting VLC…") { androidx.compose.material3.CircularProgressIndicator() }
+
 /* ---------- ▦ Wall ---------- */
 
 /** ▦ 1 to 12 tiles looping the phone's public clips, shuffled or in order. */
@@ -165,7 +177,9 @@ internal fun WallScreen(app: DeskApp) {
     var asked by remember { mutableStateOf(DeskWall.USUAL) }
     var shuffle by remember { mutableStateOf(true) }
     var round by remember { mutableStateOf(0) }
-    val wall = remember(app.library, shuffle, round) { DeskWall(app.library, shuffle) }
+    // Built again only when the clips change (not for every rev: positions and views change it too).
+    val clips = remember(app.library) { DeskWall.key(app.library) }
+    val wall = remember(clips, shuffle, round) { DeskWall(app.library, shuffle) }
     val n = wall.tiles(asked)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,6 +194,7 @@ internal fun WallScreen(app: DeskApp) {
         }
         val missing = Vlc.trouble()
         when {
+            !Vlc.ready -> Starting()
             missing != null -> Message(missing)
             client == null -> Message("Not connected to the phone.")
             wall.isEmpty -> Message("No clips yet. Make clips on the phone (✂ in the player), and they show up here.")
@@ -190,8 +205,8 @@ internal fun WallScreen(app: DeskApp) {
 
 @Composable
 private fun WallGrid(app: DeskApp, client: PhoneClient, wall: DeskWall, n: Int) {
-    // What each tile shows, by video key, so a tile's next clip avoids videos already up.
-    val showing = remember(wall, n) { mutableStateListOf<ClipRef?>().apply { addAll(wall.firstPicks(n)) } }
+    // What each tile shows, so a tile's next clip avoids videos already up.
+    val slots = remember(wall, n) { WallSlots(wall, n) }
     BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
         val density = LocalDensity.current
         val w = with(density) { maxWidth.roundToPx() }
@@ -199,14 +214,12 @@ private fun WallGrid(app: DeskApp, client: PhoneClient, wall: DeskWall, n: Int) 
         val boxes = TileMath.layout(n, w, h, 0.5f, with(density) { 4.dp.roundToPx() }, true)
         val tileW = (if (n <= 1) 1280 else if (n <= 4) 800 else 480)
         boxes.forEachIndexed { i, b ->
-            val first = showing.getOrNull(i) ?: return@forEachIndexed
+            val first = slots[i] ?: return@forEachIndexed
+            // One player per slot: a slot's next clip plays on the same player.
             key(wall, n, i) {
                 WallTile(
                     app, client, first, tileW,
-                    next = {
-                        val others = showing.filterIndexed { j, c -> j != i && c != null }.map { it!!.video.key }
-                        wall.next(others)?.also { showing[i] = it }
-                    },
+                    next = { slots.next(i) },
                     modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(b.left, b.top) }
                         .size(with(density) { b.width.toDp() }, with(density) { b.height.toDp() }),
                 )
@@ -217,7 +230,9 @@ private fun WallGrid(app: DeskApp, client: PhoneClient, wall: DeskWall, n: Int) 
 
 @Composable
 private fun WallTile(app: DeskApp, client: PhoneClient, first: ClipRef, maxW: Int, next: () -> ClipRef?, modifier: Modifier) {
-    val tile = rememberTile(app, maxW, first) ?: return
+    // Keyed on the slot (the caller's key), never on the clip: one libVLC player for the slot.
+    val tile = rememberTile(app, maxW, Unit) ?: return
+    val nextClip by rememberUpdatedState(next)
     var now by remember { mutableStateOf(first) }
     DisposableEffect(tile) {
         fun play(c: ClipRef) {
@@ -227,15 +242,20 @@ private fun WallTile(app: DeskApp, client: PhoneClient, first: ClipRef, maxW: In
         tile.onFinished = {
             // On libVLC's thread: the queue is read on the window's thread, then the clip starts.
             javax.swing.SwingUtilities.invokeLater {
-                if (!tile.closed) next()?.let { c -> now = c; tile.player.submit { if (!tile.closed) play(c) } }
+                if (!tile.closed) nextClip()?.let { c -> now = c; tile.player.submit { if (!tile.closed) play(c) } }
             }
         }
-        play(first)
+        val start = now
+        tile.player.submit { if (!tile.closed) play(start) }
         onDispose { tile.onFinished = null }
     }
     val look = app.library.byMid[app.library.midOf(now.video)]?.look ?: Look()
     Box(modifier.clickable { tile.onFinished?.invoke() }) {
         Picture(tile, look, Modifier.fillMaxSize())
+        if (tile.failed) Text(
+            "⚠ Can't play this clip. Trying the next one…", Modifier.align(Alignment.Center).background(Color(0xAA000000)).padding(6.dp, 2.dp),
+            color = Color.White, style = MaterialTheme.typography.labelSmall,
+        )
         Text(
             now.video.name, Modifier.align(Alignment.BottomStart).background(Color(0x88000000)).padding(4.dp, 1.dp),
             color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,

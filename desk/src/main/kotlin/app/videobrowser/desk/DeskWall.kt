@@ -31,7 +31,30 @@ class DeskWall(library: DeskLibrary, val shuffle: Boolean = true, random: java.u
     companion object {
         const val USUAL = 4
 
+        /**
+         * What the wall is built from: the clips alone. The library's rev also changes with every
+         * position or view saved on the phone, and that must not start the wall again.
+         */
+        fun key(library: DeskLibrary): List<ClipRef> = library.clips()
+
         /** How many times a clip plays before its tile moves on (its "Plays N×"). */
         fun plays(c: ClipRef): Int = c.clip.repeat.coerceIn(1, 20)
+    }
+}
+
+/**
+ * ▦ What each of [n] tiles shows. A tile keeps its slot (and its one libVLC player) for as long as
+ * the wall and the tile count stay the same; [next] only changes what that slot plays.
+ */
+class WallSlots(private val wall: DeskWall, n: Int) {
+    private val showing: MutableList<ClipRef?> = wall.firstPicks(n).toMutableList<ClipRef?>().also { l -> while (l.size < n) l += null }
+
+    val size: Int get() = showing.size
+    operator fun get(i: Int): ClipRef? = showing.getOrNull(i)
+
+    /** The next clip for slot [i], avoiding the videos on the other slots; null leaves the slot as it is. */
+    fun next(i: Int): ClipRef? {
+        val others = showing.filterIndexed { j, c -> j != i && c != null }.map { it!!.video.key }
+        return wall.next(others)?.also { showing[i] = it }
     }
 }

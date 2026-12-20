@@ -35,6 +35,8 @@ class PhoneClient(
     private val identity: DesktopIdentity,
     val phone: PairedPhone,
     addressAllowed: (InetAddress) -> Boolean = DeskMath::bindable,
+    /** A media read that gets no bytes for this long is cut (the phone left the Wi-Fi, slept, ...). */
+    private val stallMs: Long = STALL_MS,
 ) : LoopbackProxy.Upstream, AutoCloseable {
     private val base: String = baseUrl(phone.host, phone.port, addressAllowed)
     private val pool: ExecutorService = daemonPool()
@@ -42,6 +44,16 @@ class PhoneClient(
     private val opening = Semaphore(MAX_OPENING)
     private val streams: MutableSet<InputStream> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
     @Volatile private var closed = false
+    /**
+     * ⏱ The read deadline for media bodies: the request's timeout covers only the headers, and the
+     * PC only ever receives on these connections, so a phone that goes away silently would leave
+     * libVLC's read waiting for ever. A body read that has waited [stallMs] is cut: the read ends
+     * with an IOException, and the player moves on or says so.
+     */
+    private val watchdog = WATCHDOG.scheduleWithFixedDelay(
+        { for (s in streams.toList()) (s as? Tracked)?.cutIfStalled(System.nanoTime(), stallMs) },
+        (stallMs / 4).coerceIn(50, 1000), (stallMs / 4).coerceIn(50, 1000), java.util.concurrent.TimeUnit.MILLISECONDS,
+    )
 
     val isClosed: Boolean get() = closed
 
@@ -116,9 +128,35 @@ class PhoneClient(
         return LoopbackProxy.Answer(r.statusCode(), headers, body)
     }
 
-    /** A body that's cut when the client closes, and forgotten once it's closed itself. */
+    /**
+     * A body that's cut when the client closes, or when a read has waited too long for bytes
+     * ([watchdog]), and forgotten once it's closed itself.
+     */
     private inner class Tracked(private val inner: InputStream) : java.io.FilterInputStream(inner) {
+        /** When the read now waiting began (System.nanoTime), 0 when no read is waiting. */
+        @Volatile private var waitingSince = 0L
+        @Volatile private var stalled = false
         init { streams += this }
+
+        private inline fun <T> reading(f: () -> T): T {
+            if (stalled) throw IOException("Stalled")
+            waitingSince = System.nanoTime().let { if (it == 0L) 1L else it }
+            try {
+                return f()
+            } catch (e: IOException) {
+                throw if (stalled) IOException("Stalled", e) else e
+            } finally { waitingSince = 0L }
+        }
+
+        override fun read(): Int = reading { inner.read() }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = reading { inner.read(b, off, len) }
+        override fun skip(n: Long): Long = reading { inner.skip(n) }
+
+        fun cutIfStalled(now: Long, limitMs: Long) {
+            val since = waitingSince
+            if (since != 0L && now - since >= limitMs * 1_000_000) { stalled = true; close() }
+        }
+
         override fun close() { streams -= this; runCatching { inner.close() } }
     }
 
@@ -133,6 +171,7 @@ class PhoneClient(
 
     override fun close() {
         closed = true
+        watchdog.cancel(false)
         for (s in streams.toList()) s.close()
         shutDown(http, pool)
     }
@@ -199,6 +238,9 @@ class PhoneClient(
 
     companion object {
         const val MAX_OPENING = 2
+        /** How long a media read may wait for bytes before it's cut. */
+        const val STALL_MS = 20_000L
+        private val WATCHDOG = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "vbdesk-stall").apply { isDaemon = true } }
         private const val THUMB_TRIES = 4
         /** What VB Desk M2 needs from the phone. */
         val NEEDED = listOf("library", "media", "thumb")

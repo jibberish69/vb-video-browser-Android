@@ -58,7 +58,8 @@ class RangeReader(private val upstream: LoopbackProxy.Upstream, private val mid:
             stream = s
             streamPos = pos
         }
-        val n = s.read(buf, 0, len)
+        // A failed or cut stream (see PhoneClient's read deadline) is let go: a later read asks again.
+        val n = try { s.read(buf, 0, len) } catch (e: IOException) { drop(); throw e }
         if (n < 0) { drop(); return -1 }
         pos += n
         streamPos = pos
@@ -90,20 +91,27 @@ class RangeReader(private val upstream: LoopbackProxy.Upstream, private val mid:
 class PhoneMedia(upstream: LoopbackProxy.Upstream, mid: String, size: Long) : SeekableCallbackMedia(), Closeable {
     private val reader = RangeReader(upstream, mid, size)
 
-    override fun onGetSize(): Long = runCatching { reader.size() }.getOrDefault(-1).let { if (it < 0) 0 else it }
+    override fun onGetSize(): Long = sizeForVlc()
+    override fun onOpen(): Boolean = openForVlc()
+    override fun onRead(buffer: ByteArray, bufferSize: Int): Int = readForVlc(buffer, bufferSize)
+    override fun onSeek(offset: Long): Boolean = seekForVlc(offset)
+    override fun onClose() = closeForVlc()
 
-    override fun onOpen(): Boolean { reader.rewind(); return true }
+    /** The size for libVLC: 0 when it isn't known (or can't be asked). */
+    internal fun sizeForVlc(): Long = runCatching { reader.size() }.getOrDefault(-1).let { if (it < 0) 0 else it }
+
+    internal fun openForVlc(): Boolean { reader.rewind(); return true }
 
     /** libVLC wants the bytes read, 0 at the end, -1 for an error. */
-    override fun onRead(buffer: ByteArray, bufferSize: Int): Int {
+    internal fun readForVlc(buffer: ByteArray, bufferSize: Int): Int {
         val n = try { reader.read(buffer, bufferSize) } catch (e: IOException) { return -1 }
         return if (n < 0) 0 else n
     }
 
-    override fun onSeek(offset: Long): Boolean = reader.seek(offset)
+    internal fun seekForVlc(offset: Long): Boolean = reader.seek(offset)
 
     /** libVLC is done with it for now (it may open it again for a repeat): let the connection go. */
-    override fun onClose() = reader.rewind()
+    internal fun closeForVlc() = reader.rewind()
 
     override fun close() = reader.close()
 }

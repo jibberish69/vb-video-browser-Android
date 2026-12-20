@@ -24,6 +24,32 @@ class DeskWallTest {
         return DeskLibrary.parse("""{"area":"public","rev":"r","videos":[$vs]}""")!!
     }
 
+    @Test fun `the wall's key is its clips, so a new rev from a saved position keeps it`() {
+        val a = library(3, 2)
+        val watched = DeskLibrary.parse(
+            """{"area":"public","rev":"r2","videos":[""" + a.videos.joinToString(",") { v ->
+                """{"mid":"${v.mid}","name":"${v.ref.name}","size":${v.ref.size},"durationMs":60000,"pos":1234,"views":7,"last":99,"clips":[""" +
+                    v.clips.joinToString(",") { c -> """{"id":"${c.id}","start":${c.start},"end":${c.end},"repeat":${c.repeat},"on":${c.on},"created":${c.created}}""" } + "]}"
+            } + "]}",
+        )!!
+        assertNotEquals(a.rev, watched.rev)
+        assertEquals(DeskWall.key(a), DeskWall.key(watched))
+        assertNotEquals(DeskWall.key(a), DeskWall.key(library(3, 1)))
+    }
+
+    @Test fun `a slot moves on by itself, and avoids the videos on the others`() {
+        val w = DeskWall(library(6, 2), random = Random(3))
+        val slots = WallSlots(w, 3)
+        repeat(20) {
+            val before = (0 until 3).map { slots[it] }
+            val c = slots.next(1)!!
+            assertEquals(c, slots[1])
+            assertEquals(before[0], slots[0])
+            assertEquals(before[2], slots[2])
+            assertTrue(c.video.key != slots[0]!!.video.key && c.video.key != slots[2]!!.video.key)
+        }
+    }
+
     @Test fun `only clips that are on and long enough`() {
         val w = DeskWall(library(3, 2), random = Random(1))
         assertEquals(6, w.clips.size)

@@ -164,6 +164,48 @@ class PhoneClientTest {
         try { c.hello(); fail() } catch (_: IOException) {}
     }
 
+    @Test fun `a media read that gets no bytes is cut, and a waiting reader ends`() {
+        val mid = "Qn3bxyE-wyekfeUpTkrqRB"
+        phone.files[mid] = ByteArray(100_000) { it.toByte() }
+        phone.stallAfter = 1000
+        val p = pairing()
+        val c = PhoneClient(me, p.pair(p.look(), phone.code, "VB Desk on TEST"), anyAddress, stallMs = 400)
+        c.use {
+            val r = RangeReader(c, mid, 100_000)
+            val buf = ByteArray(4096)
+            var got = 0
+            val t0 = System.nanoTime()
+            val e = runCatching { while (true) { val n = r.read(buf, buf.size); if (n < 0) break; got += n } }.exceptionOrNull()
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertTrue("the stalled read failed ($e)", e is IOException)
+            assertEquals(1000, got)
+            assertTrue("cut within a few seconds, not ${ms}ms", ms < 5_000)
+            // libVLC's side: an error, so the player moves on.
+            val m = PhoneMedia(c, mid, 100_000)
+            var total = 0
+            var n: Int
+            while (true) { n = m.readForVlc(buf, buf.size); if (n <= 0) break; total += n }
+            assertEquals(-1, n)
+            assertEquals(1000, total)
+            m.close()
+        }
+    }
+
+    @Test fun `a slow but steady stream is never cut, nor one nobody reads`() {
+        val mid = "Qn3bxyE-wyekfeUpTkrqRB"
+        phone.files[mid] = ByteArray(5000) { it.toByte() }
+        val p = pairing()
+        val c = PhoneClient(me, p.pair(p.look(), phone.code, "VB Desk on TEST"), anyAddress, stallMs = 300)
+        c.use {
+            val a = c.open(mid, null, false)!!
+            val buf = ByteArray(1000)
+            assertEquals(1000, a.body.readNBytes(buf, 0, 1000))
+            Thread.sleep(900) // paused: no read is waiting, so nothing is cut
+            assertEquals(4000, a.body.readAllBytes().size)
+            a.body.close()
+        }
+    }
+
     @Test fun `only typed private home addresses are called`() {
         val home = app.videobrowser.player.desk.DeskMath::bindable
         assertEquals("https://192.168.1.20:39418", PhoneClient.baseUrl("192.168.1.20", 39418, home))

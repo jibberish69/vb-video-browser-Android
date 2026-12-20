@@ -18,7 +18,7 @@ data class PairedPhone(val fp: String, val name: String, val host: String, val p
  * 📒 The paired phones, in `phones.json` (sealed by DPAPI on Windows: `phones.json.dpapi`; see
  * [Sealer]). Only fingerprints, names and addresses: nothing about any video.
  */
-class PhoneBook(private val dir: Path, private val sealer: Sealer = Sealer.forThisPc) {
+class PhoneBook(private val dir: Path, private val sealer: Sealer = Sealer.forThisPc()) {
     private val file: Path get() = dir.resolve(FILE + sealer.suffix)
 
     /**

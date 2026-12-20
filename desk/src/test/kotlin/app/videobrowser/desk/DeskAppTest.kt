@@ -1,6 +1,7 @@
 package app.videobrowser.desk
 
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -26,8 +27,10 @@ class DeskAppTest {
 
     @After fun tearDown() { phone.close(); mainPool.shutdownNow() }
 
-    private fun app(sealer: Sealer = Sealer.Plain) =
-        DeskApp(tmp.root.toPath(), sealer, main, kotlinx.coroutines.Dispatchers.IO) { id, p -> PhoneClient(id, p) { true } }
+    private fun app(sealer: Sealer = Sealer.Plain) = app { sealer }
+
+    private fun app(sealerFor: () -> Sealer) =
+        DeskApp(tmp.root.toPath(), sealerFor, main, kotlinx.coroutines.Dispatchers.IO) { id, p -> PhoneClient(id, p, { true }) }
 
     private fun waitFor(what: String, ok: () -> Boolean) {
         val until = System.currentTimeMillis() + 10_000
@@ -69,11 +72,62 @@ class DeskAppTest {
         a.moveTo("8.8.8.8")
         waitFor("refused") { a.trouble?.contains("home network") == true }
         assertEquals(first, runBlocking(main) { a.client })
-        // A refresh that was asked of a client since let go changes nothing.
-        runBlocking(main) { a.close() }
-        runBlocking(main) { a.refresh() }
-        assertFalse(runBlocking(main) { a.loading })
+        // The old client asks, and its answer (a library the phone had then) is held on the way.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        phone.rev = "rOld"
+        phone.library = lib("rOld", 3)
+        phone.libraryGate.set(gate)
+        val asked = phone.requests.count { it.startsWith("GET /v1/library") }
+        // Not refreshNow: that job is cancelled with the client. A refresh nobody cancels is the
+        // case the guard is for.
+        a.scope.launch { a.refresh() }
+        waitFor("held") { phone.libraryGate.get() == null && phone.requests.count { it.startsWith("GET /v1/library") } > asked }
+        // Meanwhile the phone moves on, and the PC opens the phone again (a new client, as a new
+        // address would; the tests can't give a loopback address to moveTo). The new client's
+        // own first answer is held too, so nothing hides what the old one does.
+        phone.rev = "rNew"
+        phone.library = lib("rNew", 2)
+        val gate2 = java.util.concurrent.CountDownLatch(1)
+        phone.libraryGate.set(gate2)
+        val asked2 = phone.requests.count { it.startsWith("GET /v1/library") }
+        a.paired(runBlocking(main) { a.phone }!!)
+        waitFor("new client held") { a.client !== first && phone.libraryGate.get() == null && phone.requests.count { it.startsWith("GET /v1/library") } > asked2 }
         assertTrue(first.isClosed)
+        // The old answer comes (or fails, its client being closed) now: neither is used.
+        gate.countDown()
+        Thread.sleep(500)
+        // (A newly opened phone starts from an empty library until its own answer comes.)
+        assertEquals("", runBlocking(main) { a.library.rev })
+        assertNull(runBlocking(main) { a.trouble })
+        // The new client's answer is.
+        gate2.countDown()
+        waitFor("new client's library") { a.library.rev == "rNew" }
+        assertEquals(2, runBlocking(main) { a.library.videos.size })
+        assertNull(runBlocking(main) { a.trouble })
+        a.quit()
+    }
+
+    private fun lib(rev: String, n: Int) = """{"area":"public","rev":"$rev","videos":[""" +
+        (0 until n).joinToString(",") { """{"mid":"Qn3bxyE-wyekfeUpTkrqR$it","name":"v$it.mp4","size":3}""" } + "]}"
+
+    @Test fun `try again asks DPAPI again, and works once it's back`() {
+        var up = false
+        val flaky = object : Sealer {
+            override val suffix = ".dpapi"
+            override fun seal(plain: ByteArray): ByteArray { if (!up) error("not yet"); return plain.reversedArray() }
+            override fun open(sealed: ByteArray): ByteArray { if (!up) error("not yet"); return sealed.reversedArray() }
+        }
+        val a = app { Sealer.pick(true, flaky) }
+        a.start()
+        waitFor("trouble") { a.identityTrouble != null }
+        assertTrue(runBlocking(main) { a.storeBroken })
+        up = true
+        a.start()
+        waitFor("identity") { a.identity != null }
+        assertNull(runBlocking(main) { a.identityTrouble })
+        assertFalse(runBlocking(main) { a.storeBroken })
+        // The key was kept sealed by the sealer that works now.
+        assertTrue(Files.list(tmp.root.toPath()).use { st -> st.anyMatch { it.fileName.toString().endsWith(".dpapi") } })
         a.quit()
     }
 

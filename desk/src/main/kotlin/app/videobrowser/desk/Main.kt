@@ -45,9 +45,10 @@ fun main() {
 
 private fun desk() = application {
     val app = remember { DeskApp() }
-    LaunchedEffect(Unit) { app.start() }
+    LaunchedEffect(Unit) { Vlc.warmUp(); app.start() }
     Window(
-        onCloseRequest = { app.quit(); exitApplication() },
+        // Every player is stopped and released, and libVLC let go, before the JVM goes.
+        onCloseRequest = { app.quit(); Vlc.shutdown(); exitApplication() },
         // A fixed title: never a video's name (docs/DESK.md §10).
         title = "VB Desk",
         state = rememberWindowState(width = 1280.dp, height = 820.dp),

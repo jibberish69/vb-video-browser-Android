@@ -35,6 +35,13 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
     val files = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
     @Volatile var library = """{"area":"public","rev":"r1","videos":[]}"""
     @Volatile var rev = "r1"
+    /**
+     * When set, the next `/v1/library` request takes it, and waits for it before answering with
+     * the library as it was when the request came (an answer still on its way).
+     */
+    val libraryGate = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>(null)
+    /** When 0 or more, `/v1/media` sends that many bytes of a file and then nothing more (a phone gone quiet). */
+    @Volatile var stallAfter = -1
     /** "METHOD target range" for each request. */
     val requests = CopyOnWriteArrayList<String>()
     /** The proofs the PCs sent (b64u). */
@@ -97,13 +104,24 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
             }
             !isPaired -> json(out, 401, """{"error":{"code":"not_paired","message":"Not paired"}}""")
             path == "/v1/library" -> {
+                val heldRev = rev
+                val held = library
+                libraryGate.getAndSet(null)?.await(10, java.util.concurrent.TimeUnit.SECONDS)
                 if (req.query != "area=public") return json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
-                if (req.header("If-None-Match") == "\"$rev\"") {
-                    out.write(HttpCore.head(304, "Not Modified", listOf("ETag" to "\"$rev\"", "Content-Length" to "0")))
-                } else json(out, 200, library)
+                if (req.header("If-None-Match") == "\"$heldRev\"") {
+                    out.write(HttpCore.head(304, "Not Modified", listOf("ETag" to "\"$heldRev\"", "Content-Length" to "0")))
+                } else json(out, 200, held)
             }
             path.startsWith("/v1/media/") -> {
                 val data = files[path.removePrefix("/v1/media/")] ?: return json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
+                val quiet = stallAfter
+                if (quiet >= 0 && req.method != "HEAD") {
+                    out.write(HttpCore.head(200, "OK", listOf("Content-Type" to "video/mp4", "Content-Length" to "${data.size}")))
+                    out.write(data, 0, minOf(quiet, data.size))
+                    out.flush()
+                    Thread.sleep(30_000)
+                    return
+                }
                 val src = object : HttpCore.Source {
                     override val size = data.size.toLong()
                     override fun read(pos: Long, buf: ByteArray, len: Int): Int {

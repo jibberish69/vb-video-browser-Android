@@ -52,7 +52,7 @@ class DesktopIdentity(val key: PrivateKey, val certDer: ByteArray) {
          * password can't be opened throws [Unreadable]; a [Sealer] that doesn't work now throws
          * [Sealer.Broken], and then nothing is made, changed or deleted.
          */
-        fun loadOrCreate(dir: Path, sealer: Sealer = Sealer.forThisPc): DesktopIdentity {
+        fun loadOrCreate(dir: Path, sealer: Sealer = Sealer.forThisPc()): DesktopIdentity {
             if (sealer is Sealer.Unavailable) throw Sealer.Broken(sealer.reason)
             val p12 = dir.resolve(P12)
             val pw = dir.resolve(PW + sealer.suffix)

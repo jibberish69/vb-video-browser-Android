@@ -26,7 +26,8 @@ import java.nio.file.Path
  */
 class DeskApp(
     private val home: Path = DeskFiles.home(),
-    private val sealer: Sealer = Sealer.forThisPc,
+    /** Picks the sealer; asked again by [start] while the one in use is [Sealer.Unavailable]. */
+    private val sealerFor: () -> Sealer = Sealer::forThisPc,
     main: CoroutineDispatcher = Dispatchers.Main,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val clientFor: (DesktopIdentity, PairedPhone) -> PhoneClient = { id, p -> PhoneClient(id, p) },
@@ -34,7 +35,8 @@ class DeskApp(
     enum class Tab { VIDEOS, WALL }
 
     val scope = CoroutineScope(SupervisorJob() + main)
-    private val phones = PhoneBook(home, sealer)
+    private var sealer: Sealer = sealerFor()
+    private var phones = PhoneBook(home, sealer)
 
     var identity by mutableStateOf<DesktopIdentity?>(null); private set
     var identityTrouble by mutableStateOf<String?>(null); private set
@@ -57,10 +59,20 @@ class DeskApp(
 
     /** Reads (or makes) this PC's key, then opens the first paired phone. */
     fun start() = scope.launch {
-        val r = withContext(io) { runCatching { DesktopIdentity.loadOrCreate(DeskFiles.privateDir(home), sealer) to phones.all() } }
+        val r = withContext(io) {
+            runCatching {
+                // DPAPI failed before: ask Windows again (it may have been still signing in).
+                if (sealer is Sealer.Unavailable) {
+                    val s = sealerFor()
+                    if (s !is Sealer.Unavailable) { sealer = s; phones = PhoneBook(home, s) }
+                }
+                DesktopIdentity.loadOrCreate(DeskFiles.privateDir(home), sealer) to phones.all()
+            }
+        }
         r.onSuccess { (id, list) ->
             identity = id
             identityTrouble = null
+            storeBroken = false
             list.firstOrNull()?.let(::open)
         }.onFailure { e -> identityTrouble = identityMessage(e); storeBroken = e is Sealer.Broken }
     }
@@ -70,7 +82,7 @@ class DeskApp(
         close()
         val r = withContext(io) {
             runCatching {
-                if (sealer is Sealer.Unavailable) throw Sealer.Broken(sealer.reason)
+                (sealer as? Sealer.Unavailable)?.let { throw Sealer.Broken(it.reason) }
                 DesktopIdentity.forget(home)
                 phones.forgetAll()
             }
@@ -186,7 +198,7 @@ class DeskApp(
 
         fun identityMessage(e: Throwable): String = when (e) {
             is Sealer.Broken -> "Windows couldn't unlock VB Desk's protected key store on this PC (DPAPI). " +
-                "Nothing was changed. Close VB Desk and open it again; if this keeps happening, sign out of Windows and back in."
+                "Nothing was changed. Try again in a moment; if this keeps happening, sign out of Windows and back in."
             else -> "This PC's VB Desk key can't be read (it may come from another Windows user). Make a new key and pair again."
         }
 

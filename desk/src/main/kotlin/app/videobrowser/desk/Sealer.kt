@@ -54,8 +54,14 @@ interface Sealer {
             s.open(s.seal(probe)).contentEquals(probe)
         }.getOrDefault(false)
 
-        /** DPAPI on Windows ([Unavailable] when it fails: fail closed), [Plain] elsewhere. */
-        val forThisPc: Sealer by lazy { pick(DeskFiles.isWindows) }
+        @Volatile private var working: Sealer? = null
+
+        /**
+         * DPAPI on Windows ([Unavailable] when it fails: fail closed), [Plain] elsewhere. Only a
+         * sealer that works is kept: after a failure, the next call asks DPAPI again (so "Try
+         * again" can work once Windows has finished signing in).
+         */
+        fun forThisPc(): Sealer = working ?: pick(DeskFiles.isWindows).also { if (it !is Unavailable) working = it }
 
         internal fun pick(windows: Boolean, dpapi: Sealer = Dpapi): Sealer {
             if (!windows) return Plain
