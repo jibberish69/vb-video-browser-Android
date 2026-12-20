@@ -21,6 +21,14 @@ The private area isn't on the desktop yet (that's M3), so nothing private is eve
 
    (`gradlew.bat -p desk run` in a Windows command prompt.)
 
+### Without building it
+
+The `VB-Desk-1.0.0-windows.zip` build holds one jar with the Windows parts and
+`Start VB Desk.bat` (from `desk/windows/`). Install VLC 3.x and Java 17 or newer (both 64-bit),
+unzip, and double-click `Start VB Desk.bat`. The jar is built on any machine with
+`./gradlew -p desk -Pvbdesk.windows packageUberJarForCurrentOS` (its file name says the build
+machine's OS, but with `-Pvbdesk.windows` the parts inside are the Windows x64 ones).
+
 ## Pairing
 
 On the phone: VB Player → Settings → 🖥 Desktop access → turn it on → 🤝 Pair a PC. It shows an

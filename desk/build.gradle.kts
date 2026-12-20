@@ -48,7 +48,8 @@ java {
 }
 
 dependencies {
-    implementation(compose.desktop.currentOs)
+    // -Pvbdesk.windows builds the Windows x64 parts on any machine (for a Windows jar built here).
+    implementation(if (project.hasProperty("vbdesk.windows")) compose.desktop.windows_x64 else compose.desktop.currentOs)
     implementation(compose.material3)
     // libVLC from Java (VLC 3.x installed on the PC). Brings JNA, whose Crypt32Util seals with DPAPI.
     implementation("uk.co.caprica:vlcj:4.8.3")
