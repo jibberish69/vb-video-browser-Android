@@ -74,10 +74,20 @@ object Store {
     const val LENGTH_SLACK_MS = 1_500L
 
     /**
-     * ⏱ Real lengths the player measured this run, by key (also for videos with no record, with
-     * watch history off): a record made later starts with it. Only ever raised.
+     * ⏱ Real lengths the player measured this run, by [lengthKey] (also for videos with no record,
+     * with watch history off): a record made later starts with it. Only ever raised.
      */
     private val measured = HashMap<String, Long>()
+
+    /**
+     * ⏱ Whose length a measure is. A key (name and size) is one file only when its size is known: a
+     * link with no size, a DLNA entry without one or a shared file Android gave no size for are all
+     * "name|-1", so different videos would share one length. Those go by their address instead.
+     */
+    private fun lengthKey(ref: VideoRef) = if (ref.size > 0) ref.key else "uri:" + ref.uri
+
+    /** ⏱ [a] and [b] are the same video for its length: the same key with a known size, or the same address. */
+    private fun sameLength(a: VideoRef, b: VideoRef) = a.key == b.key && (a.size > 0 || a.uri == b.uri)
 
     /** Most recent failed load, restore, edit save, backup or disk write; safe for a UI explanation. */
     @Volatile var lastError: PersistenceProblem? = null
@@ -252,13 +262,20 @@ object Store {
     /** The record for a video, created if needed; keeps the newest uri/details. */
     @Synchronized
     fun touch(ref: VideoRef): VideoRecord {
-        val r = records.getOrPut(ref.key) { VideoRecord(ref.copy(durationMs = maxOf(ref.durationMs, measured[ref.key] ?: 0L))) }
+        val r = records.getOrPut(ref.key) {
+            val heard = measured[lengthKey(ref)] ?: 0L
+            VideoRecord(ref.copy(durationMs = maxOf(ref.durationMs, heard)), played = heard)
+        }
         if (r.ref != ref) {
             // Keep known details when the new reference lacks them (a link has no size or length).
-            // ⏱ A length is never lowered: the same key is the same file (name and size), and a longer
-            // one is the player's measure of what the gallery (or vault) lists a little short.
+            // ⏱ A length is never lowered: the same key with a known size is the same file (name and
+            // size), and a longer one is the player's measure of what the gallery (or vault) lists a
+            // little short. With no size the key can be another video of that name: then, as before,
+            // the newest length is taken, and what the player measured of the other one goes.
+            val same = sameLength(ref, r.ref)
+            if (!same) r.played = 0
             r.ref = ref.copy(
-                durationMs = maxOf(ref.durationMs, r.ref.durationMs),
+                durationMs = if (same) maxOf(ref.durationMs, r.ref.durationMs) else if (ref.durationMs > 0) ref.durationMs else r.ref.durationMs,
                 width = if (ref.width > 0) ref.width else r.ref.width,
                 height = if (ref.height > 0) ref.height else r.ref.height,
             )
@@ -327,33 +344,36 @@ object Store {
         r.pos = if (finished) 0 else pos
         // Watched to the end: really played up to it (opening a ten-second video and leaving isn't that).
         if (finished && pos > 0 && pos >= durationMs * 9 / 10) r.done = System.currentTimeMillis()
+        // ⏱ The player's length of it (touch made the record this video's, address and all).
         if (durationMs > r.ref.durationMs) r.ref = r.ref.copy(durationMs = durationMs)
+        if (durationMs > r.played) r.played = durationMs
         changed()
     }
 
     /**
      * ⏱ The player has [ref] ready and plays it [realMs] long (its tracks' end, which a gallery,
      * vault or hidden-file length can fall a little short of). The length recorded for it is raised
-     * to that, and so are the copies its timelines and playlists keep (same key), so a clip whose B
-     * is at the real end can go into a timeline. Never lowered: a player's length can be an
-     * estimate while it reads (a stream without an index), a part made on the longer length must
-     * stay valid, and a file that really changed has a new key (its size changed). No record is
-     * made for a video without one (watch history off): the length is kept for this run, for
-     * [mendLengths] and for a record made later. Call on the main thread.
+     * to that (and kept as [VideoRecord.played], which goes along when it moves), and so are the
+     * copies its playlists keep. Its timelines' copies are left as they are, so a timeline open on
+     * the Timeline tab is not taken as changed elsewhere: [mendLengths] raises them when a part
+     * needs it, at its next save. Never lowered: a player's length can be an estimate while it
+     * reads (a stream without an index), a part made on the longer length must stay valid, and a
+     * file that really changed has a new key (its size changed). A video whose size is unknown is
+     * matched by its address too ([lengthKey]). No record is made for a video without one (watch
+     * history off): the length is kept for this run, for [mendLengths] and for a record made later.
+     * Call on the main thread.
      */
     fun learnLength(ref: VideoRef, realMs: Long) {
         if (realMs <= 0 || builtIn(ref)) return
-        val key = ref.key
         var any = false
         synchronized(this) {
-            if (realMs > (measured[key] ?: 0L)) measured[key] = realMs
-            records[key]?.let { r -> if (realMs > r.ref.durationMs) { r.ref = r.ref.copy(durationMs = realMs); any = true } }
-            fun short(v: VideoRef) = v.key == key && v.durationMs in 1 until realMs
-            for ((id, e) in edits.entries.toList()) {
-                if (e.parts.none { short(it.video) }) continue
-                edits[id] = e.copy(parts = e.parts.map { p -> if (short(p.video)) p.copy(video = p.video.copy(durationMs = realMs)) else p })
-                any = true
+            val lk = lengthKey(ref)
+            if (realMs > (measured[lk] ?: 0L)) measured[lk] = realMs
+            records[ref.key]?.takeIf { sameLength(ref, it.ref) }?.let { r ->
+                if (realMs > r.played) { r.played = realMs; any = true }
+                if (realMs > r.ref.durationMs) { r.ref = r.ref.copy(durationMs = realMs); any = true }
             }
+            fun short(v: VideoRef) = sameLength(ref, v) && v.durationMs in 1 until realMs
             for ((id, l) in playlists.entries.toList()) {
                 if (l.videos.none { short(it) }) continue
                 playlists[id] = l.copy(videos = l.videos.map { v -> if (short(v)) v.copy(durationMs = realMs) else v })
@@ -363,9 +383,15 @@ object Store {
         if (any) changed()
     }
 
-    /** ⏱ The longest length known for [key]: its record's, or the player's this run. 0: none. */
+    /**
+     * ⏱ The longest length known for [ref]: its record's (when that record is this video: a known
+     * size, or the same address), or what the player measured of it. 0: none.
+     */
     @Synchronized
-    fun knownLength(key: String): Long = maxOf(records[key]?.ref?.durationMs ?: 0L, measured[key] ?: 0L)
+    fun knownLength(ref: VideoRef): Long {
+        val r = records[ref.key]?.takeIf { sameLength(ref, it.ref) }
+        return maxOf(r?.ref?.durationMs ?: 0L, r?.played ?: 0L, measured[lengthKey(ref)] ?: 0L)
+    }
 
     /**
      * ⏱ [e] with each part's copy of its video's length brought up to date before it is checked:
@@ -380,10 +406,14 @@ object Store {
     @Synchronized
     fun mendLengths(e: Edit): Edit {
         var any = false
+        // ⏱ The version of it saved now held lengths once accepted for its videos (mended, or raised
+        // by a write): a copy of it on screen, or in its undo history, may still have older ones.
+        val before = edits[e.id]?.parts.orEmpty()
         val parts = e.parts.map { p ->
             val have = p.video.durationMs
             if (have <= 0) return@map p
-            val known = maxOf(have, knownLength(p.video.key))
+            val held = before.filter { sameLength(p.video, it.video) }.maxOfOrNull { it.video.durationMs } ?: 0L
+            val known = maxOf(have, knownLength(p.video), held)
             // The part's end only: a caption is placed by hand, and one past every known end stays refused.
             val length = if (p.end > known && p.end - known <= LENGTH_SLACK_MS) p.end else known
             if (length > have) { any = true; p.copy(video = p.video.copy(durationMs = length)) } else p
@@ -985,15 +1015,21 @@ object Store {
             val r = records.remove(from.key)
             val old = records[to.key]
             // ⏱ The same bytes in a new place (renamed, into or out of the vault): what the player
-            // measured of them goes along, as the vault's or gallery's own length may be short of it.
+            // measured of them goes along, as the vault's or gallery's own length may be short of it;
+            // this run's measure, or the one kept with the record (an earlier run's). Only the
+            // player's: a length merely listed for the old place says no more than the new one.
             val sameBytes = from.size > 0 && from.size == to.size
-            val heard = if (sameBytes) measured[from.key] ?: 0L else 0L
+            val heard = if (!sameBytes) 0L else maxOf(measured[lengthKey(from)] ?: 0L, r?.played ?: 0L,
+                old?.takeIf { sameLength(to, it.ref) }?.played ?: 0L)
             val dest = if (to.durationMs > 0 && heard > to.durationMs) to.copy(durationMs = heard) else to
-            if (heard > (measured[to.key] ?: 0L)) measured[to.key] = heard
+            if (heard > (measured[lengthKey(to)] ?: 0L)) measured[lengthKey(to)] = heard
             when {
-                r != null && old == null -> records[to.key] = r.also { it.ref = dest }
-                old != null -> { old.ref = dest; r?.let { absorb(old, it) } }
-                else -> records[to.key] = VideoRecord(dest)
+                r != null && old == null -> records[to.key] = r.also { it.ref = dest; it.played = heard }
+                old != null -> {
+                    val kept = if (sameLength(to, old.ref)) old.played else 0L
+                    old.ref = dest; r?.let { absorb(old, it) }; old.played = maxOf(kept, heard)
+                }
+                else -> records[to.key] = VideoRecord(dest, played = heard)
             }
             privateKeys.remove(from.key)
             if (private) privateKeys.add(to.key) else {
@@ -1034,6 +1070,7 @@ object Store {
         if (into.look.isPlain) into.look = from.look
         if (into.sound == 0) into.sound = from.sound
         if (into.speed == 0f) into.speed = from.speed
+        if (from.played > into.played && from.ref.size > 0 && from.ref.size == into.ref.size) into.played = from.played
         if (into.vaultFolder.isEmpty()) into.vaultFolder = from.vaultFolder
         into.tags = (into.tags + from.tags).distinctBy { it.lowercase() }
         from.log.filter { it !in into.log }.let { into.log.addAll(it); into.log.sortBy { s -> s.substringBefore('|').toLongOrNull() ?: 0 } }
@@ -1321,6 +1358,7 @@ object Store {
                 o.put("fav", r.fav)
                 o.put("playMs", r.playMs)
                 if (r.done > 0) o.put("done", r.done)
+                if (r.played > 0) o.put("played", r.played)
                 if (r.speed > 0f) o.put("speed", r.speed.toDouble())
                 if (r.tags.isNotEmpty()) o.put("tags", JSONArray(r.tags))
                 if (r.vaultFolder.isNotEmpty()) o.put("vaultFolder", r.vaultFolder)
@@ -1494,6 +1532,7 @@ object Store {
                     fav = o.optBoolean("fav"),
                     playMs = o.optLong("playMs"),
                     done = o.optLong("done"),
+                    played = o.optLong("played").coerceAtLeast(0),
                     speed = o.optDouble("speed", 0.0).toFloat().takeIf { it in 0.1f..8f } ?: 0f,
                     tags = o.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
                     vaultFolder = o.optString("vaultFolder").take(80),

@@ -546,7 +546,8 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val b = blocks.getOrNull(i) ?: return
         val p = b.part
         val clip = Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end }
-        val whole = maxOf(p.video.durationMs, p.end)
+        // ⏱ As long as the player measured it, if longer than this copy says (raised at the next save).
+        val whole = maxOf(p.video.durationMs, p.end, Store.knownLength(p.video))
         closePreview()
         val label = text("", 14f, R.color.text, bold = true).apply { named("trim:times") }
         fun paintLabel(a: Long, z: Long) {
@@ -630,8 +631,9 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val p = blocks.getOrNull(i)?.part ?: return
         val clip = if (clipToo) Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end } else null
         // The clip as trimmed, before it may join the block next to it (which moves the blocks after it up).
-        val now = TimelineMath.trimmed(p, a, z, p.video.durationMs)
-        blocks = TimelineMath.trim(blocks, i, a, z, p.video.durationMs)
+        val length = maxOf(p.video.durationMs, Store.knownLength(p.video))
+        val now = TimelineMath.trimmed(p, a, z, length)
+        blocks = TimelineMath.trim(blocks, i, a, z, length)
         if (clip != null) Store.updateClip(p.video.key, clip.copy(start = now.start, end = now.end))
         changed("Trim clip")
         paintShelf()

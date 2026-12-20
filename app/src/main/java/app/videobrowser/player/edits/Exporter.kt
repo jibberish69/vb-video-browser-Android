@@ -218,7 +218,7 @@ class Exporter(private val context: Context) : Maker {
         val sources = read.mapValues { (uri, info) ->
             val parts = byUri[uri] ?: return@mapValues info
             val reach = parts.maxOf { it.end }
-            val measured = parts.maxOf { app.videobrowser.player.data.Store.knownLength(it.video.key) }
+            val measured = parts.maxOf { app.videobrowser.player.data.Store.knownLength(it.video) }
             if (reach > info.durationMs && (reach - info.durationMs <= app.videobrowser.player.data.Store.LENGTH_SLACK_MS || reach <= measured))
                 info.copy(durationMs = reach) else info
         }

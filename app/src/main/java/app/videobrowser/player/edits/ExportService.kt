@@ -104,8 +104,13 @@ class ExportService : Service() {
             stopAll()
             return
         }
-        // 🧩 A grid isn't an edit: what it's made of came with it.
-        val saved = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: job.render?.edit ?: Store.edit(job.editId)
+        // 🧩 A grid isn't an edit: what it's made of came with it. ✂ Nor is a file made from the clip
+        // tools (Keep the Main part for good, Trim the file to a clip, a cut From the file, Split, a
+        // batch trim): its parts carry the tile's or library's own copy of the video, whose listed
+        // length can be a little short of what the player plays. Brought up to date as a save would
+        // (Store.mendLengths) before the check, so B at the player's end is no reason to refuse it.
+        val saved = (job.grid ?: job.source)?.let { Store.mendLengths(app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false)) }
+            ?: job.render?.edit ?: Store.edit(job.editId)
         if (saved == null) {
             finish(job, null, "the edit was deleted")
             return
