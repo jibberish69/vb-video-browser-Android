@@ -13,8 +13,8 @@ The words MUST, MUST NOT, SHOULD and MAY mean what they mean in RFC 2119.
 2. **Nothing of VB Player's goes to Google cloud backup.** `res/xml/backup_rules.xml` and
    `data_extraction_rules.xml` already leave out every domain. That MUST stay so, and new desk
    files go under the same rules (or under `noBackupFilesDir`).
-3. Opening the private area from the desktop needs **the PIN typed on the PC and a confirming
-   tap on the phone**. Neither one is enough without the other.
+3. Opening the private area from a PC or a TV needs **the PIN typed on that device and a
+   confirming tap on the phone** (§8.8). Neither one is enough without the other.
 4. Private videos **hidden in place** (still in shared storage, not moved into the vault) stream
    like vault videos once the private area is open. Until then they are as absent as any other
    private video.
@@ -22,9 +22,10 @@ The words MUST, MUST NOT, SHOULD and MAY mean what they mean in RFC 2119.
 These rules hold in every milestone:
 
 - Private content never leaves the home LAN.
-- It is never written in plaintext on the PC's disk.
-- It never shows up in URLs or logs.
-- The decoy PIN shows the same empty private views on the desktop as it does on the phone.
+- It is never written to the PC's or the TV's disk, and never shows up in URLs, window titles,
+  notifications on the client, logs or crash dumps.
+- The decoy PIN looks identical to the real one from the device (the same prompt, statuses,
+  timing class and shapes), and shows the same empty private views as it does on the phone.
 
 ## 1. Notation
 
@@ -247,7 +248,8 @@ TBSCertificate ::= SEQUENCE {
 - The request line plus headers can be at most 16 KiB, with at most 100 header lines and at most
   8 KiB per line, as in Bridge. Over that: close the connection.
 - Methods are GET, HEAD and POST only. Anything else gets 405.
-- The only request body in v1 is `POST /v1/pair`. Any other request that comes with a body
+- The only request bodies in v1 are those of `POST /v1/pair`, `POST /v1/unlock` and
+  `POST /v1/lock` (M3; `/lock`'s may be empty). Any other request that comes with a body
   (`Content-Length` other than 0, or `Transfer-Encoding`) is answered and the connection closed.
   - `Content-Length` is required (411 without it), and `Transfer-Encoding` gets 400.
   - At most 4 KiB (413 over that).
@@ -278,7 +280,7 @@ TBSCertificate ::= SEQUENCE {
   `vbdesk://pair?h=<host>&p=<port>&c=<code>&fp=<hex phone fp>` is reserved for M8. With it the
   desktop would pin the phone before pairing.
 - **Who can pair:** anyone holding the phone with VB Player open. Pairing gives **public** access
-  only. The private area needs the PIN and a tap every time (§9.1), so pairing does not ask for
+  only. The private area needs the PIN and a tap every time (§8.8), so pairing does not ask for
   the PIN. That also means pairing never has to tell a real PIN from a decoy one.
 
 ### 5.2 The exchange
@@ -380,9 +382,10 @@ up in the paired list.
 There is no other credential: no cookies, no tokens in URLs. `lastSeen` is updated at most once a
 minute.
 
-From M3 a paired PC can hold a private scope as well (§9.1). The scope is per device, kept in
-memory on the phone and tied to the device id. It never flips the phone's own
-`Privacy.unlocked`.
+From M3 a paired PC or TV can also hold a private scope, REAL or DECOY (§8.7). With REAL it may
+read `library?area=private` and private mids. With DECOY it reads the empty private view. The
+scope is per device, kept in memory on the phone and tied to the fp and the device id. It never
+flips the phone's own `Privacy.unlocked` or `Privacy.decoy`.
 
 ## 7. `mid`, the media id
 
@@ -398,7 +401,8 @@ memory on the phone and tied to the device id. It never flips the phone's own
   is `Qn3bxyE-wyekfeUpTkrqRB`.
 
 The server keeps a `mid → VideoRef` map per device for the public set (§8.3), rebuilt whenever it
-builds a snapshot. The map holds only public videos in M1.
+builds a snapshot. The map holds only public videos in M1. From M3 a device with a REAL scope
+also has a private map, kept for that scope's epoch only (§8.10.2).
 
 **Every route checks privacy again at request time with `Store.isPrivateNow(ref)`** (the
 privateKeys check also covers renames and moves), and answers a private video exactly like an
@@ -436,19 +440,24 @@ existed: same status, headers (except `Date`) and body.
 ```
 
 `message` is a fixed English string for each code. It MUST NOT contain names, paths, mids, keys or
-counts.
+counts. The M3 ones are `wrong_pin` "Wrong PIN", `not_confirmed` "Not confirmed" and
+`unlock_pending` "Already waiting".
 
 | Status | `code` | When |
 |---|---|---|
 | 400 | `bad_request` | Malformed query, JSON or header |
 | 401 | `not_paired` | The certificate is not in the paired list |
 | 403 | `pair_failed` | Wrong pairing proof |
+| 403 | `wrong_pin` | `/unlock` with a PIN that is neither the real nor the decoy one (M3) |
+| 403 | `not_confirmed` | `/unlock` denied on the phone, not answered in 60 s, or cancelled (M3) |
 | 404 | `not_found` | Unknown route, unknown **or private** mid, `area` not served |
 | 405 | `method_not_allowed` | With `Allow:` |
 | 409 | `pair_closed` | No live pairing code |
+| 409 | `unlock_pending` | `/unlock` while the device's earlier one still waits for the tap (M3) |
 | 411 / 413 | `length_required` / `too_large` | Request body rules (§4.3) |
 | 416 | *(no body)* | `Content-Range: bytes */<size>`, `Content-Length: 0` |
 | 422 | `no_frame` | A **public** video whose frame cannot be decoded |
+| 204 | *(no body)* | `POST /v1/lock`, always (M3) |
 | 429 | `rate_limited` | With `Retry-After: <seconds>` |
 | 503 | `busy` | The store is not loaded yet, or a cap was reached. With `Retry-After` |
 
@@ -469,16 +478,18 @@ Paired:
 
 Not paired: only `{"api":1,"phone":{"name":…,"fp":…},"paired":false,"features":[]}`.
 
-`hello` never says whether a PIN or a decoy PIN is set, whether anything private exists, or how
-many videos there are.
+`hello` never says whether a PIN or a decoy PIN is set, whether anything private exists, whether
+a scope is open, or how many videos there are. An M3 phone sends
+`"features":["library","media","thumb","changes","private"]` to every paired device, whatever its
+PIN state.
 
 ### 8.4 `GET /v1/library?area=public`
 
 - `area` is required.
   - In M1 only `public` is served. `area=private` (and any other value) gets 404 `not_found`.
   - From M3, `area=private` without a private scope gets the **same** 404. With a REAL or a DECOY
-    scope it gets the same shape as below. Under DECOY the arrays are empty, as they are for a
-    real but empty private area.
+    scope it gets §8.10.1's shape. Under DECOY the arrays are empty, as they are for a real but
+    empty private area.
 - `If-None-Match: "<rev>"` MUST be honoured: `304` with `ETag`, and no body.
 - The public view is kept, and built again only when saved data, the media library or the hidden
   folders change (or after 30 s), one build at a time: a 304 or a repeat poll costs the phone
@@ -594,48 +605,667 @@ The file's bytes, exactly as `Bridge` serves them today, through `HttpCore`.
 - The phone MAY keep public thumbnails in an in-memory LRU cache. Private ones (M3) are kept in
   memory only, in `DeskThumbs`, and dropped on lock.
 
+### 8.7 Private scopes on the phone (`desk/DeskScopes.kt`)
+
+§8.7 to §8.14 are the exact M3 contract for the private area. They replace what §9 used to sketch. Feature name:
+`private`. A phone without it answers every route below with 404 `not_found`, and the client
+says "Update VB Player on your phone".
+
+"Device" below means a paired PC or a paired TV. Both are clients of the same server and get
+exactly the same answers. The phone tells them apart only for display (§8.12.5).
+
+A new class, pure Kotlin with an injected `clock: () -> Long` and no `Context`, so plain JVM
+tests can drive it. `DeskService` owns one instance and passes it to `DeskServer`.
+
+**Memory only.** It is never written to disk, prefs, a log or a notification extra. A process
+restart means every device is back to NONE.
+
+**Keyed by** the paired fingerprint (`Device.fp`, lower-case hex). The record also holds the
+device id it was opened for. A request is in scope only when both its fp and the current device
+id match, so a device paired again (new id, §5.2) never inherits a scope.
+
+```kotlin
+enum class ScopeState { NONE, PENDING, REAL, DECOY }
+
+class Scope(
+    val state: ScopeState,
+    val deviceId: String,
+    val epoch: Long,          // a new random 63-bit number each time a scope starts or ends
+    val startedAt: Long,      // when Allow was tapped (REAL/DECOY); when the request came (PENDING)
+    val lastUsed: Long,
+)
+```
+
+PENDING also keeps, privately, the classified kind (REAL or DECOY), a 16-byte random `token`
+(for the notification) and the request's deadline. Nothing outside `DeskScopes` and its tests
+can read the kind of a PENDING scope.
+
+**API** (all `@Synchronized`; listeners are told after the lock is released):
+
+| Function | Does |
+|---|---|
+| `state(fp, deviceId): ScopeState` | Applies expiry first (below), then answers. |
+| `begin(fp, deviceId, kind): Pending?` | NONE, REAL or DECOY → PENDING (an open scope ends first, reason `REPLACED`). Returns null when that fp is already PENDING. |
+| `confirm(token): Boolean` | PENDING → REAL or DECOY, as classified. False when the token is unknown or its 60 s window has passed. |
+| `deny(token)` | PENDING → NONE. |
+| `touch(fp)` | `lastUsed = now`, only when REAL or DECOY. |
+| `end(fp, why)` / `endAll(why)` | → NONE. |
+| `listeners: (fp, epoch, why) -> Unit` | Told on every end. The server cuts streams and wakes `/changes` waiters. |
+
+**Expiry**, checked on every `state` call and by a sweep every 15 s on the server's scheduler:
+
+- **Idle:** `now - lastUsed >= idleMs`, where `idleMs = max(Prefs.lockAfterMs, 60_000)`. The phone's
+  ⚙ Lock timer choices are 0, 1, 5 and 15 minutes, so the device gets 1, 1, 5 or 15 minutes.
+  A TV uses the same rule, so its default is also 1 minute. `idleMs` is read when the scope
+  starts and kept for that scope.
+- **Hard cap:** `now - startedAt >= 2 h` (`DeskMath.SCOPE_CAP_MS = 7_200_000`), however busy
+  the device is.
+- **PENDING:** 60 s after `begin` (`DeskMath.CONFIRM_MS = 60_000`), → NONE as if denied.
+
+**What counts as use** (`touch`): a `200` or `304` for `library?area=private`, and each private
+`/media` or `/thumb` served. While a private stream runs, `touch` is called at most every 10 s.
+`/changes`, `/hello`, public routes and `/lock` never touch.
+
+**End reasons** (`why`, internal only; the device just sees `locked:true`): `IDLE`, `CAP`,
+`CLIENT` (`POST /v1/lock`), `PHONE_LOCK`, `SCREEN_OFF`, `PIN_CHANGED`, `UNPAIRED`, `STOPPED`,
+`REPLACED`. They are never logged in release builds.
+
+**Every way a scope ends:**
+
+| Event | Hooked where |
+|---|---|
+| Idle, cap, pending timeout | `DeskScopes` itself |
+| `POST /v1/lock` (any reason, §8.9) | `DeskServer` |
+| A new `POST /v1/unlock` from the same device | `begin` (`REPLACED`) |
+| `Privacy.lock(LockCause.MANUAL)`: NavBar lock, PrivateActivity's "Lock now" and menu lock, QuickLock (flip, shake, panic) | `Privacy.lockHooks` (§8.12.3) → `endAll(PHONE_LOCK)` |
+| `Privacy.lock(LockCause.SCREEN_OFF)` (`VBApp.screenOff`) | Only when the new setting `Prefs.deskLockOnScreenOff` is on. It is **off by default** (owner decision; `docs/DESK-PLAN.md` §6, question 2). |
+| `Privacy.lock(LockCause.AUTO)`: `Guard.stop`, the lock timer in `Privacy.unlocked`, Settings' backup unlock | Never. The phone leaving its own private screens is not the device's business. |
+| `Privacy.setPin`, `setDecoyPin`, `clearDecoy` | `lockHooks` with `LockCause.PIN_CHANGED` → `endAll(PIN_CHANGED)`. The phone's own state does not change. |
+| Forget a device, or pair the same fp again | `DeskPairing.forgetListeners` (already fired by `forget`; `tryPair` MUST fire it too when it replaces a record) → `end(fp, UNPAIRED)` |
+| `DeskServer.stop()`: Stop button, Wi-Fi lost, address changed (rebind), hotspot on, service destroyed | `endAll(STOPPED)` before sockets close |
+| The phone's `DeskService` notification action **Lock** (shown while any scope is REAL or DECOY) | `endAll(PHONE_LOCK)` |
+
+**When a scope ends**, in this order:
+
+1. The state becomes NONE and the epoch changes.
+2. The device's private snapshot, private mid map and `DeskThumbs` entries are dropped.
+3. Every private stream of that device stops at its next chunk: the stream's check compares the
+   epoch it started under. The server then closes that connection, never pads.
+4. Every waiting `/changes` of that device answers at once with `locked:true`.
+5. A PENDING request's notification is removed, and its waiting `/unlock` answers `403 not_confirmed`.
+
+**The phone's own lock is never touched.** Nothing in `desk/` reads or writes `Privacy.unlocked`
+or `Privacy.decoy`, and nothing calls `Privacy.open`, `unlock` or `lock`.
+
+**The phone's notification while a scope is open.** `DeskService`'s notification gets a second
+line "🔒 Private area open on PC VB Desk on DESKTOP-1" (or "on 2 devices") and a **Lock** action.
+The line is the same for REAL and DECOY. The notification's lock-screen version
+(`VISIBILITY_PRIVATE` with a public version) stays "VB Player is open to your PCs on Wi-Fi".
+
+### 8.8 `POST /v1/unlock`
+
+```
+POST /v1/unlock
+Content-Type: application/json
+Content-Length: 22
+
+{"v":1,"pin":"123456"}
+```
+
+- `pin` is 4 to 8 ASCII digits. The client builds the body bytes straight from its `CharArray`,
+  then zeroes the array and the body buffer once the request is written. It never keeps, logs
+  or caches the PIN.
+- Body rules are those of §4.3 (`Content-Length` required, at most 4 KiB, JSON).
+
+**The phone, step by step.** These run in this order. Steps 1 to 4 never look at the PIN.
+
+1. Not paired: `401 not_paired` (§5.3). Wrong method: `405`, `Allow: POST`.
+2. Read the whole body. Over 4 KiB: `413 too_large`. No `Content-Length`: `411`.
+3. Store not loaded yet (`!Prefs.ready`): `503 busy`, `Retry-After: 5`.
+4. **Limits**, all answered `429 rate_limited` with `Retry-After: <s>`:
+   - 5 requests per minute per device and 10 per minute over all devices (`DeskMath.Window`).
+   - The shared PIN backoff (§8.12.2): when `PinAttempts.waitMs(now) > 0`,
+     `Retry-After = ceil(waitMs / 1000)`.
+   - These tries are not counted as attempts, and nothing goes in the break-in log.
+5. Malformed JSON, `v != 1`, or `pin` that is not 4 to 8 digits: `400 bad_request`. Not counted,
+   not logged. (The clients refuse such a PIN before sending.)
+6. That device already PENDING: `409 unlock_pending`. The PIN is not classified.
+7. `kind = Privacy.classify(pin)` (§8.12.1), with its fixed cost (both hashes always computed).
+8. **WRONG:** `PinAttempts.failed(now)`. Add the break-in entry (§8.12.5). If the device held a
+   REAL or DECOY scope, it ends (`REPLACED`). Answer `403 wrong_pin`, no sooner than 1 s after
+   the body was read. When the next try would have to wait, add `Retry-After`.
+9. **REAL or DECOY:** `PinAttempts.succeeded()`. Call `scopes.begin(fp, id, kind)`, post the
+   confirming notification (§8.8.1), and block this request's thread until confirm, deny, the
+   60 s window, or the scope ending. There is **one code path from here on**: nothing branches
+   on `kind` until `confirm` sets the state.
+   - **Allow:** answer at once with
+
+     ```
+     200 OK
+     {"scope":"private","until":1765807200000,"idleMs":60000}
+     ```
+
+     `until` is `startedAt + 2 h` (epoch ms), and `idleMs` is the scope's idle limit. The same
+     keys, in the same order, for REAL and DECOY.
+   - **Deny, 60 s with no answer, the scope ended meanwhile, or the server stopping:**
+     `403 not_confirmed`.
+
+The connection stays open after any of these answers (keep-alive), except after a 413 or 411.
+
+**REAL and DECOY MUST NOT differ** in: whether the prompt shows and what it says, the status, the
+headers (names, order and values other than `Date`), the body's keys and order, or the timing
+class (both wait for the same tap; both answer within the same few milliseconds of it).
+
+#### 8.8.1 The confirming prompt on the phone
+
+- A new notification channel `desk_confirm` ("Requests from your PCs and TVs"),
+  `IMPORTANCE_HIGH`, so it shows heads-up. One notification per device (id from the device id),
+  `setTimeoutAfter(60_000)`, `setOnlyAlertOnce(true)`, category `CATEGORY_STATUS`.
+- **Text:** title "Open the private area?", text "Asked by PC VB Desk on DESKTOP-1" (or
+  "TV VB TV 1A2B"). The device's name and nothing else: no PIN kind, no counts, no video names.
+- **Lock screen:** `VISIBILITY_PRIVATE` with a public version "VB Player — Unlock your phone to
+  answer a request". The public version has no actions.
+- **Actions:**
+  - **Allow** opens `DeskConfirmActivity` (`PendingIntent.getActivity`, `FLAG_IMMUTABLE`). On API
+    31+ the action also has `setAuthenticationRequired(true)`.
+  - **Deny** goes to a not-exported `BroadcastReceiver` that calls `scopes.deny(token)`. Denying
+    needs no unlock.
+  - Tapping the notification itself opens `DeskConfirmActivity` showing both buttons.
+- **`DeskConfirmActivity`:** not exported, `excludeFromRecents`, `FLAG_SECURE`, with neither
+  `showWhenLocked` nor `turnScreenOn`. So Android makes the owner unlock the phone (keyguard)
+  before it shows.
+  - On Allow it checks `KeyguardManager.isKeyguardLocked == false`. If the phone is still locked,
+    it calls `requestDismissKeyguard` and confirms only after that succeeds.
+  - It then calls `scopes.confirm(token)` and finishes. Arriving through the Allow action counts
+    as the tap. Arriving through the notification body, the owner taps Allow in the activity.
+  - The token comes in the intent and is compared in constant time with the one in memory. An
+    old or used token shows "This request has ended" and does nothing.
+- **Screen off or phone locked:** the request still waits its 60 s. Answering it needs the phone
+  unlocked by its owner. Notifications turned off for VB Player mean no answer is possible: the
+  request times out (`403 not_confirmed`), and Settings → Use on a PC shows "Allow notifications
+  to answer your PCs and TVs".
+
+#### 8.8.2 What the client does while it waits
+
+- It sends `POST /v1/unlock` on its own connection with a read timeout of **75 s**. The phone always answers within 65 s. Other connections (public browsing, thumbnails) carry on.
+- It shows "Tap **Allow** on your phone" with a 60 s countdown and a **Cancel** button. It shows
+  this for every PIN that gets this far. It can't tell REAL from DECOY, and never tries.
+- **Cancel:** `POST /v1/lock {"reason":"cancel"}` on another connection. The waiting request then
+  answers `403 not_confirmed`.
+- **It never retries `/unlock` by itself.** Every try needs the PIN typed again.
+- On an I/O error or timeout: "No answer from the phone", then `POST /v1/lock {"reason":"cancel"}`
+  once it can reach the phone again.
+- What it shows for each answer:
+
+| Answer | Client shows |
+|---|---|
+| 200 | Opens the private views, fetches `library?area=private`, starts `/changes` with `open=1` |
+| 403 `wrong_pin` | "Wrong PIN" (and the wait from `Retry-After`, if there is one) |
+| 403 `not_confirmed` | "Not allowed on the phone" |
+| 409 `unlock_pending` | "Answer the request on your phone first" |
+| 429 | "Too many tries. Try again in N s"; the pad is disabled for that long |
+| 400 / 404 / 503 | "Update VB Player on your phone" (404) or "Try again" |
+
+### 8.9 `POST /v1/lock`
+
+```
+POST /v1/lock
+Content-Type: application/json
+
+{"reason":"user"}
+```
+
+- The body is optional (`Content-Length: 0` is allowed). `reason` is one of `user`, `idle`,
+  `session` (Windows locked, logged off or disconnected), `sleep`, `cancel`, `quit`, `stopped`
+  (the TV app left the foreground or the screen turned off). An unknown or missing reason is
+  allowed. The reason is not logged in release builds, and it changes nothing.
+- The phone ends the device's scope (`CLIENT`) **before** it parses the body, so even a bad body
+  locks. PENDING ends too.
+- The answer is always **`204 No Content`**, whether there was a scope or not, so `/lock` tells
+  nothing. The only exceptions are the body-framing errors of §4.3 (`411`, `413`), and the scope
+  still ends then.
+- Not paired: `401 not_paired`. Wrong method: `405`, `Allow: POST`.
+
+### 8.10 Private library, private mids and thumbnails
+
+#### 8.10.1 `GET /v1/library?area=private`
+
+- **Scope NONE or PENDING:** `404 not_found`, byte-identical (except `Date`) to `area=bogus` and to
+  an M1 phone's answer.
+- **REAL or DECOY:** `200` (or `304` with `If-None-Match`, as for public) with:
+
+```json
+{"area":"private",
+ "rev":"Jt3mXc9QkH2aZp0LwYv7bE",
+ "generated":1765800000000,
+ "videos":[
+  {"mid":"pT0wq2vX8sY1nC4dE5fG6h",
+   "name":"trip.mp4","durationMs":61000,"width":1920,"height":1080,
+   "size":52428800,"modified":1765000000000,"folder":"Camera",
+   "fav":false,"pos":0,"views":1,"last":1765700000000,"speed":0,"tags":[],
+   "look":{"shape":"","turn":0,"mirror":false},
+   "clips":[],"marks":[],"removals":[],
+   "vaultFolder":"Trips"}
+ ],
+ "playlists":[{"id":"…","name":"…","created":…,"updated":…,"videos":["pT0wq2vX8sY1nC4dE5fG6h"]}],
+ "edits":[…same shape as public…],
+ "folders":["Trips","Work"]}
+```
+
+- The top-level keys are always these seven, in this order. A video's keys are the public ones in
+  the public order, then `vaultFolder` (`""` when none). Playlists and edits have exactly the
+  public shapes.
+- `folders` is `Store.vaultFolders(viewer)`: the private area's virtual folders, as plain labels,
+  sorted as the phone sorts them.
+- `folder` is the video's `VideoRef.folder`, as for public. For a vault file that is the vault's
+  label, never a path. `uri`, `mediaId`, paths, `log`, `subs` and `sound` are never sent, as §8.4
+  says.
+- **Under DECOY:** exactly what the phone's own decoy private area shows, which is nothing:
+
+```json
+{"area":"private","rev":"<rev of the empty view>","generated":1765800000000,
+ "videos":[],"playlists":[],"edits":[],"folders":[]}
+```
+
+  This is byte for byte what a REAL scope gets when the private area is truly empty (except
+  `generated`). Both come from the **same build function**. Only the `Viewer` differs, and with
+  `Viewer(private = true, decoy = true)` the Store returns empty lists. DECOY therefore also reads
+  the media library, so it gets `503 busy` exactly when REAL would.
+
+**What counts as a private video** (`DeskSnapshot.collectPrivate(viewer, candidates, ...)`, a
+snapshot taken on the main Handler and encoded off it, as for public):
+
+1. Refs from `Store.all(viewer)` (the records whose key is in `privateKeys`).
+2. Local only: `content://` or `file:`. PC and share links (`isRemote`) are left out in v1.
+3. Not `Store.inBin(key)`.
+4. Readable now:
+   - a `file:` ref when its file exists with the ref's size (the vault, `VideoFiles.privateDir`,
+     `fromAppsDir`);
+   - a `content://` ref when its uri is in `MediaRepo.loadOrNull(context)`'s list. **This is how
+     hidden-in-place videos get in** (owner decision 4): they are still in shared storage and
+     still in MediaStore.
+   - An unreadable ref is left out of `videos`. A playlist or edit that names it keeps its mid,
+     which the client shows as missing.
+5. Edits: `Store.edits(viewer)`, the ones with any private part. Their public parts keep their
+   public mids.
+6. Playlists: `Store.playlists(viewer)`, the ones made private or with a private video, with every
+   entry kept as a mid.
+7. Sorted by key (videos) and id (playlists, edits), as for public.
+
+**`rev`** = `b64u(HMAC(midKey, ASCII("vbdesk-rev-private-v1") || UTF-8(videos, playlists, edits
+and folders JSON as sent)))`, cut to 22 characters (`DeskMath.rev(midKey, body, label)`). It
+differs from the public label, so a public and a private rev never match. The empty view always
+has the same rev for a given pairing, whether REAL-empty or DECOY.
+
+**The size cap** of §8.4 applies (`503 busy`).
+
+#### 8.10.2 Private mids, `/media` and `/thumb`
+
+A private video's mid uses the same `DeskMath.mid(midKey, key)` as a public one. One pairing has
+one mid namespace. Every `/media/{mid}` and `/thumb/{mid}` is resolved like this:
+
+1. In the device's public map and `isPublic(ref)` → served as §8.5 / §8.6.
+2. Else, when `scopes.state(fp, id) == REAL`, in the device's private map (from its last private
+   snapshot in this epoch, built now if there is none yet), and `Store.isPrivateNow(ref)` and not
+   `inBin` → served privately, exactly as §8.5 / §8.6 (same headers, ranges, HEAD, 416 and
+   `422 no_frame`). `touch(fp)`.
+3. Else → `404 not_found`, byte-identical to an unknown mid.
+
+Under DECOY step 2 never runs, so a private mid the person at the device learned some other way is
+a plain 404.
+
+- **Hidden-in-place videos** open through `ContentResolver.openFileDescriptor(uri, "r")` like any
+  gallery video. Vault files open as files. Both go through `PhoneLibrary.open`.
+- **The stream's check** (per chunk, cheap) is: the epoch is still the one it started under, and
+  on a Store change `Store.isPrivateNow(ref)` still holds. Otherwise the connection closes.
+- **Private thumbnails** are made like public ones (MediaStore's thumbnail for content URIs,
+  otherwise `Frames`) and kept only in `DeskThumbs`: memory, at most 16 MiB in all, keyed by
+  (device id, epoch, mid, atMs, w), dropped when the scope ends. Never written to disk, never in
+  `ThumbLoader`'s disk cache.
+
+### 8.11 `GET /v1/changes?since=<rev>&privateSince=<rev>&open=<0|1>`
+
+A long poll, so the device learns about changes and locks without polling the library.
+
+- `since` (required, may be empty) is the public rev the device holds. `privateSince` (optional,
+  default `""`) is its private rev. `open` (optional, default `0`) is `1` while the device thinks
+  it holds a scope. Any rev longer than 32 characters or outside `[A-Za-z0-9_-]`: `400 bad_request`.
+- **Answer:**
+
+```
+200 OK
+{"rev":"XVNLLxDcxLhlA0_aJB7rm9","privateRev":"","locked":true}
+```
+
+  - `rev` is the current public rev (as §8.4).
+  - `privateRev` is the current private rev under REAL or DECOY, and `""` otherwise.
+  - `locked` is `true` unless the scope is REAL or DECOY. PENDING counts as locked.
+- **Answers at once** when `rev != since`, or the scope is REAL or DECOY and
+  `privateRev != privateSince`, or `open == 1` and `locked`. Otherwise it waits until one of those
+  becomes true or a scope of this device ends, **at most 25 s**, then answers with the current
+  values.
+- **Rev suppression:** under DECOY `privateRev` is the empty view's constant, and under NONE or
+  PENDING it is `""`, so a private-only change wakes no one except a REAL scope. The public rev
+  never depends on private data (§8.4).
+- One waiting `/changes` per device. A second one makes the first answer at once with the current
+  values.
+- It never `touch`es the scope.
+- When the public view can't be built: `503 busy`, `Retry-After: 5`.
+- A phone without `changes` in `features`: the client polls `library` every 30 s, as in M2.
+
+### 8.12 What M3 adds outside `desk/`
+
+#### 8.12.1 `Privacy.classify`
+
+```kotlin
+enum class PinKind { REAL, DECOY, WRONG }
+
+/** Which PIN [pin] is, with no side effects: nothing opens, nothing is counted or noted. */
+fun classify(pin: String): PinKind
+```
+
+- **No side effects:** it doesn't change `unlocked`, `decoy`, `leftAt`, `PinAttempts`,
+  `Prefs.wrongPinTimes` or anything else, and doesn't read the `unlocked` getter (which may lock).
+- **Fixed cost:** it always computes both PBKDF2 hashes (20 000 iterations each). When no PIN or no
+  decoy is set, it hashes against a fixed dummy salt and compares with a dummy value. So the time
+  shows neither which PIN matched nor whether a decoy PIN exists.
+- An invalid PIN (not 4 to 8 digits) is `WRONG`, still after both hashes. No PIN set: always `WRONG`.
+- `REAL` wins if both would match (they can't: `setDecoyPin` refuses the real PIN).
+- `Privacy.open(pin)` keeps its behaviour, written as
+  `when (classify(pin)) { REAL -> unlock(); DECOY -> unlock(decoy = true); WRONG -> return false }`.
+
+#### 8.12.2 `PinAttempts`: the shared counter and backoff (`data/PinAttempts.kt`)
+
+**Today the phone has no attempt counter and no backoff.** The only record is the break-in log
+(`Prefs.wrongPinTimes`). M3 adds one counter that every PIN entry feeds:
+
+```kotlin
+object PinAttempts {
+    fun failed(now: Long)        // consecutive += 1, lastFailAt = now
+    fun succeeded()              // consecutive = 0
+    fun waitMs(now: Long): Long  // what a remote try must wait
+}
+```
+
+- In memory, in the phone's process.
+- The phone's `PinDialogs.askPin` calls `failed` on a wrong PIN (where it already appends to
+  `wrongPinTimes`) and `succeeded` on a correct one. So do the fingerprint/face unlock (`succeeded`)
+  and the desk `/unlock` (§8.8). The library search box's silent `Privacy.open(query)` does not
+  count, as it never logged.
+- **Backoff,** for remote tries only. With `f` consecutive failures from any source:
+
+| `f` | `waitMs` from `lastFailAt` |
+|---|---|
+| 0 to 2 | 0 |
+| 3, 4, 5, 6, 7, 8, 9 | 5 s, 10 s, 20 s, 40 s, 80 s, 160 s, 300 s |
+| 10 or more | 300 s, renewed on every try, until the PIN is entered correctly on the phone or a device |
+
+- **The phone's own PIN dialog keeps its behaviour:** no wait, the same "Wrong PIN" toast. Someone
+  holding the phone has already passed its keyguard. A PC or TV therefore never adds to the
+  phone's budget. It is the phone's mistakes that slow the devices down, not the other way round.
+
+#### 8.12.3 `Privacy.lock(cause)` and the chained hooks
+
+```kotlin
+enum class LockCause { AUTO, SCREEN_OFF, MANUAL, PIN_CHANGED }
+
+fun lock(cause: LockCause = LockCause.AUTO)
+/** Told after lockHook, on every lock (and on PIN changes), with why. */
+val lockHooks = java.util.concurrent.CopyOnWriteArrayList<(LockCause) -> Unit>()
+```
+
+- `lock()` still runs the existing `lockHook` first (`LibraryPanel.forgetPrivate`, set in `VBApp`),
+  then each of `lockHooks` (each in `runCatching`), then clears `unlocked`, `leftAt` and `decoy`, as
+  today.
+- **Call sites:**
+  - `MANUAL`: `NavBar.kt` (the lock button), `PrivateActivity.kt` (the "Lock now" button and the menu
+    lock), `QuickLock.kt` (flip, shake, panic).
+  - `SCREEN_OFF`: `VBApp.screenOff`.
+  - `AUTO` (the default): `Guard.stop`, the timer in the `unlocked` getter, `SettingsActivity`'s
+    backup unlock.
+- `setPin`, `setDecoyPin` and `clearDecoy` run `lockHooks` with `PIN_CHANGED`, without locking the
+  phone.
+- `DeskService.onCreate` adds the desk hook and `onDestroy` removes it. The hook does
+  `MANUAL → endAll(PHONE_LOCK)`, `SCREEN_OFF → endAll(SCREEN_OFF)` only when
+  `Prefs.deskLockOnScreenOff`, `PIN_CHANGED → endAll(PIN_CHANGED)`, and nothing for `AUTO`.
+- `Prefs.deskLockOnScreenOff`: a Boolean, default false, under Settings → Use on a PC: "Lock PCs
+  and TVs when the phone's screen turns off". It is in Reset to defaults.
+
+#### 8.12.4 Store `Viewer` overloads
+
+**No `Viewer` overloads exist yet.** The private-aware queries read the global `Privacy.decoy`
+(and `vaultFolders` also reads `Privacy.unlocked`). M3 adds the minimal pure ones, in `Store.kt`:
+
+```kotlin
+/** Who is looking: the phone's own screens, or a PC's or TV's private scope. */
+data class Viewer(val private: Boolean, val decoy: Boolean)
+
+@Synchronized fun all(v: Viewer): List<VideoRecord> =
+    if (v.private && v.decoy) emptyList() else records.values.filter { (it.ref.key in privateKeys) == v.private }
+@Synchronized fun edits(v: Viewer): List<Edit>          // edits(private, sourceUri = null)'s body with v
+@Synchronized fun playlists(v: Viewer): List<Playlist>  // playlists(private)'s body with v
+fun vaultFolders(v: Viewer): List<String>               // no Privacy.unlocked check; empty unless v.private && !v.decoy
+```
+
+The existing functions keep their signatures and **delegate**:
+
+- `all(private) = all(Viewer(private, Privacy.decoy))`, and the same for `edits(private)` without
+  `sourceUri` and for `playlists(private)`.
+- `edits(private, sourceUri)` with a `sourceUri` keeps its own body.
+- `vaultFolders() = if (!Privacy.unlocked) emptyList() else vaultFolders(Viewer(true, Privacy.decoy))`.
+  This keeps the getter's auto-lock side effect where it was.
+- `allClips`, `allTags`, `videoTags` and `fileInVaultFolder` are not needed by M3 and stay as they
+  are.
+
+`desk/` calls only the `Viewer` forms, with `Viewer(true, scope == DECOY)` for private and
+`Viewer(false, false)` for public (`Store.all(false)` already ignores the decoy).
+
+#### 8.12.5 Device kind, and the break-in log
+
+- `DeskPairing.Device` gains `kind` (`"pc"` or `"tv"`).
+  - `POST /v1/pair` takes an optional `"kind":"pc"|"tv"` (additive in v1). VB TV sends `"tv"` and VB
+    Desk sends `"pc"`.
+  - Records without it (paired before M3) are read as `"tv"` when the name starts with `"VB TV "`,
+    and as `"pc"` otherwise.
+  - The kind is only a label for the phone's screens. It grants nothing.
+- **Break-in log entry** for a WRONG `/unlock`:
+  - `Prefs.wrongPinTimes += now`, so the count and the dialog include it.
+  - New `Prefs.wrongPinFrom`: the last 20 `"<time>\t<label>"` lines, where `label` is
+    `"PC <name>"` or `"TV <name>"` (`DeskMath.cleanName`, tabs and newlines removed).
+  - `PrivateActivity`'s 🚨 dialog then shows that attempt as
+    `• 20 Dec 14:03 · PC VB Desk on DESKTOP-1: wrong PIN` (or `TV VB TV 1A2B: wrong PIN`). Phone
+    attempts keep their current line.
+  - It still never shows under the decoy PIN.
+  - Rate-limited, backed-off and malformed tries (steps 4 and 5) are not logged.
+
+### 8.13 Client duties
+
+**Both clients:**
+
+- **Memory only.** The private snapshot, names, thumbnails, mids and the private rev live in one
+  in-memory object (`PrivateMirror` on the PC, `TvSession.privateArea` on the TV).
+  - Nothing private is written to disk, prefs, a cache, a log, a crash report, a notification, a
+    window title, a URL other than the in-memory loopback one, or the clipboard.
+  - Thumbnails are decoded from `ByteArray`s. The PC sets `ImageIO.setUseCache(false)`.
+- **Wipe on lock.** When a scope ends for any reason (a local trigger, `locked:true` from
+  `/changes`, a `404` on a private route, losing the phone), in this order:
+  1. stop and release every private player;
+  2. close the private views;
+  3. zero the thumbnail byte arrays (`Arrays.fill`);
+  4. drop every reference to the mirror;
+  5. then send `POST /v1/lock` with the reason, best effort, if the phone didn't start it.
+- **Its own idle timer** of the `idleMs` it was given, counting user input and private playback,
+  ending with `reason:"idle"`.
+- **The PIN pad:** a custom digit pad (0 to 9, ⌫, OK), at most 8 digits, shown as dots. It is
+  never a text field, so there is no IME, no autofill, no undo history, no clipboard and no
+  spell-check learning. It is cleared on send, on cancel and when the window or activity loses
+  focus.
+- REAL and DECOY look the same on the client, because the client can't tell them apart.
+
+**VB Desk (Windows), in `desk/src/main/kotlin/app/videobrowser/desk/secure/`:**
+
+- **`SessionWatch`:**
+  - A message-only window (`HWND_MESSAGE`) on its own thread, made with JNA's `User32`, registered
+    with `Wtsapi32.WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)`.
+  - It locks on `WM_WTSSESSION_CHANGE` with `WTS_SESSION_LOCK` (7), `WTS_CONSOLE_DISCONNECT` (2),
+    `WTS_REMOTE_DISCONNECT` (4) or `WTS_SESSION_LOGOFF` (6) (reason `session`); on
+    `WM_POWERBROADCAST` / `PBT_APMSUSPEND` (reason `sleep`); and on `WM_QUERYENDSESSION` (reason
+    `quit`).
+  - **Polling fallback,** used when registration fails and always run alongside it, every 2 s:
+    - `OpenInputDesktop(0, false, DESKTOP_SWITCHDESKTOP)` returning null means locked (`session`).
+    - A wall-clock jump over the monotonic clock of more than 15 s means the PC slept (`sleep`).
+- **`CaptureGuard`:**
+  - `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE = 0x11)`, through a small JNA interface
+    on `user32`, on every top-level window, **before** the first private frame or name is drawn.
+    The HWND comes from the Compose window. vlcj's heavyweight child surfaces are covered by
+    their top-level window.
+  - If that fails (Windows before 10 2004), it uses `WDA_MONITOR` (1).
+  - If both fail, the private views show a banner "Screen capture can't be blocked on this
+    Windows".
+  - `WDA_NONE` again after the wipe.
+- **Titles:** every window is titled "VB Desk", always. Nothing goes to Recent, jump lists or
+  Windows notifications. libVLC private media gets `:no-media-library` and no recent list (§10).
+- **Crash dumps:**
+  - The launcher passes `-XX:-CreateCoredumpOnCrash -XX:-HeapDumpOnOutOfMemoryError
+    -XX:ErrorFile=NUL -XX:+DisableAttachMechanism`.
+  - At start the app calls `WerAddExcludedApplication(<its exe>, FALSE)` and
+    `SetErrorMode(SEM_NOGPFAULTERRORBOX)`.
+  - The app's own crash log keeps exception class names and stack frames only, never messages.
+
+**VB TV (`:tv`):**
+
+- Private screens are `SecureActivity` (`FLAG_SECURE`, already).
+- It locks with `reason:"stopped"` on:
+  - `onStop` of any activity while a scope is open (this covers the Home button and switching apps);
+  - `onUserLeaveHint`;
+  - `ACTION_SCREEN_OFF` (a receiver registered while a scope is open);
+  - and Back out of the private section.
+- **The PIN pad** is a 3 × 4 grid of focusable buttons for the D-pad. A remote's number keys
+  (`KEYCODE_0`..`KEYCODE_9`) also type. There is no `EditText` in the hierarchy, so the IME never
+  sees the PIN.
+- ExoPlayer reads private videos through `PhoneDataSource` with no cache, as it does for public
+  ones. No `Log` call carries a name or mid.
+- The Home screen's **🔒 Private** entry (now greyed out) opens the pad once `features` has
+  `private`.
+
+### 8.14 Tests M3 MUST add
+
+**Phone (`:app`):**
+
+- **`PrivacyClassifyTest`:**
+  - REAL, DECOY and WRONG.
+  - No decoy set; no PIN set; malformed PINs.
+  - No side effects: `unlocked`, `decoy`, the auto-lock timer, `PinAttempts` and `wrongPinTimes`
+    are all unchanged.
+  - Both hashes are computed on every call, counted through an internal test hook on the hasher.
+- **`PinAttemptsTest`:** the backoff table, the reset on success, and that phone and remote
+  failures share one count.
+- **Phone's own behaviour unchanged:**
+  - `PrivacyDialogsTest` (extended): a wrong PIN in `askPin` still toasts "Wrong PIN" with no delay
+    and appends to `wrongPinTimes`; `open` still unlocks REAL and DECOY as before.
+  - A new `StoreViewerTest`:
+    - With the phone locked, open, and open under the decoy PIN, the no-argument and Boolean forms
+      of `all`, `edits`, `playlists` and `vaultFolders` return what they returned before M3, on a
+      fixed fixture.
+    - The `Viewer` forms never change `Privacy` state, and work with the phone locked.
+    - `Viewer(true, decoy = true)` gives empty lists.
+  - A `LockCause` test:
+    - `lockHook` still runs once per `lock()`, before the state clears.
+    - `lockHooks` get the right cause from each call site.
+    - `AUTO` never ends a scope, `SCREEN_OFF` ends scopes only with the setting on, `MANUAL` and
+      `PIN_CHANGED` always do.
+- **`DeskScopesTest`** (plain JVM, fake clock):
+  - Every transition.
+  - One pending per device (null from `begin`).
+  - The 60 s window, with a late `confirm` failing.
+  - `idleMs = max(lockAfterMs, 60 s)` for 0, 1, 5 and 15 minutes.
+  - The 2 h cap even while touched.
+  - A new epoch on every start and end.
+  - Device id mismatch means NONE.
+  - Listeners fire once per end.
+  - The class takes no `Context` or `File`.
+- **`DeskServerTest`** (extended; a fake confirmer answers Allow, Deny or nothing at a set time):
+  - `/unlock`: 200 shape, 403 `wrong_pin`, 403 `not_confirmed` (deny, timeout, lock while
+    pending), 409, 429 (per-device limit and backoff, with the PIN **not** classified: the classify
+    counter doesn't move), 400, 401, 405, 411, 413, 503.
+  - `/lock`: 204 always (no scope, PENDING, REAL, empty body, bad body).
+  - **DECOY parity:** for `/unlock`, `library?area=private`, `/changes`, `HEAD`/`GET /media` and
+    `/thumb` of a private mid, compare DECOY with REAL over an **empty** private area:
+    - the status;
+    - the header names, order and values except `Date`;
+    - the body bytes except `generated`, `until` and `time`;
+    - the timing class: with the fake tap at T, both answer within T + 200 ms, and WRONG within
+      1 s to 3 s.
+  - Under NONE, PENDING and DECOY, a private mid's `/media` (GET and HEAD) and `/thumb` are
+    byte-identical to an unknown mid's 404, and `area=private` is byte-identical to `area=bogus`.
+  - Under REAL: a hidden-in-place `content://` video and a vault `file:` video both stream
+    (200, 206 ranges, 416, HEAD) and have thumbnails.
+  - Private streams are cut by `POST /v1/lock` from another connection, by
+    `Privacy.lock(MANUAL)`, by idle expiry and by `stop()`.
+  - The public library body and rev are the same before, during and after a REAL or DECOY scope,
+    and a private-only Store change moves neither the public rev nor (under DECOY or NONE)
+    `privateRev`.
+  - `/changes` wakes on a public change, on a private change under REAL only, on lock with
+    `open=1`, and at the (test-shortened) 25 s cap. A second waiter releases the first.
+  - The break-in log: a wrong PIN from a PC writes `wrongPinTimes` and `"PC <name>"` in
+    `wrongPinFrom`; from a TV, `"TV <name>"`. 429s and 400s write nothing.
+  - Forget, re-pair and `stop()` end the scope.
+  - `Privacy.unlocked` and `Privacy.decoy` are untouched by every desk call.
+- **`DeskSnapshotTest`** (extended):
+  - REAL includes hidden-in-place and vault videos with `vaultFolder` and `folders`, and leaves out
+    binned, remote and unreadable ones.
+  - DECOY gives empty lists with the same key order.
+  - REAL-empty and DECOY bodies are equal except `generated`.
+  - No `uri` or path appears.
+  - The private rev label differs from the public one.
+- **`DeskConfirmTest`** (Robolectric):
+  - The notification text has the device name only.
+  - The lock-screen public version has no name and no actions.
+  - The activity has no `showWhenLocked`, refuses while the keyguard is locked, and refuses old
+    tokens.
+  - Deny works without an unlock.
+- **Nothing on the phone's disk:** after an unlock, browse and lock cycle,
+  `noBackupFilesDir/desk/` holds only `devices.bin` (and `identity.crt` if used), and no new file
+  exists under `filesDir` or `cacheDir`.
+- `BackupRulesTest` still passes.
+
+**VB Desk (`desk/`):**
+
+- **`PhoneClientTest`** (with `StubPhone`):
+  - What the client does for each `/unlock` answer.
+  - A 75 s read timeout, and no automatic retry.
+  - The PIN `CharArray` and body buffer are zeroed after the write.
+  - The PIN never appears in captured log output.
+  - Cancel sends `/lock`.
+  - `locked:true` on `/changes` wipes within one poll.
+- **`PrivateMirrorTest`:**
+  - After unlock, fetch, thumbnails and lock, a listing of a temp `APPDATA`, `user.home` and
+    `java.io.tmpdir` is unchanged.
+  - The thumbnail arrays are zeroed.
+  - The mirror is null.
+- **`SessionWatchTest`:** a pure state machine fed WTS and power codes, plus the polling fallback's
+  inputs (input desktop null, a 16 s clock jump), with idle expiry.
+- **`CaptureGuardTest`:** a fake affinity function sees `0x11` before the first private draw, `1`
+  as the fallback, and `0` after the wipe.
+- **`PinPadTest`:** digits only, at most 8, ⌫, cleared on focus loss.
+- Window titles are always "VB Desk".
+
+**VB TV (`:tv`):**
+
+- **`TvPrivateTest`** (Robolectric):
+  - The pad has no `EditText`.
+  - `FLAG_SECURE` is on the private screens.
+  - `onStop`, `onUserLeaveHint` and screen-off each send `/lock` and wipe.
+  - DECOY and empty REAL render the same.
+- **`NothingOnDiskTest`** (extended) covers the private flow.
+- `FakePhone` gains the M3 routes.
+
 ## 9. Routes kept for later milestones
 
-None of these exist in M1. An M1 phone answers each with 404 `not_found` (the paths are not
-routed), and `features` does not list them.
+None of these exist in M1 to M3. Such a phone answers each with 404 `not_found` (the paths are not
+routed), and `features` does not list them. Each one keeps every rule of §8, and private writes
+are allowed only in a REAL scope (§8.7).
 
-### 9.1 `POST /v1/unlock` (M3, feature `private`)
-
-1. The body is `{"pin":"<4-8 digits>"}`. The desktop never stores the PIN and clears its char
-   array after sending.
-2. The phone runs `Privacy.classify(pin)`, a new function with no side effects that returns
-   REAL, DECOY or WRONG. It shares the attempt counter, the backoff and the break-in log with the
-   phone's own lock screen, so a PC adds no attempts to the phone's budget. `Privacy.check` and
-   `checkDecoy` are the building blocks, and `Privacy.open` is **not** called.
-3. WRONG: `403 wrong_pin` after the backoff.
-4. REAL or DECOY: the phone shows the **same** confirming prompt, a heads-up notification
-   "Open the private area on VB Desk on DESKTOP-1?" with Allow and Deny, open for 60 s. The
-   request waits for it, for up to 65 s.
-   - Allow: `200 {"scope":"private","until":<hard cap ms>}`. From then on, the device's
-     `area=private` requests and private mids work. DECOY makes the views empty.
-   - Deny or timeout: `403 not_confirmed`.
-
-   REAL and DECOY MUST NOT differ in status, prompt text, timing class or response shape.
-5. The scope ends:
-   - after `Prefs.lockAfterMs` idle (at least 1 minute on the desktop) and always after 2 hours,
-   - on `POST /v1/lock`,
-   - when the desktop reports that Windows locked or went to sleep,
-   - on Wi-Fi loss,
-   - and whenever the phone runs `Privacy.lock()`. `Privacy.lockHook` is chained, so a manual
-     lock, QuickLock or the NavBar lock all end it.
-
-   When it ends, private streams are cut and `/changes` carries `locked:true`. Phone screen-off
-   ends it only if a setting (off by default) says so.
-6. The private scope uses the Store `Viewer(private, decoy)` overloads, never the global
-   `Privacy.decoy` or `Privacy.unlocked`. **Hidden-in-place private videos stream through
-   `/media` like vault files** (decision 4), and their mids are computed the same way.
-
-### 9.2 The others
-
-- **`POST /v1/lock`** (M3): ends the device's private scope. 204.
-- **`GET /v1/changes?since=<rev>`** (M3): a long poll of 30 s or less that returns
-  `{"rev":…,"locked":bool}`. A rev moved only by private changes is hidden from sessions that are
-  not REAL.
 - **`POST /v1/ops`** (M4): a batch `{"baseRev":…,"ops":[…]}` for clips, marks, removals and
   playlists, applied through Store APIs. `409 conflict` when `baseRev` is stale. Edits arrive
   through `trySaveEdit` (M5), and `SaveEditResult.Rejected` reasons come back.
@@ -654,8 +1284,9 @@ routed), and `features` does not list them.
   - Never in any log: names, URIs or paths, folders, mids, `VideoRef.key`, PINs, codes, proofs,
     `midKey`, full fingerprints, request bodies or query strings.
   - Exceptions are logged by class name only.
-- **Phone's break-in log:** a wrong PIN from a PC (M3) is recorded as from "a PC" with the
-  device name, as phone attempts are.
+- **Phone's break-in log:** a wrong PIN from a PC or TV (M3) is recorded with the time, as phone
+  attempts are, and shown as "PC <name>: wrong PIN" or "TV <name>: wrong PIN" (§8.12.5). A PIN
+  is never logged anywhere.
 - **Desktop:**
   - The same rules apply to its own log file.
   - libVLC runs with logging off (`--quiet`, no file log), no media library, and no recent list,
@@ -685,7 +1316,9 @@ routed), and `features` does not list them.
 | Another app on the phone | No loopback or self-address peers. A client certificate is required. Bridge stays loopback-only with its own token, unchanged. |
 | Google cloud backup | Every domain is left out (decision 2). Desk files live in `noBackupFilesDir`, and Keystore-wrapped keys would be useless restored elsewhere. |
 | Someone who later takes the PC's disk | Nothing private is written: the mirror, names and thumbnails stay in RAM. The identity and pinned phones are DPAPI-sealed. Sealed `.vbv` renders only (M7). |
-| Screen capture or screen sharing on the PC | Private windows use `WDA_EXCLUDEFROMCAPTURE` (M3). |
+| Screen capture or screen sharing on the PC | Private windows use `WDA_EXCLUDEFROMCAPTURE` (M3, §8.13). On the TV, `FLAG_SECURE`. |
+| Someone who walks up to an open PC or TV later | The scope ends on idle (at least 1 minute), at 2 hours, on Windows lock or sleep, and when the TV app leaves the screen (§8.7, §8.13). |
+| Someone guessing PINs from a paired device | The phone's own counter and backoff (§8.12.2), 5 tries per minute, the break-in log, and the tap on the phone even for a right PIN. |
 | A LAN observer watching traffic | Sees only that TLS traffic flows between two LAN hosts, and how much. Content, names and mids are encrypted. |
 
 **Not covered (stated plainly):**
@@ -716,12 +1349,21 @@ routed), and `features` does not list them.
     sees `127.0.0.1` URLs.
   - The Videos grid, the player, and a wall of 1 to 12 tiles over public clips.
   - Nothing private exists yet. Any public cache on disk is optional and off by default.
-- **M3 (private area):**
-  - `/unlock` (PIN plus tap), `/lock`, `/changes`, REAL and DECOY scopes through Store `Viewer`
-    overloads (tests prove the phone's own behaviour is unchanged).
-  - Hidden-in-place streaming, rev suppression, and the lockHook chain.
-  - A memory-only mirror on the desktop, capture exclusion and the Windows lock hook.
-  - DECOY parity tests.
+- **M3 (private area, PC and TV), exactly as §8.7 to §8.14 say:**
+  - Phone:
+    - `DeskScopes` (NONE, PENDING, REAL, DECOY in memory; idle `max(lockAfterMs, 1 min)`, 2 h cap).
+    - `POST /v1/unlock` with `Privacy.classify`, the shared `PinAttempts` backoff and the
+      keyguard-gated Allow/Deny prompt.
+    - `POST /v1/lock` (always 204) and `GET /v1/changes` (25 s long poll, rev suppression).
+    - `library?area=private` with `folders` and `vaultFolder`; private mids and thumbnails only
+      under REAL; hidden-in-place videos streaming like vault files.
+    - `LockCause` with the chained `lockHooks`, the Store `Viewer` overloads, the device kind and
+      the break-in log entry.
+  - VB Desk: the memory-only `PrivateMirror`, the PIN pad, `SessionWatch` (WTS plus polling),
+    `CaptureGuard`, fixed window titles and no crash dumps.
+  - VB TV: the PIN pad, lock on stop, leave and screen off, and the private screens under
+    `FLAG_SECURE`.
+  - The §8.14 tests, including DECOY parity and the phone's own behaviour being unchanged.
 - **M4 to M8:** writes through `/ops` with baseRev, phone renders through `/jobs`, PC renders with
   sealed `.vbv` through `/filekey`, and `/catalog`. Each keeps every rule above, and private
   writes are allowed only in a REAL scope.
