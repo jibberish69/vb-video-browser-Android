@@ -53,7 +53,8 @@ object Store {
     ) {
         val message: String get() = buildString {
             append(reason)
-            if (partIndex != null) append(" (Part ${partIndex + 1}.)")
+            // A reason that already names its part says it once.
+            if (partIndex != null && !reason.startsWith("Part ${partIndex + 1} ")) append(" (Part ${partIndex + 1}.)")
         }
     }
 
@@ -63,6 +64,20 @@ object Store {
         data class Saved(val edit: Edit) : SaveEditResult
         data class Rejected(val problem: PersistenceProblem) : SaveEditResult
     }
+
+    /**
+     * ⏱ How far a part may end past the length recorded for its video and still be taken as ending
+     * at the video's real end. Gallery, vault and hidden-file lengths come from the file's header
+     * (often rounded down, or short of its longest track), while the player plays the tracks to
+     * their end: 1:37.000 listed, 1:37.290 played. B set at the player's end must save.
+     */
+    const val LENGTH_SLACK_MS = 1_500L
+
+    /**
+     * ⏱ Real lengths the player measured this run, by key (also for videos with no record, with
+     * watch history off): a record made later starts with it. Only ever raised.
+     */
+    private val measured = HashMap<String, Long>()
 
     /** Most recent failed load, restore, edit save, backup or disk write; safe for a UI explanation. */
     @Volatile var lastError: PersistenceProblem? = null
@@ -109,7 +124,24 @@ object Store {
         if (result !is CaptionAuthoring.Result.Invalid) return null
         val first = result.problems.first()
         val part = Regex("^parts\\[(\\d+)]").find(first.path)?.groupValues?.get(1)?.toIntOrNull()
-        return PersistenceProblem(ProblemKind.INVALID_EDIT, first.message, edit.id, part, first.path, first.code.name)
+        return PersistenceProblem(ProblemKind.INVALID_EDIT, plainReason(edit, first, part), edit.id, part, first.path, first.code.name)
+    }
+
+    /**
+     * ⏱ A part (or caption) past its video's end, said so the owner knows which one and what to do.
+     * Times only: an input failure never names the video. The validator's own words otherwise.
+     */
+    private fun plainReason(edit: Edit, problem: CaptionAuthoring.Problem, partIndex: Int?): String {
+        val p = partIndex?.let { edit.parts.getOrNull(it) } ?: return problem.message
+        val known = app.videobrowser.player.util.Format.exact(p.video.durationMs)
+        val fix = "Play that video once so VB Player can measure its full length, or set the end earlier, then try again."
+        return when (problem.code) {
+            CaptionAuthoring.Code.PART_SOURCE_BOUNDS ->
+                "Part ${partIndex + 1} ends at ${app.videobrowser.player.util.Format.exact(p.end)}, after the end of its video as VB Player knows it ($known). $fix"
+            CaptionAuthoring.Code.CUE_SOURCE_BOUNDS ->
+                "Part ${partIndex + 1} has a caption ending after the end of its video as VB Player knows it ($known). $fix"
+            else -> problem.message
+        }
     }
 
     /** Store owns the accepted lists, so callers cannot mutate them after validation. */
@@ -220,11 +252,13 @@ object Store {
     /** The record for a video, created if needed; keeps the newest uri/details. */
     @Synchronized
     fun touch(ref: VideoRef): VideoRecord {
-        val r = records.getOrPut(ref.key) { VideoRecord(ref) }
+        val r = records.getOrPut(ref.key) { VideoRecord(ref.copy(durationMs = maxOf(ref.durationMs, measured[ref.key] ?: 0L))) }
         if (r.ref != ref) {
             // Keep known details when the new reference lacks them (a link has no size or length).
+            // ⏱ A length is never lowered: the same key is the same file (name and size), and a longer
+            // one is the player's measure of what the gallery (or vault) lists a little short.
             r.ref = ref.copy(
-                durationMs = if (ref.durationMs > 0) ref.durationMs else r.ref.durationMs,
+                durationMs = maxOf(ref.durationMs, r.ref.durationMs),
                 width = if (ref.width > 0) ref.width else r.ref.width,
                 height = if (ref.height > 0) ref.height else r.ref.height,
             )
@@ -293,8 +327,68 @@ object Store {
         r.pos = if (finished) 0 else pos
         // Watched to the end: really played up to it (opening a ten-second video and leaving isn't that).
         if (finished && pos > 0 && pos >= durationMs * 9 / 10) r.done = System.currentTimeMillis()
-        if (durationMs > 0 && r.ref.durationMs <= 0) r.ref = r.ref.copy(durationMs = durationMs)
+        if (durationMs > r.ref.durationMs) r.ref = r.ref.copy(durationMs = durationMs)
         changed()
+    }
+
+    /**
+     * ⏱ The player has [ref] ready and plays it [realMs] long (its tracks' end, which a gallery,
+     * vault or hidden-file length can fall a little short of). The length recorded for it is raised
+     * to that, and so are the copies its timelines and playlists keep (same key), so a clip whose B
+     * is at the real end can go into a timeline. Never lowered: a player's length can be an
+     * estimate while it reads (a stream without an index), a part made on the longer length must
+     * stay valid, and a file that really changed has a new key (its size changed). No record is
+     * made for a video without one (watch history off): the length is kept for this run, for
+     * [mendLengths] and for a record made later. Call on the main thread.
+     */
+    fun learnLength(ref: VideoRef, realMs: Long) {
+        if (realMs <= 0 || builtIn(ref)) return
+        val key = ref.key
+        var any = false
+        synchronized(this) {
+            if (realMs > (measured[key] ?: 0L)) measured[key] = realMs
+            records[key]?.let { r -> if (realMs > r.ref.durationMs) { r.ref = r.ref.copy(durationMs = realMs); any = true } }
+            fun short(v: VideoRef) = v.key == key && v.durationMs in 1 until realMs
+            for ((id, e) in edits.entries.toList()) {
+                if (e.parts.none { short(it.video) }) continue
+                edits[id] = e.copy(parts = e.parts.map { p -> if (short(p.video)) p.copy(video = p.video.copy(durationMs = realMs)) else p })
+                any = true
+            }
+            for ((id, l) in playlists.entries.toList()) {
+                if (l.videos.none { short(it) }) continue
+                playlists[id] = l.copy(videos = l.videos.map { v -> if (short(v)) v.copy(durationMs = realMs) else v })
+                any = true
+            }
+        }
+        if (any) changed()
+    }
+
+    /** ⏱ The longest length known for [key]: its record's, or the player's this run. 0: none. */
+    @Synchronized
+    fun knownLength(key: String): Long = maxOf(records[key]?.ref?.durationMs ?: 0L, measured[key] ?: 0L)
+
+    /**
+     * ⏱ [e] with each part's copy of its video's length brought up to date before it is checked:
+     * raised to the longest length known for that video (its record, or the player's measure), and
+     * a part ending at most [LENGTH_SLACK_MS] past that is taken as ending at the video's real end
+     * (a header length rounded down; B set at the player's end). Only that recorded length changes,
+     * never a part's or caption's times. A
+     * part further past every known length is left for the check to refuse: nothing says the video
+     * is that long, and cutting the part short would change what the owner chose. Unknown lengths
+     * (0) stay unknown.
+     */
+    @Synchronized
+    fun mendLengths(e: Edit): Edit {
+        var any = false
+        val parts = e.parts.map { p ->
+            val have = p.video.durationMs
+            if (have <= 0) return@map p
+            val known = maxOf(have, knownLength(p.video.key))
+            // The part's end only: a caption is placed by hand, and one past every known end stays refused.
+            val length = if (p.end > known && p.end - known <= LENGTH_SLACK_MS) p.end else known
+            if (length > have) { any = true; p.copy(video = p.video.copy(durationMs = length)) } else p
+        }
+        return if (any) e.copy(parts = parts) else e
     }
 
     fun addView(ref: VideoRef) {
@@ -746,7 +840,8 @@ object Store {
         val saved: Edit
         synchronized(this) {
             blockedProblem?.let { lastError = it; return SaveEditResult.Rejected(it) }
-            val snapshot = freezeEdit(e)
+            // ⏱ A recorded length a fraction short of the real one is no reason to refuse a part.
+            val snapshot = freezeEdit(mendLengths(e))
             editProblem(snapshot)?.let { lastError = it; return SaveEditResult.Rejected(it) }
             // Later than any change before, even within the same millisecond, so "last changed first" holds.
             val stamp = maxOf(System.currentTimeMillis(), lastEditStamp + 1, (edits.values.maxOfOrNull { it.updated } ?: 0) + 1)
@@ -889,10 +984,16 @@ object Store {
             if (from.uri != to.uri) movedUris[from.uri] = to.uri
             val r = records.remove(from.key)
             val old = records[to.key]
+            // ⏱ The same bytes in a new place (renamed, into or out of the vault): what the player
+            // measured of them goes along, as the vault's or gallery's own length may be short of it.
+            val sameBytes = from.size > 0 && from.size == to.size
+            val heard = if (sameBytes) measured[from.key] ?: 0L else 0L
+            val dest = if (to.durationMs > 0 && heard > to.durationMs) to.copy(durationMs = heard) else to
+            if (heard > (measured[to.key] ?: 0L)) measured[to.key] = heard
             when {
-                r != null && old == null -> records[to.key] = r.also { it.ref = to }
-                old != null -> { old.ref = to; r?.let { absorb(old, it) } }
-                else -> records[to.key] = VideoRecord(to)
+                r != null && old == null -> records[to.key] = r.also { it.ref = dest }
+                old != null -> { old.ref = dest; r?.let { absorb(old, it) } }
+                else -> records[to.key] = VideoRecord(dest)
             }
             privateKeys.remove(from.key)
             if (private) privateKeys.add(to.key) else {
@@ -901,12 +1002,12 @@ object Store {
             }
             for ((id, e) in edits.entries.toList()) {
                 if (e.parts.none { it.video.key == from.key }) continue
-                edits[id] = e.copy(parts = e.parts.map { p -> if (p.video.key == from.key) p.copy(video = to) else p })
+                edits[id] = e.copy(parts = e.parts.map { p -> if (p.video.key == from.key) p.copy(video = dest) else p })
             }
             for ((id, p) in playlists.entries.toList()) {
                 if (p.videos.none { it.key == from.key }) continue
                 // Moved into the private area with one of its videos: it stays there.
-                playlists[id] = p.copy(videos = p.videos.map { v -> if (v.key == from.key) to else v }.distinctBy { it.key }, private = p.private || private)
+                playlists[id] = p.copy(videos = p.videos.map { v -> if (v.key == from.key) dest else v }.distinctBy { it.key }, private = p.private || private)
             }
         }
         relocateHook?.let { h -> main.post { runCatching { h(from, to, private) } } }
@@ -1097,6 +1198,7 @@ object Store {
         binAt.clear()
         movedKeys.clear()
         movedUris.clear()
+        measured.clear()
         lastLibrary = null
         lastEditStamp = 0L
         blockedProblem = null

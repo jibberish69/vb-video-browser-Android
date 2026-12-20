@@ -2632,6 +2632,11 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             buffering.visibility = if (state == Player.STATE_BUFFERING) VISIBLE else GONE
             if (state == Player.STATE_READY) {
                 message.visibility = GONE
+                // ⏱ The real length, now the player knows it: a gallery, vault or hidden-file length
+                // a little short of it is raised (never lowered), with the timelines' copies.
+                if (mode == Mode.NORMAL && !player.isCurrentMediaItemLive) ref?.let { r ->
+                    player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { Store.learnLength(r, it) }
+                }
                 // 🌙 The sound session is known by now (Media3 may never report a change of it).
                 applyNight()
                 if (!readyTold) { readyTold = true; host.onVideoReady(this@VideoTile) }

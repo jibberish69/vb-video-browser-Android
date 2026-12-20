@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("⏱", "Clips that end at the very end of a video save again. Some phones list a video a fraction of a second shorter than it plays, so a clip with B at the end, put in a timeline or 🧩 Build, was refused with \"the part ends after its known source duration\". VB Player now goes by the length the player measures. A part that really ends past its video says which one and what to do, and nothing refused stays behind in the timeline."),
         Line("✂", "The clip tools open straight on marking: A, B and ★ Save clip are all in view, with the strip of pictures under them. ✂ Mark, ▤ Saved and 🧩 Build are at the bottom, and the top is one small row. The compact bar, and setting where a video really starts and ends (✂ Trim the video or keep its Main part), are in the clip tools' ⋮; it no longer asks by itself."),
         Line("📺", "Watch on a TV: Settings → 🖥 Desktop access lets VB TV on a Fire TV or Android TV (and soon the VB Desk app on a PC) stream your public videos and clips over home Wi-Fi. Off until you turn it on; pairing takes a one-time code; nothing private is sent."),
         Line("☁", "Nothing of VB Player's goes into Google's cloud backup any more. Keep your own backups with 💾 Save a backup."),

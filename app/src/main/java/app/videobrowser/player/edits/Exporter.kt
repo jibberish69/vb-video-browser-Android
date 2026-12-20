@@ -207,9 +207,20 @@ class Exporter(private val context: Context) : Maker {
     private fun prepareSources(accepted: AcceptedRender): Map<String, SourceInfo> {
         val e = accepted.edit
         val uris = e.parts.map { it.video.uri } + listOfNotNull(e.layers.music.takeIf { it.isNotBlank() })
-        val sources = uris.distinct().associateWith { uri ->
+        val read = uris.distinct().associateWith { uri ->
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             readSource(context, uri).also { require(it.durationMs > 0) { "The source has no readable duration" } }
+        }
+        // ⏱ The file's header length can be a little short of what the player plays (1:37.000 read,
+        // 1:37.290 played): a part ending in that last stretch, or within what the player measured,
+        // ends at the video's real end, so that is its length here (as Store.mendLengths saves it).
+        val byUri = e.parts.groupBy { it.video.uri }
+        val sources = read.mapValues { (uri, info) ->
+            val parts = byUri[uri] ?: return@mapValues info
+            val reach = parts.maxOf { it.end }
+            val measured = parts.maxOf { app.videobrowser.player.data.Store.knownLength(it.video.key) }
+            if (reach > info.durationMs && (reach - info.durationMs <= app.videobrowser.player.data.Store.LENGTH_SLACK_MS || reach <= measured))
+                info.copy(durationMs = reach) else info
         }
         accepted.validateSourceDurations(sources.mapValues { it.value.durationMs })
         return sources
