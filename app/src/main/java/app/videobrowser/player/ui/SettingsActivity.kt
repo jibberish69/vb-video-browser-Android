@@ -480,7 +480,7 @@ class SettingsActivity : VBActivity() {
         }
 
         section("🖥 Desktop access")
-        deskSwitch = toggle("🖥 Desktop access", "VB TV on a Fire TV or Android TV, or VB Desk on a Windows PC, on the same Wi-Fi sees this phone's public videos, clips, edits and playlists, as the library shows them. Private videos never go to it. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
+        deskSwitch = toggle("🖥 Desktop access", "VB TV on a Fire TV or Android TV, or VB Desk on a Windows PC, on the same Wi-Fi sees this phone's public videos, clips, edits and playlists, as the library shows them. The private area opens on it only with your PIN typed there and a tap on Allow on this phone, and only on your home Wi-Fi. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
             if (deskSyncing) return@toggle
             if (on && !DeskDialogs.phoneUnlocked(this)) {
                 android.widget.Toast.makeText(this, "Unlock the phone first", android.widget.Toast.LENGTH_SHORT).show()
@@ -501,6 +501,11 @@ class SettingsActivity : VBActivity() {
         }
         if (pcs.isNotEmpty()) add(pill("Forget all PCs and make a new key") { DeskDialogs.forgetAll(this) { build() } },
             "forget all pcs new key desktop", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        toggle("🔒 Lock PCs and TVs when the phone's screen turns off", "A PC or TV opens the private area with your PIN and a tap on Allow here. It closes again after a while unused, when you lock the private area on the phone, and (with this on) when the phone's screen turns off.", Prefs.deskLockOnScreenOff) {
+            Prefs.deskLockOnScreenOff = it
+        }
+        if (!androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled())
+            add(text("Allow notifications to answer your PCs and TVs", 12f, R.color.muted).apply { setPadding(0, dp(4), 0, 0) }, "notifications pc tv private allow")
 
         section("💡 Help and tips")
         add(text("Any time: tap ? on a screen to see what its buttons do. In the player it's next to ♡ on the first video, and in ⋯ → 💡 What the buttons do.", 13f, R.color.muted), "help tips question mark buttons")

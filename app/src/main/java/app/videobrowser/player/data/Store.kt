@@ -639,9 +639,12 @@ object Store {
     fun isPrivatePlaylist(p: Playlist): Boolean = p.private || p.videos.any { it.key in privateKeys }
 
     /** Playlists of ordinary videos, or (private = true) the private ones; last changed first. */
+    fun playlists(private: Boolean = false): List<Playlist> = playlists(Viewer(private, Privacy.decoy))
+
+    /** [playlists] for whoever is looking ([v]), never reading the phone's own lock. */
     @Synchronized
-    fun playlists(private: Boolean = false): List<Playlist> = if (private && Privacy.decoy) emptyList() else
-        playlists.values.filter { isPrivatePlaylist(it) == private }.sortedWith(compareByDescending<Playlist> { it.updated }.thenByDescending { it.created })
+    fun playlists(v: Viewer): List<Playlist> = if (v.private && v.decoy) emptyList() else
+        playlists.values.filter { isPrivatePlaylist(it) == v.private }.sortedWith(compareByDescending<Playlist> { it.updated }.thenByDescending { it.created })
 
     @Synchronized
     fun playlist(id: String): Playlist? = playlists[id]
@@ -709,21 +712,27 @@ object Store {
     fun isPrivateEdit(e: Edit): Boolean = e.parts.any { it.video.key in privateKeys }
 
     /** Edits of normal videos, or (private = true) the ones with a private video; last changed first. */
+    fun edits(private: Boolean = false, sourceUri: String? = null): List<Edit> =
+        if (sourceUri == null) edits(Viewer(private, Privacy.decoy)) else editsFrom(private, sourceUri)
+
+    /** [edits] for whoever is looking ([v]), never reading the phone's own lock. */
     @Synchronized
-    fun edits(private: Boolean = false, sourceUri: String? = null): List<Edit> {
+    fun edits(v: Viewer): List<Edit> = if (v.private && v.decoy) emptyList() else
+        edits.values.filter { isPrivateEdit(it) == v.private }.sortedWith(compareByDescending<Edit> { it.updated }.thenByDescending { it.created })
+
+    @Synchronized
+    private fun editsFrom(private: Boolean, sourceUri: String): List<Edit> {
         if (private && Privacy.decoy) return emptyList()
         val visible = edits.values.filter { isPrivateEdit(it) == private }
         var result = visible
-        if (sourceUri != null) {
-            // If playback renewed a PC link, the edit has followed it to its new address.
-            var uri: String = sourceUri
-            val visited = mutableSetOf(uri)
-            do {
-                result = visible.filter { edit -> edit.parts.any { it.video.uri == uri } }
-                if (result.isNotEmpty()) break
-                uri = movedUris[uri] ?: break
-            } while (visited.add(uri))
-        }
+        // If playback renewed a PC link, the edit has followed it to its new address.
+        var uri: String = sourceUri
+        val visited = mutableSetOf(uri)
+        do {
+            result = visible.filter { edit -> edit.parts.any { it.video.uri == uri } }
+            if (result.isNotEmpty()) break
+            uri = movedUris[uri] ?: break
+        } while (visited.add(uri))
         return result.sortedWith(compareByDescending<Edit> { it.updated }.thenByDescending { it.created })
     }
 
@@ -779,9 +788,19 @@ object Store {
             .groupingBy { it }.eachCount().toList().sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
 
     /** Records of normal videos, or (private = true) only of private ones. */
+    fun all(private: Boolean = false): List<VideoRecord> = all(Viewer(private, Privacy.decoy))
+
+    /**
+     * 👀 Who is looking: the phone's own screens, or a PC's or TV's private scope (docs/DESK.md
+     * §8.12.4). The [Viewer] forms never read or change [Privacy]'s state; under the 🎭 decoy PIN
+     * the private area looks empty.
+     */
+    data class Viewer(val private: Boolean, val decoy: Boolean)
+
+    /** [all] for whoever is looking ([v]), never reading the phone's own lock. */
     @Synchronized
-    fun all(private: Boolean = false): List<VideoRecord> =
-        if (private && Privacy.decoy) emptyList() else records.values.filter { (it.ref.key in privateKeys) == private }
+    fun all(v: Viewer): List<VideoRecord> =
+        if (v.private && v.decoy) emptyList() else records.values.filter { (it.ref.key in privateKeys) == v.private }
 
     @Synchronized
     fun isPrivate(key: String) = key in privateKeys
@@ -854,8 +873,11 @@ object Store {
         HashSet(bin.keys), HashMap(movedKeys), HashMap(movedUris),
     )
 
-    fun vaultFolders(): List<String> = synchronized(this) {
-        if (!Privacy.unlocked || Privacy.decoy) emptyList()
+    fun vaultFolders(): List<String> = if (!Privacy.unlocked) emptyList() else vaultFolders(Viewer(true, Privacy.decoy))
+
+    /** The private area's folders as [v] sees them: none unless it's the real private area. */
+    fun vaultFolders(v: Viewer): List<String> = synchronized(this) {
+        if (!v.private || v.decoy) emptyList()
         else privateKeys.mapNotNull { records[it]?.vaultFolder?.takeIf(String::isNotBlank) }.distinct().sortedBy { it.lowercase() }
     }
 

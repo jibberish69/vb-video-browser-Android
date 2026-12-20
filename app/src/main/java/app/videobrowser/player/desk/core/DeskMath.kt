@@ -131,8 +131,40 @@ object DeskMath {
         s.length == MID_LENGTH && s.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
 
     /** The public library's version: moves only when what's sent moves. */
-    fun rev(midKey: ByteArray, body: String): String =
-        b64u(hmac(midKey, "vbdesk-rev-v1".toByteArray(Charsets.US_ASCII), body.toByteArray(Charsets.UTF_8))).take(MID_LENGTH)
+    fun rev(midKey: ByteArray, body: String): String = rev(midKey, body, REV_PUBLIC)
+
+    /** A library's version under its own [label], so a public and a private one never match. */
+    fun rev(midKey: ByteArray, body: String, label: String): String =
+        b64u(hmac(midKey, label.toByteArray(Charsets.US_ASCII), body.toByteArray(Charsets.UTF_8))).take(MID_LENGTH)
+
+    const val REV_PUBLIC = "vbdesk-rev-v1"
+    const val REV_PRIVATE = "vbdesk-rev-private-v1"
+
+    /** A rev as a client sends it back: at most 32 characters of base64url (empty allowed). */
+    fun validRev(s: String): Boolean =
+        s.length <= 32 && s.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+
+    /* ---------- 🔒 the private area (M3) ---------- */
+
+    /** A private scope lasts at most this long, however busy the device is. */
+    const val SCOPE_CAP_MS = 7_200_000L
+    /** How long the phone waits for its owner's tap on Allow. */
+    const val CONFIRM_MS = 60_000L
+    /** A device's private scope ends after at least this long unused. */
+    const val MIN_IDLE_MS = 60_000L
+    /** A wrong PIN is answered no sooner than this after its request was read. */
+    const val WRONG_PIN_MS = 1_000L
+    /** The longest a `/v1/changes` waits before answering anyway. */
+    const val CHANGES_WAIT_MS = 25_000L
+    /** `/v1/unlock` tries per minute from one device, and from all of them. */
+    const val UNLOCKS_PER_DEVICE = 5
+    const val UNLOCKS_ALL = 10
+    /** Private pictures kept in memory, in all. */
+    const val MAX_PRIVATE_THUMB_CACHE = 16 * 1024 * 1024
+    /** A private stream notes it's in use at most this often. */
+    const val STREAM_TOUCH_MS = 10_000L
+    /** A PIN as `/v1/unlock` takes it: 4 to 8 ASCII digits. */
+    fun validPin(pin: String): Boolean = pin.length in 4..8 && pin.all { it in '0'..'9' }
 
     /* ---------- 📶 addresses ---------- */
 

@@ -43,6 +43,8 @@ class DeskService : Service() {
         private const val CHANNEL = "desk"
         private const val NOTE = 39418
         const val ACTION_STOP = "app.videobrowser.player.desk.STOP"
+        /** 🔒 The notification's Lock: every PC's and TV's private area closes. */
+        const val ACTION_LOCK = "app.videobrowser.player.desk.LOCK"
         /** Android's own (hidden) names for the hotspot and tethering broadcasts, both sticky. */
         private const val ACTION_AP = "android.net.wifi.WIFI_AP_STATE_CHANGED"
         private const val ACTION_TETHER = "android.net.conn.TETHER_STATE_CHANGED"
@@ -75,12 +77,23 @@ class DeskService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    /** 🔒 Which PC or TV has the private area open: memory only, kept while the service runs (across rebinds). */
+    private val scopes = DeskScopes(lockAfterMs = { if (Prefs.ready) Prefs.lockAfterMs else 0L })
+    private lateinit var confirm: DeskConfirm
+    /** The phone's own lock: its lock button, quick lock and PIN changes (and screen off, when set) close devices' private areas. */
+    private val phoneLock = DeskScopes.phoneLockHook(scopes) { Prefs.ready && Prefs.deskLockOnScreenOff }
+    private val scopesChanged: () -> Unit = { main.post { if (running) runCatching { getSystemService(NotificationManager::class.java).notify(NOTE, note()) } } }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
         Store.init(this)
+        confirm = DeskConfirm(this, scopes)
+        DeskConfirm.current = confirm
+        app.videobrowser.player.data.Privacy.lockHooks += phoneLock
+        scopes.changeListeners += scopesChanged
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Desktop access", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "While VB Desk on your PC can reach this phone"
@@ -94,6 +107,7 @@ class DeskService : Service() {
         if (Build.VERSION.SDK_INT >= 29) startForeground(NOTE, note(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         else startForeground(NOTE, note())
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_LOCK) { scopes.endAll(EndReason.PHONE_LOCK); if (!running) stopSelf(); return START_NOT_STICKY }
         if (!running) {
             running = true
             set(null, "Waiting for Wi-Fi…")
@@ -106,14 +120,24 @@ class DeskService : Service() {
     private fun note(): Notification {
         val stop = PendingIntent.getService(this, 1, Intent(this, DeskService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 2, Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, CHANNEL)
+        val title = "VB Player is open to your PCs on Wi-Fi"
+        // The same line for the real private area and the decoy's.
+        val openOn = scopes.open().mapNotNull { fp -> runCatching { DeskPairing.get(this).byFingerprint(fp)?.label }.getOrNull() }
+        val public = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_grid).setContentTitle(title).build()
+        val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_grid)
-            .setContentTitle("VB Player is open to your PCs on Wi-Fi")
-            .setContentText("Public videos only. Tap Stop to close it.")
+            .setContentTitle(title)
+            .setContentText(DeskScopes.noteLine(openOn) ?: "Public videos only. Tap Stop to close it.")
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(0, "Stop", stop)
-            .build()
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
+        if (openOn.isNotEmpty()) {
+            val lock = PendingIntent.getService(this, 3, Intent(this, DeskService::class.java).setAction(ACTION_LOCK), PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(0, "Lock", lock)
+        }
+        return b.addAction(0, "Stop", stop).build()
     }
 
     /**
@@ -174,7 +198,7 @@ class DeskService : Service() {
         main.post { hold(false) }
         if (net == null || addr == null) { set(null, waiting); return }
         val s = try {
-            DeskServer(DeskIdentity.get(this), DeskPairing.get(this), PhoneLibrary(this))
+            DeskServer(DeskIdentity.get(this), DeskPairing.get(this), PhoneLibrary(this), scopes = scopes, confirmer = confirm)
         } catch (e: Exception) {
             fail("Couldn't start (${e.javaClass.simpleName})"); return
         }
@@ -231,6 +255,10 @@ class DeskService : Service() {
 
     override fun onDestroy() {
         running = false
+        app.videobrowser.player.data.Privacy.lockHooks -= phoneLock
+        scopes.changeListeners -= scopesChanged
+        scopes.endAll(EndReason.STOPPED)
+        if (DeskConfirm.current === confirm) DeskConfirm.current = null
         callback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
         callback = null
         sharingReceiver?.let { r -> runCatching { unregisterReceiver(r) } }

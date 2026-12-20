@@ -85,7 +85,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             setBackgroundColor(color(R.color.bg))
             addView(iconButton(R.drawable.ic_back, "Leave the private area") { finish() })
             addView(text("🔒 Private", 17f, R.color.text, bold = true), lp(0, WRAP, 1f))
-            addView(iconButton(R.drawable.ic_lock, "Lock now") { Privacy.lock(); finish() })
+            addView(iconButton(R.drawable.ic_lock, "Lock now") { Privacy.lock(app.videobrowser.player.data.LockCause.MANUAL); finish() })
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -125,7 +125,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                 Prefs.wrongPinSeen = System.currentTimeMillis()
                 androidx.appcompat.app.AlertDialog.Builder(this)
                     .setTitle("🚨 Wrong PIN tried ${fresh.size} time${if (fresh.size == 1) "" else "s"}")
-                    .setMessage("Someone typed a wrong PIN at the private area's lock since you were last here:\n\n" + fresh.takeLast(8).joinToString("\n") { "• " + app.videobrowser.player.util.Format.date(it) + " " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it)) })
+                    .setMessage("Someone typed a wrong PIN at the private area's lock since you were last here:\n\n" + fresh.takeLast(8).let { shown -> val from = app.videobrowser.player.data.BreakInLog.from(Prefs.wrongPinFrom); shown.joinToString("\n") { app.videobrowser.player.data.BreakInLog.line(it, app.videobrowser.player.util.Format.date(it), java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it)), from) } })
                     .setPositiveButton("OK", null)
                     .show()
             }
@@ -281,7 +281,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                     10 -> startActivity(app.videobrowser.player.edits.JobsActivity.intent(this@PrivateActivity, private = true))
                     // The current PIN first, even in here: open with the 🎭 decoy PIN, nobody may set a real one.
                     5 -> PinDialogs.changePin(this@PrivateActivity)
-                    6 -> { Privacy.lock(); finish() }
+                    6 -> { Privacy.lock(app.videobrowser.player.data.LockCause.MANUAL); finish() }
                     8 -> Help.show(this@PrivateActivity, "private", tutorials = false)
                 }
                 true

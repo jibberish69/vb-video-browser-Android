@@ -111,9 +111,10 @@ object PinDialogs {
             .setTitle("Private area")
             .setView(box(context, a))
             .setPositiveButton("Open") { _, _ ->
-                if (Privacy.open(a.text.toString())) onOk()
+                if (Privacy.open(a.text.toString())) { app.videobrowser.player.data.PinAttempts.succeeded(); onOk() }
                 else {
-                    // 🚨 Noted, for the owner to see next time the private area really opens.
+                    // 🚨 Noted, for the owner to see next time the private area really opens; and counted, so PCs and TVs wait.
+                    if (a.text.isNotEmpty()) app.videobrowser.player.data.PinAttempts.failed(System.currentTimeMillis())
                     if (a.text.isNotEmpty() && app.videobrowser.player.data.Prefs.ready) app.videobrowser.player.data.Prefs.wrongPinTimes = app.videobrowser.player.data.Prefs.wrongPinTimes + System.currentTimeMillis()
                     Toast.makeText(context, "Wrong PIN", Toast.LENGTH_SHORT).show()
                 }

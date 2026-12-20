@@ -1,0 +1,222 @@
+package app.videobrowser.player.desk
+
+import app.videobrowser.player.data.LockCause
+import app.videobrowser.player.data.PinKind
+import java.security.SecureRandom
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+
+enum class ScopeState { NONE, PENDING, REAL, DECOY }
+
+/** Why a scope ended. Internal only: a device just sees `locked:true`, and none of these is ever logged. */
+enum class EndReason { IDLE, CAP, CLIENT, PHONE_LOCK, SCREEN_OFF, PIN_CHANGED, UNPAIRED, STOPPED, REPLACED, DENIED, TIMEOUT }
+
+/** One device's private scope as seen from outside (never its PIN kind while it's PENDING). */
+class Scope(
+    val state: ScopeState,
+    val deviceId: String,
+    /** A new random 63-bit number each time a scope starts or ends. */
+    val epoch: Long,
+    /** When Allow was tapped (REAL, DECOY); when the request came (PENDING). */
+    val startedAt: Long,
+    val lastUsed: Long,
+    /** How long unused it may stay open, fixed when it started. */
+    val idleMs: Long,
+)
+
+/**
+ * 🔒 Which paired PC or TV has the private area open (docs/DESK.md §8.7): NONE, PENDING (the PIN
+ * was right, the phone's owner hasn't tapped Allow yet), REAL or DECOY. Memory only, never written
+ * anywhere: a restart means every device is back to NONE. Keyed by the device's fingerprint, and
+ * only in scope while the device id it was opened for still matches (paired again means NONE).
+ *
+ * Plain Kotlin with its own [clock], so tests drive it. It never touches the phone's own
+ * `Privacy` state.
+ */
+class DeskScopes(
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** The ⚙ Lock timer: a device gets at least [DeskMath.MIN_IDLE_MS] of it. */
+    private val lockAfterMs: () -> Long = { 0L },
+    val confirmMs: Long = DeskMath.CONFIRM_MS,
+    val capMs: Long = DeskMath.SCOPE_CAP_MS,
+    private val rnd: SecureRandom = SecureRandom(),
+) {
+    /** A request waiting for the owner's tap. [token] goes in the phone's notification. */
+    class Pending internal constructor(val token: ByteArray, val deadline: Long) {
+        internal val decided = CountDownLatch(1)
+        /** Waits (real time) until it's allowed, denied, timed out or ended; true when it was decided in time. */
+        fun await(ms: Long): Boolean = decided.await(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    private class Entry(
+        var state: ScopeState, val deviceId: String, var epoch: Long, var startedAt: Long, var lastUsed: Long,
+        var idleMs: Long, val kind: PinKind?, val pending: Pending?,
+    )
+
+    private val scopes = HashMap<String, Entry>()
+
+    /** Told (after the lock is let go) on every end: the server cuts streams and wakes `/changes`. */
+    val listeners = CopyOnWriteArrayList<(fp: String, epoch: Long, why: EndReason) -> Unit>()
+    /** Told on every change at all (a scope opened too): the phone's notification redraws. */
+    val changeListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    private class Ended(val fp: String, val epoch: Long, val why: EndReason)
+
+    private fun newEpoch(): Long = rnd.nextLong() ushr 1
+
+    fun idleMs(): Long = maxOf(lockAfterMs(), DeskMath.MIN_IDLE_MS)
+
+    /** Under the lock: takes away what has run out, noting each end in [out]. */
+    private fun expire(fp: String, e: Entry, now: Long, out: MutableList<Ended>) {
+        val why = when (e.state) {
+            ScopeState.PENDING -> if (now - e.startedAt >= confirmMs) EndReason.TIMEOUT else null
+            ScopeState.REAL, ScopeState.DECOY -> when {
+                now - e.startedAt >= capMs -> EndReason.CAP
+                now - e.lastUsed >= e.idleMs -> EndReason.IDLE
+                else -> null
+            }
+            ScopeState.NONE -> null
+        } ?: return
+        endLocked(fp, why, out)
+    }
+
+    private fun endLocked(fp: String, why: EndReason, out: MutableList<Ended>) {
+        val e = scopes.remove(fp) ?: return
+        e.pending?.decided?.countDown()
+        out += Ended(fp, newEpoch(), why)
+    }
+
+    private fun tell(ended: List<Ended>, changed: Boolean = ended.isNotEmpty()) {
+        for (x in ended) listeners.forEach { l -> runCatching { l(x.fp, x.epoch, x.why) } }
+        if (changed) changeListeners.forEach { l -> runCatching { l() } }
+    }
+
+    private inline fun <T> locked(changed: Boolean = false, block: (MutableList<Ended>) -> T): T {
+        val out = ArrayList<Ended>()
+        val r = synchronized(this) { block(out) }
+        tell(out, changed || out.isNotEmpty())
+        return r
+    }
+
+    /** The state of [fp]'s scope for [deviceId], what has run out taken away first. */
+    fun state(fp: String, deviceId: String): ScopeState = scope(fp, deviceId)?.state ?: ScopeState.NONE
+
+    /** [fp]'s scope for [deviceId], or null for NONE. */
+    fun scope(fp: String, deviceId: String): Scope? = locked { out ->
+        val e = scopes[fp] ?: return@locked null
+        expire(fp, e, clock(), out)
+        val now = scopes[fp]?.takeIf { it.deviceId == deviceId } ?: return@locked null
+        Scope(now.state, now.deviceId, now.epoch, now.startedAt, now.lastUsed, now.idleMs)
+    }
+
+    /**
+     * A right PIN of [kind] from [fp]: its open scope ends (REPLACED) and it waits for the owner's
+     * tap. Null when it already waits.
+     */
+    fun begin(fp: String, deviceId: String, kind: PinKind): Pending? {
+        require(kind != PinKind.WRONG)
+        return locked(changed = true) { out ->
+            val now = clock()
+            scopes[fp]?.let { expire(fp, it, now, out) }
+            val old = scopes[fp]
+            if (old != null && old.state == ScopeState.PENDING) return@locked null
+            if (old != null) endLocked(fp, EndReason.REPLACED, out)
+            val p = Pending(ByteArray(16).also { rnd.nextBytes(it) }, now + confirmMs)
+            scopes[fp] = Entry(ScopeState.PENDING, deviceId, newEpoch(), now, now, 0L, kind, p)
+            p
+        }
+    }
+
+    /** The owner tapped Allow for [token]: PENDING turns REAL or DECOY. False when unknown or too late. */
+    fun confirm(token: ByteArray?): Boolean = locked(changed = true) { out ->
+        val now = clock()
+        val (fp, e) = byToken(token) ?: return@locked false
+        expire(fp, e, now, out)
+        if (scopes[fp] !== e) return@locked false
+        e.state = if (e.kind == PinKind.DECOY) ScopeState.DECOY else ScopeState.REAL
+        e.epoch = newEpoch()
+        e.startedAt = now; e.lastUsed = now; e.idleMs = idleMs()
+        // A new entry without the token: it can't be confirmed twice.
+        scopes[fp] = Entry(e.state, e.deviceId, e.epoch, e.startedAt, e.lastUsed, e.idleMs, e.kind, null)
+        e.pending?.decided?.countDown()
+        true
+    }
+
+    /** The owner tapped Deny (or the request ran out): PENDING → NONE. */
+    fun deny(token: ByteArray?, why: EndReason = EndReason.DENIED): Boolean = locked { out ->
+        val (fp, _) = byToken(token) ?: return@locked false
+        endLocked(fp, why, out)
+        true
+    }
+
+    /** Is [token] a request still waiting (for the confirming screen)? */
+    fun waiting(token: ByteArray?): Boolean = locked { out ->
+        val (fp, e) = byToken(token) ?: return@locked false
+        expire(fp, e, clock(), out)
+        scopes[fp] === e
+    }
+
+    /** Constant time over every waiting token. */
+    private fun byToken(token: ByteArray?): Pair<String, Entry>? {
+        if (token == null || token.size != 16) return null
+        var hit: Pair<String, Entry>? = null
+        for ((fp, e) in scopes) {
+            val p = e.pending ?: continue
+            if (e.state == ScopeState.PENDING && DeskMath.same(p.token, token)) hit = fp to e
+        }
+        return hit
+    }
+
+    /** [fp]'s scope was used now (a private library answer, picture or stream). */
+    fun touch(fp: String) = locked { out ->
+        val e = scopes[fp] ?: return@locked
+        val now = clock()
+        expire(fp, e, now, out)
+        val live = scopes[fp] ?: return@locked
+        if (live.state == ScopeState.REAL || live.state == ScopeState.DECOY) live.lastUsed = now
+    }
+
+    fun end(fp: String, why: EndReason) = locked { out -> endLocked(fp, why, out) }
+
+    fun endAll(why: EndReason) = locked { out -> scopes.keys.toList().forEach { endLocked(it, why, out) } }
+
+    /** Takes away whatever has run out (the server does this every 15 s). */
+    fun sweep() = locked { out ->
+        val now = clock()
+        scopes.entries.toList().forEach { (fp, e) -> expire(fp, e, now, out) }
+    }
+
+    /** The fingerprints with REAL or DECOY open now (for the phone's notification; the same for both). */
+    fun open(): List<String> = synchronized(this) {
+        scopes.filter { it.value.state == ScopeState.REAL || it.value.state == ScopeState.DECOY }.keys.toList()
+    }
+
+    /** For tests only: the kind a PENDING scope will turn into. */
+    internal fun pendingKindForTest(fp: String): PinKind? = synchronized(this) { scopes[fp]?.takeIf { it.state == ScopeState.PENDING }?.kind }
+
+    companion object {
+        /** The phone's notification line while devices ([labels]) have it open; the same for REAL and DECOY. */
+        fun noteLine(labels: List<String>): String? = when (labels.size) {
+            0 -> null
+            1 -> "🔒 Private area open on ${labels[0]}"
+            else -> "🔒 Private area open on ${labels.size} devices"
+        }
+
+        /** The hook the service adds to `Privacy.lockHooks`: [reasonFor], then every scope ends. */
+        fun phoneLockHook(scopes: DeskScopes, lockOnScreenOff: () -> Boolean): (LockCause) -> Unit = { cause ->
+            reasonFor(cause, lockOnScreenOff())?.let { scopes.endAll(it) }
+        }
+
+        /**
+         * What the phone's own lock does to devices' scopes: its lock button and quick lock, and
+         * a PIN change, end them; the screen turning off only when [lockOnScreenOff]; leaving the
+         * private screens (AUTO) never does.
+         */
+        fun reasonFor(cause: LockCause, lockOnScreenOff: Boolean): EndReason? = when (cause) {
+            LockCause.MANUAL -> EndReason.PHONE_LOCK
+            LockCause.SCREEN_OFF -> if (lockOnScreenOff) EndReason.SCREEN_OFF else null
+            LockCause.PIN_CHANGED -> EndReason.PIN_CHANGED
+            LockCause.AUTO -> null
+        }
+    }
+}

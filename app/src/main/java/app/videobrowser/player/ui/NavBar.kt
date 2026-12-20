@@ -97,7 +97,7 @@ class NavBar(private val activity: Activity, private val current: Tab, private v
 
     /** 🔒 Lock: the private area closes, every private screen with it, and the main library shows. */
     private fun lock() {
-        Privacy.lock()
+        Privacy.lock(app.videobrowser.player.data.LockCause.MANUAL)
         activity.startActivity(Intent(activity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         activity.finish()
     }

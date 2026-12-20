@@ -191,6 +191,17 @@
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaProcessing" />
 
+        <!-- 🔒 Allowing a PC's or TV's request to open the private area: never over the lock screen
+             (no showWhenLocked, no turnScreenOn), so the owner unlocks the phone first. -->
+        <activity
+            android:name=".desk.DeskConfirmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="" />
+        <receiver
+            android:name=".desk.DeskDenyReceiver"
+            android:exported="false" />
+
         <!-- 🖥 Desktop access: on only while turned on in Settings, with a notification and Stop. -->
         <service
             android:name=".desk.DeskService"

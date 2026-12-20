@@ -9,9 +9,11 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ApplicationProvider
+import app.videobrowser.player.data.PinAttempts
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.QuickLock
+import app.videobrowser.player.ui.PinDialogs
 import app.videobrowser.player.ui.PrivacyDialogs
 import app.videobrowser.player.ui.Rename
 import app.videobrowser.player.ui.VBActivity
@@ -143,5 +145,53 @@ class PrivacyDialogsTest {
         PrivacyDialogs.protect(ownerless)
         assertNull(ownerless.ownerActivity)
         assertSame(original, ownerless.window!!.callback)
+    }
+
+    /** Types [pin] into the PIN dialog that's showing and taps Open. */
+    private fun typeInto(pin: String) {
+        val d = dialogs.last() as AlertDialog
+        fun find(v: android.view.View): android.widget.EditText? = when (v) {
+            is android.widget.EditText -> v
+            is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { find(v.getChildAt(it)) }
+            else -> null
+        }
+        find(d.window!!.decorView)!!.setText(pin)
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    private fun askPin(owner: Owner, onOk: () -> Unit) {
+        PinDialogs.askPin(owner, onOk)
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        dialogs += org.robolectric.shadows.ShadowDialog.getLatestDialog()
+    }
+
+    @Test fun thePhonesOwnPinDialogBehavesAsBeforeAndFeedsTheSharedCount() {
+        PinAttempts.resetForTest()
+        Privacy.setPin("1234")
+        Privacy.setDecoyPin("5678")
+        val owner = owner(private = false)
+        Privacy.lock()
+        var opened = 0
+        val t0 = System.currentTimeMillis()
+        askPin(owner) { opened++ }
+        typeInto("0000")
+        assertTrue("no wait on the phone", System.currentTimeMillis() - t0 < 1000)
+        assertEquals("Wrong PIN", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        assertEquals(1, Prefs.wrongPinTimes.size)
+        assertTrue("the phone's own entry names no device", Prefs.wrongPinFrom.isEmpty())
+        assertEquals(1, PinAttempts.count())
+        assertFalse(Privacy.unlocked)
+        askPin(owner) { opened++ }
+        typeInto("5678")
+        assertEquals(1, opened)
+        assertTrue(Privacy.unlocked && Privacy.decoy)
+        assertEquals("a right PIN starts the count again", 0, PinAttempts.count())
+        Privacy.lock()
+        askPin(owner) { opened++ }
+        typeInto("1234")
+        assertEquals(2, opened)
+        assertTrue(Privacy.unlocked && !Privacy.decoy)
+        PinAttempts.resetForTest()
     }
 }

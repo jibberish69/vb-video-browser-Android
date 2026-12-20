@@ -44,6 +44,6 @@ class VBApp : Application() {
     }
 
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { Privacy.lock() }
+        override fun onReceive(context: Context, intent: Intent) { Privacy.lock(app.videobrowser.player.data.LockCause.SCREEN_OFF) }
     }
 }

@@ -26,8 +26,17 @@ class DeskPairing(
     private val clock: () -> Long = System::currentTimeMillis,
     private val rnd: SecureRandom = SecureRandom(),
 ) {
-    /** A paired PC. [midKey] makes its own media ids, so two PCs can't match theirs up. */
-    class Device(val id: String, val name: String, val fp: String, val midKey: ByteArray, val pairedAt: Long, val lastSeen: Long)
+    /**
+     * A paired PC or TV. [midKey] makes its own media ids, so two of them can't match theirs up.
+     * [kind] ("pc" or "tv") is only a label for the phone's screens: it grants nothing.
+     */
+    class Device(
+        val id: String, val name: String, val fp: String, val midKey: ByteArray, val pairedAt: Long, val lastSeen: Long,
+        val kind: String = kindOf(null, name),
+    ) {
+        /** How the phone names it: "PC VB Desk on DESKTOP-1", "TV VB TV 1A2B". */
+        val label: String get() = (if (kind == TV) "TV " else "PC ") + name
+    }
 
     sealed interface Result {
         /** No live code (none shown, run out, used, or stopped after wrong tries). */
@@ -85,7 +94,8 @@ class DeskPairing(
     fun codeLeftMs(): Long = if (codeState() == CodeState.LIVE) DeskMath.CODE_LIFE_MS - (clock() - shownAt) else 0
 
     /** A PC sent [proof] over a connection where the phone was [phoneFp] and it was [desktopFp]. */
-    fun tryPair(proof: String?, name: String?, phoneFp: ByteArray, desktopFp: ByteArray): Result {
+    fun tryPair(proof: String?, name: String?, phoneFp: ByteArray, desktopFp: ByteArray, kind: String? = null): Result {
+        var replaced: Device? = null
         val result = synchronized(this) {
             if (codeState() != CodeState.LIVE) return Result.Closed
             val c = code ?: return Result.Closed
@@ -100,14 +110,18 @@ class DeskPairing(
                 val fp = DeskMath.hex(desktopFp)
                 val old = devices.values.firstOrNull { it.fp == fp }
                 old?.let { devices.remove(it.id) }
+                replaced = old
                 val now = clock()
-                val d = Device(DeskMath.b64u(bytes(9)), DeskMath.cleanName(name), fp, bytes(32), now, now)
+                val clean = DeskMath.cleanName(name)
+                val d = Device(DeskMath.b64u(bytes(9)), clean, fp, bytes(32), now, now, kindOf(kind, clean))
                 devices[d.id] = d
                 save()
                 lastPaired = d
                 Result.Paired(d, DeskMath.phoneProof(c, phoneFp, desktopFp))
             }
         }
+        // Paired again: whatever the old pairing had open (a private scope, its connections) ends.
+        replaced?.let { gone -> forgetListeners.forEach { runCatching { it(gone.fp) } } }
         told()
         return result
     }
@@ -128,7 +142,7 @@ class DeskPairing(
         val d = devices[id] ?: return
         val now = clock()
         if (now - d.lastSeen < 60_000) return
-        devices[id] = Device(d.id, d.name, d.fp, d.midKey, d.pairedAt, now)
+        devices[id] = Device(d.id, d.name, d.fp, d.midKey, d.pairedAt, now, d.kind)
         save()
     }
 
@@ -154,7 +168,9 @@ class DeskPairing(
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 val key = DeskMath.unb64u(o.getString("midKey"))?.takeIf { it.size == 32 } ?: continue
-                val d = Device(o.getString("id"), o.optString("name"), o.getString("fp"), key, o.optLong("pairedAt"), o.optLong("lastSeen"))
+                val name = o.optString("name")
+                val d = Device(o.getString("id"), name, o.getString("fp"), key, o.optLong("pairedAt"), o.optLong("lastSeen"),
+                    kindOf(o.optString("kind").takeIf { it.isNotEmpty() }, name))
                 devices[d.id] = d
             }
         }
@@ -164,7 +180,7 @@ class DeskPairing(
         val a = JSONArray()
         devices.values.forEach { d ->
             a.put(JSONObject().put("id", d.id).put("name", d.name).put("fp", d.fp).put("midKey", DeskMath.b64u(d.midKey))
-                .put("pairedAt", d.pairedAt).put("lastSeen", d.lastSeen))
+                .put("pairedAt", d.pairedAt).put("lastSeen", d.lastSeen).put("kind", d.kind))
         }
         runCatching {
             file.parentFile?.mkdirs()
@@ -196,6 +212,15 @@ class DeskPairing(
     }
 
     companion object {
+        const val PC = "pc"
+        const val TV = "tv"
+
+        /** "pc" or "tv" as sent at pairing; before M3 none was sent, and VB TV's names start "VB TV ". */
+        fun kindOf(sent: String?, name: String): String = when (sent) {
+            PC, TV -> sent
+            else -> if (name.startsWith("VB TV ")) TV else PC
+        }
+
         /** How the list is locked (the Keystore; swapped out in tests, which have none). */
         @Volatile var wrap: VaultKey.Wrap = Keystore
         @Volatile private var shared: DeskPairing? = null

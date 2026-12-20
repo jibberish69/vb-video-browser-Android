@@ -1,6 +1,12 @@
 package app.videobrowser.player.desk
 
 import app.videobrowser.player.BuildConfig
+import app.videobrowser.player.data.BreakInLog
+import app.videobrowser.player.data.PinAttempts
+import app.videobrowser.player.data.PinKind
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Privacy
+import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.net.BridgeMath
 import app.videobrowser.player.net.HttpCore
@@ -28,23 +34,70 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509ExtendedTrustManager
 
 /**
- * 🖥 The phone's side of VB Desk (docs/DESK.md): a TLS server on the home Wi-Fi that PCs reach
- * with their own certificate. A paired PC gets the PUBLIC library, its videos (whole or in part)
- * and their pictures. Every private video answers exactly like one that doesn't exist. Nothing is
- * logged per request.
+ * 🖥 The phone's side of VB Desk (docs/DESK.md): a TLS server on the home Wi-Fi that PCs and TVs
+ * reach with their own certificate. A paired device gets the PUBLIC library, its videos (whole or
+ * in part) and their pictures. The private area opens to it only with the PIN typed there and the
+ * owner's tap on Allow on this phone (§8.8), and only for that device, in memory ([scopes]); the
+ * phone's own lock is never touched. Until then every private video answers exactly like one that
+ * doesn't exist. Nothing is logged per request.
  */
 class DeskServer(
     private val identity: DeskIdentity,
     private val pairing: DeskPairing,
     private val library: Library,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Which device has the private area open (the service's one, kept across rebinds). */
+    val scopes: DeskScopes = DeskScopes(clock),
+    private val confirmer: Confirmer = Confirmer.None,
+    private val pins: Pins = Pins.Phone,
 ) {
+    /** Asks the phone's owner to allow a device's request (the notification, §8.8.1). */
+    interface Confirmer {
+        /** Shows the request of [device], answered with [token]. The same for every right PIN. */
+        fun ask(device: DeskPairing.Device, token: ByteArray)
+        /** Its request ended (answered, run out or cut short): the prompt goes. */
+        fun dismiss(device: DeskPairing.Device)
+
+        object None : Confirmer {
+            override fun ask(device: DeskPairing.Device, token: ByteArray) {}
+            override fun dismiss(device: DeskPairing.Device) {}
+        }
+    }
+
+    /** The phone's PIN: which one was typed, the shared count of wrong ones, and the break-in log. */
+    interface Pins {
+        /** Saved data is loaded (the PIN can be checked). */
+        fun ready(): Boolean
+        fun classify(pin: String): PinKind
+        fun failed(now: Long)
+        fun succeeded()
+        fun waitMs(now: Long): Long
+        /** A wrong PIN from the device shown as [label], for the owner's 🚨 log. */
+        fun noteWrong(now: Long, label: String)
+
+        object Phone : Pins {
+            override fun ready() = Prefs.ready
+            override fun classify(pin: String) = Privacy.classify(pin)
+            override fun failed(now: Long) = PinAttempts.failed(now)
+            override fun succeeded() = PinAttempts.succeeded()
+            override fun waitMs(now: Long) = PinAttempts.waitMs(now)
+            override fun noteWrong(now: Long, label: String) = BreakInLog.noteRemote(now, label)
+        }
+    }
+
     /** What the server reads from the phone (swapped out in tests). */
     interface Library {
         /** The public view now, or null when it can't be had yet (503). */
         fun snapshot(): DeskSnapshot.Public?
         /** Is this video still public right now (checked again on every request and while streaming)? */
         fun isPublic(ref: VideoRef): Boolean
+        /**
+         * The private area as [viewer] sees it (always private; empty under the decoy), or null
+         * exactly when [snapshot] would be (503).
+         */
+        fun privateSnapshot(viewer: Store.Viewer): DeskSnapshot.Private?
+        /** Is this video still private (and not in 🗑 Recently deleted) right now? */
+        fun isPrivateNow(ref: VideoRef): Boolean
         fun open(ref: VideoRef): HttpCore.Source?
         /** A JPEG of the video's frame at [atMs] (-1: its poster), [w] wide; null when no frame can be read. */
         fun thumb(ref: VideoRef, atMs: Long, w: Int): ByteArray?
@@ -63,6 +116,12 @@ class DeskServer(
     internal var handshakeMs: Long = DeskMath.HANDSHAKE_MS.toLong()
     /** True while a paired PC has a connection open (the service holds the Wi-Fi awake then). */
     var onActive: ((Boolean) -> Unit)? = null
+    /** How long `/v1/unlock` waits for the owner's tap (shorter in tests). */
+    internal var confirmWaitMs: Long = DeskMath.CONFIRM_MS
+    /** How long a `/v1/changes` waits at most (shorter in tests). */
+    internal var changesWaitMs: Long = DeskMath.CHANGES_WAIT_MS
+    /** A wrong PIN is answered no sooner than this after its body was read. */
+    internal var wrongPinMs: Long = DeskMath.WRONG_PIN_MS
 
     @Volatile private var server: ServerSocket? = null
     /** The bound address's subnet, in bits. */
@@ -83,6 +142,8 @@ class DeskServer(
         @Volatile var ssl: SSLSocket? = null
         @Volatile var fp: String? = null
         @Volatile var paired = false
+        /** Serving a private video now: closed the moment its scope ends. */
+        @Volatile var privateStream = false
     }
     private val conns = ConcurrentHashMap.newKeySet<Conn>()
     private val pairedOpen = AtomicInteger()
@@ -91,6 +152,8 @@ class DeskServer(
     private val unpairedLimit = DeskMath.Window(60, clock = clock)
     private val helloLimit = DeskMath.Window(60, clock = clock)
     private val acceptLimit = DeskMath.Window(DeskMath.MAX_ACCEPTS_PER_MINUTE, clock = clock)
+    private val unlockLimit = DeskMath.Window(DeskMath.UNLOCKS_PER_DEVICE, clock = clock)
+    private val unlockLimitAll = DeskMath.Window(DeskMath.UNLOCKS_ALL, clock = clock)
     /** Pictures being made now: each decodes a frame, so only a couple at once. */
     private val thumbs = Semaphore(DeskMath.MAX_THUMBS)
 
@@ -103,8 +166,30 @@ class DeskServer(
     private var cachedChanges = -1
     private var cachedAt = 0L
     private val changes = AtomicInteger()
-    private val onChange: () -> Unit = { changes.incrementAndGet() }
-    private val onForget: (String) -> Unit = { fp -> dropDevice(fp) }
+    private val onChange: () -> Unit = { changes.incrementAndGet(); wake() }
+    private val onForget: (String) -> Unit = { fp -> scopes.end(fp, EndReason.UNPAIRED); dropDevice(fp) }
+
+    /** A device's private answer, for the scope epoch it was made in (by fingerprint). Memory only. */
+    private class PrivEncoded(val epoch: Long, val changes: Int, val at: Long, val snap: DeskSnapshot.Snapshot)
+    private val privateSnaps = ConcurrentHashMap<String, PrivEncoded>()
+    private val privateThumbs = DeskThumbs()
+    /** A scope ended: what it had goes, its streams are cut, and its `/changes` answers. */
+    private val onScopeEnd: (String, Long, EndReason) -> Unit = { fp, _, _ ->
+        privateSnaps.remove(fp)
+        privateThumbs.drop(fp)
+        conns.filter { it.fp == fp && it.privateStream }.forEach { close(it) }
+        wake()
+    }
+    private val onScopeChange: () -> Unit = { wake() }
+    private var sweeper: java.util.concurrent.ScheduledFuture<*>? = null
+
+    /** `/v1/changes` waits on this: woken by any change, scope end, or a newer waiter. */
+    private val waitLock = Object()
+    private var wakeSeq = 0L
+    private val waiterGen = HashMap<String, Long>()
+    private fun wake() = synchronized(waitLock) { wakeSeq++; waitLock.notifyAll() }
+    /** The connection pairing now, on this thread: pairing a PC again mustn't cut the very request doing it. */
+    private val pairingConn = ThreadLocal<Conn?>()
 
     val port: Int get() = server?.localPort ?: -1
     val running: Boolean get() = server?.isClosed == false
@@ -120,19 +205,30 @@ class DeskServer(
         synchronized(conns) { server = s; stopped = false }
         library.addListener(onChange)
         pairing.forgetListeners += onForget
+        scopes.listeners += onScopeEnd
+        scopes.changeListeners += onScopeChange
+        sweeper = deadlines.scheduleWithFixedDelay({ runCatching { scopes.sweep() } }, 15, 15, TimeUnit.SECONDS)
         Thread({ acceptLoop(s, bind) }, "vb-desk-accept").apply { isDaemon = true }.start()
     }
 
     @Synchronized
     fun stop() {
+        // Every private scope ends first, before any socket closes (§8.7).
+        scopes.endAll(EndReason.STOPPED)
+        sweeper?.cancel(false); sweeper = null
         runCatching { server?.close() }
         // Under the same lock the accept loop adds with: a socket accepted just now is refused, not served.
         val open = synchronized(conns) { stopped = true; server = null; ArrayList(conns) }
         library.removeListener(onChange)
         pairing.forgetListeners -= onForget
+        scopes.listeners -= onScopeEnd
+        scopes.changeListeners -= onScopeChange
         open.forEach { close(it) }
         snapshots.clear()
+        privateSnaps.clear()
+        privateThumbs.clear()
         synchronized(buildLock) { cached = null }
+        wake()
     }
 
     private fun acceptLoop(s: ServerSocket, self: InetAddress) {
@@ -167,7 +263,8 @@ class DeskServer(
 
     /** A PC forgotten: its connections close and its TLS sessions end at once. */
     private fun dropDevice(fp: String) {
-        conns.filter { it.fp == fp }.forEach { c ->
+        val pairingNow = pairingConn.get()
+        conns.filter { it.fp == fp && it !== pairingNow }.forEach { c ->
             runCatching { c.ssl?.session?.invalidate() }
             close(c)
         }
@@ -254,7 +351,10 @@ class DeskServer(
      */
     private fun route(req: HttpCore.Request, input: InputStream, out: OutputStream, conn: Conn, device: DeskPairing.Device?, desktopFp: ByteArray): Boolean {
         val hasBody = req.header("Content-Length")?.let { it != "0" } == true || req.header("Transfer-Encoding") != null
-        if (req.method == "POST" && decodePath(req.path) == "/v1/pair") return pair(req, input, out, conn, desktopFp)
+        val path = decodePath(req.path)
+        if (req.method == "POST" && path == "/v1/pair") return pair(req, input, out, conn, desktopFp)
+        if (req.method == "POST" && device != null && path == "/v1/unlock") return unlock(req, input, out, device)
+        if (req.method == "POST" && device != null && path == "/v1/lock") return lock(req, input, out, device)
         return answer(req, out, conn, device, hasBody) && !hasBody
     }
 
@@ -273,10 +373,13 @@ class DeskServer(
             unpairedLimit.take(conn.peer).let { if (it > 0) return error(out, 429, "rate_limited", listOf("Retry-After" to "$it")) }
             return error(out, 401, "not_paired")
         }
+        // POST to these is answered in [route].
+        if (path == "/v1/unlock" || path == "/v1/lock") return error(out, 405, "method_not_allowed", listOf("Allow" to "POST"))
         if (m == "POST") return error(out, 405, "method_not_allowed", listOf("Allow" to if (path.startsWith("/v1/media/")) "GET, HEAD" else "GET"))
         return when {
             path == "/v1/library" -> if (m != "GET") error(out, 405, "method_not_allowed", listOf("Allow" to "GET")) else library(req, out, device)
-            path.startsWith("/v1/media/") -> media(req, out, device, path.removePrefix("/v1/media/"), head = m == "HEAD")
+            path == "/v1/changes" -> if (m != "GET") error(out, 405, "method_not_allowed", listOf("Allow" to "GET")) else changes(req, out, device)
+            path.startsWith("/v1/media/") -> media(req, out, conn, device, path.removePrefix("/v1/media/"), head = m == "HEAD")
             path.startsWith("/v1/thumb/") -> if (m != "GET") error(out, 405, "method_not_allowed", listOf("Allow" to "GET")) else thumb(req, out, device, path.removePrefix("/v1/thumb/"))
             else -> notFound(out)
         }
@@ -290,7 +393,8 @@ class DeskServer(
         } else {
             o.put("app", "VB Player").put("appVersion", BuildConfig.VERSION_NAME).put("phone", phone).put("paired", true)
                 .put("device", JSONObject().put("id", device.id).put("name", device.name))
-                .put("features", JSONArray(listOf("library", "media", "thumb")))
+                // The same for every paired device, whatever its PIN state (§8.3).
+                .put("features", JSONArray(listOf("library", "media", "thumb", "changes", "private")))
                 .put("limits", JSONObject().put("maxConnections", DeskMath.MAX_PER_PEER))
                 .put("time", clock())
         }
@@ -313,7 +417,11 @@ class DeskServer(
         val o = runCatching { JSONObject(String(body, Charsets.UTF_8)) }.getOrNull() ?: return error(out, 400, "bad_request")
         if (o.optInt("v", 0) != 1) return error(out, 400, "bad_request")
         val proof = o.opt("proof") as? String
-        return when (val r = pairing.tryPair(proof, o.opt("name") as? String, identity.fingerprint, desktopFp)) {
+        pairingConn.set(conn)
+        val result = try {
+            pairing.tryPair(proof, o.opt("name") as? String, identity.fingerprint, desktopFp, o.opt("kind") as? String)
+        } finally { pairingConn.remove() }
+        return when (val r = result) {
             DeskPairing.Result.Closed -> error(out, 409, "pair_closed")
             is DeskPairing.Result.Failed -> error(out, 403, "pair_failed")
             is DeskPairing.Result.Paired -> {
@@ -349,35 +457,212 @@ class DeskServer(
 
     private fun library(req: HttpCore.Request, out: OutputStream, device: DeskPairing.Device): Boolean {
         val q = query(req.query) ?: return error(out, 400, "bad_request")
-        if (q["area"] != "public") return notFound(out)
-        val snap = build(device) ?: return error(out, 503, "busy", listOf("Retry-After" to "5"))
+        val snap = when (q["area"]) {
+            "public" -> build(device) ?: return error(out, 503, "busy", listOf("Retry-After" to "5"))
+            // Without a REAL or DECOY scope: the very same 404 as any area not served.
+            "private" -> {
+                val sc = openScope(device) ?: return notFound(out)
+                privateBuild(device, sc) ?: return error(out, 503, "busy", listOf("Retry-After" to "5"))
+            }
+            else -> return notFound(out)
+        }
         if (snap.body.size > DeskMath.maxLibraryBytes) return error(out, 503, "busy", listOf("Retry-After" to "60"))
         val tag = "\"${snap.rev}\""
+        if (q["area"] == "private") scopes.touch(device.fp)
         if (req.header("If-None-Match") == tag) { send(out, 304, extra = listOf("ETag" to tag)); return true }
         send(out, 200, snap.body, JSON, listOf("ETag" to tag))
         return true
     }
 
-    /** The public video this PC knows by [mid], or null (unknown and private look the same). */
-    private fun video(device: DeskPairing.Device, mid: String): VideoRef? {
-        if (!DeskMath.validMid(mid)) return null
-        val snap = snapshots[device.id]?.snap ?: build(device) ?: return null
-        val ref = snap.mids[mid] ?: return null
-        return ref.takeIf { runCatching { library.isPublic(it) }.getOrDefault(false) }
+    /* ---------- 🔒 the private area (§8.7 to §8.11) ---------- */
+
+    /** [device]'s scope when it's REAL or DECOY, else null. */
+    private fun openScope(device: DeskPairing.Device): Scope? =
+        scopes.scope(device.fp, device.id)?.takeIf { it.state == ScopeState.REAL || it.state == ScopeState.DECOY }
+
+    /**
+     * [device]'s private answer for scope [sc]: the real area under REAL, the empty one under
+     * DECOY, from the same build with only the viewer different. Null when it can't be had (503).
+     */
+    private fun privateBuild(device: DeskPairing.Device, sc: Scope): DeskSnapshot.Snapshot? {
+        val ch = changes.get()
+        val now = clock()
+        privateSnaps[device.fp]?.takeIf { it.epoch == sc.epoch && it.changes == ch && now - it.at in 0 until CACHE_MS }?.let { return it.snap }
+        val viewer = Store.Viewer(private = true, decoy = sc.state == ScopeState.DECOY)
+        val priv = runCatching { library.privateSnapshot(viewer) }.getOrNull() ?: return null
+        val snap = DeskSnapshot.encodePrivate(priv, device.midKey, clock())
+        privateSnaps[device.fp] = PrivEncoded(sc.epoch, ch, now, snap)
+        // Ended while it was being made: not kept.
+        if (scopes.scope(device.fp, device.id)?.epoch != sc.epoch) privateSnaps.remove(device.fp)
+        return snap
     }
 
-    private fun media(req: HttpCore.Request, out: OutputStream, device: DeskPairing.Device, mid: String, head: Boolean): Boolean {
-        if (req.query.isNotEmpty()) return notFound(out)
-        val ref = video(device, mid) ?: return notFound(out)
-        val src = runCatching { library.open(ref) }.getOrNull() ?: return notFound(out)
-        src.use { f ->
-            var seen = changes.get()
-            // Hidden while it plays: the stream stops there.
-            val stillPublic = {
-                val now = changes.get()
-                if (now == seen) true else { seen = now; runCatching { library.isPublic(ref) }.getOrDefault(false) }
+    /** The body of a POST, read whole; null (the answer already written, the connection to close) when it breaks §4.3's rules. */
+    private fun readBody(req: HttpCore.Request, input: InputStream, out: OutputStream): ByteArray? {
+        if (req.header("Transfer-Encoding") != null) { error(out, 400, "bad_request"); return null }
+        val len = req.header("Content-Length") ?: run { error(out, 411, "length_required"); return null }
+        val n = len.toIntOrNull()?.takeIf { it >= 0 } ?: run { error(out, 400, "bad_request"); return null }
+        if (n > DeskMath.MAX_PAIR_BODY) { error(out, 413, "too_large"); return null }
+        val body = ByteArray(n)
+        var got = 0
+        while (got < n) { val r = input.read(body, got, n - got); if (r < 0) return null; got += r }
+        return body
+    }
+
+    private fun retryAfter(ms: Long) = "Retry-After" to "${maxOf(1, (ms + 999) / 1000)}"
+
+    /**
+     * `POST /v1/unlock` (§8.8): the PIN typed on the device. A wrong one is counted and logged
+     * and answered after a second; a right one, real or decoy alike, waits for the owner's tap
+     * on this phone. Nothing here branches on which right PIN it was.
+     */
+    private fun unlock(req: HttpCore.Request, input: InputStream, out: OutputStream, device: DeskPairing.Device): Boolean {
+        val body = readBody(req, input, out) ?: return false
+        val readAt = System.nanoTime()
+        try {
+            if (!runCatching { pins.ready() }.getOrDefault(false)) return error(out, 503, "busy", listOf("Retry-After" to "5"))
+            // Limits first: the PIN isn't looked at, counted or noted.
+            val limited = maxOf(unlockLimit.take(device.id), unlockLimitAll.take("*"))
+            if (limited > 0) return error(out, 429, "rate_limited", listOf("Retry-After" to "$limited"))
+            val backoff = pins.waitMs(clock())
+            if (backoff > 0) return error(out, 429, "rate_limited", listOf(retryAfter(backoff)))
+            val type = req.header("Content-Type")?.substringBefore(';')?.trim()
+            if (!type.equals("application/json", true)) return error(out, 400, "bad_request")
+            val o = runCatching { JSONObject(String(body, Charsets.UTF_8)) }.getOrNull() ?: return error(out, 400, "bad_request")
+            if (o.opt("v") != 1) return error(out, 400, "bad_request")
+            val pin = (o.opt("pin") as? String)?.takeIf(DeskMath::validPin) ?: return error(out, 400, "bad_request")
+            if (scopes.state(device.fp, device.id) == ScopeState.PENDING) return error(out, 409, "unlock_pending")
+            val kind = pins.classify(pin)
+            if (kind == PinKind.WRONG) {
+                val now = clock()
+                pins.failed(now)
+                pins.noteWrong(now, device.label)
+                val st = scopes.state(device.fp, device.id)
+                if (st == ScopeState.REAL || st == ScopeState.DECOY) scopes.end(device.fp, EndReason.REPLACED)
+                val left = wrongPinMs - (System.nanoTime() - readAt) / 1_000_000
+                if (left > 0) Thread.sleep(left)
+                val wait = pins.waitMs(clock())
+                return error(out, 403, "wrong_pin", if (wait > 0) listOf(retryAfter(wait)) else emptyList())
             }
-            return HttpCore.serveRange(out, f, req.header("Range"), BridgeMath.type(ref.name), head, base, stillPublic)
+            pins.succeeded()
+            val pending = scopes.begin(device.fp, device.id, kind) ?: return error(out, 409, "unlock_pending")
+            runCatching { confirmer.ask(device, pending.token) }
+            try {
+                pending.await(confirmWaitMs)
+            } finally {
+                // Not answered in time (or cut short): it ends here, as if denied.
+                scopes.deny(pending.token, EndReason.TIMEOUT)
+                runCatching { confirmer.dismiss(device) }
+            }
+            val sc = openScope(device) ?: return error(out, 403, "not_confirmed")
+            json(out, 200, JSONObject().put("scope", "private").put("until", sc.startedAt + scopes.capMs).put("idleMs", sc.idleMs))
+            return true
+        } finally {
+            body.fill(0)
+        }
+    }
+
+    /** `POST /v1/lock` (§8.9): the device's scope ends before anything else, and the answer is always 204. */
+    private fun lock(req: HttpCore.Request, input: InputStream, out: OutputStream, device: DeskPairing.Device): Boolean {
+        scopes.end(device.fp, EndReason.CLIENT)
+        val body = readBody(req, input, out) ?: return false
+        body.fill(0)
+        send(out, 204)
+        return true
+    }
+
+    /**
+     * `GET /v1/changes` (§8.11): answers once the public rev differs from `since`, the private
+     * one (REAL or DECOY only) from `privateSince`, the device thinks it's open (`open=1`) but
+     * isn't, its scope ends, or a newer wait comes; else after [changesWaitMs]. Never counts as use.
+     */
+    private fun changes(req: HttpCore.Request, out: OutputStream, device: DeskPairing.Device): Boolean {
+        val q = query(req.query) ?: return error(out, 400, "bad_request")
+        val since = q["since"] ?: return error(out, 400, "bad_request")
+        val privateSince = q["privateSince"] ?: ""
+        val open = when (q["open"]) { null, "0" -> false; "1" -> true; else -> return error(out, 400, "bad_request") }
+        if (!DeskMath.validRev(since) || !DeskMath.validRev(privateSince)) return error(out, 400, "bad_request")
+        val gen = synchronized(waitLock) {
+            val g = (waiterGen[device.id] ?: 0L) + 1
+            waiterGen[device.id] = g
+            wakeSeq++; waitLock.notifyAll()
+            g
+        }
+        try {
+            val until = System.nanoTime() + changesWaitMs * 1_000_000
+            val startEpoch = scopes.scope(device.fp, device.id)?.epoch
+            while (true) {
+                val seq = synchronized(waitLock) { wakeSeq }
+                val pub = build(device) ?: return error(out, 503, "busy", listOf("Retry-After" to "5"))
+                val sc = scopes.scope(device.fp, device.id)
+                val inScope = sc != null && (sc.state == ScopeState.REAL || sc.state == ScopeState.DECOY)
+                val privRev = if (inScope) (privateBuild(device, sc!!) ?: return error(out, 503, "busy", listOf("Retry-After" to "5"))).rev else ""
+                val left = (until - System.nanoTime()) / 1_000_000
+                val released = synchronized(waitLock) { waiterGen[device.id] != gen }
+                val ended = startEpoch != null && sc?.epoch != startEpoch
+                if (pub.rev != since || (inScope && privRev != privateSince) || (open && !inScope) || ended || released || left <= 0 || isStopped()) {
+                    json(out, 200, JSONObject().put("rev", pub.rev).put("privateRev", privRev).put("locked", !inScope))
+                    return true
+                }
+                synchronized(waitLock) { if (wakeSeq == seq) waitLock.wait(left) }
+            }
+        } finally {
+            synchronized(waitLock) { if (waiterGen[device.id] == gen) waiterGen.remove(device.id) }
+        }
+    }
+
+    /** A video this device may have by its mid: public, or private under its REAL scope of [epoch]. */
+    private class Found(val ref: VideoRef, val private: Boolean, val epoch: Long)
+
+    /**
+     * The video this device knows by [mid] (§8.10.2): a public one; else, only under a REAL scope,
+     * a private one of this scope's answer that's still private. Null otherwise: unknown, private
+     * and (under DECOY) private-but-known all look the same.
+     */
+    private fun video(device: DeskPairing.Device, mid: String): Found? {
+        if (!DeskMath.validMid(mid)) return null
+        val snap = snapshots[device.id]?.snap ?: build(device)
+        snap?.mids?.get(mid)?.takeIf { runCatching { library.isPublic(it) }.getOrDefault(false) }?.let { return Found(it, false, 0) }
+        val sc = scopes.scope(device.fp, device.id)?.takeIf { it.state == ScopeState.REAL } ?: return null
+        val priv = privateSnaps[device.fp]?.takeIf { it.epoch == sc.epoch }?.snap ?: privateBuild(device, sc) ?: return null
+        val ref = priv.mids[mid] ?: return null
+        if (!runCatching { library.isPrivateNow(ref) }.getOrDefault(false)) return null
+        return Found(ref, true, sc.epoch)
+    }
+
+    /** Still this scope of [device], REAL and of [epoch]? */
+    private fun stillReal(device: DeskPairing.Device, epoch: Long): Boolean =
+        scopes.scope(device.fp, device.id)?.let { it.state == ScopeState.REAL && it.epoch == epoch } == true
+
+    private fun media(req: HttpCore.Request, out: OutputStream, conn: Conn, device: DeskPairing.Device, mid: String, head: Boolean): Boolean {
+        if (req.query.isNotEmpty()) return notFound(out)
+        val found = video(device, mid) ?: return notFound(out)
+        val ref = found.ref
+        val src = runCatching { library.open(ref) }.getOrNull() ?: return notFound(out)
+        if (found.private) { scopes.touch(device.fp); conn.privateStream = true }
+        try {
+            src.use { f ->
+                var seen = changes.get()
+                var touched = System.nanoTime()
+                // Hidden while it plays: the stream stops there. A private one stops too when its scope ends.
+                val still: () -> Boolean = if (!found.private) {
+                    {
+                        val now = changes.get()
+                        if (now == seen) true else { seen = now; runCatching { library.isPublic(ref) }.getOrDefault(false) }
+                    }
+                } else {
+                    {
+                        val now = changes.get()
+                        val ok = stillReal(device, found.epoch) &&
+                            (now == seen || runCatching { library.isPrivateNow(ref) }.getOrDefault(false).also { seen = now })
+                        if (ok && System.nanoTime() - touched >= DeskMath.STREAM_TOUCH_MS * 1_000_000) { touched = System.nanoTime(); scopes.touch(device.fp) }
+                        ok
+                    }
+                }
+                return HttpCore.serveRange(out, f, req.header("Range"), BridgeMath.type(ref.name), head, base, still)
+            }
+        } finally {
+            conn.privateStream = false
         }
     }
 
@@ -385,16 +670,29 @@ class DeskServer(
         val q = query(req.query) ?: return error(out, 400, "bad_request")
         val at = q["atMs"]?.let { it.toLongOrNull() ?: return error(out, 400, "bad_request") } ?: -1L
         val w = q["w"]?.let { it.toIntOrNull() ?: return error(out, 400, "bad_request") } ?: 320
-        val ref = video(device, mid) ?: return notFound(out)
+        val found = video(device, mid) ?: return notFound(out)
+        val ref = found.ref
         val atMs = if (at < 0) -1L else at.coerceAtMost(maxOf(0, ref.durationMs))
-        // Each picture decodes a frame: a wall of them at once would use up the phone's memory and decoders.
-        if (!thumbs.tryAcquire()) return error(out, 503, "busy", listOf("Retry-After" to "1"))
-        val jpeg = try {
-            runCatching { library.thumb(ref, atMs, w.coerceIn(64, 640)) }.getOrNull()?.takeIf { it.size <= DeskMath.MAX_THUMB_BYTES }
-        } finally { thumbs.release() }
-        // Checked again: hidden while the picture was being made.
-        if (!runCatching { library.isPublic(ref) }.getOrDefault(false)) return notFound(out)
+        val width = w.coerceIn(64, 640)
+        val kept = if (found.private) privateThumbs.get(device.fp, found.epoch, mid, atMs, width) else null
+        val jpeg = kept ?: run {
+            // Each picture decodes a frame: a wall of them at once would use up the phone's memory and decoders.
+            if (!thumbs.tryAcquire()) return error(out, 503, "busy", listOf("Retry-After" to "1"))
+            try {
+                runCatching { library.thumb(ref, atMs, width) }.getOrNull()?.takeIf { it.size <= DeskMath.MAX_THUMB_BYTES }
+            } finally { thumbs.release() }
+        }
+        // Checked again: hidden (or its scope ended) while the picture was being made.
+        val still = if (found.private) stillReal(device, found.epoch) && runCatching { library.isPrivateNow(ref) }.getOrDefault(false)
+            else runCatching { library.isPublic(ref) }.getOrDefault(false)
+        if (!still) return notFound(out)
         if (jpeg == null) return error(out, 422, "no_frame")
+        if (found.private) {
+            if (kept == null) privateThumbs.put(device.fp, found.epoch, mid, atMs, width, jpeg)
+            // Ended meanwhile: not kept.
+            if (!stillReal(device, found.epoch)) privateThumbs.drop(device.fp)
+            scopes.touch(device.fp)
+        }
         send(out, 200, jpeg, "image/jpeg")
         return true
     }
@@ -411,7 +709,7 @@ class DeskServer(
         )
 
         private val REASONS = mapOf(
-            200 to "OK", 304 to "Not Modified", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
+            200 to "OK", 204 to "No Content", 304 to "Not Modified", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
             404 to "Not Found", 405 to "Method Not Allowed", 409 to "Conflict", 411 to "Length Required",
             413 to "Payload Too Large", 422 to "Unprocessable Content", 429 to "Too Many Requests", 503 to "Service Unavailable",
         )
@@ -421,6 +719,7 @@ class DeskServer(
             "not_found" to "Not found", "method_not_allowed" to "Method not allowed", "pair_closed" to "Pairing is not open",
             "length_required" to "Length required", "too_large" to "Too large", "no_frame" to "No frame",
             "rate_limited" to "Too many requests", "busy" to "Busy",
+            "wrong_pin" to "Wrong PIN", "not_confirmed" to "Not confirmed", "unlock_pending" to "Already waiting",
         )
 
         /** The path percent-decoded, or null when it's not one we'd answer (".", "..", "//", a trailing slash, bad escapes). */

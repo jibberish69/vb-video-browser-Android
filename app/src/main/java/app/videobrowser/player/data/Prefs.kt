@@ -117,6 +117,16 @@ object Prefs {
         get() = (sp.getString("wrongPinTimes", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }
         set(v) = sp.edit().putString("wrongPinTimes", v.takeLast(20).joinToString(",")).apply()
 
+    /** 🚨 Which wrong PINs came from a PC or a TV: "<time>\t<PC or TV name>" lines, the last twenty. */
+    var wrongPinFrom: List<String>
+        get() = (sp.getString("wrongPinFrom", "") ?: "").split('\n').filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString("wrongPinFrom", v.takeLast(20).joinToString("\n")).apply()
+
+    /** 🖥 The phone's screen turning off also locks the private area on PCs and TVs (off: only the lock button does). */
+    var deskLockOnScreenOff: Boolean
+        get() = sp.getBoolean("deskLockOnScreenOff", false)
+        set(v) = sp.edit().putBoolean("deskLockOnScreenOff", v).apply()
+
     /** 🚨 Wrong PINs up to this moment have been shown to the owner. */
     var wrongPinSeen: Long
         get() = sp.getLong("wrongPinSeen", 0)
@@ -474,7 +484,7 @@ object Prefs {
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
         "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
         "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
-        "skipLearned", "tasteChoices", "newBadge", "autoScan",
+        "skipLearned", "tasteChoices", "newBadge", "autoScan", "deskLockOnScreenOff",
     )
 
     /**

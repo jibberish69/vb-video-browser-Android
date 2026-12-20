@@ -203,7 +203,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onFingerprint(): Boolean {
         if (!Unlock.fingerprintOn(this)) return false
-        Unlock.fingerprint(this, "Private area", onOk = { app.videobrowser.player.data.Privacy.unlock(); onOpenPrivate() })
+        Unlock.fingerprint(this, "Private area", onOk = { app.videobrowser.player.data.Privacy.unlock(); app.videobrowser.player.data.PinAttempts.succeeded(); onOpenPrivate() })
         return true
     }
 

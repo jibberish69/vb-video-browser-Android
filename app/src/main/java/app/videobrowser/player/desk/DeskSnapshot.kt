@@ -33,10 +33,18 @@ object DeskSnapshot {
     class Video(
         val ref: VideoRef, val fav: Boolean, val pos: Long, val views: Int, val last: Long, val speed: Float,
         val tags: List<String>, val look: Look, val clips: List<Clip>, val marks: List<Long>, val removals: List<LongRange>,
+        /** The private area's folder it's filed in (private videos only; "" when none). */
+        val vaultFolder: String = "",
     )
 
     /** The public view at one moment. */
     class Public(val videos: List<Video>, val playlists: List<Playlist>, val edits: List<Edit>)
+
+    /**
+     * The private area as one device's scope sees it (§8.10.1): the real one under REAL, empty
+     * under DECOY. Both come from [collectPrivate]; only the viewer differs.
+     */
+    class Private(val videos: List<Video>, val playlists: List<Playlist>, val edits: List<Edit>, val folders: List<String>)
 
     /** One PC's answer: the body, its version, and which media id is which video. */
     class Snapshot(val body: ByteArray, val rev: String, val mids: Map<String, VideoRef>)
@@ -78,13 +86,7 @@ object DeskSnapshot {
         val index = Store.privateIndex()
         fun public(ref: VideoRef) = isPublic(ref, index, hiddenFolders, privateFile)
         val refs = (candidates + Store.all(false).map { it.ref }).filter(::local).distinctBy { it.key }.filter(::public)
-        val videos = refs.sortedBy { it.key }.map { r ->
-            val rec = Store.get(r.key)
-            Video(
-                r, rec?.fav == true, rec?.pos ?: 0, rec?.views ?: 0, rec?.last ?: 0, rec?.speed ?: 0f, rec?.tags.orEmpty(),
-                Store.look(r.key), Store.clips(r.key), Store.marks(r.key), Store.removals(r.key),
-            )
-        }
+        val videos = refs.sortedBy { it.key }.map { video(it) }
         val edits = Store.edits(private = false).filter { e -> e.parts.all { public(it.video) } }.sortedBy { it.id }
         val playlists = Store.playlists(private = false).filter { !Store.isPrivatePlaylist(it) }
             .map { p -> p.copy(videos = p.videos.filter(::public)) }.sortedBy { it.id }
@@ -113,37 +115,107 @@ object DeskSnapshot {
         return if (done.await(10, TimeUnit.SECONDS)) out else null
     }
 
+    private fun video(r: VideoRef, vaultFolder: String = ""): Video {
+        val rec = Store.get(r.key)
+        return Video(
+            r, rec?.fav == true, rec?.pos ?: 0, rec?.views ?: 0, rec?.last ?: 0, rec?.speed ?: 0f, rec?.tags.orEmpty(),
+            Store.look(r.key), Store.clips(r.key), Store.marks(r.key), Store.removals(r.key), vaultFolder,
+        )
+    }
+
+    /**
+     * The private area for [viewer] (always `private = true`; `decoy` under a DECOY scope, when the
+     * Store answers with nothing). Its videos are the private records that are on this phone and
+     * can be read now: a vault or app file that's there at its size ([fileThere]), or a gallery
+     * video still in the media library ([candidates]) — which is how videos hidden in place get in.
+     * Not remote ones, not ones in 🗑 Recently deleted. Never reads the phone's own lock.
+     */
+    fun collectPrivate(viewer: Store.Viewer, candidates: List<VideoRef>, fileThere: (VideoRef) -> Boolean = ::fileThere): Private {
+        require(viewer.private)
+        val inLibrary = candidates.mapTo(HashSet()) { it.uri }
+        val videos = Store.all(viewer).filter { rec ->
+            val r = rec.ref
+            local(r) && !Store.inBin(r.key) && (if (r.uri.startsWith("file:")) fileThere(r) else r.uri in inLibrary)
+        }.sortedBy { it.ref.key }.map { video(it.ref, it.vaultFolder) }
+        val edits = Store.edits(viewer).sortedBy { it.id }
+        val playlists = Store.playlists(viewer).sortedBy { it.id }
+        return Private(videos, playlists, edits, Store.vaultFolders(viewer))
+    }
+
+    /** A `file:` video whose file is there with the size in its key. */
+    fun fileThere(ref: VideoRef): Boolean {
+        val path = runCatching { Uri.parse(ref.uri).path }.getOrNull() ?: return false
+        val f = File(path)
+        return f.isFile && (ref.size < 0 || f.length() == ref.size)
+    }
+
+    /** [collectPrivate] for this phone, as [take] does it. Null exactly when [take] would be (the media library unread). */
+    fun takePrivate(context: Context, viewer: Store.Viewer): Private? {
+        val candidates = MediaRepo.loadOrNull(context) ?: return null
+        if (Looper.myLooper() == Looper.getMainLooper()) return collectPrivate(viewer, candidates)
+        var out: Private? = null
+        val done = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            try { out = collectPrivate(viewer, candidates) } finally { done.countDown() }
+        }
+        return if (done.await(10, TimeUnit.SECONDS)) out else null
+    }
+
     private fun zoom(z: Zoom?): Any = z?.let { JSONObject().put("s", it.s.toDouble()).put("x", it.x.toDouble()).put("y", it.y.toDouble()) } ?: JSONObject.NULL
 
     /** The JSON for one PC, whose media ids come from [midKey]. */
     fun encode(pub: Public, midKey: ByteArray, now: Long = System.currentTimeMillis()): Snapshot {
+        val (mids, parts) = parts(pub.videos, pub.playlists, pub.edits, midKey, withFolder = false)
+        val (v, p, ed) = parts
+        val rev = DeskMath.rev(midKey, v + p + ed)
+        val body = "{\"area\":\"public\",\"rev\":\"$rev\",\"generated\":$now,\"videos\":$v,\"playlists\":$p,\"edits\":$ed}"
+        return Snapshot(body.toByteArray(Charsets.UTF_8), rev, mids)
+    }
+
+    /**
+     * The private area's JSON for one device (§8.10.1): the public shapes, each video then with its
+     * `vaultFolder`, and the area's `folders`. An empty area (a real one, or the decoy's) is the same
+     * bytes but for `generated`, with the same rev.
+     */
+    fun encodePrivate(priv: Private, midKey: ByteArray, now: Long = System.currentTimeMillis()): Snapshot {
+        val (mids, parts) = parts(priv.videos, priv.playlists, priv.edits, midKey, withFolder = true)
+        val (v, p, ed) = parts
+        val f = JSONArray(priv.folders).toString()
+        val rev = DeskMath.rev(midKey, v + p + ed + f, DeskMath.REV_PRIVATE)
+        val body = "{\"area\":\"private\",\"rev\":\"$rev\",\"generated\":$now,\"videos\":$v,\"playlists\":$p,\"edits\":$ed,\"folders\":$f}"
+        return Snapshot(body.toByteArray(Charsets.UTF_8), rev, mids)
+    }
+
+    private fun parts(
+        list: List<Video>, lists: List<Playlist>, edList: List<Edit>, midKey: ByteArray, withFolder: Boolean,
+    ): Pair<Map<String, VideoRef>, Triple<String, String, String>> {
         val mids = LinkedHashMap<String, VideoRef>()
         fun mid(r: VideoRef) = DeskMath.mid(midKey, r.key)
         val videos = JSONArray()
-        for (v in pub.videos) {
+        for (v in list) {
             val m = mid(v.ref)
             mids[m] = v.ref
-            videos.put(
-                JSONObject().put("mid", m).put("name", v.ref.name).put("durationMs", v.ref.durationMs)
-                    .put("width", v.ref.width).put("height", v.ref.height).put("size", v.ref.size)
-                    .put("modified", v.ref.modified).put("folder", v.ref.folder)
-                    .put("fav", v.fav).put("pos", v.pos).put("views", v.views).put("last", v.last)
-                    .put("speed", v.speed.toDouble()).put("tags", JSONArray(v.tags))
-                    .put("look", JSONObject().put("shape", v.look.shape).put("turn", v.look.turn).put("mirror", v.look.mirror))
-                    .put("clips", Store.Codec.clipsJson(v.clips))
-                    .put("marks", JSONArray(v.marks))
-                    .put("removals", JSONArray(v.removals.map { JSONArray(listOf(it.first, it.last)) })),
-            )
+            val o = JSONObject().put("mid", m).put("name", v.ref.name).put("durationMs", v.ref.durationMs)
+                .put("width", v.ref.width).put("height", v.ref.height).put("size", v.ref.size)
+                .put("modified", v.ref.modified).put("folder", v.ref.folder)
+                .put("fav", v.fav).put("pos", v.pos).put("views", v.views).put("last", v.last)
+                .put("speed", v.speed.toDouble()).put("tags", JSONArray(v.tags))
+                .put("look", JSONObject().put("shape", v.look.shape).put("turn", v.look.turn).put("mirror", v.look.mirror))
+                .put("clips", Store.Codec.clipsJson(v.clips))
+                .put("marks", JSONArray(v.marks))
+                .put("removals", JSONArray(v.removals.map { JSONArray(listOf(it.first, it.last)) }))
+            if (withFolder) o.put("vaultFolder", v.vaultFolder)
+            videos.put(o)
         }
         val playlists = JSONArray()
-        for (p in pub.playlists) {
+        for (p in lists) {
             playlists.put(
                 JSONObject().put("id", p.id).put("name", p.name).put("created", p.created).put("updated", p.updated)
                     .put("videos", JSONArray(p.videos.map { mid(it) })),
             )
         }
         val edits = JSONArray()
-        for (e in pub.edits) {
+        for (e in edList) {
             val parts = JSONArray()
             var ok = true
             for (p in e.parts) {
@@ -167,9 +239,6 @@ object DeskSnapshot {
                     .put("parts", parts),
             )
         }
-        val v = videos.toString(); val p = playlists.toString(); val ed = edits.toString()
-        val rev = DeskMath.rev(midKey, v + p + ed)
-        val body = "{\"area\":\"public\",\"rev\":\"$rev\",\"generated\":$now,\"videos\":$v,\"playlists\":$p,\"edits\":$ed}"
-        return Snapshot(body.toByteArray(Charsets.UTF_8), rev, mids)
+        return mids to Triple(videos.toString(), playlists.toString(), edits.toString())
     }
 }

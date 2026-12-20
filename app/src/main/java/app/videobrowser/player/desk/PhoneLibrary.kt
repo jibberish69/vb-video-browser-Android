@@ -27,6 +27,14 @@ class PhoneLibrary(context: Context) : DeskServer.Library {
     override fun isPublic(ref: VideoRef): Boolean =
         DeskSnapshot.isPublic(ref, Store.privateIndex(), Prefs.hiddenFolders, DeskSnapshot.privateFiles(app))
 
+    override fun privateSnapshot(viewer: Store.Viewer): DeskSnapshot.Private? = DeskSnapshot.takePrivate(app, viewer)
+
+    override fun isPrivateNow(ref: VideoRef): Boolean = Store.isPrivateNow(ref) && !Store.inBin(ref.key)
+
+    /**
+     * A video's bytes: a gallery one (hidden in place too) through its content address, a vault
+     * or app file as a file. Never through the phone's own caches.
+     */
     override fun open(ref: VideoRef): HttpCore.Source? {
         val u = Uri.parse(ref.uri)
         val stream: FileInputStream; val close: AutoCloseable

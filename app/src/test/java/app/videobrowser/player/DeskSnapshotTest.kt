@@ -1,5 +1,6 @@
 package app.videobrowser.player
 
+import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
@@ -161,5 +162,74 @@ class DeskSnapshotTest {
         }
         assertEquals(Store.privateNames(), idx.names)
         assertTrue("another name at a private address", idx.isPrivateNow(hidden.copy(name = "renamed.mp4")))
+    }
+
+    /* ---------- 🔒 the private area for a device's scope (§8.10.1) ---------- */
+
+    private val real = Store.Viewer(private = true, decoy = false)
+    private val decoyViewer = Store.Viewer(private = true, decoy = true)
+
+    /** A private area with a video of each kind: kept in the vault (its file there), hidden in place, binned, remote, gone. */
+    private fun privateFixture(): List<VideoRef> {
+        val f = File(Uri.parse(vaultFile.uri).path!!)
+        f.parentFile!!.mkdirs(); f.writeBytes(ByteArray(3000))
+        val gone = VideoRef("content://media/external/video/media/9", "gone.mp4", 4000)
+        val binnedPrivate = VideoRef("content://media/external/video/media/8", "binned-private.mp4", 4100)
+        val missingFile = VideoRef("file://" + File(ctx.filesDir, "private-videos/moved/missing.mp4").path, "missing.mp4", 10)
+        Store.setPrivate(listOf(vaultFile, gone, binnedPrivate, missingFile, remote), true)
+        Store.toBin(listOf(binnedPrivate))
+        Privacy.unlock()
+        Store.fileInVaultFolder(listOf(vaultFile), "Trips")
+        Store.fileInVaultFolder(listOf(hidden), "Work")
+        Privacy.lock()
+        return listOf(pub, other, hidden, binnedPrivate, remote, vaultFile)
+    }
+
+    private fun noGenerated(b: ByteArray) = String(b).replace(Regex("\"generated\":\\d+"), "")
+
+    @Test fun theRealPrivateAreaHasHiddenInPlaceAndVaultVideosWithTheirFolders() {
+        val cands = privateFixture()
+        val s = DeskSnapshot.encodePrivate(DeskSnapshot.collectPrivate(real, cands), midKey, 5)
+        val text = String(s.body)
+        val o = JSONObject(text)
+        assertEquals(listOf("area", "rev", "generated", "videos", "playlists", "edits", "folders"), o.keys().asSequence().toList())
+        assertEquals("private", o.getString("area"))
+        val vids = (0 until o.getJSONArray("videos").length()).map { o.getJSONArray("videos").getJSONObject(it) }
+        assertEquals(setOf("Secret Trip.mp4", "vaulted.mp4"), vids.map { it.getString("name") }.toSet())
+        val pubKeys = JSONObject(String(snap().body)).getJSONArray("videos").getJSONObject(0).keys().asSequence().toList()
+        assertEquals("the public keys in the public order, then vaultFolder", pubKeys + "vaultFolder", vids[0].keys().asSequence().toList())
+        assertEquals("Trips", vids.first { it.getString("name") == "vaulted.mp4" }.getString("vaultFolder"))
+        assertEquals("Work", vids.first { it.getString("name") == "Secret Trip.mp4" }.getString("vaultFolder"))
+        assertEquals(listOf("Trips", "Work"), (0 until o.getJSONArray("folders").length()).map { o.getJSONArray("folders").getString(it) })
+        assertEquals("its private clip comes along", "PRIVATE CLIP", vids.first { it.getString("name") == "Secret Trip.mp4" }.getJSONArray("clips").getJSONObject(0).getString("name"))
+        assertEquals(setOf(DeskMath.mid(midKey, hidden.key), DeskMath.mid(midKey, vaultFile.key)), s.mids.keys)
+        val edits = (0 until o.getJSONArray("edits").length()).map { o.getJSONArray("edits").getJSONObject(it).getString("name") }.toSet()
+        assertEquals(setOf("MIXED EDIT", "VAULT EDIT"), edits)
+        val lists = (0 until o.getJSONArray("playlists").length()).map { o.getJSONArray("playlists").getJSONObject(it).getString("name") }.toSet()
+        assertEquals(setOf("WITH HIDDEN", "MADE PRIVATE"), lists)
+        for (leak in listOf("content://", "file:", "private-videos", "\"uri\"", "mediaId", "gone.mp4", "binned-private", "missing.mp4", "pc.mp4"))
+            assertFalse("leaked: $leak", text.contains(leak))
+        assertNotEquals("a private rev never matches a public one", snap().rev, s.rev)
+        assertEquals(DeskMath.rev(midKey, "x", DeskMath.REV_PUBLIC), DeskMath.rev(midKey, "x"))
+        assertNotEquals(DeskMath.rev(midKey, "x", DeskMath.REV_PUBLIC), DeskMath.rev(midKey, "x", DeskMath.REV_PRIVATE))
+        assertFalse("the phone's lock untouched", Privacy.unlocked)
+    }
+
+    @Test fun theDecoyAreaIsAnEmptyRealOneByteForByte() {
+        val cands = privateFixture()
+        val decoy = DeskSnapshot.encodePrivate(DeskSnapshot.collectPrivate(decoyViewer, cands), midKey, 5)
+        val o = JSONObject(String(decoy.body))
+        assertEquals(listOf("area", "rev", "generated", "videos", "playlists", "edits", "folders"), o.keys().asSequence().toList())
+        for (k in listOf("videos", "playlists", "edits", "folders")) assertEquals(k, 0, o.getJSONArray(k).length())
+        assertTrue(decoy.mids.isEmpty())
+        // The same whatever the phone's own state.
+        Privacy.unlock()
+        assertEquals(String(decoy.body), String(DeskSnapshot.encodePrivate(DeskSnapshot.collectPrivate(decoyViewer, cands), midKey, 5).body))
+        Privacy.lock()
+        // A real private area that's truly empty.
+        Store.resetForTest(); Store.init(ctx)
+        val empty = DeskSnapshot.encodePrivate(DeskSnapshot.collectPrivate(real, cands), midKey, 6)
+        assertEquals(noGenerated(empty.body), noGenerated(decoy.body))
+        assertEquals(empty.rev, decoy.rev)
     }
 }
