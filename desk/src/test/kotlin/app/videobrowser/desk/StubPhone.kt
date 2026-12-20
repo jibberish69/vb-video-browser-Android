@@ -23,7 +23,9 @@ import javax.net.ssl.X509ExtendedTrustManager
 /**
  * 📱 A stand-in for the phone's desk server (docs/DESK.md §4-§8) on 127.0.0.1: mutual TLS with
  * its own P-256 certificate, the client certificate required (any well-formed self-signed P-256
- * one, as the phone takes it), and `hello`, `pair`, `library`, `media` and `thumb`.
+ * one, as the phone takes it), and `hello`, `pair`, `library`, `media` and `thumb`; and the M3
+ * private area (§8.7 to §8.11): `unlock` (a real and a decoy PIN, a tap that comes, is refused or
+ * never comes), `lock`, `changes`, `library?area=private` and private mids under REAL only.
  */
 class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
     enum class Lie { NONE, BAD_PROOF, OTHER_FP_IN_HELLO, OTHER_FP_IN_PAIR }
@@ -46,6 +48,49 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
     val requests = CopyOnWriteArrayList<String>()
     /** The proofs the PCs sent (b64u). */
     val proofs = CopyOnWriteArrayList<String>()
+    /** The pairing bodies' `kind`. */
+    val kinds = CopyOnWriteArrayList<String>()
+
+    /* ---------- M3: the private area ---------- */
+    @Volatile var features = listOf("library", "media", "thumb", "changes", "private")
+    /** False: a phone from before M3 (its private routes are plain 404s). */
+    @Volatile var m3 = true
+    @Volatile var realPin = "123456"
+    @Volatile var decoyPin = "999999"
+    enum class Tap { ALLOW, DENY, NONE }
+    enum class Scope { NONE, PENDING, REAL, DECOY }
+    @Volatile var tap = Tap.ALLOW
+    /** How long after the request the owner taps. */
+    @Volatile var tapAfterMs = 100L
+    /** How long the phone waits for the tap. */
+    @Volatile var confirmMs = 60_000L
+    /** When above 0, `/unlock` gets 429 with this Retry-After. */
+    @Volatile var backoffS = 0
+    /** Retry-After on a wrong PIN (0: none). */
+    @Volatile var wrongRetryS = 0
+    /** `/unlock` is read and never answered (a phone gone quiet). */
+    @Volatile var unlockSilent = false
+    @Volatile var idleMs = 60_000L
+    @Volatile var changesWaitMs = 25_000L
+    @Volatile var privateRev = "p1"
+    @Volatile var privateLibrary = """{"area":"private","rev":"p1","generated":1,"videos":[],"playlists":[],"edits":[],"folders":[]}"""
+    val emptyRev = "pEmpty0000000000000000"
+    val emptyPrivate = """{"area":"private","rev":"$emptyRev","generated":1,"videos":[],"playlists":[],"edits":[],"folders":[]}"""
+    val privateFiles = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    /** Each paired certificate's scope (by fp hex). */
+    val scopes = java.util.concurrent.ConcurrentHashMap<String, Scope>()
+    private val scopeLock = Object()
+    /** The `/lock` reasons, as sent. */
+    val lockReasons = CopyOnWriteArrayList<String>()
+    /** How many `/unlock` requests came. */
+    val unlocks = java.util.concurrent.atomic.AtomicInteger()
+
+    fun scopeOf(clientHex: String) = scopes[clientHex] ?: Scope.NONE
+    private fun setScope(clientHex: String, s: Scope) = synchronized(scopeLock) { scopes[clientHex] = s; scopeLock.notifyAll() }
+    /** The phone ends every scope by itself (its own lock, a PIN change, idle, ...). */
+    fun endAll() = synchronized(scopeLock) { for (k in scopes.keys) scopes[k] = Scope.NONE; scopeLock.notifyAll() }
+    /** Something changed on the phone (a `/changes` waiter looks again). */
+    fun poke() = synchronized(scopeLock) { scopeLock.notifyAll() }
 
     private val server: SSLServerSocket
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "stub-phone").apply { isDaemon = true } }
@@ -90,12 +135,14 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
         when {
             path == "/v1/hello" -> {
                 val shownFp = if (lie == Lie.OTHER_FP_IN_HELLO) DeskMath.hex(DeskMath.sha256("other".toByteArray())) else DeskMath.hex(fp)
-                json(out, 200, if (isPaired) """{"api":1,"app":"VB Player","phone":{"name":"VB-TEST","fp":"$shownFp"},"paired":true,"features":["library","media","thumb"]}"""
+                val fs = features.joinToString(",") { "\"$it\"" }
+                json(out, 200, if (isPaired) """{"api":1,"app":"VB Player","phone":{"name":"VB-TEST","fp":"$shownFp"},"paired":true,"features":[$fs]}"""
                 else """{"api":1,"phone":{"name":"VB-TEST","fp":"$shownFp"},"paired":false,"features":[]}""")
             }
             path == "/v1/pair" && req.method == "POST" -> {
                 val proof = J.parse(body)?.get("proof")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                 proofs += proof.orEmpty()
+                kinds += J.parse(body)?.get("kind")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }.orEmpty()
                 if (!DeskMath.checkDesktopProof(proof, code, fp, clientFp)) return json(out, 403, """{"error":{"code":"pair_failed","message":"Pairing failed"}}""")
                 paired += clientHex
                 val back = if (lie == Lie.BAD_PROOF) ByteArray(32) else DeskMath.phoneProof(code, fp, clientFp)
@@ -103,6 +150,23 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
                 json(out, 200, """{"v":1,"proof":"${DeskMath.b64u(back)}","phone":{"name":"VB-TEST","fp":"$shownFp"},"device":{"id":"dev1"}}""")
             }
             !isPaired -> json(out, 401, """{"error":{"code":"not_paired","message":"Not paired"}}""")
+            !m3 && (path == "/v1/unlock" || path == "/v1/lock" || path == "/v1/changes") -> error(out, 404, "not_found")
+            path == "/v1/unlock" && req.method == "POST" -> unlock(body, clientHex, out)
+            path == "/v1/lock" && req.method == "POST" -> {
+                setScope(clientHex, Scope.NONE)
+                lockReasons += J.parse(body)?.get("reason")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }.orEmpty()
+                out.write(HttpCore.head(204, "No Content", listOf("Content-Length" to "0", "Cache-Control" to "no-store")))
+            }
+            path == "/v1/changes" -> changes(req, clientHex, out)
+            path == "/v1/library" && req.query == "area=private" -> when (scopeOf(clientHex)) {
+                Scope.REAL -> if (req.header("If-None-Match") == "\"$privateRev\"") {
+                    out.write(HttpCore.head(304, "Not Modified", listOf("ETag" to "\"$privateRev\"", "Content-Length" to "0")))
+                } else json(out, 200, privateLibrary)
+                Scope.DECOY -> if (req.header("If-None-Match") == "\"$emptyRev\"") {
+                    out.write(HttpCore.head(304, "Not Modified", listOf("ETag" to "\"$emptyRev\"", "Content-Length" to "0")))
+                } else json(out, 200, emptyPrivate)
+                else -> json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
+            }
             path == "/v1/library" -> {
                 val heldRev = rev
                 val held = library
@@ -113,7 +177,9 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
                 } else json(out, 200, held)
             }
             path.startsWith("/v1/media/") -> {
-                val data = files[path.removePrefix("/v1/media/")] ?: return json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
+                val mid = path.removePrefix("/v1/media/")
+                val data = files[mid] ?: privateFiles[mid]?.takeIf { scopeOf(clientHex) == Scope.REAL }
+                    ?: return json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
                 val quiet = stallAfter
                 if (quiet >= 0 && req.method != "HEAD") {
                     out.write(HttpCore.head(200, "OK", listOf("Content-Type" to "video/mp4", "Content-Length" to "${data.size}")))
@@ -135,13 +201,74 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
                 HttpCore.serveRange(out, src, req.header("Range"), "video/mp4", req.method == "HEAD")
             }
             path.startsWith("/v1/thumb/") -> {
-                if (files[path.removePrefix("/v1/thumb/")] == null) return json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
+                val mid = path.removePrefix("/v1/thumb/").substringBefore('?')
+                if (files[mid] == null && (privateFiles[mid] == null || scopeOf(clientHex) != Scope.REAL)) {
+                    return json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
+                }
                 val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte())
                 out.write(HttpCore.head(200, "OK", listOf("Content-Type" to "image/jpeg", "Content-Length" to "${jpeg.size}")))
                 out.write(jpeg)
             }
             else -> json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
         }
+    }
+
+    private fun unlock(body: String, clientHex: String, out: OutputStream) {
+        unlocks.incrementAndGet()
+        if (backoffS > 0) return error(out, 429, "rate_limited", listOf("Retry-After" to "$backoffS"))
+        if (unlockSilent) { Thread.sleep(20_000); return }
+        val pin = J.parse(body)?.get("pin")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+            ?: return error(out, 400, "bad_request")
+        if (scopeOf(clientHex) == Scope.PENDING) return error(out, 409, "unlock_pending")
+        val kind = when (pin) { realPin -> Scope.REAL; decoyPin -> Scope.DECOY; else -> null }
+        if (kind == null) {
+            Thread.sleep(200)
+            return error(out, 403, "wrong_pin", if (wrongRetryS > 0) listOf("Retry-After" to "$wrongRetryS") else emptyList())
+        }
+        setScope(clientHex, Scope.PENDING)
+        val start = System.currentTimeMillis()
+        val tapAt = start + tapAfterMs
+        val deadline = start + confirmMs
+        synchronized(scopeLock) {
+            while (scopeOf(clientHex) == Scope.PENDING) {
+                val now = System.currentTimeMillis()
+                if (now >= deadline || (tap != Tap.NONE && now >= tapAt)) break
+                scopeLock.wait(minOf(deadline, if (tap != Tap.NONE) tapAt else deadline) - now)
+            }
+        }
+        val now = System.currentTimeMillis()
+        if (scopeOf(clientHex) != Scope.PENDING || now >= deadline || tap != Tap.ALLOW) {
+            setScope(clientHex, Scope.NONE)
+            return error(out, 403, "not_confirmed")
+        }
+        setScope(clientHex, kind)
+        json(out, 200, """{"scope":"private","until":${System.currentTimeMillis() + 7_200_000},"idleMs":$idleMs}""")
+    }
+
+    private fun changes(req: HttpCore.Request, clientHex: String, out: OutputStream) {
+        val q = req.query.orEmpty().split('&').filter { it.contains('=') }.associate { it.substringBefore('=') to it.substringAfter('=') }
+        val since = q["since"] ?: return error(out, 400, "bad_request")
+        val privateSince = q["privateSince"].orEmpty()
+        val open = q["open"] == "1"
+        val until = System.currentTimeMillis() + changesWaitMs
+        synchronized(scopeLock) {
+            while (true) {
+                val sc = scopeOf(clientHex)
+                val inScope = sc == Scope.REAL || sc == Scope.DECOY
+                val privRev = when (sc) { Scope.REAL -> privateRev; Scope.DECOY -> emptyRev; else -> "" }
+                val left = until - System.currentTimeMillis()
+                if (rev != since || (inScope && privRev != privateSince) || (open && !inScope) || left <= 0) {
+                    return json(out, 200, """{"rev":"$rev","privateRev":"$privRev","locked":${!inScope}}""")
+                }
+                scopeLock.wait(minOf(left, 100))
+            }
+        }
+    }
+
+    private fun error(out: OutputStream, code: Int, what: String, headers: List<Pair<String, String>> = emptyList()) {
+        val b = """{"error":{"code":"$what","message":"x"}}""".toByteArray(Charsets.UTF_8)
+        out.write(HttpCore.head(code, "S", listOf("Content-Type" to "application/json; charset=utf-8", "Content-Length" to "${b.size}") + headers))
+        out.write(b)
     }
 
     private fun json(out: OutputStream, code: Int, text: String) {

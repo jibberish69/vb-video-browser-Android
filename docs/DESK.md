@@ -1133,15 +1133,39 @@ The existing functions keep their signatures and **delegate**:
 **VB Desk (Windows), in `desk/src/main/kotlin/app/videobrowser/desk/secure/`:**
 
 - **`SessionWatch`:**
-  - A message-only window (`HWND_MESSAGE`) on its own thread, made with JNA's `User32`, registered
-    with `Wtsapi32.WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)`.
+  - A hidden top-level window (never shown, `WS_EX_TOOLWINDOW`, titled "VB Desk") on its own
+    thread, made with JNA's `User32`, registered with
+    `Wtsapi32.WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)`. Not a message-only
+    window (`HWND_MESSAGE`): those get no broadcasts, and `WM_POWERBROADCAST` and
+    `WM_QUERYENDSESSION` are broadcasts.
   - It locks on `WM_WTSSESSION_CHANGE` with `WTS_SESSION_LOCK` (7), `WTS_CONSOLE_DISCONNECT` (2),
     `WTS_REMOTE_DISCONNECT` (4) or `WTS_SESSION_LOGOFF` (6) (reason `session`); on
     `WM_POWERBROADCAST` / `PBT_APMSUSPEND` (reason `sleep`); and on `WM_QUERYENDSESSION` (reason
     `quit`).
   - **Polling fallback,** used when registration fails and always run alongside it, every 2 s:
     - `OpenInputDesktop(0, false, DESKTOP_SWITCHDESKTOP)` returning null means locked (`session`).
-    - A wall-clock jump over the monotonic clock of more than 15 s means the PC slept (`sleep`).
+    - A wall-clock jump over the monotonic clock of more than 15 s, or a poll more than 15 s late,
+      means the PC slept (`sleep`).
+  - The rules are a pure `SessionRules` state machine, so `SessionWatchTest` feeds it the codes
+    and poll inputs on any OS; off Windows only the clock check runs.
+- **`PrivateArea` and `PrivateMirror`** (`desk/src/main/kotlin/app/videobrowser/desk/`):
+  - `/v1/unlock` goes on a connection of its own (an HTTP client made for that one request) with
+    the 75 s read timeout, so a long wait holds nothing else up and a stale pooled connection can
+    never turn into a retry. `/v1/changes` uses a second long-lived client, apart from the one
+    for pictures and videos.
+  - While open, `/v1/changes?open=1` runs continuously. `locked:true`, a 404 on any private route,
+    or any other error status wipes at once without sending `/lock` (the phone started it). Two
+    failed polls in a row (no answer) mean the phone is lost: wipe, then `/lock` with `stopped`,
+    kept and sent the next time the phone answers.
+  - When the person is active but only cached things were looked at for half of `idleMs`, the PC
+    sends a `library?area=private` with `If-None-Match` (a 304), so the phone's idle timer stays
+    in step with the PC's. The PC's own timer also locks (`idle`) at the scope's `until`.
+  - A `/lock` that couldn't be sent (cancel after "No answer from the phone", the phone lost) is
+    sent the next time the phone answers. Quitting, forgetting the phone and a new address send it
+    at once, waiting at most 2 s.
+  - Private media always plays through `PhoneMedia` callbacks, never a `LoopbackProxy` link, also
+    with `VBDESK_VLC=links`. The frame buffer of a private player is zeroed once libVLC lets it go.
+  - VB Desk pairs with `"kind":"pc"` (§8.12.5).
 - **`CaptureGuard`:**
   - `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE = 0x11)`, through a small JNA interface
     on `user32`, on every top-level window, **before** the first private frame or name is drawn.

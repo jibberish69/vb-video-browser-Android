@@ -1,11 +1,10 @@
 # 🖥 VB Desk
 
-The Windows app for VB Player: your phone's **public** videos on a PC, a player, and a wall of 1 to
-12 tiles looping your clips. The phone stays the only place your library lives; VB Desk talks to
-it over the home Wi-Fi with pinned mutual TLS (the protocol and threat model are in
+The Windows app for VB Player: your phone's videos on a PC, a player, and a wall of 1 to 12 tiles
+looping your clips, plus the phone's **private area** once you open it with your PIN and a tap on
+the phone. The phone stays the only place your library lives; VB Desk talks to it over the home
+Wi-Fi with pinned mutual TLS (the protocol and threat model are in
 [`docs/DESK.md`](../docs/DESK.md), the plan in [`docs/DESK-PLAN.md`](../docs/DESK-PLAN.md)).
-
-The private area isn't on the desktop yet (that's M3), so nothing private is ever shown or sent.
 
 ## On Windows
 
@@ -36,6 +35,38 @@ address, a code and its fingerprint. In VB Desk, type the address, check that th
 VB Desk shows is the one on the phone, then type the code. VB Desk's own fingerprint is shown too,
 and the phone shows it once paired.
 
+## 🔒 The private area
+
+The **🔒 Private** tab → **Unlock** shows a digit pad (click the digits or type them; it's not a
+text field, and it's cleared when the window loses focus). Type the phone's PIN and press OK.
+VB Desk then shows "Tap Allow on your phone" with a 60 s countdown and a Cancel button; the phone
+shows "Open the private area?" and you tap **Allow** there (the phone must be unlocked). Both are
+needed every time: the PIN alone or the tap alone opens nothing.
+
+Once open, the private videos, their clips, playlists and folders show with the same grid,
+player and wall (1 to 12 tiles) as the public ones. A decoy PIN opens the same empty private
+area the phone shows for it, and VB Desk looks exactly the same either way: it can't tell, and
+never tries.
+
+It locks (everything private is wiped from memory, and the phone told) on:
+
+- the 🔒 Lock button;
+- no use for the phone's lock time (at least a minute; clicks, keys and private playback count),
+  and after 2 hours whatever happens;
+- Windows locked, a user switch, sleep, signing out or shutting down;
+- closing VB Desk, forgetting the phone or changing its address;
+- the phone locking it (its own lock, a PIN change, Desktop access stopped, ...), or the phone
+  no longer answering.
+
+While it's open, the window is kept out of screenshots, screen recording and screen sharing
+(`WDA_EXCLUDEFROMCAPTURE`, on Windows 10 2004 and later; the window shows black in captures on
+older Windows, and a banner says so if neither works). The window title is always "VB Desk".
+
+Nothing private is ever written to the PC's disk: the private library, names and pictures stay in
+one object in memory, the pictures' bytes are zeroed when it locks, and private videos reach
+libVLC only through callbacks (never a link). The PIN is held in a char array that's zeroed as
+soon as the request is made, and is never stored or logged.
+
 ## What it keeps on the PC
 
 In `%APPDATA%\VB Desk` (`~/.config/vbdesk` on a non-Windows development machine):
@@ -59,7 +90,12 @@ dump or hs_err file.
 Plain JVM tests, headless (no window, no libVLC): pairing proofs against the DeskMath test
 vectors, PhoneClient against a local mutual-TLS stand-in for the phone (including a phone with the
 wrong fingerprint), the loopback links (token, Range passed through, refusals), the wall's queue,
-and the identity and phone list on disk. CI runs them on Linux and Windows
+and the identity and phone list on disk. For the private area: every `/v1/unlock` answer (real
+and decoy PIN alike, wrong PIN, refused, no tap in time, no answer, too many tries), the PIN and
+request body zeroed and never logged, the mirror wiped on `locked:true`, a 404, a Windows session
+lock (a fake of Windows' messages), idle and quit, private videos unreadable after the lock, no
+file written under the app's folder, the home folder or the temp folder, capture blocking (a fake
+`SetWindowDisplayAffinity`), the session watch's rules and the PIN pad. CI runs them on Linux and Windows
 (`.github/workflows/vb-desk.yml`).
 
 This build is apart from the Android one: the root `settings.gradle.kts` doesn't include it. It
@@ -68,6 +104,9 @@ compiles a few of the phone's own plain files as they are (`data/Models.kt`, `pl
 Android's `Parcelable` and `@Parcelize`.
 
 ## Still to check by hand
+
+- On a real Windows PC: the private window black in a screenshot (Win+Shift+S) and in screen
+  sharing, and the lock on Win+L, on sleep and on a user switch.
 
 - The M2 gate: CPU with 9 wall tiles on a real Windows PC. Starting it with the environment
   variable `VBDESK_VLC=links` plays through the loopback links instead of callbacks, to compare

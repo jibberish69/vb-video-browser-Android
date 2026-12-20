@@ -31,15 +31,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import app.videobrowser.desk.secure.NoDumps
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 
-/** 🖥 VB Desk: the phone's public videos, one player, and the clip wall, on a Windows PC. */
+/**
+ * Every window's title, always (docs/DESK.md §8.13): never a video's, a folder's or a playlist's
+ * name, and the same whether the private area is open or not.
+ */
+const val WINDOW_TITLE = "VB Desk"
+
+/** 🖥 VB Desk: the phone's videos, one player, and the clip wall, on a Windows PC. */
 fun main() {
     // Idle connections to the phone end soon after use (the phone ends them after 30 s anyway).
     System.setProperty("jdk.httpclient.keepalive.timeout", "20")
+    // No crash box or Windows Error Reporting dump, and crash reports without messages.
+    NoDumps.apply()
+    // Pictures are decoded from memory; ImageIO would otherwise cache streams in temp files.
+    javax.imageio.ImageIO.setUseCache(false)
     desk()
 }
 
@@ -47,14 +60,25 @@ private fun desk() = application {
     val app = remember { DeskApp() }
     LaunchedEffect(Unit) { Vlc.warmUp(); app.start() }
     Window(
-        // Every player is stopped and released, and libVLC let go, before the JVM goes.
+        // Every player is stopped and released, and libVLC let go, before the JVM goes (the
+        // private area is wiped and the phone told first).
         onCloseRequest = { app.quit(); Vlc.shutdown(); exitApplication() },
-        // A fixed title: never a video's name (docs/DESK.md §10).
-        title = "VB Desk",
+        title = WINDOW_TITLE,
         state = rememberWindowState(width = 1280.dp, height = 820.dp),
+        // Any key counts as use for the private area's idle timer (never read otherwise).
+        onPreviewKeyEvent = { app.priv.touch(); false },
     ) {
+        // The window to keep out of screen captures while the private area shows.
+        val w = window
+        LaunchedEffect(w) { app.priv.guard.windows = { listOfNotNull(runCatching { com.sun.jna.Native.getWindowID(w) }.getOrNull()) } }
         MaterialTheme(colorScheme = darkColorScheme()) {
-            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Shell(app) }
+            Surface(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    // Clicks, moves and the wheel count as use too (seen first, never consumed).
+                    awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); app.priv.touch() } }
+                },
+                color = MaterialTheme.colorScheme.background,
+            ) { Shell(app) }
         }
     }
 }
@@ -69,13 +93,15 @@ private fun Shell(app: DeskApp) {
         }
         id == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
         app.phone == null -> PairScreen(id) { app.paired(it) }
-        app.playing != null -> PlayerScreen(app, app.playing!!) { app.playing = null }
+        app.tab != DeskApp.Tab.PRIVATE && app.playing != null -> PlayerScreen(app, app.playing!!) { app.playing = null }
+        app.tab == DeskApp.Tab.PRIVATE && app.priv.playing != null -> PrivateScreen(app)
         else -> Column(Modifier.fillMaxSize()) {
             TopBar(app)
             app.trouble?.let { Trouble(app, it) }
             when (app.tab) {
                 DeskApp.Tab.VIDEOS -> VideosScreen(app)
                 DeskApp.Tab.WALL -> WallScreen(app)
+                DeskApp.Tab.PRIVATE -> PrivateScreen(app)
             }
         }
     }
@@ -85,11 +111,13 @@ private fun Shell(app: DeskApp) {
 private fun TopBar(app: DeskApp) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(320.dp)) {
+        TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(440.dp)) {
             Tab(app.tab == DeskApp.Tab.VIDEOS, onClick = { app.tab = DeskApp.Tab.VIDEOS }, text = { Text("🎞 Videos") })
             Tab(app.tab == DeskApp.Tab.WALL, onClick = { app.tab = DeskApp.Tab.WALL }, text = { Text("▦ Wall") })
+            Tab(app.tab == DeskApp.Tab.PRIVATE, onClick = { app.tab = DeskApp.Tab.PRIVATE }, text = { Text("🔒 Private") })
         }
         Spacer(Modifier.weight(1f))
+        LockButton(app)
         if (app.loading) CircularProgressIndicator(Modifier.padding(end = 8.dp).width(20.dp))
         Text("📱 ${app.phone?.name.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
         TextButton(onClick = { app.refreshNow() }) { Text("⟳ Refresh") }

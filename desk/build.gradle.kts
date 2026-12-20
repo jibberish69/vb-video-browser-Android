@@ -64,6 +64,11 @@ tasks.test {
     useJUnit()
     // Headless: the tests never open a window or load libVLC.
     systemProperty("java.awt.headless", "true")
+    // A temp folder of the tests' own, so PrivateMirrorTest can list it (nothing private may
+    // appear there) without other programs' files coming and going.
+    val testTmp = layout.buildDirectory.dir("tmp/vbdesk-test-tmp").get().asFile
+    systemProperty("java.io.tmpdir", testTmp.absolutePath)
+    doFirst { testTmp.mkdirs() }
 }
 
 compose.desktop {
@@ -74,7 +79,7 @@ compose.desktop {
         // off through its arguments (Vlc.ARGS). Idle connections to the phone end soon.
         val nowhere = if (System.getProperty("os.name").startsWith("Windows")) "NUL" else "/dev/null"
         jvmArgs += listOf(
-            "-XX:-CreateCoredumpOnCrash", "-XX:ErrorFile=$nowhere", "-XX:-HeapDumpOnOutOfMemoryError",
+            "-XX:-CreateCoredumpOnCrash", "-XX:ErrorFile=$nowhere", "-XX:-HeapDumpOnOutOfMemoryError", "-XX:+DisableAttachMechanism",
             "-Djdk.httpclient.keepalive.timeout=20",
         )
         nativeDistributions {

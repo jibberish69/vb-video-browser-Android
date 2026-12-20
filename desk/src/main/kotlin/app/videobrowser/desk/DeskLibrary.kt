@@ -33,16 +33,26 @@ class DeskVideo(
     val look: Look = Look(),
     val clips: List<Clip> = emptyList(),
     val marks: List<Long> = emptyList(),
+    /** The private area's virtual folder it's in ("" for none, and always for public videos). */
+    val vaultFolder: String = "",
 )
 
 /** 📃 A public playlist: its videos by mid (some may be missing from [DeskLibrary.videos]). */
 data class DeskPlaylist(val id: String, val name: String, val mids: List<String>)
 
 /**
- * 📚 The phone's public library (docs/DESK.md §8.4), read from `/v1/library?area=public`. Kept in
- * memory only. [rev] goes back as `If-None-Match` so an unchanged library costs nothing.
+ * 📚 The phone's public library (docs/DESK.md §8.4), read from `/v1/library?area=public`, or its
+ * private area (§8.10.1, `area=private`, with [folders]), which lives only in a [PrivateMirror].
+ * Kept in memory only. [rev] goes back as `If-None-Match` so an unchanged library costs nothing.
  */
-class DeskLibrary(val rev: String, val generated: Long, val videos: List<DeskVideo>, val playlists: List<DeskPlaylist>) {
+class DeskLibrary(
+    val rev: String,
+    val generated: Long,
+    val videos: List<DeskVideo>,
+    val playlists: List<DeskPlaylist>,
+    /** The private area's virtual folders, as the phone sorts them (empty for public). */
+    val folders: List<String> = emptyList(),
+) {
     val byMid: Map<String, DeskVideo> = videos.associateBy { it.mid }
 
     /** Every clip that's on, newest first, as the phone's wall takes them (`Store.allClips`). */
@@ -54,17 +64,22 @@ class DeskLibrary(val rev: String, val generated: Long, val videos: List<DeskVid
 
     companion object {
         const val SCHEME = "vbdesk:"
+        const val PUBLIC = "public"
+        const val PRIVATE = "private"
         val EMPTY = DeskLibrary("", 0, emptyList(), emptyList())
 
-        /** The library in [text], or null when it isn't one. Videos whose mid isn't well formed are skipped. */
-        fun parse(text: String): DeskLibrary? {
+        /**
+         * The library of [area] in [text], or null when it isn't one. Videos whose mid isn't well
+         * formed are skipped.
+         */
+        fun parse(text: String, area: String = PUBLIC): DeskLibrary? {
             val o = J.parse(text) ?: return null
-            if (o.str("area") != "public") return null
+            if (o.str("area") != area) return null
             val videos = o.arr("videos").mapNotNull { (it as? JsonObject)?.let(::video) }
             val playlists = o.arr("playlists").mapNotNull { e ->
                 (e as? JsonObject)?.let { p -> DeskPlaylist(p.str("id"), p.str("name"), p.strings("videos").filter(DeskMath::validMid)) }
             }
-            return DeskLibrary(o.str("rev"), o.long("generated"), videos, playlists)
+            return DeskLibrary(o.str("rev"), o.long("generated"), videos, playlists, if (area == PRIVATE) o.strings("folders") else emptyList())
         }
 
         private fun video(v: JsonObject): DeskVideo? {
@@ -77,7 +92,7 @@ class DeskLibrary(val rev: String, val generated: Long, val videos: List<DeskVid
             return DeskVideo(
                 mid, ref, fav = v.bool("fav"), pos = v.long("pos"), views = v.int("views"), last = v.long("last"),
                 tags = v.strings("tags"), look = look, clips = v.arr("clips").mapNotNull { (it as? JsonObject)?.let(::clip) },
-                marks = v.longs("marks"),
+                marks = v.longs("marks"), vaultFolder = v.str("vaultFolder"),
             )
         }
 

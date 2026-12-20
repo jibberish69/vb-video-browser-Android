@@ -2,6 +2,7 @@ package app.videobrowser.desk
 
 import app.videobrowser.desk.J.bool
 import app.videobrowser.desk.J.int
+import app.videobrowser.desk.J.long
 import app.videobrowser.desk.J.obj
 import app.videobrowser.desk.J.str
 import app.videobrowser.desk.J.strings
@@ -37,11 +38,21 @@ class PhoneClient(
     addressAllowed: (InetAddress) -> Boolean = DeskMath::bindable,
     /** A media read that gets no bytes for this long is cut (the phone left the Wi-Fi, slept, ...). */
     private val stallMs: Long = STALL_MS,
+    /** How long `/v1/unlock` waits for its answer (docs/DESK.md §8.8.2: 75 s; shorter in tests). */
+    private val unlockTimeoutMs: Long = UNLOCK_TIMEOUT_MS,
 ) : LoopbackProxy.Upstream, AutoCloseable {
     private val base: String = baseUrl(phone.host, phone.port, addressAllowed)
     private val pool: ExecutorService = daemonPool()
     private val http: HttpClient = client(identity, DeskTls.Pinned(phone.fpBytes), pool)
     private val opening = Semaphore(MAX_OPENING)
+    /**
+     * For `/v1/changes`, which waits up to 25 s for its answer: its own client, so a long wait
+     * never holds one of [opening]'s places or a connection the pictures and videos need.
+     */
+    private val waitPool: ExecutorService = daemonPool()
+    private val waitHttp: HttpClient = client(identity, DeskTls.Pinned(phone.fpBytes), waitPool)
+    /** Where the `/v1/unlock` body is made (the tests look at it after the request). */
+    internal var bodyBuffer: (Int) -> ByteArray = { ByteArray(it) }
     private val streams: MutableSet<InputStream> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
     @Volatile private var closed = false
     /**
@@ -174,6 +185,159 @@ class PhoneClient(
         watchdog.cancel(false)
         for (s in streams.toList()) s.close()
         shutDown(http, pool)
+        shutDown(waitHttp, waitPool)
+    }
+
+    /* ---------- 🔒 the private area (docs/DESK.md §8.7 to §8.11) ---------- */
+
+    /** What the phone answered to `/v1/unlock` (§8.8.2). REAL and DECOY come back the same: [Open]. */
+    sealed class Unlock {
+        /** Allowed on the phone: the scope is open until [until] (wall time), [idleMs] its idle limit. */
+        class Open(val until: Long, val idleMs: Long) : Unlock()
+        /** Neither PIN; [retryS] seconds to wait before the next try (0: none). */
+        class WrongPin(val retryS: Long) : Unlock()
+        /** Denied on the phone, not answered in time, or cancelled. */
+        object NotConfirmed : Unlock()
+        /** An earlier request still waits for the tap. */
+        object Pending : Unlock()
+        /** Too many tries: wait [retryS] seconds. */
+        class TooMany(val retryS: Long) : Unlock()
+        /** The phone doesn't serve the private area (an older VB Player). */
+        object Update : Unlock()
+        /** The phone doesn't know this PC any more. */
+        object NotPaired : Unlock()
+        /** Busy, or something unexpected: the user may try again. */
+        object TryAgain : Unlock()
+        /** No answer (the connection failed, or 75 s went by). */
+        object NoAnswer : Unlock()
+    }
+
+    /**
+     * `POST /v1/unlock` with [pin] (§8.8). The body's bytes are made straight from the array,
+     * which is zeroed at once; the body itself is zeroed once the request has gone, whatever
+     * happened. Its own connection (a client made for this one request, so a long wait holds
+     * nothing else up) with a read timeout of [unlockTimeoutMs]. Never retried: every try needs
+     * the PIN typed again. Never throws.
+     */
+    fun unlock(pin: CharArray): Unlock {
+        val ok = pin.size in 4..8 && pin.all { it in '0'..'9' }
+        val head = UNLOCK_HEAD
+        val body = if (ok) bodyBuffer(head.size + pin.size + UNLOCK_TAIL.size) else null
+        if (body != null) {
+            System.arraycopy(head, 0, body, 0, head.size)
+            for (i in pin.indices) body[head.size + i] = pin[i].code.toByte()
+            System.arraycopy(UNLOCK_TAIL, 0, body, head.size + pin.size, UNLOCK_TAIL.size)
+        }
+        pin.fill('\u0000')
+        if (body == null) return Unlock.TryAgain
+        if (closed) { body.fill(0); return Unlock.NoAnswer }
+        val once = daemonPool()
+        val c = client(identity, DeskTls.Pinned(phone.fpBytes), once)
+        try {
+            val req = HttpRequest.newBuilder(URI.create("$base/v1/unlock")).timeout(Duration.ofMillis(unlockTimeoutMs))
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body)).build()
+            val r = try { c.send(req, HttpResponse.BodyHandlers.ofString()) } catch (e: IOException) {
+                return Unlock.NoAnswer
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt(); return Unlock.NoAnswer
+            }
+            val code = errorCode(r.body())
+            return when (r.statusCode()) {
+                200 -> J.parse(r.body())?.takeIf { it.str("scope") == "private" }?.let { o ->
+                    Unlock.Open(o.long("until"), o.long("idleMs"))
+                } ?: Unlock.TryAgain
+                403 -> when (code) {
+                    "wrong_pin" -> Unlock.WrongPin(retryAfterSecs(r, 0))
+                    "not_confirmed" -> Unlock.NotConfirmed
+                    else -> Unlock.TryAgain
+                }
+                409 -> if (code == "unlock_pending") Unlock.Pending else Unlock.TryAgain
+                429 -> Unlock.TooMany(retryAfterSecs(r, 1).coerceAtLeast(1))
+                404 -> Unlock.Update
+                401 -> Unlock.NotPaired
+                else -> Unlock.TryAgain
+            }
+        } finally {
+            body.fill(0)
+            shutDown(c, once)
+        }
+    }
+
+    /**
+     * `POST /v1/lock` with [reason] (§8.9): the phone ends this PC's scope (or its waiting
+     * request). Asked again once when the connection fails, since locking twice is harmless.
+     * True when the phone answered 204.
+     */
+    fun lock(reason: String, timeoutMs: Long = 5_000, tries: Int = 2): Boolean {
+        val body = J.obj("reason" to reason).toString()
+        repeat(tries) {
+            if (closed) return false
+            val ok = runCatching {
+                val b = HttpRequest.newBuilder(URI.create("$base/v1/lock")).timeout(Duration.ofMillis(timeoutMs))
+                    .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body))
+                send(b, HttpResponse.BodyHandlers.discarding()).statusCode() == 204
+            }
+            if (ok.isSuccess) return ok.getOrThrow()
+        }
+        return false
+    }
+
+    /** What `/v1/changes` answered (§8.11). */
+    data class Changes(val rev: String, val privateRev: String, val locked: Boolean)
+
+    /**
+     * `GET /v1/changes`: waits (up to 25 s on the phone) until the public rev isn't [since], the
+     * private one isn't [privateSince], or, with [open], the scope has ended.
+     */
+    fun changes(since: String, privateSince: String, open: Boolean): Changes {
+        if (closed) throw IOException("Closed")
+        val s = since.takeIf(DeskMath::validRev).orEmpty()
+        val p = privateSince.takeIf(DeskMath::validRev).orEmpty()
+        val req = HttpRequest.newBuilder(URI.create("$base/v1/changes?since=$s&privateSince=$p&open=${if (open) 1 else 0}"))
+            .timeout(Duration.ofSeconds(40)).GET().build()
+        val r = waitHttp.send(req, HttpResponse.BodyHandlers.ofString())
+        if (r.statusCode() != 200) throw error(r.statusCode(), r.body())
+        val o = J.parse(r.body()) ?: throw PhoneError(200, "bad_changes")
+        return Changes(o.str("rev"), o.str("privateRev"), o.bool("locked", true))
+    }
+
+    sealed class PrivateAnswer {
+        class Changed(val library: DeskLibrary) : PrivateAnswer()
+        object Same : PrivateAnswer()
+        /** 404: no private scope (any more). */
+        object Gone : PrivateAnswer()
+    }
+
+    /** `GET /v1/library?area=private` (§8.10.1), with [rev] as `If-None-Match`. */
+    fun privateLibrary(rev: String?): PrivateAnswer {
+        val b = get("/v1/library?area=private")
+        if (!rev.isNullOrEmpty() && DeskMath.validRev(rev)) b.header("If-None-Match", "\"$rev\"")
+        val r = send(b, HttpResponse.BodyHandlers.ofString())
+        return when (r.statusCode()) {
+            304 -> PrivateAnswer.Same
+            200 -> PrivateAnswer.Changed(DeskLibrary.parse(r.body(), DeskLibrary.PRIVATE) ?: throw PhoneError(200, "bad_library"))
+            404 -> PrivateAnswer.Gone
+            else -> throw error(r.statusCode(), r.body())
+        }
+    }
+
+    /** A private route answered 404: the scope has ended on the phone (§8.13). */
+    class ScopeGone : IOException("Locked")
+
+    /** A private video's picture (§8.10.2); null when it has none. [ScopeGone] on a 404. */
+    fun privateThumb(mid: String, w: Int = 320): ByteArray? {
+        require(DeskMath.validMid(mid))
+        repeat(THUMB_TRIES) {
+            val r = send(get("/v1/thumb/$mid?atMs=-1&w=${w.coerceIn(64, 640)}"), HttpResponse.BodyHandlers.ofByteArray())
+            when (r.statusCode()) {
+                200 -> return r.body()
+                404 -> throw ScopeGone()
+                422 -> return null
+                503, 429 -> Thread.sleep(retryAfter(r) * 1000L)
+                else -> throw PhoneError(r.statusCode(), "thumb")
+            }
+        }
+        return null
     }
 
     /**
@@ -219,7 +383,7 @@ class PhoneClient(
             val http = client(identity, DeskTls.Pinned(seen.phoneFp), pool)
             try {
                 val proof = DeskMath.desktopProof(code, seen.phoneFp, identity.fingerprint)
-                val body = J.obj("v" to 1, "name" to name, "proof" to DeskMath.b64u(proof)).toString()
+                val body = J.obj("v" to 1, "name" to name, "kind" to "pc", "proof" to DeskMath.b64u(proof)).toString()
                 val req = HttpRequest.newBuilder(URI.create("$base/v1/pair")).timeout(Duration.ofSeconds(15))
                     .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build()
                 val r = http.send(req, HttpResponse.BodyHandlers.ofString())
@@ -238,6 +402,10 @@ class PhoneClient(
 
     companion object {
         const val MAX_OPENING = 2
+        /** `/v1/unlock`'s read timeout: the phone always answers within 65 s (§8.8.2). */
+        const val UNLOCK_TIMEOUT_MS = 75_000L
+        private val UNLOCK_HEAD = "{\"v\":1,\"pin\":\"".toByteArray(Charsets.US_ASCII)
+        private val UNLOCK_TAIL = "\"}".toByteArray(Charsets.US_ASCII)
         /** How long a media read may wait for bytes before it's cut. */
         const val STALL_MS = 20_000L
         private val WATCHDOG = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "vbdesk-stall").apply { isDaemon = true } }
@@ -300,7 +468,13 @@ class PhoneClient(
         }
 
         internal fun error(status: Int, body: String?): PhoneError =
-            PhoneError(status, body?.let(J::parse)?.obj("error")?.str("code").orEmpty().ifEmpty { "http_$status" })
+            PhoneError(status, errorCode(body).ifEmpty { "http_$status" })
+
+        private fun errorCode(body: String?): String = body?.let(J::parse)?.obj("error")?.str("code").orEmpty()
+
+        /** `Retry-After` in seconds, as sent (at most an hour); [def] when there's none. */
+        private fun retryAfterSecs(r: HttpResponse<*>, def: Long): Long =
+            r.headers().firstValue("Retry-After").orElse(null)?.trim()?.toLongOrNull()?.coerceIn(0, 3600) ?: def
 
         private fun retryAfter(r: HttpResponse<*>): Long =
             (r.headers().firstValue("Retry-After").orElse("1").toLongOrNull() ?: 1).coerceIn(1, 5)

@@ -54,12 +54,38 @@ import app.videobrowser.player.util.Format
 /** The phone's public videos as a grid of pictures (fetched as they come into view, kept in memory only). */
 @Composable
 internal fun VideosScreen(app: DeskApp) {
+    val thumbs = app.thumbs
+    val picture: (suspend (String) -> androidx.compose.ui.graphics.ImageBitmap?)? = if (thumbs == null) null else ({ mid: String -> thumbs.get(mid) })
+    VideosGrid(
+        app.library, app.loading, thumbs, picture,
+        empty = if (app.loading) "Loading the phone's videos…" else "No videos from the phone yet.",
+    ) { app.playing = it }
+}
+
+/**
+ * A library as a grid: a find box, the playlists (and the private area's folders) as chips, and
+ * the videos. Pictures come from [picture] (keyed on [pictures], so a new source fetches again).
+ */
+@Composable
+internal fun VideosGrid(
+    lib: DeskLibrary,
+    loading: Boolean,
+    pictures: Any?,
+    picture: (suspend (String) -> androidx.compose.ui.graphics.ImageBitmap?)?,
+    empty: String,
+    onPlay: (DeskVideo) -> Unit,
+) {
     var filter by remember { mutableStateOf("") }
-    val lib = app.library
-    val shown = remember(lib, filter) {
+    // "p<id>" for a playlist, "f<name>" for a folder, null for every video.
+    var list by remember(lib.playlists, lib.folders) { mutableStateOf<String?>(null) }
+    val shown = remember(lib, filter, list) {
         val f = filter.trim().lowercase()
-        lib.videos.filter { f.isEmpty() || it.ref.name.lowercase().contains(f) || it.tags.any { t -> t.contains(f) } }
-            .sortedByDescending { it.ref.modified }
+        val base = when {
+            list?.startsWith("p") == true -> lib.playlists.firstOrNull { it.id == list!!.drop(1) }?.mids.orEmpty().mapNotNull { lib.byMid[it] }
+            list?.startsWith("f") == true -> lib.videos.filter { it.vaultFolder == list!!.drop(1) }.sortedByDescending { it.ref.modified }
+            else -> lib.videos.sortedByDescending { it.ref.modified }
+        }
+        base.filter { f.isEmpty() || it.ref.name.lowercase().contains(f) || it.tags.any { t -> t.contains(f) } }.distinctBy { it.mid }
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -67,21 +93,32 @@ internal fun VideosScreen(app: DeskApp) {
             Spacer(Modifier.weight(1f))
             Text("${shown.size} videos", style = MaterialTheme.typography.bodySmall)
         }
+        if (lib.playlists.isNotEmpty() || lib.folders.isNotEmpty()) Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FilterChip(list == null, onClick = { list = null }, label = { Text("All") })
+            for (fo in lib.folders.take(20)) FilterChip(list == "f$fo", onClick = { list = "f$fo" }, label = { Text("📁 $fo", maxLines = 1) })
+            for (pl in lib.playlists.take(20)) FilterChip(list == "p${pl.id}", onClick = { list = "p${pl.id}" }, label = { Text("📃 ${pl.name}", maxLines = 1) })
+        }
         if (lib.videos.isEmpty()) {
-            Message(if (app.loading) "Loading the phone's videos…" else "No videos from the phone yet.")
+            Message(empty)
             return@Column
         }
         LazyVerticalGrid(GridCells.Adaptive(220.dp), Modifier.fillMaxSize().padding(8.dp)) {
-            items(shown, key = { it.mid }) { v -> VideoCard(app, v) }
+            items(shown, key = { it.mid }) { v -> VideoCard(v, pictures, picture, onPlay) }
         }
     }
 }
 
 @Composable
-private fun VideoCard(app: DeskApp, v: DeskVideo) {
-    val thumbs = app.thumbs
-    val pic by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, v.mid, thumbs) { value = thumbs?.get(v.mid) }
-    Column(Modifier.padding(6.dp).clickable { app.playing = v }) {
+private fun VideoCard(
+    v: DeskVideo,
+    pictures: Any?,
+    picture: (suspend (String) -> androidx.compose.ui.graphics.ImageBitmap?)?,
+    onPlay: (DeskVideo) -> Unit,
+) {
+    val pic by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, v.mid, pictures) { value = picture?.invoke(v.mid) }
+    Column(Modifier.padding(6.dp).clickable { onPlay(v) }) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black), Alignment.Center) {
             pic?.let { Image(it, null, Modifier.fillMaxSize().look(v.look), contentScale = ContentScale.Fit) }
             Text(
@@ -116,18 +153,33 @@ private fun Picture(tile: VlcTile?, look: Look, modifier: Modifier = Modifier) {
  * (with [Vlc.MISSING] shown) when there's no libVLC.
  */
 @Composable
-private fun rememberTile(app: DeskApp, maxW: Int, key: Any?): VlcTile? {
+private fun rememberTile(players: Players, maxW: Int, key: Any?): VlcTile? {
     if (!Vlc.ready) return null
     val factory = Vlc.factory.getOrNull() ?: return null
-    val tile = remember(key) { VlcTile(factory, maxW).also(app::register) }
-    DisposableEffect(tile) { onDispose { app.unregister(tile) } }
+    val tile = remember(key) { VlcTile(factory, maxW).also(players::register) }
+    DisposableEffect(tile) { onDispose { players.unregister(tile) } }
     return tile
 }
 
-/** ▶ One video, big, with play/pause, a seek bar and sound. */
+/** ▶ One of the phone's public videos, big. */
 @Composable
-internal fun PlayerScreen(app: DeskApp, v: DeskVideo, onBack: () -> Unit) {
-    val client = app.client
+internal fun PlayerScreen(app: DeskApp, v: DeskVideo, onBack: () -> Unit) =
+    PlayerScreen(app, app.client, { app.links() }, v, emptyArray(), onBack)
+
+/**
+ * ▶ One video, big, with play/pause, a seek bar and sound, read through [upstream] (or [links]'
+ * loopback link, see [Vlc.useLinks]); [options] go to libVLC with the media.
+ */
+@Composable
+internal fun PlayerScreen(
+    players: Players,
+    upstream: LoopbackProxy.Upstream?,
+    links: () -> LoopbackProxy?,
+    v: DeskVideo,
+    options: Array<String>,
+    onBack: () -> Unit,
+) {
+    val client = upstream
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Videos") }
@@ -136,10 +188,10 @@ internal fun PlayerScreen(app: DeskApp, v: DeskVideo, onBack: () -> Unit) {
         val missing = Vlc.trouble()
         if (!Vlc.ready) { Starting(); return@Column }
         if (missing != null || client == null) { Message(missing ?: "Not connected to the phone."); return@Column }
-        val tile = rememberTile(app, 1920, v.mid) ?: return@Column
+        val tile = rememberTile(players, 1920, v.mid) ?: return@Column
         LaunchedEffect(tile) {
-            val links = app.links()
-            tile.player.submit { if (!tile.closed) tile.play(client, links, v.mid, v.ref.size, ":start-time=${Vlc.secs(v.pos)}") }
+            val l = links()
+            tile.player.submit { if (!tile.closed) tile.play(client, l, v.mid, v.ref.size, ":start-time=${Vlc.secs(v.pos)}", *options) }
         }
         Picture(tile, v.look, Modifier.weight(1f).fillMaxWidth())
         var muted by remember { mutableStateOf(false) }
@@ -172,14 +224,17 @@ private fun Starting() = Message("Starting VLC…") { androidx.compose.material3
 
 /** ▦ 1 to 12 tiles looping the phone's public clips, shuffled or in order. */
 @Composable
-internal fun WallScreen(app: DeskApp) {
-    val client = app.client
+internal fun WallScreen(app: DeskApp) = WallScreen(app, app.library, app.client, { app.links() }, emptyArray())
+
+/** ▦ 1 to 12 tiles looping [library]'s clips, read through [client]. */
+@Composable
+internal fun WallScreen(players: Players, library: DeskLibrary, client: LoopbackProxy.Upstream?, links: () -> LoopbackProxy?, options: Array<String>) {
     var asked by remember { mutableStateOf(DeskWall.USUAL) }
     var shuffle by remember { mutableStateOf(true) }
     var round by remember { mutableStateOf(0) }
     // Built again only when the clips change (not for every rev: positions and views change it too).
-    val clips = remember(app.library) { DeskWall.key(app.library) }
-    val wall = remember(clips, shuffle, round) { DeskWall(app.library, shuffle) }
+    val clips = remember(library) { DeskWall.key(library) }
+    val wall = remember(clips, shuffle, round) { DeskWall(library, shuffle) }
     val n = wall.tiles(asked)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -198,13 +253,16 @@ internal fun WallScreen(app: DeskApp) {
             missing != null -> Message(missing)
             client == null -> Message("Not connected to the phone.")
             wall.isEmpty -> Message("No clips yet. Make clips on the phone (✂ in the player), and they show up here.")
-            else -> WallGrid(app, client, wall, n)
+            else -> WallGrid(players, library, client, links, options, wall, n)
         }
     }
 }
 
 @Composable
-private fun WallGrid(app: DeskApp, client: PhoneClient, wall: DeskWall, n: Int) {
+private fun WallGrid(
+    players: Players, library: DeskLibrary, client: LoopbackProxy.Upstream, links: () -> LoopbackProxy?, options: Array<String>,
+    wall: DeskWall, n: Int,
+) {
     // What each tile shows, so a tile's next clip avoids videos already up.
     val slots = remember(wall, n) { WallSlots(wall, n) }
     BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
@@ -218,7 +276,7 @@ private fun WallGrid(app: DeskApp, client: PhoneClient, wall: DeskWall, n: Int) 
             // One player per slot: a slot's next clip plays on the same player.
             key(wall, n, i) {
                 WallTile(
-                    app, client, first, tileW,
+                    players, library, client, links, options, first, tileW,
                     next = { slots.next(i) },
                     modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(b.left, b.top) }
                         .size(with(density) { b.width.toDp() }, with(density) { b.height.toDp() }),
@@ -229,15 +287,19 @@ private fun WallGrid(app: DeskApp, client: PhoneClient, wall: DeskWall, n: Int) 
 }
 
 @Composable
-private fun WallTile(app: DeskApp, client: PhoneClient, first: ClipRef, maxW: Int, next: () -> ClipRef?, modifier: Modifier) {
+private fun WallTile(
+    players: Players, library: DeskLibrary, client: LoopbackProxy.Upstream, links: () -> LoopbackProxy?, options: Array<String>,
+    first: ClipRef, maxW: Int, next: () -> ClipRef?, modifier: Modifier,
+) {
     // Keyed on the slot (the caller's key), never on the clip: one libVLC player for the slot.
-    val tile = rememberTile(app, maxW, Unit) ?: return
+    val tile = rememberTile(players, maxW, Unit) ?: return
+    val lib by rememberUpdatedState(library)
     val nextClip by rememberUpdatedState(next)
     var now by remember { mutableStateOf(first) }
     DisposableEffect(tile) {
         fun play(c: ClipRef) {
-            val mid = app.library.midOf(c.video) ?: return
-            tile.play(client, app.links(), mid, c.video.size, *Vlc.clipOptions(c.clip.start, c.clip.end, DeskWall.plays(c)))
+            val mid = lib.midOf(c.video) ?: return
+            tile.play(client, links(), mid, c.video.size, *Vlc.clipOptions(c.clip.start, c.clip.end, DeskWall.plays(c)), *options)
         }
         tile.onFinished = {
             // On libVLC's thread: the queue is read on the window's thread, then the clip starts.
@@ -249,7 +311,7 @@ private fun WallTile(app: DeskApp, client: PhoneClient, first: ClipRef, maxW: In
         tile.player.submit { if (!tile.closed) play(start) }
         onDispose { tile.onFinished = null }
     }
-    val look = app.library.byMid[app.library.midOf(now.video)]?.look ?: Look()
+    val look = library.byMid[library.midOf(now.video)]?.look ?: Look()
     Box(modifier.clickable { tile.onFinished?.invoke() }) {
         Picture(tile, look, Modifier.fillMaxSize())
         if (tile.failed) Text(

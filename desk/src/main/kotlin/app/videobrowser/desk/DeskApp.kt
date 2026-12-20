@@ -3,6 +3,9 @@ package app.videobrowser.desk
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import app.videobrowser.desk.secure.CaptureGuard
+import app.videobrowser.desk.secure.SessionWatch
 import app.videobrowser.player.desk.DeskMath
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +26,10 @@ import java.nio.file.Path
  *
  * Every libVLC player made for a screen is [register]ed, so [close] (forget, a new address, quit)
  * stops all of them before the client goes, and nothing keeps streaming from the phone.
+ *
+ * The private area is [priv] (memory only, docs/DESK.md §8.13). Windows locking, a user switch,
+ * sleep and sign-out lock it through [session]; so do quitting, forgetting the phone and a new
+ * address.
  */
 class DeskApp(
     private val home: Path = DeskFiles.home(),
@@ -30,9 +37,12 @@ class DeskApp(
     private val sealerFor: () -> Sealer = Sealer::forThisPc,
     main: CoroutineDispatcher = Dispatchers.Main,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    guard: CaptureGuard = CaptureGuard.forThisPc(),
+    sessionPlatform: SessionWatch.Platform = SessionWatch.forThisPc(),
+    decode: (ByteArray) -> ImageBitmap? = PrivateMirror::decodeJpeg,
     private val clientFor: (DesktopIdentity, PairedPhone) -> PhoneClient = { id, p -> PhoneClient(id, p) },
-) {
-    enum class Tab { VIDEOS, WALL }
+) : Players {
+    enum class Tab { VIDEOS, WALL, PRIVATE }
 
     val scope = CoroutineScope(SupervisorJob() + main)
     private var sealer: Sealer = sealerFor()
@@ -56,9 +66,20 @@ class DeskApp(
     private var manual: Job? = null
     private var helloChecked = false
     private val tiles = LinkedHashSet<VlcTile>()
+    /** What the phone's hello said it serves. */
+    var features by mutableStateOf<List<String>>(emptyList()); private set
+
+    /** 🔒 The private area. */
+    val priv = PrivateArea(
+        scope, io, client = { client }, features = { features }, publicRev = { library.rev },
+        publicChanged = { refreshNow() }, guard = guard, decode = decode,
+    )
+    /** Windows locking, a user switch, sleep, sign-out: the private area locks. */
+    val session = SessionWatch(sessionPlatform, onLock = { reason -> priv.lockFromAnyThread(reason) })
 
     /** Reads (or makes) this PC's key, then opens the first paired phone. */
     fun start() = scope.launch {
+        session.start()
         val r = withContext(io) {
             runCatching {
                 // DPAPI failed before: ask Windows again (it may have been still signing in).
@@ -79,7 +100,7 @@ class DeskApp(
 
     /** 🗝 Makes a new key: every phone must pair again. Refused (nothing deleted) while sealing doesn't work. */
     fun newKey() = scope.launch {
-        close()
+        close("user")
         val r = withContext(io) {
             runCatching {
                 (sealer as? Sealer.Unavailable)?.let { throw Sealer.Broken(it.reason) }
@@ -117,19 +138,20 @@ class DeskApp(
     /** 🗑 Forgets the phone here (the phone keeps its own list: forget this PC there too). */
     fun forget() = scope.launch {
         val p = phone ?: return@launch
-        close()
+        close("user")
         phone = null
         val r = withContext(io) { runCatching { phones.forget(p.fp) } }
         r.onFailure { trouble = "This PC couldn't forget the phone (${it::class.simpleName}). Try again." }
     }
 
     private fun open(p: PairedPhone) {
-        close()
+        close("stopped")
         val id = identity ?: return
         phone = p
         trouble = null
         library = DeskLibrary.EMPTY
         helloChecked = false
+        features = emptyList()
         val c = runCatching { clientFor(id, p) }.getOrElse { trouble = phoneTrouble(it); return }
         client = c
         thumbs = Thumbs(c)
@@ -147,15 +169,18 @@ class DeskApp(
             val check = !helloChecked
             val r = withContext(io) {
                 runCatching {
-                    if (check) c.checkHello()
-                    c.library(library.rev.ifEmpty { null })
+                    val h = if (check) c.checkHello() else null
+                    h to c.library(library.rev.ifEmpty { null })
                 }
             }
             if (client !== c) return
-            r.onSuccess { a ->
+            r.onSuccess { (h, a) ->
                 helloChecked = true
+                if (h != null) features = h.features
                 trouble = null
                 if (a is PhoneClient.LibraryAnswer.Changed) library = a.library
+                // The phone answers again: a lock that couldn't reach it before goes now.
+                priv.flushLock(c)
             }.onFailure { trouble = phoneTrouble(it) }
         } finally {
             if (client === c || client == null) loading = false
@@ -175,11 +200,15 @@ class DeskApp(
     }
 
     /** A player made for a screen: stopped by [close] if the screen hasn't let it go first. */
-    fun register(t: VlcTile) { if (client == null) t.close() else tiles += t }
-    fun unregister(t: VlcTile) { tiles -= t; t.close() }
+    override fun register(t: VlcTile) { if (client == null) t.close() else tiles += t }
+    override fun unregister(t: VlcTile) { tiles -= t; t.close() }
 
-    /** Stops talking to the phone: every player stops, every link and stream is cut. */
-    fun close() {
+    /**
+     * Stops talking to the phone: the private area is wiped (and the phone told [reason]), every
+     * player stops, every link and stream is cut.
+     */
+    fun close(reason: String = "quit") {
+        client?.let { priv.dropClient(it, reason) }
         poll?.cancel(); poll = null
         manual?.cancel(); manual = null
         loading = false
@@ -191,7 +220,7 @@ class DeskApp(
         thumbs?.clear(); thumbs = null
     }
 
-    fun quit() { close(); scope.cancel() }
+    fun quit() { close("quit"); session.stop(); scope.cancel() }
 
     companion object {
         const val POLL_MS = 30_000L

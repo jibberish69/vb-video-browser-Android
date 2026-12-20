@@ -140,6 +140,9 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
 
     override fun allocatedBuffers(buffers: Array<out ByteBuffer>) {}
 
+    /** The last picture's bytes zeroed (once libVLC has let the player go, so no frame comes after). */
+    internal fun wipe() { synchronized(this) { bytes.fill(0) } }
+
     override fun display(mediaPlayer: MediaPlayer, nativeBuffers: Array<out ByteBuffer>, bufferFormat: BufferFormat) {
         if (stopped) return
         val i = info ?: return
@@ -149,9 +152,11 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
         if (b.remaining() < n) return
         // The window hasn't taken the last picture yet: skip this one.
         if (!pending.compareAndSet(false, true)) return
-        if (bytes.size != n) bytes = ByteArray(n)
-        b.get(bytes, 0, n)
-        val img = Image.makeRaster(i, bytes, i.width * 4)
+        val img = synchronized(this) {
+            if (bytes.size != n) bytes = ByteArray(n)
+            b.get(bytes, 0, n)
+            Image.makeRaster(i, bytes, i.width * 4)
+        }
         javax.swing.SwingUtilities.invokeLater {
             pending.set(false)
             if (stopped) { img.close(); return@invokeLater }
@@ -277,6 +282,8 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
                 runCatching { player.controls().stop() }
                 runCatching { player.release() }
             } finally { playing.unlock() }
+            // No frame comes any more: the last one's bytes go.
+            sink.wipe()
             // The callbacks stay reachable until libVLC has let them go.
             java.lang.ref.Reference.reachabilityFence(m)
             java.lang.ref.Reference.reachabilityFence(p)
