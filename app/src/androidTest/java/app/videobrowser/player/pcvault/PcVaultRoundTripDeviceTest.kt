@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.edits.VideoFiles
@@ -44,12 +45,19 @@ class PcVaultRoundTripDeviceTest {
         }
         val prefs = app.getSharedPreferences("pcvault", Context.MODE_PRIVATE)
         val fingerprint = VaultCrypto.fingerprint(key)
-        val keys = listOf("lastSent_$fingerprint", "lastSource_$fingerprint")
+        val keys = listOf("lastSent_$fingerprint", "lastSource_$fingerprint", "recentSources_$fingerprint")
         val oldPrefs = keys.associateWith { prefs.getString(it, null) }
         var imported: File? = null
         try {
             val originalHash = digest(original)
-            inst.runOnMainSync { Store.init(app); Store.setPrivate(listOf(ref), true) }
+            inst.runOnMainSync {
+                Store.init(app)
+                Store.setPrivate(listOf(ref), true)
+                val selected = Store.addClip(ref, 1250, 3750, 1, 0, null)
+                Store.updateClip(ref.key, selected.copy(name = "Acceptance clip"))
+                val disabled = Store.addClip(ref, 4000, 4800, 1, 0, null)
+                Store.updateClip(ref.key, disabled.copy(name = "Disabled clip", on = false))
+            }
             val job = requireNotNull(PcVaultExport.start(app, listOf(ref), key, base = base))
             val deadline = SystemClock.elapsedRealtime() + 120_000
             while (!job.finished && SystemClock.elapsedRealtime() < deadline) Thread.sleep(50)
@@ -57,7 +65,18 @@ class PcVaultRoundTripDeviceTest {
             assertTrue("Phone upload failed: ${job.failed}", job.failed.isEmpty())
             assertEquals(1, job.sent)
             val id = requireNotNull(prefs.getString("lastSent_$fingerprint", null))
-            val request = PcCutRequest(base, id, 1250, 3750, nonce)
+            // Only this key and PC can match the actual upload receipt to this private video.
+            inst.runOnMainSync { Privacy.unlock() }
+            val request = try {
+                val uploaded = PcVaultExport.recentSources(app, key, base).single { it.id == id }
+                assertEquals(ref.uri, uploaded.ref.uri)
+                assertTrue(PcVaultExport.recentSources(app, key, "http://127.0.0.2:$port").isEmpty())
+                val clip = PcCutClipPicker.savedClips(uploaded.ref).single()
+                assertEquals("Acceptance clip", clip.name)
+                inst.runOnMainSync { Privacy.unlock(decoy = true) }
+                assertTrue(PcVaultExport.recentSources(app, key, base).isEmpty())
+                PcCutRequest(base, uploaded.id, clip.start, clip.end, nonce)
+            } finally { inst.runOnMainSync { Privacy.lock() } }
             val result = PcRemoteCut.run(app, key, request)
             val movie = File(requireNotNull(Uri.parse(result.uri).path))
             imported = movie
@@ -93,7 +112,7 @@ class PcVaultRoundTripDeviceTest {
         } finally {
             imported?.delete()
             original.delete()
-            inst.runOnMainSync { Store.setPrivate(listOf(ref), false) }
+            inst.runOnMainSync { Store.forget(listOf(ref)) }
             prefs.edit().apply { oldPrefs.forEach { (k, v) -> if (v == null) remove(k) else putString(k, v) } }.commit()
         }
     }

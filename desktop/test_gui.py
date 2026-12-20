@@ -9,7 +9,7 @@ from pcvault_jobs import CutJobs
 from pcvault_storage import VaultStore
 
 try:
-    from vault_gui import VaultWindow, catalog, filter_catalog, parse_time
+    from vault_gui import CutDialog, VaultWindow, catalog, filter_catalog, parse_time, saved_clip_choices
 except ImportError as exc:
     if exc.name not in ("tkinter", "_tkinter"):
         raise
@@ -57,18 +57,65 @@ class GuiTests(unittest.TestCase):
     def test_cut_renders_selected_range_and_selects_master(self):
         window = MagicMock()
         window.selected.return_value = ("PC source", "source-id")
+        window.choose_cut.side_effect = lambda ident, choices: VaultWindow.choose_cut(window, ident, choices)
         with tempfile.TemporaryDirectory() as tmp, patch("vault_gui.CutDialog") as dialog:
             dialog.return_value.result = (1100, 2400)
             result = Path(tmp) / "android.vbv"
             (result.parent / "master-id").write_text("finished-master", encoding="ascii")
             window.jobs.run.return_value = result
             VaultWindow.make_cut(window)
+            window.choose_cut.assert_called_once_with("source-id", [])
             _, action, done = window.task.call_args.args
             done(action())
             store, source, job, start, end = window.jobs.run.call_args.args
             self.assertEqual((store, source, start, end), (window.store, "source-id", 1100, 2400))
             self.assertRegex(job, r"^[0-9a-f]{32}$")
             window.refresh.assert_called_once_with(focus="finished-master")
+
+    def test_saved_clip_ranges_accept_legacy_and_enabled_clips_only(self):
+        metadata = {"durationMs": 6000, "clips": [
+            {"name": "First", "start": 7, "end": 5123},
+            {"id": "second", "name": "", "start": 1000, "end": 6000, "on": True},
+            {"name": "Off", "start": 3000, "end": 3900, "on": False},
+            {"start": 0, "end": 6001}, {"start": True, "end": 1}, {"start": 200, "end": 200},
+            {"start": "12", "end": 180}, {"start": -1, "end": 5}, None,
+        ]}
+        choices = saved_clip_choices(metadata)
+        self.assertEqual(choices, [("First  (0:00.007 to 0:05.123)", 7, 5123),
+                                   ("Clip 2  (0:01.000 to 0:06.000)", 1000, 6000)])
+        self.assertEqual(saved_clip_choices({"clips": "invalid"}), [])
+
+    def test_picker_fills_correct_bounds_for_duplicate_names(self):
+        dialog = MagicMock()
+        dialog.choices = saved_clip_choices({"clips": [
+            {"name": "Cut", "start": 100, "end": 1400},
+            {"name": "Cut", "start": 3600007, "end": 4000123},
+        ]})
+        dialog.clip_box.current.return_value = 1
+        CutDialog.use_clip(dialog, None)
+        dialog.start.insert.assert_called_once_with(0, "1:00:00.007")
+        dialog.end.insert.assert_called_once_with(0, "1:06:40.123")
+
+    def test_window_loads_choices_from_the_selected_encrypted_video(self):
+        key = bytes(range(32))
+        with tempfile.TemporaryDirectory() as tmp:
+            window = MagicMock()
+            window.store = VaultStore(Path(tmp) / "vault", key)
+            window.closing = False
+            incoming = Path(tmp) / "video.vbv"
+            with incoming.open("wb") as destination:
+                seal_container(key, {"clips": [{"name": "Shot", "start": 350, "end": 1420}]},
+                               io.BytesIO(b"private"), destination)
+            ident = window.store.import_file(incoming)
+            window.selected.return_value = ("Vault video", ident)
+            VaultWindow.make_cut(window)
+            _, action, opened = window.task.call_args.args
+            choices = action()
+            opened(choices)
+            window.choose_cut.assert_called_once_with(ident, [("Shot  (0:00.350 to 0:01.420)", 350, 1420)])
+            window.closing = True
+            opened(choices)
+            self.assertEqual(window.choose_cut.call_count, 1)
 
     def test_export_master_requires_explicit_plaintext_approval(self):
         window = MagicMock()

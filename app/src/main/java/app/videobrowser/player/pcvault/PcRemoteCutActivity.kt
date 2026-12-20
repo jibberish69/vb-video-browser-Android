@@ -10,6 +10,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.lifecycle.Lifecycle
 import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -28,6 +30,12 @@ class PcRemoteCutActivity : VBActivity() {
     private lateinit var start: EditText
     private lateinit var end: EditText
     private lateinit var result: TextView
+    private lateinit var recent: Button
+    private var recentDialog: AlertDialog? = null
+    private var lookupSequence = 0
+    private var formGeneration: String? = null
+    private var chosenUpload: String? = null
+    private var preselectRecent = false
     private lateinit var useClip: Button
     private lateinit var render: Button
     private lateinit var clear: Button
@@ -60,19 +68,21 @@ class PcRemoteCutActivity : VBActivity() {
             insets
         }
         val pending = runCatching { PcRemoteCutJobs.pending(this) }.getOrNull()
-        val lastSent = VaultKey.get(this)?.let { key ->
-            try { getSharedPreferences("pcvault", MODE_PRIVATE).getString("lastSent_" + VaultCrypto.fingerprint(key), "") }
-            finally { key.fill(0) }
-        }
+        formGeneration = VaultKey.generation(this)
+        val restored = savedInstanceState?.takeIf { it.containsKey("vaultGeneration") && it.getString("vaultGeneration") == formGeneration }
+        preselectRecent = pending == null && restored == null
         label("Cut on PC", 22f)
         label("Choose one range from a video in your PC vault. The PC keeps the master. A verified copy is saved to this phone’s private area.")
-        address = field("PC vault address", pending?.server ?: savedInstanceState?.getString("host") ?: VaultKey.address(this), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-        source = field("PC source ID", pending?.source ?: savedInstanceState?.getString("source") ?: lastSent.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
-        label("The last video sent from this phone is preselected when available. For another video, use its 32-character ID from the PC vault.")
+        address = field("PC vault address", pending?.server ?: restored?.getString("host") ?: VaultKey.address(this), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        source = field("PC source ID", pending?.source ?: restored?.getString("source") ?: "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        chosenUpload = if (restored?.getBoolean("pickedUpload") == true && pending == null) source.text.toString() else null
+        source.doAfterTextChanged { if (it.toString() != chosenUpload) chosenUpload = null }
+        recent = button("Choose a recent upload") { loadRecent(choose = true) }
+        label("Choose a video sent from this phone to this PC, or enter the ID from the PC vault.")
         label("Enter seconds or a timecode, such as 1:03:25.250.")
         val timeInput = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        start = field("Start time", pending?.startMs?.let(::seconds) ?: savedInstanceState?.getString("start") ?: "0", timeInput)
-        end = field("End time", pending?.endMs?.let(::seconds) ?: savedInstanceState?.getString("end").orEmpty(), timeInput)
+        start = field("Start time", pending?.startMs?.let(::seconds) ?: restored?.getString("start") ?: "0", timeInput)
+        end = field("End time", pending?.endMs?.let(::seconds) ?: restored?.getString("end").orEmpty(), timeInput)
         val length = label("")
         fun showLength() {
             val a = PcCutRequest.milliseconds(start.text.toString())
@@ -87,6 +97,19 @@ class PcRemoteCutActivity : VBActivity() {
         start.doAfterTextChanged { showLength() }
         end.doAfterTextChanged { showLength() }
         showLength()
+        var previousServer = PcVaultExport.base(address.text.toString())
+        address.doAfterTextChanged {
+            val server = PcVaultExport.base(it.toString())
+            if (previousServer != server) {
+                previousServer = server
+                lookupSequence++
+                if (chosenUpload != null) {
+                    source.setText("")
+                    start.setText("0")
+                    end.setText("")
+                }
+            }
+        }
         useClip = button("Use a saved clip") {
             PcCutClipPicker.show(this, { address.text.toString() }, { source.text.toString() }) { a, b ->
                 start.setText(seconds(a))
@@ -106,6 +129,74 @@ class PcRemoteCutActivity : VBActivity() {
         }
         label("Folder import restores the video file only. Clip lists and project edits stay with the source.")
         button("Back") { finish() }
+    }
+
+    private fun loadRecent(choose: Boolean) {
+        val server = PcVaultExport.base(address.text.toString())
+        if (server == null) {
+            if (choose) result.text = "Enter the PC vault address first."
+            return
+        }
+        val generation = VaultKey.generation(this)
+        if (generation != formGeneration) { finish(); return }
+        if (generation == null) {
+            if (choose) result.text = "Restore your PC vault key first."
+            return
+        }
+        val number = ++lookupSequence
+        fun active() = number == lookupSequence && !isFinishing && !isDestroyed &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && source.isEnabled &&
+            Privacy.unlocked && !Privacy.decoy && !PcRemoteCutJobs.busy &&
+            VaultKey.generation(this) == generation && PcVaultExport.base(address.text.toString()) == server
+        if (choose) result.text = "Finding uploads to this PC…"
+        Thread({
+            val sources = runCatching {
+                VaultKey.get(this)?.let { key ->
+                    try { PcVaultExport.recentSources(this, key, server) }
+                    finally { key.fill(0) }
+                }.orEmpty()
+            }
+            runOnUiThread {
+                if (!active()) return@runOnUiThread
+                val rows = sources.getOrNull()
+                if (rows.isNullOrEmpty()) {
+                    if (choose) result.text = if (rows == null) "Could not read recent uploads." else
+                        "No recent uploads match this PC and the videos in your private area."
+                } else if (!choose) {
+                    if (source.text.isBlank()) {
+                        chosenUpload = rows.first().id
+                        source.setText(chosenUpload)
+                    }
+                } else {
+                    result.text = ""
+                    val titles = rows.map { "${it.ref.name}  ·  ${it.id.takeLast(8)}" }.toTypedArray()
+                    val dialog = AlertDialog.Builder(this)
+                        .setTitle("Uploads to this PC")
+                        .setItems(titles) { _, index ->
+                            if (active()) {
+                                val row = rows[index]
+                                val ref = Store.get(row.ref.key)?.ref
+                                if (ref != row.ref || !Store.isPrivate(row.ref.key)) {
+                                    result.text = "That source changed. Choose a recent upload again."
+                                } else {
+                                    chosenUpload = row.id
+                                    if (source.text.toString() != row.id) {
+                                        source.setText(row.id)
+                                        start.setText("0")
+                                        end.setText("")
+                                    }
+                                }
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .create()
+                    recentDialog = dialog
+                    dialog.setOnDismissListener { if (recentDialog === dialog) recentDialog = null }
+                    dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    dialog.show()
+                }
+            }
+        }, "pc-vault-recent-uploads").start()
     }
 
     private fun seconds(ms: Long): String = java.math.BigDecimal.valueOf(ms, 3).stripTrailingZeros().toPlainString()
@@ -139,6 +230,7 @@ class PcRemoteCutActivity : VBActivity() {
 
     private fun submit() {
         if (!Privacy.unlocked || Privacy.decoy || PcRemoteCutJobs.busy) return
+        if (VaultKey.generation(this) != formGeneration) { finish(); return }
         val server = PcVaultExport.base(address.text.toString())
         val begin = PcCutRequest.milliseconds(start.text.toString())
         val finishAt = PcCutRequest.milliseconds(end.text.toString())
@@ -172,6 +264,7 @@ class PcRemoteCutActivity : VBActivity() {
         val busy = PcRemoteCutJobs.busy
         val editable = !busy && !pending && saved.isSuccess
         listOf(address, source, start, end).forEach { it.isEnabled = editable }
+        recent.isEnabled = editable
         useClip.isEnabled = editable
         render.isEnabled = !busy && saved.isSuccess
         render.text = if (pending) "Retry saved cut" else "Render and save both copies"
@@ -187,10 +280,24 @@ class PcRemoteCutActivity : VBActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (!::form.isInitialized || !guard.start() || Privacy.decoy) { finish(); return }
+        if (!::form.isInitialized || !guard.start() || Privacy.decoy || VaultKey.generation(this) != formGeneration) { finish(); return }
         form.visibility = View.VISIBLE
         PcRemoteCutJobs.observe(changed)
         refresh()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (preselectRecent && ::source.isInitialized && source.isEnabled) {
+            preselectRecent = false
+            loadRecent(choose = false)
+        }
+    }
+
+    override fun onPause() {
+        lookupSequence++
+        recentDialog?.dismiss()
+        super.onPause()
     }
 
     override fun onStop() {
@@ -203,6 +310,8 @@ class PcRemoteCutActivity : VBActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (!::end.isInitialized || !Privacy.unlocked || Privacy.decoy) return
+        outState.putString("vaultGeneration", formGeneration)
+        outState.putBoolean("pickedUpload", chosenUpload != null)
         outState.putString("host", address.text.toString())
         outState.putString("source", source.text.toString())
         outState.putString("start", start.text.toString())

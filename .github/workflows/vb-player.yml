@@ -48,6 +48,14 @@ jobs:
         # Google's mirror of Maven Central first: see ci/maven-mirror.gradle.
         run: ./gradlew -I ci/maven-mirror.gradle testDebugUnitTest lintDebug assembleDebug assemblePreview assembleDebugAndroidTest --no-daemon --stacktrace
 
+      - name: Upload built side-by-side preview APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VB-Player-Preview
+          path: app/build/outputs/apk/preview/app-preview.apk
+          if-no-files-found: error
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -76,7 +84,7 @@ jobs:
           disk-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash ci/device-tests.sh && bash ci/pc-vault-device-test.sh && bash ci/preview-install-test.sh
+          script: bash ci/device-suites.sh
 
       - name: Upload results
         if: always()
@@ -94,11 +102,4 @@ jobs:
         with:
           name: VB-Player-PC-vault-debug-test-device
           path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-      - name: Upload side-by-side preview APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: VB-Player-Preview
-          path: app/build/outputs/apk/preview/app-preview.apk
           if-no-files-found: error

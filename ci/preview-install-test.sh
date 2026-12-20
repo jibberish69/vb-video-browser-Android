@@ -2,7 +2,7 @@
 set -euo pipefail
 
 standard=app.videobrowser.player
-preview=app.videobrowser.player.captionpreview412
+preview=app.videobrowser.player.vaultpreview417
 adb install app/build/outputs/apk/preview/app-preview.apk
 providers="$(adb shell dumpsys package providers)"
 for package in "$standard" "$preview"; do

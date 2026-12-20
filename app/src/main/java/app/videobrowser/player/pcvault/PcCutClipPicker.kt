@@ -36,12 +36,13 @@ internal object PcCutClipPicker {
 
         fun message() {
             if (visible()) Toast.makeText(activity,
-                "Select the most recently uploaded video at this PC and save a clip on that video, or enter the cut times.",
+                "Choose a recent upload with a saved clip on this phone, or enter the cut times.",
                 Toast.LENGTH_LONG).show()
         }
 
         if (!visible()) return
         val server = PcVaultExport.base(address()) ?: run { message(); return }
+        val generation = VaultKey.generation(activity) ?: return
         val id = sourceId().trim().lowercase(Locale.ROOT)
         if (!Regex("[0-9a-f]{32}").matches(id)) { message(); return }
 
@@ -56,7 +57,7 @@ internal object PcCutClipPicker {
                     }
                 }.getOrNull()
                 activity.runOnUiThread {
-                    if (visible() && id == sourceId().trim().lowercase(Locale.ROOT) && server == PcVaultExport.base(address())) {
+                    if (visible() && VaultKey.generation(activity) == generation && id == sourceId().trim().lowercase(Locale.ROOT) && server == PcVaultExport.base(address())) {
                         if (ref == null) message() else onFound(ref)
                     }
                 }
