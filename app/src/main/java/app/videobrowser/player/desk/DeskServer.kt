@@ -45,9 +45,12 @@ class DeskServer(
     private val identity: DeskIdentity,
     private val pairing: DeskPairing,
     private val library: Library,
+    /** Wall time: only for what a device is told (`time`, `until`, `generated`) and the break-in log. */
     private val clock: () -> Long = System::currentTimeMillis,
+    /** A clock that never jumps, for every duration: rate limits and the PIN backoff. */
+    private val mono: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     /** Which device has the private area open (the service's one, kept across rebinds). */
-    val scopes: DeskScopes = DeskScopes(clock),
+    val scopes: DeskScopes = DeskScopes(mono),
     private val confirmer: Confirmer = Confirmer.None,
     private val pins: Pins = Pins.Phone,
 ) {
@@ -69,10 +72,12 @@ class DeskServer(
         /** Saved data is loaded (the PIN can be checked). */
         fun ready(): Boolean
         fun classify(pin: String): PinKind
+        /** A wrong PIN at [now] (a clock that never jumps). */
         fun failed(now: Long)
         fun succeeded()
+        /** What a remote try must still wait at [now] (the same clock as [failed]). */
         fun waitMs(now: Long): Long
-        /** A wrong PIN from the device shown as [label], for the owner's 🚨 log. */
+        /** A wrong PIN from the device shown as [label] at wall time [now], for the owner's 🚨 log. */
         fun noteWrong(now: Long, label: String)
 
         object Phone : Pins {
@@ -147,13 +152,13 @@ class DeskServer(
     }
     private val conns = ConcurrentHashMap.newKeySet<Conn>()
     private val pairedOpen = AtomicInteger()
-    private val pairLimit = DeskMath.Window(5, clock = clock)
-    private val pairLimitAll = DeskMath.Window(20, clock = clock)
-    private val unpairedLimit = DeskMath.Window(60, clock = clock)
-    private val helloLimit = DeskMath.Window(60, clock = clock)
-    private val acceptLimit = DeskMath.Window(DeskMath.MAX_ACCEPTS_PER_MINUTE, clock = clock)
-    private val unlockLimit = DeskMath.Window(DeskMath.UNLOCKS_PER_DEVICE, clock = clock)
-    private val unlockLimitAll = DeskMath.Window(DeskMath.UNLOCKS_ALL, clock = clock)
+    private val pairLimit = DeskMath.Window(5, clock = mono)
+    private val pairLimitAll = DeskMath.Window(20, clock = mono)
+    private val unpairedLimit = DeskMath.Window(60, clock = mono)
+    private val helloLimit = DeskMath.Window(60, clock = mono)
+    private val acceptLimit = DeskMath.Window(DeskMath.MAX_ACCEPTS_PER_MINUTE, clock = mono)
+    private val unlockLimit = DeskMath.Window(DeskMath.UNLOCKS_PER_DEVICE, clock = mono)
+    private val unlockLimitAll = DeskMath.Window(DeskMath.UNLOCKS_ALL, clock = mono)
     /** Pictures being made now: each decodes a frame, so only a couple at once. */
     private val thumbs = Semaphore(DeskMath.MAX_THUMBS)
 
@@ -524,28 +529,35 @@ class DeskServer(
             // Limits first: the PIN isn't looked at, counted or noted.
             val limited = maxOf(unlockLimit.take(device.id), unlockLimitAll.take("*"))
             if (limited > 0) return error(out, 429, "rate_limited", listOf("Retry-After" to "$limited"))
-            val backoff = pins.waitMs(clock())
-            if (backoff > 0) return error(out, 429, "rate_limited", listOf(retryAfter(backoff)))
             val type = req.header("Content-Type")?.substringBefore(';')?.trim()
             if (!type.equals("application/json", true)) return error(out, 400, "bad_request")
             val o = runCatching { JSONObject(String(body, Charsets.UTF_8)) }.getOrNull() ?: return error(out, 400, "bad_request")
             if (o.opt("v") != 1) return error(out, 400, "bad_request")
             val pin = (o.opt("pin") as? String)?.takeIf(DeskMath::validPin) ?: return error(out, 400, "bad_request")
-            if (scopes.state(device.fp, device.id) == ScopeState.PENDING) return error(out, 409, "unlock_pending")
-            val kind = pins.classify(pin)
-            if (kind == PinKind.WRONG) {
-                val now = clock()
-                pins.failed(now)
-                pins.noteWrong(now, device.label)
+            // One try at a time over every device, from the backoff check until a wrong one is
+            // counted: tries sent at once can't all slip in before the first is counted.
+            val pending = synchronized(PIN_GATE) {
+                val backoff = pins.waitMs(mono())
+                if (backoff > 0) return error(out, 429, "rate_limited", listOf(retryAfter(backoff)))
+                if (scopes.state(device.fp, device.id) == ScopeState.PENDING) return error(out, 409, "unlock_pending")
+                val kind = pins.classify(pin)
+                if (kind == PinKind.WRONG) {
+                    pins.failed(mono())
+                    pins.noteWrong(clock(), device.label)
+                    null
+                } else {
+                    // Not counted as a success yet: only the owner's Allow resets the count (below).
+                    scopes.begin(device.fp, device.id, kind) ?: return error(out, 409, "unlock_pending")
+                }
+            }
+            if (pending == null) {
                 val st = scopes.state(device.fp, device.id)
                 if (st == ScopeState.REAL || st == ScopeState.DECOY) scopes.end(device.fp, EndReason.REPLACED)
                 val left = wrongPinMs - (System.nanoTime() - readAt) / 1_000_000
                 if (left > 0) Thread.sleep(left)
-                val wait = pins.waitMs(clock())
+                val wait = pins.waitMs(mono())
                 return error(out, 403, "wrong_pin", if (wait > 0) listOf(retryAfter(wait)) else emptyList())
             }
-            pins.succeeded()
-            val pending = scopes.begin(device.fp, device.id, kind) ?: return error(out, 409, "unlock_pending")
             runCatching { confirmer.ask(device, pending.token) }
             try {
                 pending.await(confirmWaitMs)
@@ -555,7 +567,13 @@ class DeskServer(
                 runCatching { confirmer.dismiss(device) }
             }
             val sc = openScope(device) ?: return error(out, 403, "not_confirmed")
-            json(out, 200, JSONObject().put("scope", "private").put("until", sc.startedAt + scopes.capMs).put("idleMs", sc.idleMs))
+            // Allowed on the phone: now, and only now, the count of wrong PINs starts again. The
+            // same for the real PIN and the decoy, so it tells nothing; a decoy PIN alone (sent,
+            // then cancelled) never clears the backoff.
+            pins.succeeded()
+            // The cap counted on the scopes' own clock, told as wall time.
+            val until = clock() + scopes.capMs - (scopes.now() - sc.startedAt)
+            json(out, 200, JSONObject().put("scope", "private").put("until", until).put("idleMs", sc.idleMs))
             return true
         } finally {
             body.fill(0)
@@ -623,9 +641,12 @@ class DeskServer(
         if (!DeskMath.validMid(mid)) return null
         val snap = snapshots[device.id]?.snap ?: build(device)
         snap?.mids?.get(mid)?.takeIf { runCatching { library.isPublic(it) }.getOrDefault(false) }?.let { return Found(it, false, 0) }
-        val sc = scopes.scope(device.fp, device.id)?.takeIf { it.state == ScopeState.REAL } ?: return null
+        // DECOY looks its mid up too, in its own (empty) answer, built the same way when there's
+        // none yet: the same work and time as a REAL scope over an empty private area.
+        val sc = openScope(device) ?: return null
         val priv = privateSnaps[device.fp]?.takeIf { it.epoch == sc.epoch }?.snap ?: privateBuild(device, sc) ?: return null
         val ref = priv.mids[mid] ?: return null
+        if (sc.state != ScopeState.REAL) return null
         if (!runCatching { library.isPrivateNow(ref) }.getOrDefault(false)) return null
         return Found(ref, true, sc.epoch)
     }
@@ -698,6 +719,8 @@ class DeskServer(
     }
 
     companion object {
+        /** Held from the PIN backoff check until a wrong PIN is counted (§8.8 steps 4 to 8). */
+        private val PIN_GATE = Any()
         private const val JSON = "application/json; charset=utf-8"
         /** The public view is built again at least this often (a change Android didn't report). */
         private const val CACHE_MS = 30_000L

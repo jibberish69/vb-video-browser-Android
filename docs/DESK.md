@@ -21,7 +21,10 @@ The words MUST, MUST NOT, SHOULD and MAY mean what they mean in RFC 2119.
 
 These rules hold in every milestone:
 
-- Private content never leaves the home LAN.
+- Private content never leaves the home LAN. The phone enforces the LAN part (§4.2: private
+  Wi-Fi addresses in the bound subnet only, never routed, never a hotspot). It cannot tell the
+  owner's own Wi-Fi from a hotel's without location access, so it promises no more than that:
+  Settings says it works on any Wi-Fi the phone and the device share.
 - It is never written to the PC's or the TV's disk, and never shows up in URLs, window titles,
   notifications on the client, logs or crash dumps.
 - The decoy PIN looks identical to the real one from the device (the same prompt, statuses,
@@ -615,7 +618,11 @@ says "Update VB Player on your phone".
 exactly the same answers. The phone tells them apart only for display (§8.12.5).
 
 A new class, pure Kotlin with an injected `clock: () -> Long` and no `Context`, so plain JVM
-tests can drive it. `DeskService` owns one instance and passes it to `DeskServer`.
+tests can drive it. `DeskService` owns one instance and passes it to `DeskServer`. The clock MUST
+never jump: the service gives it `SystemClock.elapsedRealtime()` (which counts deep sleep), since
+idle, the cap and the 60 s wait are durations, and a wall clock set back an hour would keep a scope
+open an hour longer. Wall time is used only for what the device is told (`until`, `generated`,
+`time`) and for the break-in log.
 
 **Memory only.** It is never written to disk, prefs, a log or a notification extra. A process
 restart means every device is back to NONE.
@@ -725,7 +732,10 @@ Content-Length: 22
 4. **Limits**, all answered `429 rate_limited` with `Retry-After: <s>`:
    - 5 requests per minute per device and 10 per minute over all devices (`DeskMath.Window`).
    - The shared PIN backoff (§8.12.2): when `PinAttempts.waitMs(now) > 0`,
-     `Retry-After = ceil(waitMs / 1000)`.
+     `Retry-After = ceil(waitMs / 1000)`. This check and steps 6 to 8 run under one lock over
+     every device, so tries sent at once are looked at one by one: the first wrong one is counted
+     before the next one is checked against the backoff. (The lock is let go before step 8's
+     one-second wait and before step 9's wait for the tap.)
    - These tries are not counted as attempts, and nothing goes in the break-in log.
 5. Malformed JSON, `v != 1`, or `pin` that is not 4 to 8 digits: `400 bad_request`. Not counted,
    not logged. (The clients refuse such a PIN before sending.)
@@ -734,18 +744,21 @@ Content-Length: 22
 8. **WRONG:** `PinAttempts.failed(now)`. Add the break-in entry (§8.12.5). If the device held a
    REAL or DECOY scope, it ends (`REPLACED`). Answer `403 wrong_pin`, no sooner than 1 s after
    the body was read. When the next try would have to wait, add `Retry-After`.
-9. **REAL or DECOY:** `PinAttempts.succeeded()`. Call `scopes.begin(fp, id, kind)`, post the
+9. **REAL or DECOY:** call `scopes.begin(fp, id, kind)`, post the
    confirming notification (§8.8.1), and block this request's thread until confirm, deny, the
    60 s window, or the scope ending. There is **one code path from here on**: nothing branches
    on `kind` until `confirm` sets the state.
-   - **Allow:** answer at once with
+   - **Allow:** `PinAttempts.succeeded()`, for REAL and DECOY alike, and only now. A right PIN
+     that is denied, runs out or is cancelled resets nothing and counts as nothing, so the decoy
+     PIN (which the owner may hand out) can't be used to clear the backoff without the owner's
+     tap. Then answer at once with
 
      ```
      200 OK
      {"scope":"private","until":1765807200000,"idleMs":60000}
      ```
 
-     `until` is `startedAt + 2 h` (epoch ms), and `idleMs` is the scope's idle limit. The same
+     `until` is when the 2 h cap ends, as wall time (epoch ms), and `idleMs` is the scope's idle limit. The same
      keys, in the same order, for REAL and DECOY.
    - **Deny, 60 s with no answer, the scope ended meanwhile, or the server stopping:**
      `403 not_confirmed`.
@@ -780,10 +793,19 @@ class (both wait for the same tap; both answer within the same few milliseconds 
     as the tap. Arriving through the notification body, the owner taps Allow in the activity.
   - The token comes in the intent and is compared in constant time with the one in memory. An
     old or used token shows "This request has ended" and does nothing.
-- **Screen off or phone locked:** the request still waits its 60 s. Answering it needs the phone
-  unlocked by its owner. Notifications turned off for VB Player mean no answer is possible: the
-  request times out (`403 not_confirmed`), and Settings → Use on a PC shows "Allow notifications
-  to answer your PCs and TVs".
+- **Overlays:** on API 31+ the activity hides other apps' overlay windows
+  (`setHideOverlayWindows`, `HIDE_OVERLAY_WINDOWS`). Allow has `filterTouchesWhenObscured`, and a
+  touch with `FLAG_WINDOW_IS_OBSCURED` or `FLAG_WINDOW_IS_PARTIALLY_OBSCURED` never counts as the
+  tap.
+- **Screen off or phone locked:** the request still waits its 60 s, also with
+  `deskLockOnScreenOff` on (that setting ends REAL and DECOY scopes only). Answering it needs the
+  phone unlocked by its owner. Notifications turned off for VB Player (or just the
+  `desk_confirm` channel, `IMPORTANCE_NONE`) mean no answer is possible: the request times out
+  (`403 not_confirmed`), and Settings → Desktop access shows a button "Allow notifications to
+  answer your PCs and TVs" that asks for `POST_NOTIFICATIONS` or opens Android's notification
+  settings. Turning Desktop access on asks for `POST_NOTIFICATIONS` (Android 13+). Settings also
+  has "Lock PCs and TVs now" while the service runs (`endAll(PHONE_LOCK)`), so locking from the
+  phone never depends on a notification.
 
 #### 8.8.2 What the client does while it waits
 
@@ -911,8 +933,10 @@ one mid namespace. Every `/media/{mid}` and `/thumb/{mid}` is resolved like this
    `422 no_frame`). `touch(fp)`.
 3. Else → `404 not_found`, byte-identical to an unknown mid.
 
-Under DECOY step 2 never runs, so a private mid the person at the device learned some other way is
-a plain 404.
+Under DECOY step 2 looks the mid up in the device's DECOY private map, built now if there is none
+yet, exactly as under REAL (the same build, the same cost), and that map is empty. So a private mid
+the person at the device learned some other way is a plain 404, in the same timing class as an
+unknown mid under a REAL scope over an empty private area.
 
 - **Hidden-in-place videos** open through `ContentResolver.openFileDescriptor(uri, "r")` like any
   gallery video. Vault files open as files. Both go through `PhoneLibrary.open`.
@@ -979,6 +1003,9 @@ fun classify(pin: String): PinKind
 **Today the phone has no attempt counter and no backoff.** The only record is the break-in log
 (`Prefs.wrongPinTimes`). M3 adds one counter that every PIN entry feeds:
 
+`now` is `SystemClock.elapsedRealtime()` everywhere, never the wall clock: a clock set forward
+must not skip a wait.
+
 ```kotlin
 object PinAttempts {
     fun failed(now: Long)        // consecutive += 1, lastFailAt = now
@@ -990,7 +1017,7 @@ object PinAttempts {
 - In memory, in the phone's process.
 - The phone's `PinDialogs.askPin` calls `failed` on a wrong PIN (where it already appends to
   `wrongPinTimes`) and `succeeded` on a correct one. So do the fingerprint/face unlock (`succeeded`)
-  and the desk `/unlock` (§8.8). The library search box's silent `Privacy.open(query)` does not
+  and the desk `/unlock` (§8.8: `succeeded` only on the owner's Allow). The library search box's silent `Privacy.open(query)` does not
   count, as it never logged.
 - **Backoff,** for remote tries only. With `f` consecutive failures from any source:
 
@@ -1026,8 +1053,9 @@ val lockHooks = java.util.concurrent.CopyOnWriteArrayList<(LockCause) -> Unit>()
 - `setPin`, `setDecoyPin` and `clearDecoy` run `lockHooks` with `PIN_CHANGED`, without locking the
   phone.
 - `DeskService.onCreate` adds the desk hook and `onDestroy` removes it. The hook does
-  `MANUAL → endAll(PHONE_LOCK)`, `SCREEN_OFF → endAll(SCREEN_OFF)` only when
-  `Prefs.deskLockOnScreenOff`, `PIN_CHANGED → endAll(PIN_CHANGED)`, and nothing for `AUTO`.
+  `MANUAL → endAll(PHONE_LOCK)`, `SCREEN_OFF → endOpen(SCREEN_OFF)` (REAL and DECOY only; a
+  PENDING request keeps waiting, §8.8.1) only when `Prefs.deskLockOnScreenOff`,
+  `PIN_CHANGED → endAll(PIN_CHANGED)`, and nothing for `AUTO`.
 - `Prefs.deskLockOnScreenOff`: a Boolean, default false, under Settings → Use on a PC: "Lock PCs
   and TVs when the phone's screen turns off". It is in Reset to defaults.
 

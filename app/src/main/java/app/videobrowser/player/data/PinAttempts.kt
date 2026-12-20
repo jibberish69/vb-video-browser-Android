@@ -4,7 +4,8 @@ package app.videobrowser.player.data
  * 🔢 One count of wrong PINs in a row, fed by every PIN entry: the phone's own PIN dialog, its
  * fingerprint or face unlock (a success), and a PC's or TV's `/v1/unlock` (docs/DESK.md §8.12.2).
  * Only remote tries ever wait: someone holding the phone has already passed its own lock.
- * In memory only.
+ * In memory only. Every `now` here is `SystemClock.elapsedRealtime()`, never the wall clock: a
+ * clock set forward must not skip the wait.
  */
 object PinAttempts {
     private var consecutive = 0

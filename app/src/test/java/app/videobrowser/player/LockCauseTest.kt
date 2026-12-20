@@ -10,6 +10,7 @@ import app.videobrowser.player.desk.DeskScopes
 import app.videobrowser.player.desk.ScopeState
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -95,5 +96,23 @@ class LockCauseTest {
         assertEquals(ScopeState.NONE, st())
         Prefs.resetSettings()
         assertEquals("in Reset to defaults", false, Prefs.deskLockOnScreenOff)
+    }
+
+    @Test fun screenOffClosesOpenScopesButARequestStillWaitsItsMinute() {
+        val scopes = DeskScopes()
+        Privacy.lockHooks += DeskScopes.phoneLockHook(scopes) { true }
+        scopes.confirm(scopes.begin("open", "id1", PinKind.REAL)!!.token)
+        scopes.confirm(scopes.begin("decoy", "id3", PinKind.DECOY)!!.token)
+        val waiting = scopes.begin("waits", "id2", PinKind.REAL)!!
+        Privacy.lock(LockCause.SCREEN_OFF)
+        assertEquals(ScopeState.NONE, scopes.state("open", "id1"))
+        assertEquals(ScopeState.NONE, scopes.state("decoy", "id3"))
+        assertEquals("not denied by the screen going off", ScopeState.PENDING, scopes.state("waits", "id2"))
+        assertTrue("and still answerable", scopes.confirm(waiting.token))
+        assertEquals(ScopeState.REAL, scopes.state("waits", "id2"))
+        // The phone's own lock button does cancel a waiting request.
+        val again = scopes.begin("open", "id1", PinKind.REAL)!!
+        Privacy.lock(LockCause.MANUAL)
+        assertFalse(scopes.waiting(again.token))
     }
 }

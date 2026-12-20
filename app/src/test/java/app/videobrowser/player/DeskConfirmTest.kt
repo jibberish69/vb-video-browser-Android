@@ -111,6 +111,51 @@ class DeskConfirmTest {
         assertTrue(a.isFinishing)
     }
 
+    @Test fun aTapThroughAnotherAppsWindowIsNoAllow() {
+        val token = ask()
+        keyguard(false)
+        val a = screen(token, allow = false)
+        val allow = a.window.decorView.findViewWithTag<View>("desk:allow")
+        assertTrue(allow.filterTouchesWhenObscured)
+        assertTrue((allow.parent as View).filterTouchesWhenObscured)
+        fun touch(action: Int, flags: Int): android.view.MotionEvent {
+            val props = arrayOf(android.view.MotionEvent.PointerProperties().apply { id = 0; toolType = android.view.MotionEvent.TOOL_TYPE_FINGER })
+            val coords = arrayOf(android.view.MotionEvent.PointerCoords().apply { x = 5f; y = 5f })
+            return android.view.MotionEvent.obtain(0, 0, action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, flags)
+        }
+        for (flag in listOf(android.view.MotionEvent.FLAG_WINDOW_IS_OBSCURED, android.view.MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED)) {
+            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                val ev = touch(action, flag)
+                assertTrue(DeskConfirmActivity.obscured(ev))
+                allow.dispatchTouchEvent(ev)
+                ev.recycle()
+            }
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals("an overlay's tap allows nothing", ScopeState.PENDING, state())
+        }
+        val plain = touch(android.view.MotionEvent.ACTION_DOWN, 0)
+        assertFalse(DeskConfirmActivity.obscured(plain))
+        plain.recycle()
+        // The owner's own tap still allows.
+        allow.performClick()
+        assertEquals(ScopeState.REAL, state())
+    }
+
+    @Test fun aChannelTurnedOffMeansNoRequestCanBeAnswered() {
+        assertTrue(DeskConfirm.canAsk(app))
+        DeskConfirm.channel(app)
+        assertTrue(DeskConfirm.canAsk(app))
+        // The owner turned off just "Requests from your PCs and TVs".
+        val nm = app.getSystemService(NotificationManager::class.java)
+        nm.deleteNotificationChannel(DeskConfirm.CHANNEL)
+        nm.createNotificationChannel(android.app.NotificationChannel(DeskConfirm.CHANNEL, "Requests from your PCs and TVs", NotificationManager.IMPORTANCE_NONE))
+        assertFalse(DeskConfirm.canAsk(app))
+        nm.deleteNotificationChannel(DeskConfirm.CHANNEL)
+        assertTrue(DeskConfirm.canAsk(app))
+        shadowOf(app).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        assertFalse(DeskConfirm.canAsk(app))
+    }
+
     @Test fun anOldTokenDoesNothing() {
         val token = ask()
         keyguard(false)

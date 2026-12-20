@@ -63,6 +63,27 @@ class SettingsActivity : VBActivity() {
      * 💾 Writes the backup to the file picked, then reads it back and says what it holds. The
      * private area's records go in when it was unlocked for this (asked before the file is picked).
      */
+    /** 🔒 Asked when Desktop access goes on: without notifications no PC's or TV's request can be answered. */
+    private val askDeskNotes = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { build() }
+    /** The same, from the hint's button: still refused, Android's own notification settings open. */
+    private val fixDeskNotes = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok || !app.videobrowser.player.desk.DeskConfirm.canAsk(this)) openDeskNoteSettings()
+        build()
+    }
+
+    private fun needsNotePermission() = android.os.Build.VERSION.SDK_INT >= 33 &&
+        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Android's settings for VB Player's notifications, or for just its requests' channel when the rest are on. */
+    private fun openDeskNoteSettings() {
+        val appOn = androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()
+        app.videobrowser.player.desk.DeskConfirm.channel(this)
+        val i = if (appOn) android.content.Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, app.videobrowser.player.desk.DeskConfirm.CHANNEL)
+        else android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        runCatching { startActivity(i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) }
+    }
+
     private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
         inPicker = false
         pickerTookTooLong()
@@ -480,13 +501,14 @@ class SettingsActivity : VBActivity() {
         }
 
         section("🖥 Desktop access")
-        deskSwitch = toggle("🖥 Desktop access", "VB TV on a Fire TV or Android TV, or VB Desk on a Windows PC, on the same Wi-Fi sees this phone's public videos, clips, edits and playlists, as the library shows them. The private area opens on it only with your PIN typed there and a tap on Allow on this phone, and only on your home Wi-Fi. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
+        deskSwitch = toggle("🖥 Desktop access", "VB TV on a Fire TV or Android TV, or VB Desk on a Windows PC, on the same Wi-Fi sees this phone's public videos, clips, edits and playlists, as the library shows them. The private area opens on it only with your PIN typed there and a tap on Allow on this phone. It works on any Wi-Fi this phone and the device share, so turn it off on Wi-Fi that isn't your own. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
             if (deskSyncing) return@toggle
             if (on && !DeskDialogs.phoneUnlocked(this)) {
                 android.widget.Toast.makeText(this, "Unlock the phone first", android.widget.Toast.LENGTH_SHORT).show()
                 build(); return@toggle
             }
             if (on) app.videobrowser.player.desk.DeskService.start(this) else app.videobrowser.player.desk.DeskService.stop(this)
+            if (on && needsNotePermission()) askDeskNotes.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
         deskStatus = text("", 12f, R.color.muted).apply { setPadding(0, dp(4), 0, 0) }
         add(deskStatus!!, "desktop access pc windows vb desk address")
@@ -504,8 +526,14 @@ class SettingsActivity : VBActivity() {
         toggle("🔒 Lock PCs and TVs when the phone's screen turns off", "A PC or TV opens the private area with your PIN and a tap on Allow here. It closes again after a while unused, when you lock the private area on the phone, and (with this on) when the phone's screen turns off.", Prefs.deskLockOnScreenOff) {
             Prefs.deskLockOnScreenOff = it
         }
-        if (!androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled())
-            add(text("Allow notifications to answer your PCs and TVs", 12f, R.color.muted).apply { setPadding(0, dp(4), 0, 0) }, "notifications pc tv private allow")
+        if (app.videobrowser.player.desk.DeskService.running) add(pill("🔒 Lock PCs and TVs now") {
+            runCatching { startService(android.content.Intent(this, app.videobrowser.player.desk.DeskService::class.java).setAction(app.videobrowser.player.desk.DeskService.ACTION_LOCK)) }
+            android.widget.Toast.makeText(this, "Every PC and TV is locked", android.widget.Toast.LENGTH_SHORT).show()
+        }.named("settings:deskLockNow"), "lock pcs tvs now private area close", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        if (!app.videobrowser.player.desk.DeskConfirm.canAsk(this))
+            add(pill("🔔 Allow notifications to answer your PCs and TVs") {
+                if (needsNotePermission()) fixDeskNotes.launch(android.Manifest.permission.POST_NOTIFICATIONS) else openDeskNoteSettings()
+            }.named("settings:deskNotes"), "notifications pc tv private allow", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         section("💡 Help and tips")
         add(text("Any time: tap ? on a screen to see what its buttons do. In the player it's next to ♡ on the first video, and in ⋯ → 💡 What the buttons do.", 13f, R.color.muted), "help tips question mark buttons")

@@ -34,7 +34,12 @@ class Scope(
  * `Privacy` state.
  */
 class DeskScopes(
-    private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * A clock that never jumps (the service gives it `SystemClock.elapsedRealtime`, which counts
+     * deep sleep too): idle, the 2 h cap and the 60 s wait are durations, and a wall clock set
+     * back would hold a scope open.
+     */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The ⚙ Lock timer: a device gets at least [DeskMath.MIN_IDLE_MS] of it. */
     private val lockAfterMs: () -> Long = { 0L },
     val confirmMs: Long = DeskMath.CONFIRM_MS,
@@ -65,6 +70,9 @@ class DeskScopes(
     private fun newEpoch(): Long = rnd.nextLong() ushr 1
 
     fun idleMs(): Long = maxOf(lockAfterMs(), DeskMath.MIN_IDLE_MS)
+
+    /** Now on this scopes' own clock (only for durations: compare it with [Scope.startedAt]). */
+    fun now(): Long = clock()
 
     /** Under the lock: takes away what has run out, noting each end in [out]. */
     private fun expire(fp: String, e: Entry, now: Long, out: MutableList<Ended>) {
@@ -180,6 +188,11 @@ class DeskScopes(
 
     fun endAll(why: EndReason) = locked { out -> scopes.keys.toList().forEach { endLocked(it, why, out) } }
 
+    /** Every REAL and DECOY scope ends; a request still waiting for the owner's tap keeps waiting. */
+    fun endOpen(why: EndReason) = locked { out ->
+        scopes.entries.filter { it.value.state == ScopeState.REAL || it.value.state == ScopeState.DECOY }.map { it.key }.forEach { endLocked(it, why, out) }
+    }
+
     /** Takes away whatever has run out (the server does this every 15 s). */
     fun sweep() = locked { out ->
         val now = clock()
@@ -202,9 +215,16 @@ class DeskScopes(
             else -> "🔒 Private area open on ${labels.size} devices"
         }
 
-        /** The hook the service adds to `Privacy.lockHooks`: [reasonFor], then every scope ends. */
+        /**
+         * The hook the service adds to `Privacy.lockHooks`: [reasonFor], then every scope ends;
+         * on screen off only the open ones, as a request still waits its 60 s then (§8.8.1).
+         */
         fun phoneLockHook(scopes: DeskScopes, lockOnScreenOff: () -> Boolean): (LockCause) -> Unit = { cause ->
-            reasonFor(cause, lockOnScreenOff())?.let { scopes.endAll(it) }
+            when (val why = reasonFor(cause, lockOnScreenOff())) {
+                null -> {}
+                EndReason.SCREEN_OFF -> scopes.endOpen(why)
+                else -> scopes.endAll(why)
+            }
         }
 
         /**

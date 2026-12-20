@@ -12,6 +12,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -42,6 +43,7 @@ class DeskConfirm(context: Context, private val scopes: DeskScopes) : DeskServer
         asks[t] = Ask(device.id, device.label)
         channel(app)
         // Without notifications allowed nobody can answer: the request runs out (403 not_confirmed).
+        if (!canAsk(app)) return
         if (Build.VERSION.SDK_INT >= 33 &&
             app.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         runCatching { NotificationManagerCompat.from(app).notify(noteId(device.id), note(app, device.label, t, device.id)) }
@@ -75,6 +77,18 @@ class DeskConfirm(context: Context, private val scopes: DeskScopes) : DeskServer
 
         /** One notification per device. */
         fun noteId(deviceId: String) = 0x5D00_0000 or (deviceId.hashCode() and 0xFFFF)
+
+        /**
+         * Can a request reach the owner at all: notifications allowed (on Android 13 and later,
+         * asked for), and this channel not turned off on its own.
+         */
+        fun canAsk(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return false
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+            val ch = runCatching { context.getSystemService(NotificationManager::class.java).getNotificationChannel(CHANNEL) }.getOrNull()
+            return ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+        }
 
         fun channel(context: Context) {
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -131,7 +145,9 @@ class DeskDenyReceiver : BroadcastReceiver() {
 /**
  * 🔒 Allowing a PC's or TV's request. Never over the lock screen (no showWhenLocked, no
  * turnScreenOn): Android has the owner unlock the phone first, and Allow checks again that it is.
- * No screenshots, not in the recent apps.
+ * No screenshots, not in the recent apps. Another app's window drawn over it (an overlay) is
+ * hidden where Android allows, and a tap that came through one, even over part of the screen,
+ * never counts as Allow.
  */
 class DeskConfirmActivity : VBActivity() {
     private var token: String? = null
@@ -140,6 +156,7 @@ class DeskConfirmActivity : VBActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= 31) runCatching { window.setHideOverlayWindows(true) }
         token = intent.getStringExtra(DeskConfirm.EXTRA_TOKEN)
         val label = DeskConfirm.current?.label(token)
         status = TextView(this).apply { textSize = 15f; setPadding(0, dp(8), 0, dp(16)) }
@@ -149,7 +166,18 @@ class DeskConfirmActivity : VBActivity() {
             setPadding(dp(24), dp(48), dp(24), dp(24))
             addView(TextView(context).apply { text = "Open the private area?"; textSize = 20f })
             addView(status)
-            addView(Button(context).apply { text = "Allow"; tag = "desk:allow"; setOnClickListener { allow() } })
+            filterTouchesWhenObscured = true
+            addView(object : androidx.appcompat.widget.AppCompatButton(context) {
+                // Android's own hook for this: a touch refused here never reaches the click.
+                override fun onFilterTouchEventForSecurity(event: MotionEvent): Boolean {
+                    if (obscured(event)) { if (event.actionMasked == MotionEvent.ACTION_UP) covered(); return false }
+                    return super.onFilterTouchEventForSecurity(event)
+                }
+            }.apply {
+                text = "Allow"; tag = "desk:allow"
+                filterTouchesWhenObscured = true
+                setOnClickListener { allow() }
+            })
             addView(Button(context).apply { text = "Deny"; tag = "desk:deny"; setOnClickListener { DeskConfirm.current?.deny(token); finish() } })
         }
         setContentView(root)
@@ -161,6 +189,8 @@ class DeskConfirmActivity : VBActivity() {
 
     private fun ended() { status.text = "This request has ended" }
 
+    private fun covered() { status.text = "Another app is drawn over this screen. Close it, then tap Allow." }
+
     /** Only with the phone unlocked: else Android's own unlock first, then it's allowed. */
     internal fun allow() {
         val km = getSystemService(KeyguardManager::class.java)
@@ -171,6 +201,14 @@ class DeskConfirmActivity : VBActivity() {
             return
         }
         confirmNow()
+    }
+
+    companion object {
+        /** A touch that came through another app's window over this one, whole or in part: never a tap on Allow. */
+        internal fun obscured(ev: MotionEvent): Boolean {
+            val partly = if (Build.VERSION.SDK_INT >= 29) MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED else 0
+            return ev.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or partly) != 0
+        }
     }
 
     private fun confirmNow() {

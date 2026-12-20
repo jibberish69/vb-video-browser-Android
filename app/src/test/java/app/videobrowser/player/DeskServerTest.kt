@@ -713,6 +713,77 @@ class DeskServerTest {
         c.close()
     }
 
+    @Test fun aDecoyPinSentAndCancelledNeverClearsTheBackoff() {
+        val c = paired()
+        repeat(2) { assertEquals(403, unlock(c, "5555").code) }
+        assertEquals(2, PinAttempts.count())
+        // The decoy PIN (the one a snoop may well have), then cancelled before anyone taps.
+        tapper.answer = "none"
+        server.confirmWaitMs = 10_000
+        var waiting: Response? = null
+        val t = Thread { waiting = runCatching { unlock(Client(desktop), "9999") }.getOrNull() }.apply { start() }
+        val until = System.currentTimeMillis() + 5000
+        while (state() != ScopeState.PENDING && System.currentTimeMillis() < until) Thread.sleep(20)
+        assertEquals(ScopeState.PENDING, state())
+        assertEquals("a right PIN alone resets nothing", 2, PinAttempts.count())
+        assertEquals(204, lock(c, "{\"reason\":\"cancel\"}").code)
+        t.join(5000)
+        assertEquals(403, waiting!!.code)
+        assertEquals("cancelled: still not reset", 2, PinAttempts.count())
+        // So the next wrong one is the third in a row, and the wait comes with it.
+        val third = unlock(c, "5556")
+        assertEquals(403, third.code)
+        assertEquals(3, PinAttempts.count())
+        assertTrue(third.headers.containsKey("retry-after"))
+        c.close()
+    }
+
+    @Test fun triesSentAtOnceAreLookedAtOneByOne() {
+        // Ten wrong PINs in a row, the last long ago: the next try may come now, and only one.
+        val past = android.os.SystemClock.elapsedRealtime() - 400_000
+        repeat(10) { PinAttempts.failed(past) }
+        assertEquals(0L, PinAttempts.waitMs(android.os.SystemClock.elapsedRealtime()))
+        paired().close()
+        val clients = (0 until 5).map { Client(desktop) }
+        val go = CountDownLatch(1)
+        val codes = CopyOnWriteArrayList<Int>()
+        val looked = pins.classified.get()
+        val threads = clients.mapIndexed { i, cl ->
+            Thread { go.await(); codes += runCatching { unlock(cl, "5${i}55").code }.getOrDefault(-1) }.apply { start() }
+        }
+        go.countDown()
+        threads.forEach { it.join(15_000) }
+        assertEquals("one PIN looked at: $codes", looked + 1, pins.classified.get())
+        assertEquals(listOf(403, 429, 429, 429, 429), codes.sorted())
+        assertEquals(11, PinAttempts.count())
+        clients.forEach { it.close() }
+    }
+
+    @Test fun underDecoyAnUnknownMidCostsWhatItDoesUnderAnEmptyRealArea() {
+        lib.privateVideos = emptyList(); lib.folders = emptyList()
+        val c = paired()
+        c.request("GET", "/v1/library?area=public")
+        val unknownMedia = c.request("GET", "/v1/media/$unknown").bytes
+        val unknownThumb = c.request("GET", "/v1/thumb/$unknown").bytes
+        fun round(pin: String, viewer: Store.Viewer): List<String> {
+            assertEquals(200, unlock(c, pin).code)
+            val before = lib.privateBuilds.get()
+            // Before any private library: the lookup builds the private view, for either PIN.
+            val media = c.request("GET", "/v1/media/$unknown").bytes
+            assertEquals("built on the first lookup", before + 1, lib.privateBuilds.get())
+            assertEquals(viewer, lib.viewers.last())
+            val thumb = c.request("GET", "/v1/thumb/$unknown").bytes
+            assertEquals("and kept for this scope", before + 1, lib.privateBuilds.get())
+            assertEquals(204, lock(c).code)
+            return listOf(media, thumb)
+        }
+        val real = round("1234", Store.Viewer(private = true, decoy = false))
+        val decoy = round("9999", Store.Viewer(private = true, decoy = true))
+        assertEquals(listOf(unknownMedia, unknownThumb), real)
+        assertEquals(real, decoy)
+        c.close()
+    }
+
     @Test fun malformedTriesAreRefusedUnlookedAtAndThenRateLimited() {
         val c = paired()
         for (b in listOf("{\"v\":1,\"pin\":\"12\"}", "not json", "{\"v\":2,\"pin\":\"1234\"}", "{\"v\":1,\"pin\":1234}", "{\"v\":1,\"pin\":\"12a4\"}"))

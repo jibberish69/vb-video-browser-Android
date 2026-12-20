@@ -78,7 +78,7 @@ class DeskService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     /** 🔒 Which PC or TV has the private area open: memory only, kept while the service runs (across rebinds). */
-    private val scopes = DeskScopes(lockAfterMs = { if (Prefs.ready) Prefs.lockAfterMs else 0L })
+    private val scopes = DeskScopes(clock = android.os.SystemClock::elapsedRealtime, lockAfterMs = { if (Prefs.ready) Prefs.lockAfterMs else 0L })
     private lateinit var confirm: DeskConfirm
     /** The phone's own lock: its lock button, quick lock and PIN changes (and screen off, when set) close devices' private areas. */
     private val phoneLock = DeskScopes.phoneLockHook(scopes) { Prefs.ready && Prefs.deskLockOnScreenOff }

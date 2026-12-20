@@ -1,6 +1,7 @@
 package app.videobrowser.player
 
 import android.Manifest
+import app.videobrowser.player.desk.DeskService
 import app.videobrowser.player.ui.Shelves
 import app.videobrowser.player.catalog.Taste
 import app.videobrowser.player.catalog.TasteMath
@@ -653,6 +654,22 @@ class ScreensTest {
         val next = shadowOf(priv).nextStartedActivity
         assertEquals(EditsActivity::class.java.name, next.component?.className)
         assertTrue("still the private area's", next.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false))
+    }
+
+    @Test fun desktopAccessAsksForNotificationsAndOffersToFixThem() {
+        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val s = open(Robolectric.buildActivity(SettingsActivity::class.java))
+        idle()
+        assertNotNull("the hint is a button", named(s, "settings:deskNotes"))
+        val sw = findAll(s.window.decorView).filterIsInstance<com.google.android.material.materialswitch.MaterialSwitch>().single { w ->
+            findAll(w.parent as View).any { it is TextView && it !is com.google.android.material.materialswitch.MaterialSwitch && it.text.toString() == "🖥 Desktop access" }
+        }
+        val hint = findAll(sw.parent as View).filterIsInstance<TextView>().joinToString(" ") { it.text.toString() }
+        assertFalse("no promise it can't keep: $hint", hint.contains("home Wi-Fi"))
+        sw.isChecked = true
+        idle()
+        assertTrue("asked when it goes on", shadowOf(s).lastRequestedPermission.requestedPermissions.contains(Manifest.permission.POST_NOTIFICATIONS))
+        DeskService.stop(s)
     }
 
     @Test fun settingsCanBeSearchedAndReset() {
