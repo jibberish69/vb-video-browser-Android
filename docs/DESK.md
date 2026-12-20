@@ -1272,8 +1272,13 @@ are allowed only in a REAL scope (§8.7).
 - **`/v1/jobs`** (M6): renders on the phone, through an adapter over `Exports.start`,
   `startFile`, `startGrid` and `addListener`. A private job is cancelled when its scope ends.
   Public results can be downloaded as MP4, and private ones only as sealed `.vbv`.
-- **`POST /v1/filekey`** (M7): `HKDF(K, fileId, "vbv1 file")`, only for a REAL scope and only if
-  the PC-vault key exists, so K never leaves the phone.
+- **`POST /v1/filekey`** (M7, specified in `docs/ROADMAP-5.md` §9.3): the request has no body and
+  the **phone** picks the `fileId`: `200 {"fileId","key"}` with a fresh random id, recorded as a
+  render id for that device and scope epoch, and `HKDF(K, fileId, "vbv1 file")`, so K never leaves
+  the phone and a PC can never get the key of a file it already stores. `409 no_vault_key` when the
+  phone has no PC-vault key. **DECOY gives the same answers as REAL-empty:** the same 409 without
+  K, and otherwise a fresh id with a key derived from a decoy key made when the desk server is
+  first set up. NONE and PENDING: 404, identical to an unknown route.
 - **`/v1/catalog`** (M8): Found scenes and Taste ops.
 
 ## 10. Logging
