@@ -324,6 +324,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         if (narrow) thinLine.progress = progress
     }
     private val bubble: TextView
+    /** ⏩ The double-tap jump's ripple on the tapped side. */
+    private val ripple = JumpRipple(context)
     private val loopChip: TextView
     private val message: TextView
     private val buffering = ProgressBar(context)
@@ -437,6 +439,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         }
         addView(message, flp(WRAP, WRAP, Gravity.CENTER).apply { setMargins(dp(16), 0, dp(16), 0) })
 
+        addView(ripple, flp(MATCH, MATCH))
         bubble = context.text("", 20f, R.color.text, bold = true).apply {
             setBackgroundResource(R.drawable.bubble_bg)
             setPadding(dp(18), dp(10), dp(18), dp(10))
@@ -556,6 +559,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private var readyTold = false
 
     fun open(ref: VideoRef, startMs: Long = -1, loopSpec: Loop? = null) {
+        ripple.hide()
         dropUpNext()
         opens++
         // ⏭ An offer made for the video before (skip its intro) doesn't carry over.
@@ -2543,12 +2547,12 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         // Further taps on the same side keep adding to the jump.
         if (secs > 0 && skipRun.continues(side, t)) {
             cancelPendingTap()
-            doSkip(side, secs, t)
+            doSkip(side, secs, t, x, y)
             return
         }
         if (pendingTap != null && t - lastTapT < DOUBLE_TAP_MS && hypot(x - lastTapX, y - lastTapY) < dp(80)) {
             cancelPendingTap()
-            if (secs > 0) doSkip(side, secs, t)
+            if (secs > 0) doSkip(side, secs, t, x, y)
             else when (Prefs.middleDoubleTap) {
                 "play" -> togglePlay()
                 "none" -> Unit
@@ -2580,11 +2584,13 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         pendingTap = null
     }
 
-    private fun doSkip(side: Int, secs: Int, t: Long) {
+    private fun doSkip(side: Int, secs: Int, t: Long, x: Float, y: Float) {
         val total = skipRun.add(side, secs, t)
         buzz()
         seekBy(side * secs * 1000L)
-        showBubble(Format.jump(total), Gravity.CENTER_VERTICAL or (if (side < 0) Gravity.START else Gravity.END))
+        // ⏩ The ripple on that side with the total so far (in place of the bubble).
+        removeCallbacks(hideBubble); bubble.visibility = GONE
+        ripple.tapped(side, x, y, Format.jump(total))
         onGesture?.invoke(if (side < 0) Gesture.SKIP_BACK else Gesture.SKIP_AHEAD)
     }
 
@@ -3021,7 +3027,10 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /** For tests: what the tile is showing. */
     fun describe(): String = "${ref?.name}|$mode|${if (compact) "compact" else "full"}"
-    fun bubbleText(): String? = if (bubble.visibility == VISIBLE) bubble.text.toString() else null
+    fun bubbleText(): String? = if (bubble.visibility == VISIBLE) bubble.text.toString() else ripple.text
+
+    /** For tests: the double-tap ripple's side and words while it shows. */
+    internal fun rippleShown(): String? = ripple.text
     fun messageText(): String? = if (message.visibility == VISIBLE) message.text.toString() else null
     fun textureView(): TextureView = texture
 

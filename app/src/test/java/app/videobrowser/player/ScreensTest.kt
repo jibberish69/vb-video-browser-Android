@@ -27,6 +27,7 @@ import android.os.Looper
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.TextView
@@ -2975,6 +2976,10 @@ class ScreensTest {
         tap(right, t0 + 400)
         tap(right, t0 + 700)
         assertEquals("+30 s", tile.bubbleText())
+        // ⏩ Shown as the ripple on that side (not the old bubble), and gone a moment after the last tap.
+        assertEquals("+30 s", tile.rippleShown())
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1_000))
+        assertEquals(null, tile.rippleShown())
         tap(viewport.width * 0.1f, t0 + 3000)
         tap(viewport.width * 0.1f, t0 + 3150)
         assertEquals("−10 s", tile.bubbleText())
@@ -6734,6 +6739,82 @@ class ScreensTest {
         // Not over a search or another list.
         named(home, "chip:fav")?.performClick(); idle()
         if (named(home, "chip:fav") != null) assertEquals(0, lib.shelfRows())
+    }
+
+    @Test fun recentSearchesShowUnderTheEmptySearchBox() {
+        grant()
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val lib = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val box = findView(home.window.decorView, android.widget.EditText::class.java)!!
+        // Searched and asked for with the keyboard: kept.
+        box.requestFocus()
+        lib.searchForTest("beach"); idle()
+        box.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH); idle()
+        // Nothing found: not kept. Digits: never kept (the PIN is typed here).
+        lib.searchForTest("zzzz nothing"); idle()
+        box.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH); idle()
+        lib.searchForTest("1357"); idle()
+        box.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH); idle()
+        lib.searchForTest(""); idle()
+        assertEquals(listOf("🕘 beach", "✕ Clear"), lib.recentsForTest())
+        // A tap searches again; typing hides them.
+        named(home, "lib:recent0")!!.performClick(); idle()
+        assertEquals("beach", box.text.toString())
+        assertTrue(lib.recentsForTest().isEmpty())
+        // Clearing watch history clears them too, also those showing (as when coming back from Settings).
+        lib.searchForTest(""); idle()
+        assertEquals(listOf("🕘 beach", "✕ Clear"), lib.recentsForTest())
+        Store.clearHistory(); idle()
+        assertTrue(lib.recentsForTest().isEmpty())
+        home.finish()
+    }
+
+    @Test fun recentSearchesCanBeFocusedAndActivatedWithTheDpad() {
+        grant()
+        Prefs.searchHistory = "beach"
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        val lib = findView(home.window.decorView, LibraryPanel::class.java)!!
+        val box = findView(lib, android.widget.EditText::class.java)!!
+        fun activateFocusedButton() {
+            home.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+            home.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+            idle()
+        }
+
+        assertTrue(box.requestFocusFromTouch())
+        idle()
+        val recent = named(home, "lib:recent0")!!
+        assertTrue(recent.requestFocus())
+        idle()
+        assertTrue("A focused search must stay visible", recent.isShown && recent.isFocused)
+        lib.refresh(keepScroll = true)
+        idle()
+        assertTrue("Library updates must preserve the focused search", recent.isShown && recent.isFocused)
+        activateFocusedButton()
+        assertEquals("beach", box.text.toString())
+        assertTrue(lib.recentsForTest().isEmpty())
+
+        assertTrue(box.requestFocus())
+        lib.searchForTest("")
+        idle()
+        val clear = named(home, "lib:recentClear")!!
+        assertTrue(clear.requestFocus())
+        idle()
+        assertTrue(clear.isShown && clear.isFocused)
+        assertTrue(named(home, "lib:filter")!!.requestFocus())
+        idle()
+        assertTrue(lib.recentsForTest().isEmpty())
+        assertEquals("beach", Prefs.searchHistory)
+
+        assertTrue(box.requestFocus())
+        idle()
+        assertTrue(named(home, "lib:recentClear")!!.requestFocus())
+        activateFocusedButton()
+        assertEquals("", Prefs.searchHistory)
+        assertTrue(lib.recentsForTest().isEmpty())
+        home.finish()
     }
 
     @Test fun theNewShelfShowsVideosAddedThisWeekNotOpenedYet() {
