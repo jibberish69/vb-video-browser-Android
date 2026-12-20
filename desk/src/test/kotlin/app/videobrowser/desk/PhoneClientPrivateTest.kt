@@ -195,4 +195,28 @@ class PhoneClientPrivateTest {
             c.open(mid, "bytes=0-9", false)!!.use { assertEquals(206, it.status) }
         }
     }
+
+    @Test fun `a lock never waits behind pictures stuck on a quiet phone`() {
+        val mid = "Qn3bxyE-wyekfeUpTkrqRB"
+        phone.files[mid] = ByteArray(10)
+        val hold = java.util.concurrent.CountDownLatch(1)
+        phone.thumbHold = hold
+        client().use { c ->
+            // Two pictures hold both of the client's places for opening connections.
+            val stuck = List(2) { Thread { runCatching { c.thumb(mid) } }.apply { isDaemon = true; start() } }
+            try {
+                val until = System.currentTimeMillis() + 5_000
+                while (phone.requests.count { it.startsWith("GET /v1/thumb/") } < 2 && System.currentTimeMillis() < until) Thread.sleep(20)
+                assertEquals(2, phone.requests.count { it.startsWith("GET /v1/thumb/") })
+                val t0 = System.nanoTime()
+                assertTrue(c.lock("quit", timeoutMs = 2_000, tries = 1))
+                val ms = (System.nanoTime() - t0) / 1_000_000
+                assertTrue("the lock took $ms ms", ms < 2_000)
+                assertEquals(listOf("quit"), phone.lockReasons)
+            } finally {
+                hold.countDown()
+                stuck.forEach { it.join(5_000) }
+            }
+        }
+    }
 }

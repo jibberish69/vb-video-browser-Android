@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -28,7 +29,8 @@ import java.util.concurrent.Executors
  *
  * libVLC runs quiet, with no media library, no title on the picture and no stats, and it gets
  * the phone's bytes through [PhoneMedia] callbacks, never a link (docs/DESK.md §10). Every player
- * comes from [factory], through [VlcTile].
+ * comes from [factory], through [VlcTile]. No option stops libVLC from caching a video's embedded
+ * cover on disk; [VlcArtCache] keeps it from doing so while the private area is open.
  */
 object Vlc {
     val ARGS = arrayOf(
@@ -112,6 +114,12 @@ object Vlc {
 
     /** Players are let go here, off the window's thread and libVLC's own (vlcj forbids both). */
     internal val releaser = Executors.newSingleThreadExecutor { r -> Thread(r, "vbdesk-vlc-release").apply { isDaemon = true } }
+
+    /** Runs [f] once every player closed before this call has been let go (at once after [shutdown]). */
+    fun afterReleases(f: () -> Unit) {
+        val r = Runnable { runCatching(f) }
+        try { releaser.execute(r) } catch (_: java.util.concurrent.RejectedExecutionException) { r.run() }
+    }
 }
 
 /**
@@ -120,7 +128,10 @@ object Vlc {
  *
  * Each picture is a native Skia image, so they are not left for the garbage collector: a frame
  * that comes while the one before hasn't reached the window yet is dropped, and an image is
- * closed once two newer ones have been shown (by then the window has drawn past it).
+ * erased and closed once two newer ones have been shown (by then the window has drawn past it).
+ * The picture shown two frames back is erased too (its pixels set to zero; the garbage
+ * collector frees it). [wipe], once libVLC has let the player go, zeroes the staging bytes and
+ * erases every picture still held, so a private video's last frames don't stay in memory.
  */
 class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
     var frame by mutableStateOf<ImageBitmap?>(null); private set
@@ -131,6 +142,8 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
     // The window's thread only.
     private var shown: Image? = null
     private var before: Image? = null
+    /** The frame shown before [frame], erased when the next one comes. */
+    private var frameBefore: ImageBitmap? = null
 
     override fun getBufferFormat(sourceWidth: Int, sourceHeight: Int): BufferFormat {
         val (w, h) = Vlc.fit(sourceWidth, sourceHeight, maxW)
@@ -140,30 +153,69 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
 
     override fun allocatedBuffers(buffers: Array<out ByteBuffer>) {}
 
-    /** The last picture's bytes zeroed (once libVLC has let the player go, so no frame comes after). */
-    internal fun wipe() { synchronized(this) { bytes.fill(0) } }
+    /**
+     * Once libVLC has let the player go (no frame comes after): the staging bytes are zeroed
+     * here, and on the window's thread every picture still held is erased and let go.
+     */
+    internal fun wipe() {
+        synchronized(this) { bytes.fill(0) }
+        javax.swing.SwingUtilities.invokeLater { clearPictures() }
+    }
+
+    /** The window's thread: every picture held is erased (and the images closed). */
+    internal fun clearPictures() {
+        frame?.let(::erase)
+        frameBefore?.let(::erase)
+        frame = null
+        frameBefore = null
+        shown?.let(::scrub)
+        before?.let(::scrub)
+        shown = null
+        before = null
+    }
 
     override fun display(mediaPlayer: MediaPlayer, nativeBuffers: Array<out ByteBuffer>, bufferFormat: BufferFormat) {
+        nativeBuffers.firstOrNull()?.let(::take)
+    }
+
+    /** One frame from libVLC's buffer [b] (libVLC's thread). */
+    internal fun take(b: ByteBuffer) {
         if (stopped) return
         val i = info ?: return
-        val b = nativeBuffers.firstOrNull() ?: return
         val n = i.width * i.height * 4
         b.rewind()
         if (b.remaining() < n) return
         // The window hasn't taken the last picture yet: skip this one.
         if (!pending.compareAndSet(false, true)) return
         val img = synchronized(this) {
-            if (bytes.size != n) bytes = ByteArray(n)
+            if (bytes.size != n) { bytes.fill(0); bytes = ByteArray(n) }
             b.get(bytes, 0, n)
             Image.makeRaster(i, bytes, i.width * 4)
         }
         javax.swing.SwingUtilities.invokeLater {
             pending.set(false)
-            if (stopped) { img.close(); return@invokeLater }
-            before?.close()
+            if (stopped) { scrub(img); return@invokeLater }
+            before?.let(::scrub)
             before = shown
             shown = img
+            frameBefore?.let(::erase)
+            frameBefore = frame
             frame = img.toComposeImageBitmap()
+        }
+    }
+
+    /** For the tests: the staging bytes and the images held now. */
+    internal fun stagingBytes(): ByteArray = synchronized(this) { bytes }
+    internal fun heldImages(): List<Image> = listOfNotNull(shown, before)
+
+    private companion object {
+        /** A picture's pixels set to zero (if it is drawn once more, it shows black). */
+        fun erase(b: ImageBitmap) { runCatching { b.asSkiaBitmap().erase(0) } }
+
+        /** An image's pixels set to zero, then the image closed. */
+        fun scrub(img: Image) {
+            runCatching { img.peekPixels()?.let { px -> try { px.erase(0) } finally { px.close() } } }
+            runCatching { img.close() }
         }
     }
 }
@@ -282,7 +334,7 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
                 runCatching { player.controls().stop() }
                 runCatching { player.release() }
             } finally { playing.unlock() }
-            // No frame comes any more: the last one's bytes go.
+            // No frame comes any more: the staging bytes and every picture held go.
             sink.wipe()
             // The callbacks stay reachable until libVLC has let them go.
             java.lang.ref.Reference.reachabilityFence(m)

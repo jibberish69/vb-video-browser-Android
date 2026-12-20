@@ -267,15 +267,19 @@ class PhoneClient(
      * `POST /v1/lock` with [reason] (§8.9): the phone ends this PC's scope (or its waiting
      * request). Asked again once when the connection fails, since locking twice is harmless.
      * True when the phone answered 204.
+     *
+     * It never waits for one of [opening]'s places: pictures and videos stuck on a phone that went
+     * quiet can hold both for their whole timeout, and a lock (on quit, say) must not wait behind
+     * them. It goes on the long-poll client instead, as `/v1/changes` does.
      */
     fun lock(reason: String, timeoutMs: Long = 5_000, tries: Int = 2): Boolean {
         val body = J.obj("reason" to reason).toString()
         repeat(tries) {
             if (closed) return false
             val ok = runCatching {
-                val b = HttpRequest.newBuilder(URI.create("$base/v1/lock")).timeout(Duration.ofMillis(timeoutMs))
-                    .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body))
-                send(b, HttpResponse.BodyHandlers.discarding()).statusCode() == 204
+                val req = HttpRequest.newBuilder(URI.create("$base/v1/lock")).timeout(Duration.ofMillis(timeoutMs))
+                    .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build()
+                waitHttp.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() == 204
             }
             if (ok.isSuccess) return ok.getOrThrow()
         }

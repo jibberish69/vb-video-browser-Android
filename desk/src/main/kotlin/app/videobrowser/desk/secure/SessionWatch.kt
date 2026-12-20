@@ -12,6 +12,7 @@ import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -97,6 +98,8 @@ class SessionWatch(
     private val pollMs: Long = POLL_MS,
     private val wall: () -> Long = System::currentTimeMillis,
     private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Where the poll runs every [pollMs]; null for none (the tests then call [pollNow] alone). */
+    private val poller: ScheduledExecutorService? = POLLER,
 ) : SessionWatch.Sink {
     /** What Windows tells (the codes as they come). */
     interface Sink {
@@ -123,20 +126,23 @@ class SessionWatch(
 
     private val rules = SessionRules(pollMs)
     private var timer: ScheduledFuture<*>? = null
+    private var started = false
     /** Whether Windows' messages come in (false: the poll alone). */
     @Volatile var listening = false; private set
 
     @Synchronized
     fun start() {
-        if (timer != null) return
+        if (started) return
+        started = true
         listening = runCatching { platform.listen(this) }.getOrDefault(false)
-        timer = POLLER.scheduleWithFixedDelay({ pollNow() }, 0, pollMs, TimeUnit.MILLISECONDS)
+        timer = poller?.scheduleWithFixedDelay({ pollNow() }, 0, pollMs, TimeUnit.MILLISECONDS)
     }
 
     @Synchronized
     fun stop() {
         timer?.cancel(false)
         timer = null
+        started = false
         runCatching { platform.stop() }
         listening = false
     }

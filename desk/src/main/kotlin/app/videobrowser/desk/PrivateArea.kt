@@ -36,7 +36,8 @@ interface Players {
  * released, the private views close, the pictures' bytes are zeroed, the mirror is let go, and
  * capture blocking is lifted. Then, unless the phone started it, `POST /v1/lock` with the reason
  * (best effort; kept for the next time the phone answers when it can't be reached now):
- * - the 🔒 Lock button (`user`), the PC's own idle timer (`idle`), the 2 h cap (`idle`);
+ * - the 🔒 Lock button (`user`), the PC's own idle timer (`idle`), the 2 h cap (`idle`, counted
+ *   on this PC's monotonic clock from the 200, never by comparing its wall clock with the phone's);
  * - Windows locked, a user switch, sleep or sign-out ([lockFromAnyThread], from SessionWatch);
  * - quitting, forgetting the phone, a new address ([dropClient]);
  * - the phone: `locked:true` from `/v1/changes`, a 404 on a private route, or the phone gone
@@ -57,7 +58,10 @@ class PrivateArea(
     val guard: CaptureGuard,
     private val decode: (ByteArray) -> ImageBitmap? = PrivateMirror::decodeJpeg,
     private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
-    private val wall: () -> Long = System::currentTimeMillis,
+    /** libVLC's cover-art cache, blocked while private media may play (null: left alone). */
+    private val art: VlcArtCache? = null,
+    /** How long a scope may stay open here at most (the phone's own cap is the same). */
+    private val capMs: Long = DeskMath.SCOPE_CAP_MS,
 ) : Players {
     enum class Step { LOCKED, PAD, WAITING, OPEN }
     enum class Tab { VIDEOS, WALL }
@@ -78,6 +82,10 @@ class PrivateArea(
 
     val pad = PinPad()
     private var gen = 0
+    /** How many PINs were sent; a queued `/v1/lock` belongs to the try it was queued under. */
+    @Volatile private var tries = 0
+    /** When this open scope ends here whatever happens ([mono]'s clock). */
+    private var capAt = Long.MAX_VALUE
     private var unlockJob: Job? = null
     private var watchJob: Job? = null
     private var tickJob: Job? = null
@@ -85,10 +93,18 @@ class PrivateArea(
     private var idle: IdleTimer? = null
     /** When the phone last counted this PC's private use (a library answer, a picture, a read). */
     @Volatile private var phoneUsedAt = 0L
-    /** A `/v1/lock` that couldn't be sent: sent the next time the phone answers ([flushLock]). */
-    private val unsent = AtomicReference<String?>(null)
+    /**
+     * A `/v1/lock` that couldn't be sent, and the try ([tries]) it was meant for: sent the next
+     * time the phone answers ([flushLock]), or before the next PIN goes ([submit]). Once another
+     * PIN has been sent it's never sent on its own: it would end that newer scope on the phone.
+     */
+    private class Unsent(val reason: String, val tryNo: Int)
+    private val unsent = AtomicReference<Unsent?>(null)
     @OptIn(ExperimentalCoroutinesApi::class)
     private val pictureIo = io.limitedParallelism(2)
+    /** Where every `/v1/lock` goes, one after another, and the next `/v1/unlock` waits its turn. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val lockLane = io.limitedParallelism(1)
 
     val isOpen: Boolean get() = step == Step.OPEN
     /** Open, or waiting for the tap: a lock then has something to end on the phone. */
@@ -123,15 +139,21 @@ class PrivateArea(
         val c = client() ?: return
         val pin = pad.take() ?: return
         val g = ++gen
+        val t = ++tries
         message = null
         waitingUntil = mono() + DeskMath.CONFIRM_MS
         step = Step.WAITING
         unlockJob = scope.launch {
             // unlock zeroes the PIN; so does this, should the request never start (a quit meanwhile).
-            val a = try { withContext(io) { c.unlock(pin) } } finally { pin.fill('\u0000') }
+            val a = try {
+                // A lock still owed to the phone goes first (and any still on its way arrives
+                // first): it was meant for the scope before this one, and must never end this one.
+                withContext(lockLane) { flushLockNow(c) }
+                withContext(io) { c.unlock(pin) }
+            } finally { pin.fill('\u0000') }
             if (g != gen || client() !== c || step != Step.WAITING) {
                 // Cancelled meanwhile: a scope that opened anyway is ended at once.
-                if (a is PhoneClient.Unlock.Open) sendLock(c, "cancel")
+                if (a is PhoneClient.Unlock.Open) sendLock(c, "cancel", t)
                 return@launch
             }
             answer(c, a)
@@ -184,9 +206,14 @@ class PrivateArea(
     private fun open(c: PhoneClient, a: PhoneClient.Unlock.Open) {
         captureNotBlocked = guard.protect() == CaptureGuard.Level.NONE
         val idleMs = if (a.idleMs <= 0) DeskMath.MIN_IDLE_MS else a.idleMs.coerceAtMost(DeskMath.SCOPE_CAP_MS)
+        // Before any private media can play: libVLC can't cache a private cover from now on.
+        art?.block()
         val m = PrivateMirror(a.until, idleMs, decode)
         idle = IdleTimer(idleMs, mono)
         phoneUsedAt = mono()
+        // The phone's `until` is its own wall clock: compared with this PC's, any skew between
+        // the two would move the cap. The phone keeps its own 2 h cap.
+        capAt = mono() + capMs
         mirror = m
         message = null
         tab = Tab.VIDEOS
@@ -205,7 +232,7 @@ class PrivateArea(
         val t = idle ?: return
         if (tiles.any { it.isPlaying }) t.touch()
         val now = mono()
-        if (t.expired(now) || wall() >= m.until) return lock("idle")
+        if (t.expired(now) || now >= capAt) return lock("idle")
         // In use here but not lately on the phone (only cached things were looked at): a cheap
         // 304 keeps the phone's idle timer in step with this one.
         if (t.lastUse > phoneUsedAt && now - phoneUsedAt >= m.idleMs / 2) {
@@ -316,25 +343,40 @@ class PrivateArea(
         if (holding) {
             wipe()
             unsent.set(null)
-            // On the window's thread, so only one short try.
-            runCatching { c.lock(reason, timeoutMs = 2_000, tries = 1) }
+            // One short try, off the window's thread; the window waits for it at most
+            // LOCK_WAIT_MS, and the client is closed right after (which cuts it).
+            val t = Thread({ runCatching { c.lock(reason, timeoutMs = LOCK_WAIT_MS, tries = 1) } }, "vbdesk-lock")
+            t.isDaemon = true
+            t.start()
+            runCatching { t.join(LOCK_WAIT_MS) }
         }
     }
 
-    /** The phone answered again: a lock that couldn't be sent before goes now. */
+    /**
+     * The phone answered again: a lock that couldn't be sent before goes now, unless another PIN
+     * has been sent since (then it's dropped: it would end that newer scope).
+     */
     fun flushLock(c: PhoneClient) {
-        if (unsent.get() == null) return
-        scope.launch(io) { flushLockNow(c) }
+        val u = unsent.get() ?: return
+        if (u.tryNo != tries) { unsent.compareAndSet(u, null); return }
+        scope.launch(lockLane) {
+            val now = unsent.get() ?: return@launch
+            if (now.tryNo != tries) { unsent.compareAndSet(now, null); return@launch }
+            if (!unsent.compareAndSet(now, null)) return@launch
+            if (!runCatching { c.lock(now.reason) }.getOrDefault(false)) unsent.compareAndSet(null, now)
+        }
     }
 
+    /** On [lockLane], before a new `/v1/unlock`: whatever is owed goes now, once (dropped if it fails). */
     private fun flushLockNow(c: PhoneClient) {
-        val r = unsent.getAndSet(null) ?: return
-        if (!runCatching { c.lock(r) }.getOrDefault(false)) unsent.compareAndSet(null, r)
+        val u = unsent.getAndSet(null) ?: return
+        runCatching { c.lock(u.reason) }
     }
 
-    private fun sendLock(c: PhoneClient, reason: String) {
-        scope.launch(io) {
-            if (!runCatching { c.lock(reason) }.getOrDefault(false)) unsent.set(reason)
+    /** `/v1/lock` [reason] for try [tryNo] (the current one unless said), kept if it can't be sent. */
+    private fun sendLock(c: PhoneClient, reason: String, tryNo: Int = tries) {
+        scope.launch(lockLane) {
+            if (!runCatching { c.lock(reason) }.getOrDefault(false)) unsent.set(Unsent(reason, tryNo))
         }
     }
 
@@ -356,7 +398,11 @@ class PrivateArea(
         mirror = null
         m?.wipe()
         idle = null
+        capAt = Long.MAX_VALUE
         pad.clear()
+        // libVLC's art cache comes back once the players above have been let go (they are
+        // released, in order, on the same thread).
+        art?.let { a -> if (m != null) Vlc.afterReleases { a.release() } }
         // Capture blocking is lifted only now.
         guard.release()
         captureNotBlocked = false
@@ -367,5 +413,7 @@ class PrivateArea(
         const val UPDATE = "Update VB Player on your phone"
         const val TICK_MS = 1_000L
         const val MIN_POLL_MS = 1_000L
+        /** How long quitting, forgetting the phone or a new address wait for `/v1/lock`. */
+        const val LOCK_WAIT_MS = 2_000L
     }
 }

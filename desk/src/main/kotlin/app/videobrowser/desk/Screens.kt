@@ -44,6 +44,25 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.pointerInput
+import app.videobrowser.desk.secure.FindKeys
 import app.videobrowser.player.data.ClipRef
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.player.TileMath
@@ -65,6 +84,10 @@ internal fun VideosScreen(app: DeskApp) {
 /**
  * A library as a grid: a find box, the playlists (and the private area's folders) as chips, and
  * the videos. Pictures come from [picture] (keyed on [pictures], so a new source fetches again).
+ *
+ * With [secureFind] (the private grid) the find box is [KeyFind], never a text field: what's
+ * typed there (part of a private name, usually) must not reach an IME, text suggestions or the
+ * clipboard.
  */
 @Composable
 internal fun VideosGrid(
@@ -73,9 +96,12 @@ internal fun VideosGrid(
     pictures: Any?,
     picture: (suspend (String) -> androidx.compose.ui.graphics.ImageBitmap?)?,
     empty: String,
+    secureFind: Boolean = false,
     onPlay: (DeskVideo) -> Unit,
 ) {
-    var filter by remember { mutableStateOf("") }
+    var typed by remember { mutableStateOf("") }
+    val keys = remember { FindKeys() }
+    val filter = if (secureFind) keys.text else typed
     // "p<id>" for a playlist, "f<name>" for a folder, null for every video.
     var list by remember(lib.playlists, lib.folders) { mutableStateOf<String?>(null) }
     val shown = remember(lib, filter, list) {
@@ -89,7 +115,8 @@ internal fun VideosGrid(
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(filter, { filter = it }, label = { Text("🔎 Find") }, singleLine = true, modifier = Modifier.width(320.dp))
+            if (secureFind) KeyFind(keys)
+            else OutlinedTextField(typed, { typed = it }, label = { Text("🔎 Find") }, singleLine = true, modifier = Modifier.width(320.dp))
             Spacer(Modifier.weight(1f))
             Text("${shown.size} videos", style = MaterialTheme.typography.bodySmall)
         }
@@ -107,6 +134,45 @@ internal fun VideosGrid(
         LazyVerticalGrid(GridCells.Adaptive(220.dp), Modifier.fillMaxSize().padding(8.dp)) {
             items(shown, key = { it.mid }) { v -> VideoCard(v, pictures, picture, onPlay) }
         }
+    }
+}
+
+/**
+ * 🔎 The private grid's find box: a focusable box that reads key events into [keys] and draws
+ * them as plain text. Not a text field, so no text input session starts (Compose turns the
+ * window's input methods off then), and nothing can be pasted, copied or undone.
+ */
+@Composable
+private fun KeyFind(keys: FindKeys) {
+    var focused by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    val line = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    Box(
+        Modifier.width(320.dp).height(56.dp).padding(top = 6.dp)
+            .border(1.dp, line, RoundedCornerShape(4.dp))
+            .pointerInput(Unit) { detectTapGestures { runCatching { focus.requestFocus() } } }
+            .focusRequester(focus).onFocusChanged { focused = it.isFocused }.focusable()
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when {
+                    e.key == Key.Backspace -> { keys.back(); true }
+                    e.key == Key.Escape -> { keys.clear(); true }
+                    e.isCtrlPressed || e.isAltPressed || e.isMetaPressed -> false
+                    else -> e.utf16CodePoint.takeIf { it in 1..0xFFFF }?.let { keys.type(it.toChar()) } ?: false
+                }
+            }
+            .padding(horizontal = 12.dp),
+        Alignment.CenterStart,
+    ) {
+        val t = keys.text
+        Text(
+            when {
+                t.isEmpty() && !focused -> "🔎 Find (click, then type)"
+                else -> "🔎 $t" + if (focused) "▏" else ""
+            },
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (t.isEmpty() && !focused) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 

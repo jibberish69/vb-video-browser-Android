@@ -34,6 +34,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import app.videobrowser.desk.secure.NoDumps
+import app.videobrowser.desk.secure.WindowCrash
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.window.LocalWindowExceptionHandlerFactory
+import androidx.compose.ui.window.WindowExceptionHandlerFactory
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -56,9 +61,22 @@ fun main() {
     desk()
 }
 
+/**
+ * The window's handler for exceptions in composition, layout, drawing, input and effects: wipe
+ * and quit, report without messages, show nothing ([WindowCrash]); never Compose's "Error" box.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun windowExceptions(app: DeskApp): WindowExceptionHandlerFactory = WindowCrash.factory(onCrash = { app.quit() })
+
+@OptIn(ExperimentalComposeUiApi::class)
 private fun desk() = application {
     val app = remember { DeskApp() }
     LaunchedEffect(Unit) { Vlc.warmUp(); app.start() }
+    CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides remember(app) { windowExceptions(app) }) { DeskWindow(app) }
+}
+
+@Composable
+private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp) {
     Window(
         // Every player is stopped and released, and libVLC let go, before the JVM goes (the
         // private area is wiped and the phone told first).

@@ -40,6 +40,10 @@ class DeskApp(
     guard: CaptureGuard = CaptureGuard.forThisPc(),
     sessionPlatform: SessionWatch.Platform = SessionWatch.forThisPc(),
     decode: (ByteArray) -> ImageBitmap? = PrivateMirror::decodeJpeg,
+    /** libVLC's cover-art cache, kept free of private covers (null: left alone, as in most tests). */
+    private val art: VlcArtCache? = VlcArtCache.forThisPc(),
+    /** The private area's 2 h cap (shorter in tests). */
+    privateCapMs: Long = DeskMath.SCOPE_CAP_MS,
     private val clientFor: (DesktopIdentity, PairedPhone) -> PhoneClient = { id, p -> PhoneClient(id, p) },
 ) : Players {
     enum class Tab { VIDEOS, WALL, PRIVATE }
@@ -72,7 +76,7 @@ class DeskApp(
     /** 🔒 The private area. */
     val priv = PrivateArea(
         scope, io, client = { client }, features = { features }, publicRev = { library.rev },
-        publicChanged = { refreshNow() }, guard = guard, decode = decode,
+        publicChanged = { refreshNow() }, guard = guard, decode = decode, art = art, capMs = privateCapMs,
     )
     /** Windows locking, a user switch, sleep, sign-out: the private area locks. */
     val session = SessionWatch(sessionPlatform, onLock = { reason -> priv.lockFromAnyThread(reason) })
@@ -81,6 +85,8 @@ class DeskApp(
     fun start() = scope.launch {
         session.start()
         val r = withContext(io) {
+            // A run that ended while the private area was open (a crash): VLC's art folder comes back.
+            art?.recover()
             runCatching {
                 // DPAPI failed before: ask Windows again (it may have been still signing in).
                 if (sealer is Sealer.Unavailable) {

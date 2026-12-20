@@ -5,6 +5,8 @@ import app.videobrowser.desk.secure.SessionWatch
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -69,7 +71,12 @@ class PrivateMirrorTest {
         }
     }
 
-    private fun app(home: Path = tmp.newFolder().toPath(), unlockTimeoutMs: Long = PhoneClient.UNLOCK_TIMEOUT_MS): DeskApp {
+    private fun app(
+        home: Path = tmp.newFolder().toPath(),
+        unlockTimeoutMs: Long = PhoneClient.UNLOCK_TIMEOUT_MS,
+        art: VlcArtCache? = null,
+        capMs: Long = app.videobrowser.player.desk.DeskMath.SCOPE_CAP_MS,
+    ): DeskApp {
         lateinit var a: DeskApp
         val w = FakeWindows().also { windows += it }
         val guard = CaptureGuard(true) { _, v ->
@@ -78,7 +85,7 @@ class PrivateMirrorTest {
         }.apply { this.windows = { listOf(7L) } }
         a = DeskApp(
             home, { Sealer.Plain }, main, kotlinx.coroutines.Dispatchers.IO,
-            guard = guard, sessionPlatform = w, decode = { null },
+            guard = guard, sessionPlatform = w, decode = { null }, art = art, privateCapMs = capMs,
         ) { id, p -> PhoneClient(id, p, { true }, unlockTimeoutMs = unlockTimeoutMs) }
         apps += a
         a.start()
@@ -296,6 +303,107 @@ class PrivateMirrorTest {
     /** Every file and folder under [root], with sizes. */
     private fun listing(root: Path): List<String> = Files.walk(root).use { s ->
         s.map { p -> "${root.relativize(p)} ${if (Files.isRegularFile(p)) Files.size(p) else -1}" }.sorted().toList()
+    }
+
+    private fun locksSent() = phone.requests.count { it.startsWith("POST /v1/lock") }
+
+    @Test fun `a cancel that couldn't be sent goes before the next PIN, and never ends the next scope`() {
+        phone.unlockSilent = true
+        phone.lockFails = true
+        // Long enough for the tap below (1.5 s), short enough for the silent phone to time out.
+        val a = app(unlockTimeoutMs = 3_000)
+        val hex = clientHex(a)
+        type(a, phone.realPin)
+        waitFor("no answer") { a.priv.step == PrivateArea.Step.LOCKED && a.priv.message == "No answer from the phone" }
+        waitFor("the cancel tried and failed") { locksSent() >= 1 }
+        // The phone is back. The owed cancel goes first, before the new /v1/unlock.
+        phone.unlockSilent = false
+        phone.lockFails = false
+        phone.tapAfterMs = 1_500
+        type(a, phone.realPin)
+        waitFor("pending") { phone.scopeOf(hex) == StubPhone.Scope.PENDING }
+        val order = phone.requests.filter { it.startsWith("POST /v1/lock") || it.startsWith("POST /v1/unlock") }
+        assertEquals(listOf("POST /v1/unlock", "POST /v1/lock", "POST /v1/lock", "POST /v1/unlock"), order.map { it.substringBeforeLast(' ') })
+        assertEquals(listOf("cancel"), phone.lockReasons)
+        // The public poll answers meanwhile, and again once open: nothing more is sent.
+        onMain { a.refreshNow() }
+        waitFor("open") { a.priv.step == PrivateArea.Step.OPEN }
+        onMain { a.refreshNow() }
+        Thread.sleep(700)
+        assertEquals(PrivateArea.Step.OPEN, onMain { a.priv.step })
+        assertEquals(StubPhone.Scope.REAL, phone.scopeOf(hex))
+        assertEquals(listOf("cancel"), phone.lockReasons)
+    }
+
+    @Test fun `a lock owed for an earlier try is dropped once a new PIN went, whatever the public poll does`() {
+        phone.unlockSilent = true
+        phone.lockFails = true
+        val a = app(unlockTimeoutMs = 500)
+        val hex = clientHex(a)
+        type(a, phone.realPin)
+        waitFor("no answer") { a.priv.message == "No answer from the phone" }
+        waitFor("the cancel tried and failed") { locksSent() >= 1 }
+        // Still failing when the next PIN goes: the owed cancel is tried once more, then dropped.
+        phone.unlockSilent = false
+        type(a, phone.realPin)
+        waitFor("open") { a.priv.step == PrivateArea.Step.OPEN }
+        phone.lockFails = false
+        onMain { a.refreshNow() }
+        Thread.sleep(700)
+        onMain { a.refreshNow() }
+        Thread.sleep(700)
+        assertEquals(PrivateArea.Step.OPEN, onMain { a.priv.step })
+        assertEquals(StubPhone.Scope.REAL, phone.scopeOf(hex))
+        assertTrue(phone.lockReasons.toString(), phone.lockReasons.isEmpty())
+    }
+
+    @Test fun `a phone clock hours off doesn't move the PC's cap, which counts from the 200`() {
+        phone.untilShiftMs = -5 * 3_600_000L
+        val a = app()
+        openReal(a)
+        Thread.sleep(2_500)
+        assertEquals(PrivateArea.Step.OPEN, onMain { a.priv.step })
+        assertTrue(phone.lockReasons.isEmpty())
+        onMain { a.priv.lock("user") }
+
+        phone.untilShiftMs = 0
+        val b = app(capMs = 1_500)
+        openReal(b)
+        waitFor("capped", 6_000) { b.priv.step == PrivateArea.Step.LOCKED }
+        waitFor("lock sent") { phone.lockReasons == listOf("user", "idle") }
+    }
+
+    @Test fun `libVLC can't cache a cover while the private area is open, and its art folder comes back after`() {
+        val root = tmp.newFolder("vlc").toPath()
+        val old = root.resolve("art/arturl/old/art.jpg")
+        Files.createDirectories(old.parent)
+        Files.write(old, byteArrayOf(1, 2, 3))
+        val a = app(art = VlcArtCache(root))
+        openReal(a)
+        assertTrue("an empty file stands in for the folder", Files.isRegularFile(root.resolve("art")) && Files.size(root.resolve("art")) == 0L)
+        assertTrue(Files.isRegularFile(root.resolve(VlcArtCache.HELD).resolve("arturl/old/art.jpg")))
+        // What libVLC's ArtCacheCreateDir and fopen would do: both fail.
+        try { Files.createDirectories(root.resolve("art/artistalbum/Me/Trips")); fail("art could be cached") } catch (_: IOException) {}
+        try { Files.write(root.resolve("art/arturl/x/art.jpg"), byteArrayOf(9)); fail("art could be cached") } catch (_: IOException) {}
+        onMain { a.priv.lock("user") }
+        waitFor("art folder back") { Files.isDirectory(root.resolve("art")) && !Files.exists(root.resolve(VlcArtCache.HELD)) }
+        assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(old))
+    }
+
+    @Test fun `quitting while two pictures hang on a quiet phone still tells the phone at once`() {
+        val a = app()
+        openReal(a)
+        val hold = java.util.concurrent.CountDownLatch(1)
+        phone.thumbHold = hold
+        try {
+            onMain { repeat(2) { a.scope.launch { a.priv.picture(mid) } } }
+            waitFor("both pictures asked") { phone.requests.count { it.startsWith("GET /v1/thumb/") } >= 2 }
+            val t0 = System.nanoTime()
+            onMain { a.quit() }
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertTrue("quit took $ms ms", ms < PrivateArea.LOCK_WAIT_MS + 1_000)
+            assertEquals(listOf("quit"), phone.lockReasons)
+        } finally { hold.countDown() }
     }
 
     @Test fun `the private tab without a phone that serves it says update`() {

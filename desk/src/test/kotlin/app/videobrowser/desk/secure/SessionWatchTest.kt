@@ -63,7 +63,8 @@ class SessionWatchTest {
         val fake = FakeWindows(true)
         var wall = 1_000_000L
         var mono = 0L
-        val w = SessionWatch(fake, { got += it }, pollMs = 60_000, wall = { wall }, mono = { mono })
+        // No timer: only the test polls, so no background poll races with these clocks.
+        val w = SessionWatch(fake, { got += it }, pollMs = 60_000, wall = { wall }, mono = { mono }, poller = null)
         w.start()
         assertTrue(w.listening)
         fake.sink!!.wts(7)

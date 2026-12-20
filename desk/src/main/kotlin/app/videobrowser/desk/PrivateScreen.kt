@@ -102,7 +102,8 @@ private fun OpenArea(app: DeskApp, p: PrivateArea) {
             color = MaterialTheme.colorScheme.onErrorContainer,
         )
         when (p.tab) {
-            PrivateArea.Tab.VIDEOS -> VideosGrid(m.library, false, m, { mid -> p.picture(mid) }, "No private videos.") { p.playing = it }
+            // The find box reads keys itself, never through a text field (no IME, no clipboard).
+            PrivateArea.Tab.VIDEOS -> VideosGrid(m.library, false, m, { mid -> p.picture(mid) }, "No private videos.", secureFind = true) { p.playing = it }
             PrivateArea.Tab.WALL -> WallScreen(p, m.library, upstream, { null }, PRIVATE_MEDIA)
         }
     }

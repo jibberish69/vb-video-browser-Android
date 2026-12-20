@@ -65,7 +65,10 @@ older Windows, and a banner says so if neither works). The window title is alway
 Nothing private is ever written to the PC's disk: the private library, names and pictures stay in
 one object in memory, the pictures' bytes are zeroed when it locks, and private videos reach
 libVLC only through callbacks (never a link). The PIN is held in a char array that's zeroed as
-soon as the request is made, and is never stored or logged.
+soon as the request is made, and is never stored or logged. While it's open, VLC's own cover-art
+cache can't be written (libVLC would otherwise save a video's embedded cover there), and the
+Find box above the private videos reads keys itself instead of being a text field, so nothing
+typed reaches an IME, text suggestions or the clipboard.
 
 ## What it keeps on the PC
 
@@ -107,6 +110,12 @@ Android's `Parcelable` and `@Parcelize`.
 
 - On a real Windows PC: the private window black in a screenshot (Win+Shift+S) and in screen
   sharing, and the lock on Win+L, on sleep and on a user switch.
+
+- libVLC's cover-art cache: play a private MP4 with an embedded cover (`yt-dlp
+  --embed-thumbnail`, or one with artist and album tags) in the private player and on the
+  private wall. While it plays, `%APPDATA%\vlc\art` must be an empty file (VLC's folder is
+  `%APPDATA%\vlc\art.vbdesk-held` meanwhile), and after 🔒 Lock the folder must be back with
+  nothing new in it. Do the same with an MKV with an attached picture.
 
 - The M2 gate: CPU with 9 wall tiles on a real Windows PC. Starting it with the environment
   variable `VBDESK_VLC=links` plays through the loopback links instead of callbacks, to compare

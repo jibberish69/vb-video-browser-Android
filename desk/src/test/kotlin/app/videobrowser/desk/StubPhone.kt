@@ -80,6 +80,12 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
     /** Each paired certificate's scope (by fp hex). */
     val scopes = java.util.concurrent.ConcurrentHashMap<String, Scope>()
     private val scopeLock = Object()
+    /** True: `/lock` answers 503 and changes nothing (a lock that couldn't be sent). */
+    @Volatile var lockFails = false
+    /** Added to the `until` a 200 sends (a phone whose clock is off from the PC's). */
+    @Volatile var untilShiftMs = 0L
+    /** When set, every `/v1/thumb` waits for it before answering (pictures stuck on a quiet phone). */
+    @Volatile var thumbHold: java.util.concurrent.CountDownLatch? = null
     /** The `/lock` reasons, as sent. */
     val lockReasons = CopyOnWriteArrayList<String>()
     /** How many `/unlock` requests came. */
@@ -152,6 +158,7 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
             !isPaired -> json(out, 401, """{"error":{"code":"not_paired","message":"Not paired"}}""")
             !m3 && (path == "/v1/unlock" || path == "/v1/lock" || path == "/v1/changes") -> error(out, 404, "not_found")
             path == "/v1/unlock" && req.method == "POST" -> unlock(body, clientHex, out)
+            path == "/v1/lock" && req.method == "POST" && lockFails -> error(out, 503, "busy")
             path == "/v1/lock" && req.method == "POST" -> {
                 setScope(clientHex, Scope.NONE)
                 lockReasons += J.parse(body)?.get("reason")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }.orEmpty()
@@ -201,6 +208,7 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
                 HttpCore.serveRange(out, src, req.header("Range"), "video/mp4", req.method == "HEAD")
             }
             path.startsWith("/v1/thumb/") -> {
+                thumbHold?.await(30, java.util.concurrent.TimeUnit.SECONDS)
                 val mid = path.removePrefix("/v1/thumb/").substringBefore('?')
                 if (files[mid] == null && (privateFiles[mid] == null || scopeOf(clientHex) != Scope.REAL)) {
                     return json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
@@ -242,7 +250,7 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
             return error(out, 403, "not_confirmed")
         }
         setScope(clientHex, kind)
-        json(out, 200, """{"scope":"private","until":${System.currentTimeMillis() + 7_200_000},"idleMs":$idleMs}""")
+        json(out, 200, """{"scope":"private","until":${System.currentTimeMillis() + 7_200_000 + untilShiftMs},"idleMs":$idleMs}""")
     }
 
     private fun changes(req: HttpCore.Request, clientHex: String, out: OutputStream) {

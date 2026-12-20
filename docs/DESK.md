@@ -1152,19 +1152,41 @@ The existing functions keep their signatures and **delegate**:
   - `/v1/unlock` goes on a connection of its own (an HTTP client made for that one request) with
     the 75 s read timeout, so a long wait holds nothing else up and a stale pooled connection can
     never turn into a retry. `/v1/changes` uses a second long-lived client, apart from the one
-    for pictures and videos.
+    for pictures and videos. `/v1/lock` goes on that client too, never waiting for one of the
+    picture and video client's two places, so a lock never waits behind pictures stuck on a
+    phone that went quiet.
   - While open, `/v1/changes?open=1` runs continuously. `locked:true`, a 404 on any private route,
     or any other error status wipes at once without sending `/lock` (the phone started it). Two
     failed polls in a row (no answer) mean the phone is lost: wipe, then `/lock` with `stopped`,
     kept and sent the next time the phone answers.
   - When the person is active but only cached things were looked at for half of `idleMs`, the PC
     sends a `library?area=private` with `If-None-Match` (a 304), so the phone's idle timer stays
-    in step with the PC's. The PC's own timer also locks (`idle`) at the scope's `until`.
+    in step with the PC's. The PC's own timer also locks (`idle`) 2 h after the 200, counted on
+    the PC's monotonic clock. It never compares the phone's `until` (the phone's wall clock) with
+    the PC's wall clock, since any skew between the two would move the cap; the phone keeps its
+    own cap.
   - A `/lock` that couldn't be sent (cancel after "No answer from the phone", the phone lost) is
-    sent the next time the phone answers. Quitting, forgetting the phone and a new address send it
-    at once, waiting at most 2 s.
+    sent the next time the phone answers, or right before the next `/v1/unlock`, whichever comes
+    first. Every `/lock` goes out in order, and the next `/v1/unlock` waits until they have.
+    Once another PIN has been sent, an older `/lock` that is still owed is dropped, so it can
+    never end the newer scope. Quitting, forgetting the phone and a new address send it at once,
+    off the window's thread, which waits for it at most 2 s.
   - Private media always plays through `PhoneMedia` callbacks, never a `LoopbackProxy` link, also
-    with `VBDESK_VLC=links`. The frame buffer of a private player is zeroed once libVLC lets it go.
+    with `VBDESK_VLC=links`. Once libVLC lets a player go, its staging buffer is zeroed and every
+    picture it still holds is erased (pixels set to zero) and let go. While it plays, each picture
+    two frames back is erased.
+  - **libVLC's cover-art cache.** libVLC 3 saves a video's embedded cover (MP4 `covr`, MKV
+    attached pictures, ID3 APIC) during plain playback, callback media included, under its user
+    folder's `art\artistalbum\<artist>\<album>\` or `art\arturl\<md5>\`, and no option turns
+    that off. So while the private area is open, `VlcArtCache` moves VLC's `art` folder aside
+    (`art.vbdesk-held`) and puts an empty file named `art` in its place, so libVLC's `mkdir` and
+    `fopen` there fail. Once every private player has been let go, the folder comes back. If it
+    couldn't be moved aside, every file made under `art` during the scope is overwritten with
+    zeros and deleted instead (a fallback: the bytes did reach the disk then). At start a move
+    left over from a crash is undone.
+  - **The private grid's Find box** is not a text field. A focusable box reads key events into
+    memory, as the PIN pad does, so no text input session starts and nothing typed reaches an IME
+    (whose dictionary learns words on disk), text suggestions or the clipboard.
   - VB Desk pairs with `"kind":"pc"` (§8.12.5).
 - **`CaptureGuard`:**
   - `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE = 0x11)`, through a small JNA interface
@@ -1176,7 +1198,10 @@ The existing functions keep their signatures and **delegate**:
     Windows".
   - `WDA_NONE` again after the wipe.
 - **Titles:** every window is titled "VB Desk", always. Nothing goes to Recent, jump lists or
-  Windows notifications. libVLC private media gets `:no-media-library` and no recent list (§10).
+  Windows notifications. An exception inside the window (composition, layout, drawing, input,
+  effects) never opens Compose's own "Error" box, which is a new window that shows the message:
+  `WindowCrash` wipes and quits, reports class names and frames only, and shows nothing.
+  libVLC private media gets `:no-media-library` and no recent list (§10).
 - **Crash dumps:**
   - The launcher passes `-XX:-CreateCoredumpOnCrash -XX:-HeapDumpOnOutOfMemoryError
     -XX:ErrorFile=NUL -XX:+DisableAttachMechanism`.
