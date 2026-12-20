@@ -274,6 +274,15 @@ class ScreensTest {
         return inside.getGlobalVisibleRect(box) && box.contains(r)
     }
 
+    /** ✂ The whole time shows: on one line at its size, or (when even the smallest is too wide) all of it on two. */
+    private fun wholeTime(v: TextView): Boolean {
+        val l = v.layout ?: return false
+        val room = v.width - v.paddingLeft - v.paddingRight
+        val text = v.text.toString()
+        return l.getLineEnd(l.lineCount - 1) == text.length && (0 until l.lineCount).all { l.getEllipsisCount(it) == 0 } &&
+            (l.lineCount > 1 || v.paint.measureText(text) <= room + 0.5f)
+    }
+
     private fun clipToolsOnAPhone(shotName: String) {
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
@@ -284,31 +293,71 @@ class ScreensTest {
         shot(a, shotName)
         assertTrue("opens on the clipping tools, no start-and-end card first", named(a, "clip:main") == null)
         val px = a.resources.displayMetrics.density
+        val landscape = a.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val header = named(a, "clip:header")!!
         assertTrue("one small header row: ${header.height / px} dp", header.height < 48 * px)
         assertNull("no big Compact button in the header", findAll(header).filterIsInstance<TextView>().firstOrNull { it.text.toString() == "Compact" })
-        for (name in listOf("clip:a", "clip:b", "clip:timeA", "clip:timeB", "clip:save", "clip:quick", "clip:trim")) {
-            val v = named(a, name)
-            assertTrue("$name in full view without scrolling", v != null && fullyShownIn(v, panel))
+        for (icon in listOf("clip:more", "clip:help", "clip:close")) {
+            assertTrue("$icon is 48dp wide to tap", named(a, icon)!!.width >= 48 * px - 1)
         }
-        val save = named(a, "clip:save")!!
-        assertTrue("Save clip is a big button: ${save.width / px} x ${save.height / px} dp", save.height >= 40 * px && save.width >= 96 * px)
-        val words = (save as TextView).layout
-        assertTrue("its words all show: " + save.text, words != null && (0 until words.lineCount).all { words.getEllipsisCount(it) == 0 } &&
-            words.getLineEnd(words.lineCount - 1) == save.text.length)
+        fun top(v: View) = IntArray(2).also { v.getLocationInWindow(it) }[1]
+        fun inView(vararg names: String) {
+            for (name in names) {
+                val v = named(a, name)
+                assertTrue("$shotName: $name in full view without scrolling", v != null && fullyShownIn(v, panel))
+            }
+            for (name in listOf("clip:timeA", "clip:timeB")) {
+                val v = named(a, name) as TextView
+                assertTrue("$shotName: $name shows its whole time: ${v.text}", wholeTime(v))
+            }
+        }
+        fun mainButtonWhole(name: String) {
+            val save = named(a, name) as TextView
+            assertTrue("$name is a big button: ${save.width / px} x ${save.height / px} dp", save.height >= 40 * px && save.width >= 96 * px)
+            val words = save.layout
+            assertTrue("its words all show: " + save.text, words != null && words.getLineEnd(words.lineCount - 1) == save.text.length &&
+                (0 until words.lineCount).all { words.getEllipsisCount(it) == 0 } && words.getLineWidth(words.lineCount - 1) <= save.width)
+        }
+        val tools = arrayOf("clip:a", "clip:b", "clip:timeA", "clip:timeB", "clip:save", "clip:quick", "clip:trim")
+        inView(*tools)
+        mainButtonWhole("clip:save")
         for (tab in listOf("clips:tab:mark", "clips:tab:saved", "clips:tab:build")) {
             val l = (named(a, tab) as TextView).layout
             assertTrue("$tab on one line, whole", l != null && l.lineCount == 1 && l.getEllipsisCount(0) == 0)
         }
-        // ✂ Mark / ▤ Saved / 🧩 Build: a bar at the bottom, under the tools.
+        assertTrue("the tab showing is selected", named(a, "clips:tab:mark")!!.isSelected && !named(a, "clips:tab:saved")!!.isSelected)
         val tabs = named(a, "clips:tabs")!!
         assertTrue(fullyShownIn(tabs, panel))
-        fun top(v: View) = IntArray(2).also { v.getLocationInWindow(it) }[1]
-        assertTrue("tabs below the strip", top(tabs) >= top(named(a, "clip:trim")!!) + named(a, "clip:trim")!!.height)
-        assertTrue("tabs at the panel's bottom", top(tabs) + tabs.height >= top(panel) + panel.height - panel.paddingBottom - 2)
+        if (landscape) {
+            // Low on height: the tabs go beside the title, not in a bar of their own.
+            assertTrue("tabs in the header", top(tabs) < top(named(a, "clip:timeA")!!))
+        } else {
+            // ✂ Mark / ▤ Saved / 🧩 Build: a bar at the bottom, under the tools.
+            assertTrue("tabs below the strip", top(tabs) >= top(named(a, "clip:trim")!!) + named(a, "clip:trim")!!.height)
+            assertTrue("tabs at the panel's bottom", top(tabs) + tabs.height >= top(panel) + panel.height - panel.paddingBottom - 2)
+        }
+        // ★ Saved once: the quick categories for it show, and the next A–B and Save clip are still all in view.
+        a.setClipMarksForTest(5_000, 20_000); idle()
+        named(a, "clip:save")!!.performClick(); idle(10)
+        assertTrue("$shotName: the just-saved categories show", named(a, "clip:justSaved")?.isShown == true)
+        a.setClipMarksForTest(30_000, 40_000); idle(10)
+        shot(a, "$shotName-after-save")
+        inView(*tools)
+        mainButtonWhole("clip:save")
+        // An hour-long video's B time shows whole, however small the room.
+        a.setClipMarksForTest(5_000, 5_025_600); idle(10)
+        assertTrue((named(a, "clip:timeB") as TextView).text.toString().endsWith("1:23:45.6"))
+        inView("clip:timeA", "clip:timeB")
+        // ✂ Marking what goes: its button takes Save clip's place, in view.
+        a.clipPanelForTest().setRemoveMode(true); idle(10)
+        a.setClipMarksForTest(30_000, 40_000); idle(10)
+        inView("clip:a", "clip:b", "clip:timeA", "clip:timeB", "clip:remove", "clip:quick", "clip:trim")
+        mainButtonWhole("clip:remove")
+        a.clipPanelForTest().setRemoveMode(false); idle()
         // The saved clips show above the same bar.
         named(a, "clips:tab:saved")!!.performClick(); idle()
         assertTrue(fullyShownIn(named(a, "clips:tabs")!!, panel) && named(a, "clip:save") == null)
+        assertTrue(named(a, "clips:tab:saved")!!.isSelected && !named(a, "clips:tab:mark")!!.isSelected)
         named(a, "clips:tab:mark")!!.performClick(); idle()
         assertTrue(fullyShownIn(named(a, "clip:save")!!, panel))
         a.finish()
@@ -323,6 +372,20 @@ class ScreensTest {
         org.robolectric.RuntimeEnvironment.setFontScale(1.3f)
         Looks.set(app, textScale = 1.3f)
         try { clipToolsOnAPhone("clip-panel-after-larger-text") } finally { Looks.set(app, textScale = 1f) }
+    }
+
+    @Test @Config(qualifiers = "w360dp-h800dp-xhdpi") fun theClipToolsFitA720By1600Phone() {
+        clipToolsOnAPhone("clip-panel-360")
+    }
+
+    @Test @Config(qualifiers = "w360dp-h800dp-xhdpi") fun theClipToolsFitA720By1600PhoneAtTheLargestSystemText() {
+        // Android's largest font size.
+        org.robolectric.RuntimeEnvironment.setFontScale(2.0f)
+        clipToolsOnAPhone("clip-panel-360-largest-text")
+    }
+
+    @Test @Config(qualifiers = "w800dp-h360dp-land-xhdpi") fun theClipToolsFitAPhoneInLandscape() {
+        clipToolsOnAPhone("clip-panel-landscape")
     }
 
     @Test fun theCompactBarIsInTheClipToolsMenuAndRemembered() {
@@ -341,6 +404,26 @@ class ScreensTest {
         assertTrue("the header stays small, with ⋮", named(a, "clip:more") != null)
         pick("Full clip tools")
         assertTrue(!Prefs.compactClips && named(a, "clip:save")!!.isShown)
+        // ⤢ on the compact bar itself brings the full tools back, and that is remembered too.
+        pick("Compact bar")
+        assertTrue("the compact bar has its own way back", named(a, "clip:full")!!.isShown)
+        a.setClipMarksForTest(5_000, 20_000); idle()
+        findAll(a.window.decorView).filterIsInstance<TextView>().first { it.isShown && it.text.toString() == "Save" }.performClick(); idle()
+        assertTrue("the just-saved categories show under the compact bar", named(a, "clip:justSaved")!!.isShown)
+        named(a, "clip:full")!!.performClick(); idle()
+        assertTrue(!Prefs.compactClips && named(a, "clip:save")!!.isShown && named(a, "clips:tabs")!!.isShown)
+        assertTrue("and in the full tools", named(a, "clip:justSaved")!!.isShown)
+        a.finish()
+    }
+
+    @Test fun whereItStartsAndEndsSaysToWaitWhileTheLengthIsNotKnown() {
+        val unknown = ref(0).copy(durationMs = 0)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(unknown))))
+        idle()
+        a.onClips(a.tiles.single()); idle()
+        a.clipPanelForTest().askMainPart(keepMarks = true); idle()
+        assertNull("no card without the length", named(a, "clip:main"))
+        assertEquals("Wait until the video has loaded", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
         a.finish()
     }
 
@@ -1471,7 +1554,6 @@ class ScreensTest {
 
     @Test fun miniLibrarySelectionDoesNotOpenTheMainPartToolsOverTheVideo() {
         grant()
-        Prefs.askMainPart = false
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
         val tile = a.tiles.single()
@@ -1479,12 +1561,10 @@ class ScreensTest {
         idle()
         assertNotNull(a.window.decorView.findNamed("mini:controls"))
         val picker = findView(a.window.decorView, LibraryPanel::class.java)!!
-        Prefs.askMainPart = true
         picker.selectForTest(listOf(ref(1)))
         picker.findNamed("lib:addpicked")!!.performClick()
         idle()
         assertEquals(ref(1).key, a.tiles.single().ref!!.key)
-        assertFalse(Prefs.mainPartAsked(ref(1).key))
         // Robolectric does not decode video; deliver the actual host callback for the selected video.
         a.onVideoReady(a.tiles.single())
         idle()
@@ -1500,7 +1580,6 @@ class ScreensTest {
 
     @Test fun cuttingFromTheMiniPlayerExpandsTheEditTools() {
         grant()
-        Prefs.askMainPart = false
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
         val tile = a.tiles.single()
@@ -1550,7 +1629,6 @@ class ScreensTest {
     }
 
     @Test fun trimPreviewFollowsPositionAndStopsWhenTheTailWrapsAtEnd() {
-        Prefs.askMainPart = false
         // Without video bytes FakeMedia returns its PNG thumbnail, which Media3 treats as a
         // very short still image and clamps a 1-second seek to 9 ms. Supply the real 45-second
         // practice source, then stop its decoder so this test can drive playback positions.
@@ -1580,7 +1658,6 @@ class ScreensTest {
     }
 
     @Test fun trimPreviewNeverSeeksTheNextVideoWithThePreviousVideosMarks() {
-        Prefs.askMainPart = false
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
         val tile = a.tiles.single()
@@ -5112,7 +5189,6 @@ class ScreensTest {
     }
 
     @Test fun waitingJobsCanBePreviewedAndAFinishedOneMarkedForPartsToRemove() {
-        Prefs.askMainPart = false
         val e1 = Store.saveEdit(Edit(Store.newEditId(), "Beach clips", listOf(EditPart(ref(0), 0, 5_000))))
         val e2 = Store.saveEdit(Edit(Store.newEditId(), "Concert best bits", listOf(EditPart(ref(1), 2_000, 12_000), EditPart(ref(0), 0, 4_000))))
         Exports.start(app, e1); Exports.start(app, e2)
@@ -5282,8 +5358,15 @@ class ScreensTest {
         b.setClipMarksForTest(5_000, 20_000); idle()
         askWhereItStartsAndEnds(b)
         assertEquals(5_000L to 20_000L, b.clipPanelForTest().marks())
+        b.setClipMarksForTest(8_000, 30_000); idle()
         named(b, "clip:mainSkip")!!.performClick(); idle()
         assertTrue(b.clipToolsShowing() && named(b, "clip:main") == null && Store.clips(ref(1).key).isEmpty())
+        assertEquals("Skip puts back the A–B marked before the card", 5_000L to 20_000L, b.clipPanelForTest().marks())
+        // Nothing marked before: nothing marked after Skip.
+        b.setClipMarksForTest(-1, -1); idle()
+        askWhereItStartsAndEnds(b)
+        named(b, "clip:mainSkip")!!.performClick(); idle()
+        assertEquals(-1L to -1L, b.clipPanelForTest().marks())
         b.finish()
     }
 
@@ -5326,7 +5409,6 @@ class ScreensTest {
     }
 
     @Test fun theClipToolsBuildATimelineFromClipsInAnyOrderWithRepeats() {
-        Prefs.askMainPart = false
         Store.addClip(ref(0), 1_000, 6_000, 1, 0, null)
         Store.addClip(ref(0), 20_000, 30_000, 1, 0, null)
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
@@ -5385,7 +5467,6 @@ class ScreensTest {
     }
 
     @Test fun nudgeStepsCanBeChangedAndAreFinerInsideAClip() {
-        Prefs.askMainPart = false
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
         a.onClips(a.tiles.single()); idle()
@@ -5406,7 +5487,6 @@ class ScreensTest {
     }
 
     @Test fun buildNeverShowsATimelineThatWentPrivateOutsideThePrivateArea() {
-        Prefs.askMainPart = false
         val secret = Store.saveEdit(Edit(Store.newEditId(), "Secret timeline", listOf(EditPart(ref(2), 0, 5_000))))
         Prefs.timelineEdit = secret.id
         Store.setPrivate(listOf(ref(2)), true)
@@ -5507,7 +5587,6 @@ class ScreensTest {
     }
 
     @Test fun aCategoryChosenInTheClipToolsGoesOnEachClipSavedAndCombinesIntoATimeline() {
-        Prefs.askMainPart = false
         Store.addClip(ref(1), 3_000, 8_000, 1, 0, null).let { Store.updateClip(ref(1).key, it.copy(tags = listOf("goals"))) }
         Store.addClip(ref(0), 1_000, 6_000, 1, 0, null).let { Store.updateClip(ref(0).key, it.copy(tags = listOf("goals"))) }
         val clips = open(Robolectric.buildActivity(ClipsActivity::class.java))
@@ -6037,7 +6116,6 @@ class ScreensTest {
         Store.setSpeed(ref(0), 1.5f)
         val c = Store.addClip(ref(0), 30_000, 170_000, 1, 0, null)
         Store.updateClip(ref(0).key, c.copy(name = ClipNames.MAIN))
-        Prefs.setMainPartAsked(ref(0).key)
         val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.intent(app, listOf(ref(0)))))
         idle()
         val t = a.tiles.single()

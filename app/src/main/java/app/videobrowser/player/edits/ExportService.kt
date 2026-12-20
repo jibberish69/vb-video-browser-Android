@@ -288,9 +288,8 @@ class ExportService : Service() {
                         val baked = r.videoConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSCODED
                         if ((job.made == Exports.Made.TRIM || job.made == Exports.Made.CUT) && part != null) {
                             Store.carryOverKept(o, ref, parts.map { it.start..it.end }, baked = baked)
-                            // ✂ It is its own main part now: no "Main part" clip, and never asked where it starts and ends.
+                            // ✂ It is its own main part now: no "Main part" clip.
                             Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
-                            if (Prefs.ready) Prefs.setMainPartAsked(ref.key)
                         } else Store.carryOver(o, ref, turned = job.made == Exports.Made.TURN, baked = baked && job.made != Exports.Made.TURN)
                         what?.let { Store.addLog(ref, it) }
                     }

@@ -109,7 +109,8 @@ object Help {
 • <b>Right after saving</b> a clip in the player, the quick categories show under the clip tools: tap one to put it on the clip just saved<br>
 
 • <b>Several at once</b>: long-press a clip in the Clips tab to pick it, then tap more. The bar at the bottom gives them all ★ stars, 🏷 tags, 🧩 a place at the end of a timeline (in the order picked), or 🗑 deletes them.
-• The clip tools have two tabs. <b>✂ Mark a clip</b>: A, B, the strip of pictures, ★ Save clip. <b>▤ Saved clips</b>: every clip of the video, each with a short timeline of its own pictures; drag its A or B to fine-tune it (the video above shows the exact frame, and the timeline follows the clip), ▶ plays it, ⋯ has more.<br>
+• The clip tools have three tabs, in a bar at the bottom (in landscape, beside the title). <b>✂ Mark</b>: A, B, ★ Save clip and the strip of pictures, all in view. <b>▤ Saved</b>: every clip of the video, each with a short timeline of its own pictures; drag its A or B to fine-tune it (the video above shows the exact frame, and the timeline follows the clip), ▶ plays it, ⋯ has more. <b>🧩 Build</b>: a timeline from the clips.<br>
+• <b>⋮</b> in the clip tools: the <b>compact bar</b> (A, B, loop and Save in one row; ⤢ brings the full tools back), <b>where the video really starts and ends</b> (✂ Trim the video, or ✓ Clip only to keep it as the “Main part” clip; Skip goes back with A and B as they were) and the selection tools.<br>
 • A video with clips shows <b>✂ N</b> on its picture in the library: tap it to pick one of its clips to play (the clips playlist goes on from there), all of them, or the whole video. In the player: ⋯ → <b>▤ Pick a clip to play</b>.<br>
 • A saved clip's ⋯ → <b>🎬 Edit this clip</b> opens just that clip in the edit tools: trim it, <b>✂ Cut A–B</b> out of it, <b>▣ Keep A–B</b> only, or <b>★ As a clip</b> to split a smaller clip off it; <b>⬇ Save as a video</b> makes it a file of its own.<br>
 """),

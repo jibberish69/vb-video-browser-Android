@@ -88,8 +88,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private var rating = 0
 
     private val header: TextView
-    private val aLabel: TextView
-    private val bLabel: TextView
+    private val aLabel: TimeLabel
+    private val bLabel: TimeLabel
     private val targetLabel: TextView
     private val repeatButton: TextView
     private val starsRow = LinearLayout(context)
@@ -248,6 +248,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private lateinit var tabs: LinearLayout
     private lateinit var compactA: TextView
     private lateinit var compactB: TextView
+    /** "✂ Clips · name", ⋮, ? and X; in landscape the tabs too (no room for a bar of their own). */
+    private val headerRow = LinearLayout(context)
     private var compact = false
     private val savedBox = LinearLayout(context)
     private lateinit var markTab: TextView
@@ -295,7 +297,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             named("clip:title")
         }
-        val top = LinearLayout(context).apply {
+        headerRow.apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(header, lp(0, WRAP, 1f))
@@ -304,7 +306,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(smallIcon(R.drawable.ic_close, "Close the clip tools") { activity.hideClips() }.named("clip:close"))
             named("clip:header")
         }
-        addView(top, lp(MATCH, WRAP))
+        addView(headerRow, lp(MATCH, WRAP))
         compactRow = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             compactA = context.pill("A") { setMark('A') }.apply { contentDescription = "Set start at playhead" }
@@ -313,10 +315,12 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(compactB, lp(0, WRAP, 1f))
             addView(context.iconButton(R.drawable.ic_repeat, "Preview marked range") { preview() })
             addView(context.pill("Save") { save() })
+            // ⤢ Back to the full tools (A–B strip, Mark / Saved / Build), remembered like the compact bar.
+            addView(context.barButton("⤢", "Full clip tools") { showTab(false); Prefs.compactClips = false }.named("clip:full"))
         }
         addView(compactRow, lp(MATCH, WRAP))
-        // 🏷 The clip just saved: its quick categories, under the compact bar or above the full tools.
-        addView(justSavedBox, lp(MATCH, WRAP).apply { bottomMargin = dp(2) })
+        // 🏷 The clip just saved: its quick categories, under the compact bar, or in the tools under the strip
+        // (scrolling with them, so they never push ★ Save clip out of view): see placeJustSaved.
 
         // The tabs: ✂ marking a new clip, ▤ the clips saved (each with its own short timeline), 🧩 building a timeline.
         markTab = context.pill("✂ Mark") { showTab(false) }.apply { tabLook(); named("clips:tab:mark") }
@@ -338,8 +342,14 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             visibility = GONE
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setBackgroundColor(context.color(R.color.surface))
-            addView(context.text("✂ Where does it really start and end?", 15f, R.color.text, bold = true))
-            addView(context.text("Drag A past the intro and B to before the credits. ✂ Trim really cuts the video file down to that and replaces the original; ✓ Clip only keeps the file and saves the clip “${ClipNames.MAIN}”.", 13f, R.color.muted))
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(context.text("✂ Where does it really start and end?", 15f, R.color.text, bold = true), lp(0, WRAP, 1f))
+                addView(context.iconButton(R.drawable.ic_help, "What Trim and Clip only do") { mainPartHelp() }.named("clip:mainHelp"))
+            }, lp(MATCH, WRAP))
+            // One line here; what ✂ Trim and ✓ Clip only do is behind ?.
+            addView(context.text("Drag A past the intro and B to before the credits.", 13f, R.color.muted))
             mainTrim = context.pill("✂ Trim the video", primary = true) { trimMainPart() }.named("clip:mainTrim")
             addView(LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -355,7 +365,6 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             addView(mainCount, lp(MATCH, WRAP))
             named("clip:main")
         }
-        markBox.addView(mainBox, lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
         // ✂ The clipping tools first, all in view without scrolling: A and B, the button that saves
         // A–B, and the strip of pictures. The rest is below them.
         aLabel = mark('A')
@@ -380,6 +389,11 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         actionsRow.apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; named("clip:actions") }
         markBox.addView(actionsRow, lp(MATCH, WRAP).apply { topMargin = dp(4) })
         markBox.addView(trim, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        // ✂ Where the video really starts and ends (when asked for): under the strip it asks to drag, so
+        // A, B and the strip stay in view above it.
+        markBox.addView(mainBox, lp(MATCH, WRAP).apply { topMargin = dp(4); bottomMargin = dp(2) })
+        // 🏷 Right after a save, its quick categories: here, under the strip (see placeJustSaved).
+        markBox.addView(justSavedBox, lp(MATCH, WRAP).apply { topMargin = dp(2) })
         loopButton = context.pill("🔁 Loop A–B") { preview() }.named("clip:loop")
         // 🐢 The loop in slow motion: tap through ½×, ¼× and back to normal.
         slowButton = context.pill("🐢 1×") { cycleSlow() }.apply { contentDescription = "Slow motion for the loop" }.named("clip:slow")
@@ -497,16 +511,45 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         buildBox.orientation = VERTICAL
         buildBox.visibility = GONE
         addView(buildBox, lp(MATCH, 0, 1f))
-        // ✂ Mark / ▤ Saved / 🧩 Build at the bottom, a bar under what the chosen one shows.
+        // ✂ Mark / ▤ Saved / 🧩 Build at the bottom, a bar under what the chosen one shows (in landscape: in the header).
         tabs.named("clips:tabs")
-        addView(tabs, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+        placeTabs()
         if (Prefs.compactClips) showCompact() else showTab(false)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         // At most a little over half the screen, so the video stays in view above (the saved clips, a bit more).
-        val cap = (resources.displayMetrics.heightPixels * (if (showingSaved) 0.66f else 0.55f)).toInt()
+        // In landscape the screen is low: a little more of it, so A, B, ★ Save clip and the strip all fit.
+        val cap = (resources.displayMetrics.heightPixels * (if (showingSaved || landscape()) 0.66f else 0.55f)).toInt()
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST))
+    }
+
+    private fun landscape() = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+    /** The tabs: a bar at the bottom; in landscape (low on height) beside the title in the header. */
+    private fun placeTabs() {
+        val inHeader = landscape()
+        val parent = tabs.parent as? android.view.ViewGroup
+        if (parent != null && (parent === headerRow) == inHeader) return
+        parent?.removeView(tabs)
+        if (inHeader) {
+            headerRow.addView(tabs, 1, lp(0, WRAP, 1.6f).apply { marginStart = dp(6); marginEnd = dp(4) })
+        } else addView(tabs, lp(MATCH, WRAP).apply { topMargin = dp(4) })
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        placeTabs()
+        requestLayout()
+    }
+
+    /** 🏷 The just-saved chips: under the compact bar while it shows, else in the tools under the strip. */
+    private fun placeJustSaved() {
+        val want: android.view.ViewGroup = if (compact) this else markBox
+        if (justSavedBox.parent === want) return
+        (justSavedBox.parent as? android.view.ViewGroup)?.removeView(justSavedBox)
+        if (compact) addView(justSavedBox, indexOfChild(compactRow) + 1, lp(MATCH, WRAP).apply { bottomMargin = dp(2) })
+        else markBox.addView(justSavedBox, markBox.indexOfChild(mainBox) + 1, lp(MATCH, WRAP).apply { topMargin = dp(2) })
     }
 
     /** A bottom tab: one line, a little smaller than the tools' buttons. */
@@ -517,11 +560,11 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
     }
 
-    /** The header's icons: small, so the header is one thin row. */
+    /** The header's icons: a thin row, but each still 48dp wide to tap (✕ sits next to ⋮ and ?). */
     private fun smallIcon(res: Int, desc: String, onClick: (View) -> Unit) = context.iconButton(res, desc, onClick).apply {
-        setPadding(dp(6), dp(6), dp(6), dp(6))
-        minimumWidth = dp(36)
-        minimumHeight = dp(32)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        minimumWidth = dp(48)
+        minimumHeight = dp(40)
     }
 
     /** ⋮ The clip tools' less-used parts: the compact bar, the video's start and end, the selection tools. */
@@ -542,11 +585,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             .setNegativeButton("Close", null).show(), context)
     }
 
-    private fun mark(which: Char) = context.text("", 15f, R.color.text, bold = true).apply {
+    private fun mark(which: Char) = TimeLabel(context).apply {
+        setTextColor(context.color(R.color.text))
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
         setPadding(dp(4), dp(8), dp(4), dp(8))
-        // One line whatever the text size: the time shrinks to fit rather than wrapping.
-        maxLines = 1
-        androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 9, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         // ✏ A tap types the times; the one tapped is also the one −1 s … +1 s moves.
         setOnClickListener { target = which; paint(); typeMarks() }
         contentDescription = "Type the clip's start and end times"
@@ -805,6 +847,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         compact = true
         showingSaved = false
         building = false
+        placeJustSaved()
         compactRow.visibility = VISIBLE
         tabs.visibility = GONE
         (markBox.parent as? View)?.visibility = GONE
@@ -815,6 +858,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     fun showTab(saved: Boolean) {
         compact = false
+        placeJustSaved()
         compactRow.visibility = GONE
         tabs.visibility = VISIBLE
         showingSaved = saved
@@ -822,10 +866,16 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         (markBox.parent as? View)?.visibility = if (saved) GONE else VISIBLE
         savedBox.visibility = if (saved) VISIBLE else GONE
         buildBox.visibility = GONE
-        markTab.alpha = if (saved) 0.55f else 1f
-        savedTab.alpha = if (saved) 1f else 0.55f
-        buildTab.alpha = 0.55f
+        selectTab(if (saved) savedTab else markTab)
         requestLayout()
+    }
+
+    /** The tab showing: full strength and selected (TalkBack says so); the others faded. */
+    private fun selectTab(on: TextView) {
+        for (t in listOf(markTab, savedTab, buildTab)) {
+            t.isSelected = t === on
+            t.alpha = if (t === on) 1f else 0.55f
+        }
     }
 
     /* ---------- 🧩 Build: a timeline from the clips ---------- */
@@ -856,9 +906,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         (markBox.parent as? View)?.visibility = GONE
         savedBox.visibility = GONE
         buildBox.visibility = VISIBLE
-        markTab.alpha = 0.55f
-        savedTab.alpha = 0.55f
-        buildTab.alpha = 1f
+        selectTab(buildTab)
         paintBuild()
         requestLayout()
     }
@@ -1137,8 +1185,13 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     fun askMainPart(keepMarks: Boolean = false) {
         val t = tile ?: return
         // The player's length (the library's while the player doesn't know it yet).
-        val d = t.duration().takeIf { it > 1_000 } ?: t.ref?.durationMs?.takeIf { it > 0 } ?: return
+        val d = t.duration().takeIf { it > 1_000 } ?: t.ref?.durationMs?.takeIf { it > 0 } ?: run {
+            Toast.makeText(context, "Wait until the video has loaded", Toast.LENGTH_SHORT).show()
+            return
+        }
         showTab(false)
+        // ↩ What was marked before: Skip puts it back.
+        if (!askingMain) beforeMain = a to b
         val marked = keepMarks && a >= 0 && b - a >= 200
         if (!marked) { a = 0; b = d }
         target = 'A'
@@ -1155,6 +1208,17 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         trim.zoomTo(null)
         paint()
+    }
+
+    /** A and B as they were before the start-and-end card opened (Skip puts them back). */
+    private var beforeMain: Pair<Long, Long> = -1L to -1L
+
+    /** ? What ✂ Trim and ✓ Clip only do. */
+    private fun mainPartHelp() {
+        app.videobrowser.player.ui.PrivacyDialogs.protect(AlertDialog.Builder(context)
+            .setTitle("✂ Where does it really start and end?")
+            .setMessage("Drag A past the intro and B to before the credits.\n\n✂ Trim the video really cuts the video file down to that and replaces the original.\n\n✓ Clip only keeps the file as it is and saves the clip “${ClipNames.MAIN}”.\n\nSkip goes back to the clip tools, with A and B as they were.")
+            .setPositiveButton("OK", null).show(), context)
     }
 
     private fun endMainPart() {
@@ -1341,7 +1405,6 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
         val c = Store.addClip(ref, a, b, 1, 0, null)
         Store.updateClip(ref.key, c.copy(name = ClipNames.MAIN))
-        Prefs.setMainPartAsked(ref.key)
         endMainPart()
         if (MainBatch.active) { a = -1; b = -1; target = 'A'; activity.nextInMainBatch(t); return }
         if (!file) Toast.makeText(context, "✓ ${ClipNames.MAIN}: ${Format.dur(c.start)}–${Format.dur(c.end)}. Now mark clips inside it, or 🎬 Find scenes.", Toast.LENGTH_LONG).show()
@@ -1355,11 +1418,13 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     /** Not for this video: on to the next one picked, or back to the clip tools. */
     private fun skipMainPart() {
-        tile?.ref?.let { Prefs.setMainPartAsked(it.key) }
         endMainPart()
-        a = -1; b = -1; target = 'A'
+        target = 'A'
         val t = tile
-        if (MainBatch.active && t != null) { activity.nextInMainBatch(t); return }
+        if (MainBatch.active && t != null) { a = -1; b = -1; activity.nextInMainBatch(t); return }
+        // Back to the clip tools with A and B as they were before the card (nothing marked: nothing).
+        stopPreview()
+        a = beforeMain.first; b = beforeMain.second
         paint()
     }
 
@@ -1487,8 +1552,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         header.text = "✂ Clips · " + (t?.ref?.name ?: "")
         compactA.text = if (a >= 0) "A  ${Format.dur(a)}" else "Set A"
         compactB.text = if (b >= 0) "B  ${Format.dur(b)}" else "Set B"
-        aLabel.text = "A " + (if (a >= 0) Format.exact(a) else "–")
-        bLabel.text = "B " + (if (b >= 0) Format.exact(b) else "–")
+        (if (a >= 0) Format.exact(a) else "–").let { aLabel.show("A $it", it) }
+        (if (b >= 0) Format.exact(b) else "–").let { bLabel.show("B $it", it) }
         val accent = context.color(R.color.accent)
         aLabel.setTextColor(if (target == 'A') accent else context.color(R.color.text))
         bLabel.setTextColor(if (target == 'B') accent else context.color(R.color.text))
@@ -1665,4 +1730,51 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
         val VOLUMES = listOf(0f, 0.25f, 0.5f, 0.75f, 1f, 1.5f, 2f)
     }
+}
+
+/**
+ * ✂ The A or B time beside its Set button: one line, shrinking from 15sp to 9sp to fit. When even
+ * 9sp is too wide (an hour-long video's B at the largest text), it drops its "A " / "B " (the Set
+ * pills say which is which), and only then goes onto two lines, so the whole time always shows.
+ */
+internal class TimeLabel(context: Context) : androidx.appcompat.widget.AppCompatTextView(context) {
+    private var full = ""
+    private var short = ""
+
+    init { setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, MAX_SP); maxLines = 1 }
+
+    fun show(full: String, short: String) {
+        if (full == this.full && short == this.short) return
+        this.full = full; this.short = short
+        text = full
+        requestLayout()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val avail = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED && avail > 0) fit(avail)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun fit(avail: Int) {
+        val dm = resources.displayMetrics
+        val p = android.text.TextPaint(paint)
+        fun px(sp: Float) = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, sp, dm)
+        var pick: Pair<String, Float>? = null
+        search@ for (s in listOf(full, short).distinct()) {
+            var sp = MAX_SP
+            while (sp >= MIN_SP) {
+                p.textSize = px(sp)
+                if (p.measureText(s) <= avail) { pick = s to sp; break@search }
+                sp -= 1f
+            }
+        }
+        val (s, sp) = pick ?: (short to MIN_SP)
+        val lines = if (pick == null) 2 else 1
+        if (maxLines != lines) maxLines = lines
+        if (text.toString() != s) text = s
+        if (textSize != px(sp)) setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sp)
+    }
+
+    private companion object { const val MAX_SP = 15f; const val MIN_SP = 9f }
 }
