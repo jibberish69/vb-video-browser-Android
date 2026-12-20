@@ -21,9 +21,10 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
-        Line("🔎", "Found: everything the scene finder found in every video looked through, in one list (Clips → 🔎 Found). Close-ups of the groin or hips, or the action, the newest videos or the longest first. Tap one to play it round and round."),
-        Line("▶", "Play these in a row: the close-ups (or the action) shown, one after another, as an edit to check and save as a video. 🏷 Save these as clips keeps them as clips."),
-        Line("👍", "More like this / Less like this on each one teaches what you like, like stars on a clip. One turned down with 👎 is left out of ✂ Keep the action and of saved close-ups, and skipped while watching with 🧠 skipping on. Not in the private area."),
+        Line("🔍", "Recent searches: tap the empty search box in the library and your last searches show under it; a tap searches again, ✕ Clear forgets them. Never a number (your PIN is typed there too), never from the private area, and cleared with watch history."),
+        Line("⏩", "Double-tap a side of the video: that side ripples, as on YouTube, with three arrows and the jump so far (+30 s). Keep tapping to jump further."),
+        Line("⏮", "Start over: a video that picks up part way offers ⏮ Start over (was at 12:34) for a few seconds; one tap goes back to the beginning."),
+        Line("🆕", "New on the library's home screen: videos added to the phone this week that you haven't opened yet, newest first. Turn it off with the NEW badge in ⚙ Settings → Library."),
     )
 
     fun versionCode(activity: Activity): Long = runCatching {
