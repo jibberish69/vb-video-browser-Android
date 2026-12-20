@@ -271,14 +271,20 @@ class DeskServer(
     }
 
     private fun close(conn: Conn) {
-        conn.parkedCall?.dead = true
+        // Gone from [conns] first, then its parked call is dead: a call parking meanwhile either is
+        // seen here or sees the connection gone ([Host.parked] checks in the other order).
         val was = conns.remove(conn)
+        closing?.invoke(conn.socket)
+        conn.parkedCall?.dead = true
         runCatching { conn.ssl?.close() }
         runCatching { conn.socket.close() }
         if (was && conn.paired && pairedOpen.decrementAndGet() == 0 && !isStopped()) runCatching { onActive?.invoke(false) }
     }
 
     private fun isStopped() = synchronized(conns) { stopped }
+
+    /** Tests only: runs in [close] between taking the connection out and marking its parked call dead. */
+    @Volatile internal var closing: ((Socket) -> Unit)? = null
 
     /** A PC forgotten: its connections close and its TLS sessions end at once. */
     private fun dropDevice(fp: String) {
@@ -417,7 +423,7 @@ class DeskServer(
 
     /** A fixed error: the same bytes every time for the same code (no names, ids or counts). */
     private fun error(out: OutputStream, code: Int, name: String, extra: List<Pair<String, String>> = emptyList()): Boolean {
-        val o = JSONObject().put("error", JSONObject().put("code", name).put("message", MESSAGES[name] ?: "Error"))
+        val o = JSONObject().put("error", JSONObject().put("code", name).put("message", message(name)))
         json(out, code, o, extra)
         return true
     }
@@ -820,13 +826,13 @@ class DeskServer(
             200 to "OK", 204 to "No Content", 304 to "Not Modified", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
             404 to "Not Found", 405 to "Method Not Allowed", 409 to "Conflict", 411 to "Length Required",
             413 to "Payload Too Large", 416 to "Range Not Satisfiable", 422 to "Unprocessable Content", 429 to "Too Many Requests",
-            503 to "Service Unavailable", 206 to "Partial Content",
+            503 to "Service Unavailable", 206 to "Partial Content", 507 to "Insufficient Storage",
         )
 
         /** A status line's reason for [code] (what every answer of the server says). */
         internal fun reason(code: Int): String = REASONS[code] ?: "Error"
-        /** An error's fixed message for [name]. */
-        internal fun message(name: String): String = MESSAGES[name] ?: "Error"
+        /** An error's fixed message for [name]; an error without one is a bug, never an answer "Error". */
+        internal fun message(name: String): String = requireNotNull(MESSAGES[name]) { "no message for error $name" }
 
         private val MESSAGES = mapOf(
             "bad_request" to "Bad request", "not_paired" to "Not paired", "pair_failed" to "Pairing failed",
@@ -834,6 +840,9 @@ class DeskServer(
             "length_required" to "Length required", "too_large" to "Too large", "no_frame" to "No frame",
             "rate_limited" to "Too many requests", "busy" to "Busy",
             "wrong_pin" to "Wrong PIN", "not_confirmed" to "Not confirmed", "unlock_pending" to "Already waiting",
+            // docs/ROADMAP-5.md §2: the routes of the registry.
+            "conflict" to "Changed on the phone", "op_failed" to "Not applied", "no_vault_key" to "No vault key",
+            "not_store" to "Not the store PC", "phone_full" to "Not enough space",
         )
 
         /** The path percent-decoded, or null when it's not one we'd answer (".", "..", "//", a trailing slash, bad escapes). */

@@ -9,6 +9,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -84,13 +85,14 @@ class DeskCallTest {
         val relays = ConcurrentHashMap<String, BodyRelay>()
         val outcomes = java.util.concurrent.CopyOnWriteArrayList<BodyRelay.Outcome>()
         var stallMs = BodyRelay.STALL_MS
+        var finishMs = BodyRelay.FINISH_MS
         override fun handle(call: DeskCall): Boolean {
             val relay = relays.remove(call.path.removePrefix("/v1/put/"))?.takeIf { it.open } ?: return call.notFound().let { false }
-            val outcome = call.handOff(relay, takeMs = 3000, stallMs = stallMs)
+            val outcome = call.handOff(relay, takeMs = 3000, stallMs = stallMs, finishMs = finishMs)
             outcomes += outcome
             return when (outcome) {
                 BodyRelay.Outcome.DONE -> call.send(204)
-                BodyRelay.Outcome.GAVE_UP -> call.error(409, "conflict", message = "Conflict")
+                BodyRelay.Outcome.GAVE_UP -> call.error(409, "conflict")
                 BodyRelay.Outcome.GONE -> call.notFound()
             }
         }
@@ -191,8 +193,52 @@ class DeskCallTest {
         val d = rig.conn()
         d.head("POST", "/v1/put/r4", mapOf("Content-Length" to "50000"))
         d.out.write(ByteArray(50_000)); d.out.flush()
-        assertEquals(409, d.response().code)
+        val a = d.response()
+        assertEquals(409, a.code)
+        assertEquals("""{"error":{"code":"conflict","message":"Changed on the phone"}}""", String(a.body))
         assertEquals(listOf(BodyRelay.Outcome.GAVE_UP), put.outcomes)
+        // A reader that answers after the sender was told it failed learns its success didn't count.
+        assertFalse(stalled.done())
+    }
+
+    @Test fun aReaderStillFinishingAfterTheWholeBodyIsNotAStall() {
+        val put = Put().apply { stallMs = 500 }
+        rig = DeskRig(tmp.root, listOf(put))
+        val relay = BodyRelay().also { put.relays["r5"] = it }
+        val n = 300_000
+        val body = bigBody(n)
+        val counted = AtomicReference<Boolean>()
+        val got = AtomicReference<ByteArray>()
+        val reader = Thread {
+            val s = relay.take(10_000)!!
+            got.set(s.readBytes())
+            // Decrypting and writing it: far longer than a stall, and the body is all here.
+            Thread.sleep(1500)
+            counted.set(relay.done())
+        }.apply { start() }
+        val c = rig.conn()
+        val a = c.request("POST", "/v1/put/r5", body = body)
+        reader.join(10_000)
+        assertEquals(204, a.code)
+        assertEquals(true, counted.get())
+        assertArrayEquals(body, got.get())
+        assertEquals(listOf(BodyRelay.Outcome.DONE), put.outcomes)
+        assertFalse(c.closedByServer())
+    }
+
+    @Test fun aReaderThatReadsEverythingButNeverAnswersIsLetGoInTheEnd() {
+        assertTrue("finishing may take far longer than a stall", BodyRelay.FINISH_MS >= 10 * BodyRelay.STALL_MS)
+        val put = Put().apply { stallMs = 200; finishMs = 800 }
+        rig = DeskRig(tmp.root, listOf(put))
+        val relay = BodyRelay().also { put.relays["r6"] = it }
+        Thread { relay.take(10_000)!!.readBytes() }.start()
+        val c = rig.conn()
+        val t0 = System.nanoTime()
+        val a = c.request("POST", "/v1/put/r6", body = ByteArray(20_000))
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertEquals(409, a.code)
+        assertTrue("let go by the finish limit, not the stall one: $ms ms", ms >= 700)
+        assertFalse("too late to count", relay.done())
     }
 
     /* ---------- 3. long polls ---------- */
@@ -302,9 +348,91 @@ class DeskCallTest {
         assertTrue("nothing answered a dead call", ev.releases.isEmpty())
     }
 
+    @Test fun aCallParkingWhileItsConnectionClosesIsDeadAtOnce() {
+        // A connection being closed (its PC forgotten) while its call parks: the call dies,
+        // whichever comes first, so it never shows its device as waiting (online).
+        val parkNow = CountDownLatch(1)
+        val parked = CountDownLatch(1)
+        val inRoute = CountDownLatch(1)
+        val polls = LongPolls()
+        val route = object : Route("events", "/v1/events", method = "GET") {
+            override fun handle(call: DeskCall): Boolean {
+                inRoute.countDown()
+                parkNow.await(10, TimeUnit.SECONDS)
+                return polls.park(call, call.device.id) { call.json(200, JSONObject()) }.also { parked.countDown() }
+            }
+        }
+        rig = DeskRig(tmp.root, listOf(route))
+        val c = rig.conn()
+        val id = rig.device().id
+        val port = c.socket.localPort
+        rig.server.closing = { s ->
+            // Half way through closing this connection, the call parks.
+            if (s.port == port) { parkNow.countDown(); parked.await(10, TimeUnit.SECONDS) }
+        }
+        c.head("GET", "/v1/events")
+        assertTrue(inRoute.await(10, TimeUnit.SECONDS))
+        val forget = Thread { rig.pairing.forget(id) }.apply { start() }
+        forget.join(15_000)
+        assertEquals(0L, parked.count)
+        assertFalse("the parked call of a closed connection isn't waiting", polls.isWaiting(id))
+        assertTrue(runCatching { c.response() }.isFailure)
+    }
+
     private fun waitFor(ms: Long = 10_000, what: () -> Boolean) {
         val until = System.nanoTime() + ms * 1_000_000
         while (!what()) { assertTrue("timed out", System.nanoTime() < until); Thread.sleep(20) }
+    }
+
+    /* ---------- errors and small bodies ---------- */
+
+    @Test fun everyErrorOfTheRoadmapHasItsFixedMessageAndStatus() {
+        val spec = mapOf(
+            "conflict" to "Changed on the phone", "op_failed" to "Not applied", "no_vault_key" to "No vault key",
+            "not_store" to "Not the store PC", "phone_full" to "Not enough space",
+        )
+        spec.forEach { (code, message) -> assertEquals(code, message, app.videobrowser.player.desk.DeskServer.message(code)) }
+        for (status in listOf(409, 422, 507)) assertNotEquals("$status", "Error", app.videobrowser.player.desk.DeskServer.reason(status))
+        assertEquals("Insufficient Storage", app.videobrowser.player.desk.DeskServer.reason(507))
+        // An error nobody gave a message is a bug, not an answer saying "Error".
+        assertTrue(runCatching { app.videobrowser.player.desk.DeskServer.message("made_up") }.isFailure)
+        val route = object : Route("ops", "/v1/ops") {
+            override fun handle(call: DeskCall): Boolean = when (call.path) {
+                "/v1/ops/full" -> call.error(507, "phone_full")
+                "/v1/ops/bad" -> call.error(422, "op_failed")
+                else -> call.error(409, "conflict")
+            }
+        }
+        rig = DeskRig(tmp.root, listOf(route))
+        val c = rig.conn()
+        val a = c.request("POST", "/v1/ops", body = ByteArray(0))
+        assertEquals(409, a.code)
+        assertEquals("""{"error":{"code":"conflict","message":"Changed on the phone"}}""", String(a.body))
+        val b = c.request("POST", "/v1/ops/full", body = ByteArray(0))
+        assertEquals(507, b.code)
+        assertEquals("""{"error":{"code":"phone_full","message":"Not enough space"}}""", String(b.body))
+        assertEquals("""{"error":{"code":"op_failed","message":"Not applied"}}""", String(c.request("POST", "/v1/ops/bad", body = ByteArray(0)).body))
+    }
+
+    @Test fun readBodyIsForBodiesOfFourKiBAtMost() {
+        assertEquals(4096L, DeskCall.SMALL_BODY)
+        val results = java.util.concurrent.CopyOnWriteArrayList<Result<ByteArray?>>()
+        // A route whose cap is over 4 KiB may not read its body into one array.
+        val route = object : Route("jobs", "/v1/jobs", bodyCap = 16L * 1024) {
+            override fun handle(call: DeskCall): Boolean {
+                results += runCatching { call.readBody() }
+                return call.send(204)
+            }
+        }
+        rig = DeskRig(tmp.root, listOf(route))
+        val c = rig.conn()
+        val small = ByteArray(4096) { it.toByte() }
+        assertEquals(204, c.request("POST", "/v1/jobs", body = small).code)
+        assertArrayEquals(small, results[0].getOrNull())
+        assertEquals(204, c.request("POST", "/v1/jobs", body = ByteArray(4097)).code)
+        assertTrue("over 4 KiB is refused", results[1].isFailure)
+        // It was left unread: the connection closes.
+        assertTrue(c.closedByServer())
     }
 
     /* ---------- 4. computed responses honouring Range ---------- */

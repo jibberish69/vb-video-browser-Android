@@ -85,11 +85,13 @@ class DeskCall internal constructor(
     val bodyDone: Boolean get() = bodyStream.count >= contentLength
 
     /**
-     * The whole body in one array, for a small one only (at most [SMALL_BODY] bytes); null when the
-     * connection ended before all of it came (then it closes).
+     * The whole body in one array, for a small one only: at most [SMALL_BODY] bytes, the limit of
+     * docs/DESK.md §4.3. A route whose cap is over that reads [body] as a stream (docs/ROADMAP-5.md
+     * §1.1), and a bigger `Content-Length` here throws. Null when the connection ended before all
+     * of it came (then it closes).
      */
     fun readBody(): ByteArray? {
-        check(contentLength <= SMALL_BODY) { "a big body is read as a stream" }
+        check(contentLength <= SMALL_BODY) { "a body over 4 KiB is read as a stream" }
         val b = ByteArray(contentLength.toInt())
         var got = 0
         while (got < b.size) { val r = bodyStream.read(b, got, b.size - got); if (r < 0) return null; got += r }
@@ -120,9 +122,12 @@ class DeskCall internal constructor(
     fun json(code: Int, o: JSONObject, extra: List<Pair<String, String>> = emptyList()): Boolean =
         send(code, o.toString().toByteArray(Charsets.UTF_8), JSON, extra)
 
-    /** A fixed error: the same bytes every time for the same code (no names, ids or counts). */
-    fun error(code: Int, name: String, extra: List<Pair<String, String>> = emptyList(), message: String = DeskServer.message(name)): Boolean =
-        json(code, JSONObject().put("error", JSONObject().put("code", name).put("message", message)), extra)
+    /**
+     * A fixed error: the same bytes every time for the same code (no names, ids or counts), with
+     * the message docs/DESK.md §8.2 gives it. A [name] without one throws: add it there first.
+     */
+    fun error(code: Int, name: String, extra: List<Pair<String, String>> = emptyList()): Boolean =
+        json(code, JSONObject().put("error", JSONObject().put("code", name).put("message", DeskServer.message(name))), extra)
 
     /** Byte for byte the server's answer to an unknown route. */
     fun notFound(): Boolean = error(404, "not_found")
@@ -131,13 +136,14 @@ class DeskCall internal constructor(
 
     /**
      * Hands the body to the reader waiting on [relay], on its thread, and waits here until it's
-     * done or gives up (or doesn't take it within [takeMs], or stops reading for [stallMs]). The
+     * done or gives up (or doesn't take it within [takeMs], or stops reading for [stallMs] before
+     * the end of the body, or says nothing for [finishMs] after reading all of it). The
      * reader reads the connection itself: nothing is buffered beyond the socket's own, so a slow
      * reader holds the sender back. The route answers after (204, 409…); a body left unread then
      * closes the connection.
      */
-    fun handOff(relay: BodyRelay, takeMs: Long = BodyRelay.TAKE_MS, stallMs: Long = BodyRelay.STALL_MS): BodyRelay.Outcome =
-        relay.give(bodyStream, takeMs, stallMs)
+    fun handOff(relay: BodyRelay, takeMs: Long = BodyRelay.TAKE_MS, stallMs: Long = BodyRelay.STALL_MS, finishMs: Long = BodyRelay.FINISH_MS): BodyRelay.Outcome =
+        relay.give(bodyStream, takeMs, stallMs, finishMs)
 
     /* ---------- 3. long polls ---------- */
 
@@ -201,14 +207,14 @@ class DeskCall internal constructor(
     companion object {
         /** How long a long poll waits at most (docs/ROADMAP-5.md §1.3). */
         const val LONG_POLL_MS = 25_000L
-        /** The most [readBody] reads into one array. */
-        const val SMALL_BODY = 64L * 1024
+        /** The most [readBody] reads into one array (docs/DESK.md §4.3); a bigger body is a stream. */
+        const val SMALL_BODY = 4L * 1024
         internal const val JSON = "application/json; charset=utf-8"
     }
 }
 
 /** A request body, at most [length] bytes of the connection's stream. Closing it leaves the connection open. */
-internal class BodyStream(private val raw: InputStream, private val length: Long) : InputStream() {
+internal class BodyStream(private val raw: InputStream, val length: Long) : InputStream() {
     @Volatile var count = 0L
         private set
     /** Given back to the server: whoever still holds it can't read the connection any more. */
@@ -271,25 +277,30 @@ class BodyRelay {
         body
     }
 
-    /** The reader has what it wanted. */
-    fun done() = finish(State.DONE)
+    /**
+     * The reader has what it wanted. True when that counts: the sender is told it went. False
+     * when the sender was answered without it already (the reader stalled, or took too long to
+     * finish): then whatever the reader kept is to be dropped, as the sender keeps its data.
+     */
+    fun done(): Boolean = finish(State.DONE)
 
     /** The reader stops (before or after taking the body). */
-    fun giveUp() = finish(State.GAVE_UP)
+    fun giveUp() { finish(State.GAVE_UP) }
 
-    private fun finish(to: State) = synchronized(lock) {
-        when (state) {
-            State.TAKEN -> state = to
-            State.OPEN -> state = State.CLOSED
-            else -> {}
+    private fun finish(to: State): Boolean = synchronized(lock) {
+        val moved = when (state) {
+            State.TAKEN -> { state = to; true }
+            State.OPEN -> { state = State.CLOSED; false }
+            else -> false
         }
         lock.notifyAll()
+        moved && to == State.DONE
     }
 
     /** Is a body still welcome (not yet given, the reader not gone)? */
     val open: Boolean get() = synchronized(lock) { state == State.OPEN }
 
-    internal fun give(b: BodyStream, takeMs: Long, stallMs: Long): Outcome {
+    internal fun give(b: BodyStream, takeMs: Long, stallMs: Long, finishMs: Long = FINISH_MS): Outcome {
         try {
             synchronized(lock) {
                 if (state != State.OPEN) return Outcome.GONE
@@ -298,6 +309,8 @@ class BodyRelay {
                 val takeBy = System.nanoTime() + takeMs * 1_000_000
                 var seen = b.count
                 var moved = System.nanoTime()
+                // When the reader had read the whole body: from then on it's finishing, not stalled.
+                var ended = -1L
                 while (true) {
                     when (state) {
                         State.DONE -> return Outcome.DONE
@@ -311,8 +324,14 @@ class BodyRelay {
                         State.TAKEN -> {
                             val now = System.nanoTime()
                             if (b.count != seen) { seen = b.count; moved = now }
-                            if ((now - moved) / 1_000_000 >= stallMs) { state = State.GAVE_UP; return Outcome.GAVE_UP }
-                            lock.wait(minOf(stallMs, 200))
+                            if (b.count >= b.length) {
+                                if (ended < 0) ended = now
+                                if ((now - ended) / 1_000_000 >= finishMs) { state = State.GAVE_UP; return Outcome.GAVE_UP }
+                                lock.wait(minOf(finishMs, 200))
+                            } else {
+                                if ((now - moved) / 1_000_000 >= stallMs) { state = State.GAVE_UP; return Outcome.GAVE_UP }
+                                lock.wait(minOf(stallMs, 200))
+                            }
                         }
                         State.OPEN -> return Outcome.GONE
                     }
@@ -327,8 +346,14 @@ class BodyRelay {
     companion object {
         /** How long a body waits for its reader to take it. */
         const val TAKE_MS = 10_000L
-        /** How long a reader may stop reading before the sender's answer goes without it. */
+        /** How long a reader may stop reading, before the end of the body, until the sender's answer goes without it. */
         const val STALL_MS = 30_000L
+        /**
+         * How long a reader that has read the whole body may take to say [done] or [giveUp] (it may
+         * still be decrypting or writing it): far longer than a stall, only so a lost reader can't
+         * hold the connection for good.
+         */
+        const val FINISH_MS = 10L * 60_000
     }
 }
 
