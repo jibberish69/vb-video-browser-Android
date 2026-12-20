@@ -16,7 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicReference
 
 /** Players made for a screen, stopped by whoever owns that screen's content. */
@@ -44,6 +44,12 @@ interface Players {
  *   (two failed long polls in a row; then `stopped`).
  *
  * Its state is read and changed on the window's thread ([scope]'s); network work runs on [io].
+ *
+ * **Work nobody watches** (ROADMAP-5 §1.9) gets the scope's [privateClient] and reads with
+ * `background = true`, or through [links]: its requests carry `X-VB-Bg: 1`, and neither the
+ * phone's idle timer nor this PC's counts them. Only the owner's input and private playback on a
+ * window the owner can see ([watching]) keep the area open. What such work keeps goes in a slot
+ * of the [mirror] ([PrivateMirror.slot]), so the wipe takes it too.
  */
 class PrivateArea(
     private val scope: CoroutineScope,
@@ -62,6 +68,8 @@ class PrivateArea(
     private val art: VlcArtCache? = null,
     /** How long a scope may stay open here at most (the phone's own cap is the same). */
     private val capMs: Long = DeskMath.SCOPE_CAP_MS,
+    /** How often the idle timer and the cap are looked at (shorter in tests). */
+    private val tickMs: Long = TICK_MS,
 ) : Players {
     enum class Step { LOCKED, PAD, WAITING, OPEN }
     enum class Tab { VIDEOS, WALL }
@@ -79,6 +87,13 @@ class PrivateArea(
     var tab by mutableStateOf(Tab.VIDEOS)
     /** Windows refused to keep these windows out of screen captures (the banner shows). */
     var captureNotBlocked by mutableStateOf(false); private set
+    /**
+     * Whether the owner can see the window (not minimized). Private playback counts as use only
+     * then: a video left playing in a minimized window doesn't keep the area open.
+     */
+    @Volatile var watching = true
+    /** Whether a private player is playing now (the tests stand in for libVLC). */
+    internal var playbackSeen: () -> Boolean = { tiles.any { it.isPlaying } }
 
     val pad = PinPad()
     private var gen = 0
@@ -91,6 +106,13 @@ class PrivateArea(
     private var tickJob: Job? = null
     private val tiles = LinkedHashSet<VlcTile>()
     private var idle: IdleTimer? = null
+    /** The private routes for the scope open now. */
+    @Volatile private var current: PrivateClient? = null
+    /** The scope's own loopback links (opaque, background reads), made on first use. */
+    private var scopeLinks: LoopbackProxy? = null
+    private val linksLock = Any()
+    /** A lock the owner started, waiting for the slots to send what they owe. */
+    private var ownerLock: Job? = null
     /** When the phone last counted this PC's private use (a library answer, a picture, a read). */
     @Volatile private var phoneUsedAt = 0L
     /**
@@ -215,11 +237,12 @@ class PrivateArea(
         // the two would move the cap. The phone keeps its own 2 h cap.
         capAt = mono() + capMs
         mirror = m
+        current = clientFor(c, m)
         message = null
         tab = Tab.VIDEOS
         step = Step.OPEN
         watchJob = scope.launch { fetch(c, m); watch(c, m) }
-        tickJob = scope.launch { while (isActive && mirror === m) { delay(TICK_MS); tick(c, m) } }
+        tickJob = scope.launch { while (isActive && mirror === m) { delay(tickMs); tick(c, m) } }
     }
 
     /* ---------- while open ---------- */
@@ -230,7 +253,8 @@ class PrivateArea(
     private fun tick(c: PhoneClient, m: PrivateMirror) {
         if (mirror !== m) return
         val t = idle ?: return
-        if (tiles.any { it.isPlaying }) t.touch()
+        // Playback counts only on a window the owner can see; background reads never do.
+        if (watching && playbackSeen()) t.use(IdleTimer.Use.PLAYBACK)
         val now = mono()
         if (t.expired(now) || now >= capAt) return lock("idle")
         // In use here but not lately on the phone (only cached things were looked at): a cheap
@@ -305,15 +329,48 @@ class PrivateArea(
     /**
      * Where the private players read from: the phone through [c], but only while [m] is alive.
      * After the wipe, every read fails here, before anything reaches the phone; a 404 from the
-     * phone wipes.
+     * phone wipes. Each read counts as use on the phone (the owner is watching).
      */
-    fun upstream(c: PhoneClient, m: PrivateMirror): LoopbackProxy.Upstream = LoopbackProxy.Upstream { mid, range, head ->
-        if (!m.alive) throw IOException("Locked")
-        val a = c.open(mid, range, head)
-        if (!m.alive) { a?.close(); throw IOException("Locked") }
-        if (a == null) { scope.launch { if (mirror === m) wipe() }; return@Upstream null }
-        phoneUsedAt = mono()
-        a
+    fun upstream(c: PhoneClient, m: PrivateMirror): LoopbackProxy.Upstream = clientFor(c, m).playback
+
+    /** The private routes for [m]'s scope through [c]. */
+    private fun clientFor(c: PhoneClient, m: PrivateMirror) = PrivateClient(
+        c, m,
+        used = { phoneUsedAt = mono() },
+        gone = { scope.launch { if (mirror === m) wipe() } },
+    )
+
+    /**
+     * 🔒 The private routes of the scope open now, for features working in the private area
+     * (null when it isn't open). Dead once the area locks: every call then fails before it
+     * reaches the phone. Callable from any thread.
+     */
+    fun privateClient(): PrivateClient? = current?.takeIf { it.alive }
+
+    /**
+     * 🔁 Loopback links for private media read by tools nobody watches (ffmpeg, ROADMAP-5 §1.8):
+     * `…/<token>/<id>` from [LoopbackProxy.alias], never a mid, read with `X-VB-Bg: 1`. Made for
+     * this scope alone, on first use, and closed by the wipe (every link dies, every connection is
+     * cut). Never for the private player, which reads through callbacks (docs/DESK.md §8.13).
+     * Null when the area isn't open. Callable from any thread.
+     */
+    fun links(): LoopbackProxy? {
+        val pc = privateClient() ?: return null
+        synchronized(linksLock) {
+            if (current !== pc || !pc.alive) return null
+            scopeLinks?.let { return it }
+            val l = LoopbackProxy(pc.background, opaque = true)
+            l.start()
+            scopeLinks = l
+            // A wipe that came meanwhile: the new links go at once.
+            if (!pc.alive) { closeLinks(); return null }
+            return l
+        }
+    }
+
+    private fun closeLinks() {
+        val l = synchronized(linksLock) { scopeLinks.also { scopeLinks = null } }
+        l?.close()
     }
 
     override fun register(t: VlcTile) { if (mirror == null) t.close() else tiles += t }
@@ -329,6 +386,26 @@ class PrivateArea(
         if (!had) return
         wipe()
         c?.let { sendLock(it, reason) }
+    }
+
+    /**
+     * 🔒 The owner's own lock (the Lock button): what the mirror's slots still owe the phone
+     * (queued clip changes, ROADMAP-5 §4.5) goes first, for at most [FLUSH_MS], then [lock] with
+     * `user`. With nothing owed it locks at once. Any other lock meanwhile wins.
+     */
+    fun lockByOwner() {
+        val m = mirror
+        val owed = m?.flushables().orEmpty()
+        if (m == null || owed.isEmpty() || step != Step.OPEN) return lock("user")
+        if (ownerLock?.isActive == true) return
+        ownerLock = scope.launch {
+            withContext(io) {
+                withTimeoutOrNull(FLUSH_MS) {
+                    for (f in owed) runCatching { f.flush() }
+                }
+            }
+            if (mirror === m) lock("user")
+        }
     }
 
     /** [lock], from any thread (Windows' messages, the poll). */
@@ -386,9 +463,14 @@ class PrivateArea(
         watchJob?.cancel(); watchJob = null
         tickJob?.cancel(); tickJob = null
         unlockJob = null
-        // 1. Every private player stops and is released (its bytes are cut first).
+        ownerLock?.cancel(); ownerLock = null
+        // 1. Every private player stops and is released (its bytes are cut first); so does every
+        // private read nobody watches: the scope's client dies, and its links are closed.
+        current = null
+        mirror?.stop()
         for (t in tiles.toList()) t.close()
         tiles.clear()
+        closeLinks()
         // 2. The private views close.
         playing = null
         step = Step.LOCKED
@@ -415,5 +497,9 @@ class PrivateArea(
         const val MIN_POLL_MS = 1_000L
         /** How long quitting, forgetting the phone or a new address wait for `/v1/lock`. */
         const val LOCK_WAIT_MS = 2_000L
+        /** How long a lock the owner starts waits for what the slots owe the phone. */
+        const val FLUSH_MS = 2_000L
+        /** Said inside the private area wherever private work runs on the PC (ROADMAP-5 §1.9). */
+        const val BACKGROUND_NOTE = "Private work stops when the private area locks. Stay at the PC, or render on the phone."
     }
 }

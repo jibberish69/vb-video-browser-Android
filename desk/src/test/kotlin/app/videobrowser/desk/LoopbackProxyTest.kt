@@ -137,4 +137,53 @@ class LoopbackProxyTest {
         assertTrue("ended after close: $r", r.isSuccess || r.exceptionOrNull() is java.io.IOException)
         try { p.start(); fail() } catch (_: IllegalStateException) {}
     }
+
+    /* ---------- links that don't hold a mid (ROADMAP-5 §1.8) ---------- */
+
+    @Test fun `an alias link reads the video without its mid, and each alias is new`() {
+        val a = proxy.alias(mid)
+        val b = proxy.alias(mid)
+        assertNotEquals(a, b)
+        assertFalse("no mid in the link", a.contains(mid))
+        assertTrue(a.startsWith("http://127.0.0.1:${proxy.port}/${proxy.token}/~"))
+        assertTrue("128 random bits", a.substringAfterLast("/~").length >= 22)
+        val c = get(a, range = "bytes=10-19")
+        assertEquals(206, c.responseCode)
+        assertArrayEquals(data.copyOfRange(10, 20), c.inputStream.readBytes())
+        assertEquals("$mid bytes=10-19 false", calls.last())
+        // An unknown alias, or one with another proxy's token, is a plain 404 that never asks upstream.
+        val n = calls.size
+        assertEquals(404, get(a.substringBeforeLast("/~") + "/~AAAAAAAAAAAAAAAAAAAAAA").responseCode)
+        assertEquals(404, get(a.replace(proxy.token, "x".repeat(proxy.token.length))).responseCode)
+        assertEquals(n, calls.size)
+    }
+
+    @Test fun `a revoked alias stops working, the others keep going`() {
+        val a = proxy.alias(mid)
+        val b = proxy.alias(mid)
+        proxy.revoke(a)
+        assertEquals(404, get(a).responseCode)
+        assertEquals(200, get(b).responseCode)
+        assertEquals(1, proxy.aliasCount)
+    }
+
+    @Test fun `an opaque proxy serves alias links only, never a mid`() {
+        val p = LoopbackProxy(upstream, opaque = true).also { it.start() }
+        try {
+            try { p.url(mid); fail("no mid links on an opaque proxy") } catch (_: IllegalStateException) {}
+            val n = calls.size
+            assertEquals(404, get("http://127.0.0.1:${p.port}/${p.token}/$mid").responseCode)
+            assertEquals("a mid never reaches upstream", n, calls.size)
+            val a = p.alias(mid)
+            assertEquals(200, get(a, "HEAD").responseCode)
+            assertEquals("$mid null true", calls.last())
+        } finally { p.close() }
+        assertEquals("closing forgets every alias", 0, p.aliasCount)
+        try { p.alias(mid); fail() } catch (_: IllegalStateException) {}
+    }
+
+    @Test fun `aliases are only made for real mids`() {
+        try { proxy.alias("../etc/passwd"); fail() } catch (_: IllegalArgumentException) {}
+        try { proxy.alias("~" + mid); fail() } catch (_: IllegalArgumentException) {}
+    }
 }

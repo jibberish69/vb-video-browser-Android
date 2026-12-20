@@ -49,6 +49,25 @@ class SessionWatchTest {
         assertTrue(t.expired())
     }
 
+    @Test fun `background work never starts the idle timer again, input and watched playback do`() {
+        var now = 0L
+        val t = IdleTimer(60_000) { now }
+        // A worker reading private frames every second for five minutes, with no one at the PC.
+        while (now < 300_000) {
+            now += 1_000
+            t.use(IdleTimer.Use.BACKGROUND)
+            if (now == 60_000L) assertTrue("expired at idleMs, whatever the worker does", t.expired())
+        }
+        assertTrue(t.expired())
+        assertEquals(0L, t.lastUse)
+        t.use(IdleTimer.Use.PLAYBACK)
+        assertFalse(t.expired())
+        now += 60_000
+        assertTrue(t.expired())
+        t.use(IdleTimer.Use.INPUT)
+        assertFalse(t.expired())
+    }
+
     private class FakeWindows(val listens: Boolean) : SessionWatch.Platform {
         var sink: SessionWatch.Sink? = null
         @Volatile var desktopOpen: Boolean? = true

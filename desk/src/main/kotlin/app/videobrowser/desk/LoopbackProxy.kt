@@ -24,8 +24,19 @@ import java.util.concurrent.Executors
  * never see one); these links are for tools that can only take a URL (ffmpeg, docs/DESK-PLAN.md
  * §4), and for `-Dvbdesk.vlc=links`. [close] cuts every connection still open, not only the
  * listener, so a forgotten phone stops streaming at once.
+ *
+ * **Links without a mid** ([alias]): `http://127.0.0.1:<port>/<token>/<id>` with a fresh random
+ * [id][alias] each time, so a tool's command line (which Windows may record) never holds a mid
+ * (ROADMAP-5 §1.8). With [opaque] only those links work and a mid in a link is a plain 404: the
+ * private area's own proxy ([PrivateArea.links]) is made that way, for the private reads nobody
+ * watches, and lives only as long as its scope.
  */
-class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = SecureRandom()) : AutoCloseable {
+class LoopbackProxy(
+    private val upstream: Upstream,
+    private val random: SecureRandom = SecureRandom(),
+    /** Only [alias] links: a mid in a link is never served. */
+    val opaque: Boolean = false,
+) : AutoCloseable {
     /** Where the bytes come from (the phone, or a stand-in in the tests). */
     fun interface Upstream {
         /** The answer for [mid] (with [range] as sent, and headers only for [head]); null when there's no such video. */
@@ -67,15 +78,38 @@ class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = Secur
         return s.localPort
     }
 
-    /** The link libVLC gets for [mid]. */
+    /** The link libVLC gets for [mid]. Not on an [opaque] proxy (use [alias]). */
     fun url(mid: String): String {
+        check(!opaque) { "Opaque" }
         require(DeskMath.validMid(mid))
         return "http://127.0.0.1:$port/$token/$mid"
     }
 
+    /** Random link ids to the mids they stand for (memory only, gone at [close]). */
+    private val aliases = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * A new link for [mid] that doesn't hold it: `…/<token>/<id>`, [id][ALIAS_BYTES] random each
+     * call. Works until [revoke] or [close]. [start] first.
+     */
+    fun alias(mid: String): String {
+        require(DeskMath.validMid(mid))
+        check(!closed) { "Closed" }
+        var id: String
+        do { id = ALIAS_PREFIX + DeskMath.b64u(ByteArray(ALIAS_BYTES).also(random::nextBytes)) } while (aliases.putIfAbsent(id, mid) != null)
+        return "http://127.0.0.1:$port/$token/$id"
+    }
+
+    /** [link] (one [alias] gave) stops working; its connections still open are left to end. */
+    fun revoke(link: String) { aliases.remove(link.substringAfterLast('/')) }
+
+    /** How many [alias] links work now (for the tests). */
+    internal val aliasCount: Int get() = aliases.size
+
     @Synchronized
     override fun close() {
         closed = true
+        aliases.clear()
         runCatching { server?.close() }
         server = null
         for (c in open.toList()) runCatching { c.close() }
@@ -93,10 +127,10 @@ class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = Secur
         if (!head && req.method != "GET") return answer(out, 405, listOf("Allow" to "GET, HEAD"))
         val parts = req.path.split('/')
         // "/<token>/<mid>" exactly: "", token, mid.
-        if (parts.size != 3 || parts[0].isNotEmpty() || !DeskMath.same(parts[1].toByteArray(Charsets.US_ASCII), tokenBytes) ||
-            !DeskMath.validMid(parts[2])) return answer(out, 404)
+        if (parts.size != 3 || parts[0].isNotEmpty() || !DeskMath.same(parts[1].toByteArray(Charsets.US_ASCII), tokenBytes)) return answer(out, 404)
+        val mid = resolve(parts[2]) ?: return answer(out, 404)
         val a = try {
-            upstream.open(parts[2], req.header("Range"), head)
+            upstream.open(mid, req.header("Range"), head)
         } catch (e: Exception) {
             return answer(out, 502)
         } ?: return answer(out, 404)
@@ -112,6 +146,14 @@ class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = Secur
             open -= a
             a.close()
         }
+    }
+
+    /** The mid a link's last part stands for: an [alias] id, or (unless [opaque]) a mid itself. */
+    private fun resolve(part: String): String? = when {
+        part.startsWith(ALIAS_PREFIX) -> aliases[part]
+        opaque -> null
+        DeskMath.validMid(part) -> part
+        else -> null
     }
 
     private fun copy(from: InputStream, to: OutputStream) {
@@ -133,6 +175,10 @@ class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = Secur
         fun accepts(peer: InetAddress): Boolean = peer.isLoopbackAddress
 
         val PASSED = setOf("content-type", "content-length", "content-range", "accept-ranges")
+
+        /** An [alias] id starts with this (never a mid's first character) and has this many random bytes. */
+        const val ALIAS_PREFIX = "~"
+        const val ALIAS_BYTES = 16
 
         fun reason(code: Int) = when (code) {
             200 -> "OK"

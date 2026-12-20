@@ -94,7 +94,7 @@ private fun OpenArea(app: DeskApp, p: PrivateArea) {
                 Tab(p.tab == PrivateArea.Tab.WALL, onClick = { p.tab = PrivateArea.Tab.WALL }, text = { Text("▦ Wall") })
             }
             Spacer(Modifier.weight(1f))
-            FilledTonalButton(onClick = { p.lock("user") }) { Text("🔒 Lock") }
+            FilledTonalButton(onClick = { p.lockByOwner() }) { Text("🔒 Lock") }
         }
         if (p.captureNotBlocked) Text(
             "Screen capture can't be blocked on this Windows",
@@ -181,5 +181,5 @@ private fun PadKey(label: String, enabled: Boolean = true, onClick: () -> Unit) 
 /** The 🔒 Lock button in the top bar while the private area is open. */
 @Composable
 internal fun LockButton(app: DeskApp) {
-    if (app.priv.isOpen) TextButton(onClick = { app.priv.lock("user") }) { Text("🔒 Lock") }
+    if (app.priv.isOpen) TextButton(onClick = { app.priv.lockByOwner() }) { Text("🔒 Lock") }
 }

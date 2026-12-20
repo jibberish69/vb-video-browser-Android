@@ -72,12 +72,28 @@ class SessionRules(
 }
 
 /**
- * ⏱ The PC's own idle timer for an open private area (docs/DESK.md §8.13): user input and
- * private playback [touch] it; [idleMs] without either and it has [expired].
+ * ⏱ The PC's own idle timer for an open private area (docs/DESK.md §8.13): the owner's input and
+ * private playback the owner watches start it again; [idleMs] without either and it has
+ * [expired].
+ *
+ * Background work (private indexing, a private render, a filmstrip read ahead) never counts
+ * (ROADMAP-5 §1.9): its [Use.BACKGROUND] is taken and dropped, so work nobody watches can't keep
+ * the private area open.
  */
 class IdleTimer(val idleMs: Long, private val now: () -> Long) {
+    /** What happened. Only [INPUT] and [PLAYBACK] count. */
+    enum class Use {
+        /** A key, a click, a move or the wheel. */
+        INPUT,
+        /** A private video playing on a window the owner can see. */
+        PLAYBACK,
+        /** A request or a read nobody watches (it carries `X-VB-Bg: 1` to the phone). */
+        BACKGROUND,
+    }
+
     @Volatile var lastUse: Long = now(); private set
-    fun touch() { lastUse = now() }
+    fun use(u: Use) { if (u != Use.BACKGROUND) lastUse = now() }
+    fun touch() = use(Use.INPUT)
     fun expired(at: Long = now()): Boolean = at - lastUse >= idleMs
 }
 
