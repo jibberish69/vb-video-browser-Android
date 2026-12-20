@@ -157,6 +157,15 @@ class M3Phone(
     /** Answer every /unlock with 429 and this Retry-After (0: don't). */
     @Volatile var limitedFor = 0
     @Volatile var idleMs = 60_000L
+    /**
+     * The phone's clock for its idle timer: it ends a scope [idleMs] after the last request it
+     * counts as use (the unlock, a private library, a private picture or video), as DeskScopes
+     * does. Real time unless a test hands it the TV's (Robolectric's) clock.
+     */
+    @Volatile var clock: () -> Long = { System.currentTimeMillis() }
+    /** When the phone last counted a request as use. */
+    @Volatile var touchedAt = 0L
+        private set
     /** How long a /changes waits for something to happen. */
     @Volatile var changesWaitMs = 400L
     /** none, pending, real or decoy. */
@@ -173,9 +182,15 @@ class M3Phone(
     fun endScope() = synchronized(gate) { scope = "none"; gate.notifyAll() }
 
     /** As if the PIN and the tap had happened: [kind] is real or decoy. */
-    fun openScope(kind: String) = synchronized(gate) { scope = kind; gate.notifyAll() }
+    fun openScope(kind: String) = synchronized(gate) { scope = kind; touchedAt = clock(); gate.notifyAll() }
 
-    private fun open() = scope == "real" || scope == "decoy"
+    /** Open, unless the idle timer ran out (which ends the scope, as `IDLE`). */
+    private fun open(): Boolean = synchronized(gate) {
+        val o = scope == "real" || scope == "decoy"
+        if (o && clock() - touchedAt >= idleMs) { scope = "none"; gate.notifyAll(); false } else o
+    }
+
+    private fun touch() { touchedAt = clock() }
 
     private fun privateBody(): String = if (scope == "decoy") EMPTY_PRIVATE else privateLib
 
@@ -189,7 +204,7 @@ class M3Phone(
         r.path == "/v1/hello" -> FakePhone.Response(200,
             """{"api":1,"app":"VB Player","phone":{"name":"VB-TEST","fp":"${DeskMath.hex(fake.fp)}"},"paired":true,"features":["library","media","thumb","changes","private"]}""")
         r.path == "/v1/library?area=public" -> FakePhone.Response(200, publicLib)
-        r.path == "/v1/library?area=private" -> if (open()) FakePhone.Response(200, privateBody()) else notFound()
+        r.path == "/v1/library?area=private" -> if (open()) { touch(); FakePhone.Response(200, privateBody()) } else notFound()
         r.path == "/v1/unlock" && r.method == "POST" -> unlock(r)
         r.path == "/v1/lock" && r.method == "POST" -> {
             locks += runCatching { JSONObject(r.text).optString("reason") }.getOrDefault("")
@@ -199,12 +214,13 @@ class M3Phone(
         r.path.startsWith("/v1/changes?") -> changes()
         r.path.startsWith("/v1/thumb/") -> {
             val mid = r.path.removePrefix("/v1/thumb/").substringBefore('?')
-            if (mid in privateMids() && scope != "real") notFound()
-            else FakePhone.Response(200, JPEG, mapOf("Content-Type" to "image/jpeg"))
+            if (mid in privateMids() && (!open() || scope != "real")) notFound()
+            else { if (mid in privateMids()) touch(); FakePhone.Response(200, JPEG, mapOf("Content-Type" to "image/jpeg")) }
         }
         r.path.startsWith("/v1/media/") -> {
             val mid = r.path.removePrefix("/v1/media/")
-            if (mid in privateMids() && scope != "real") notFound()
+            if (mid in privateMids() && (!open() || scope != "real")) notFound()
+            else if (mid in privateMids()) { touch(); FakePhone.Response(206, ByteArray(1024), mapOf("Content-Type" to "video/mp4", "Content-Range" to "bytes 0-1023/1024")) }
             else FakePhone.Response(206, ByteArray(1024), mapOf("Content-Type" to "video/mp4", "Content-Range" to "bytes 0-1023/1024"))
         }
         else -> notFound()
@@ -224,7 +240,7 @@ class M3Phone(
             scope = "pending"
             gate.notifyAll()
             when (tap) {
-                Tap.ALLOW -> { scope = kind; gate.notifyAll() }
+                Tap.ALLOW -> { scope = kind; touchedAt = clock(); gate.notifyAll() }
                 Tap.DENY -> { scope = "none"; gate.notifyAll() }
                 Tap.NONE -> {
                     val until = System.currentTimeMillis() + 15_000

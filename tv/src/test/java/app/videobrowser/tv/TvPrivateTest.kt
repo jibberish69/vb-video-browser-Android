@@ -2,13 +2,17 @@ package app.videobrowser.tv
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.ImageView
+import androidx.media3.common.C
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ApplicationProvider
@@ -388,6 +392,81 @@ class TvPrivateTest {
         home.pause().stop().destroy()
     }
 
+    @Test fun keysAloneKeepThePhonesIdleTimerInStep(): Unit = M3Phone().use { p ->
+        // The phone ends the scope 60 s after the last request it counts as use, on the TV's clock.
+        p.idleMs = 60_000
+        p.clock = { SystemClock.elapsedRealtime() }
+        val home = opened(p)
+        waitFor("the pictures") { TvSession.privateArea!!.thumbs.cached(M3Phone.PRIVATE_MID) != null }
+        // Two minutes of moving through the tiles, reading names: every picture is in memory
+        // already, so nothing would reach the phone but the TV's own keepalive.
+        repeat(12) { i ->
+            press(home.get(), if (i % 2 == 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+            assertNotNull("still open after ${(i + 1) * 10} s of keys", TvSession.privateArea)
+            // The keepalive went out at half the phone's idle time: the phone heard of use lately.
+            waitFor("the phone kept in step") { SystemClock.elapsedRealtime() - p.touchedAt < p.idleMs / 2 + 10_000 }
+        }
+        // A whole /changes poll later, the phone still holds the scope and the area is open.
+        Thread.sleep(p.changesWaitMs + 200)
+        idle()
+        assertEquals("real", p.scope)
+        assertNotNull(TvSession.privateArea)
+        assertTrue(p.locks.isEmpty())
+        home.pause().stop().destroy()
+    }
+
+    /** A private [Thumbs] for [p], with a cache of [cacheOf] pictures and [retiredOf] let-go ones kept. */
+    private fun smallThumbs(p: M3Phone, cacheOf: Int, retiredOf: Int): Pair<Thumbs, Int> {
+        val size = BitmapFactory.decodeByteArray(M3Phone.JPEG, 0, M3Phone.JPEG.size).byteCount
+        assertTrue(size > 0)
+        p.openScope("real")
+        return Thumbs(p.link(), secret = true, maxBytes = size * cacheOf, retiredBytes = size * retiredOf) to size
+    }
+
+    @Test fun theWipeBlanksPicturesTheCacheAlreadyLetGo(): Unit = M3Phone().use { p ->
+        val (th, _) = smallThumbs(p, cacheOf = 2, retiredOf = 1000)
+        val all = (0L until 5L).map { th.fetch(M3Phone.PRIVATE_MID, it * 1000)!!.also { b -> b.eraseColor(Color.RED) } }
+        // Fetched again while cached: the same picture, not a second copy.
+        assertSame(all[4], th.fetch(M3Phone.PRIVATE_MID, 4000))
+        assertNull("evicted", th.cached(M3Phone.PRIVATE_MID, 0))
+        assertEquals(3, th.retiredCount())
+        th.wipe()
+        all.forEachIndexed { i, b -> assertEquals("picture $i blanked", 0, b.getPixel(0, 0)) }
+        assertEquals(0, th.retiredCount())
+        assertNull("nothing fetched after the wipe", th.fetch(M3Phone.PRIVATE_MID, 9000))
+    }
+
+    @Test fun letGoPicturesAreBlankedOnceTooManyPileUpUnlessATileShowsThem(): Unit = M3Phone().use { p ->
+        val (th, _) = smallThumbs(p, cacheOf = 1, retiredOf = 1)
+        val b0 = th.fetch(M3Phone.PRIVATE_MID, 0)!!.also { it.eraseColor(Color.RED) }
+        val tile = ImageView(context)
+        th.into(tile, M3Phone.PRIVATE_MID, 0)
+        val b1 = th.fetch(M3Phone.PRIVATE_MID, 1000)!!.also { it.eraseColor(Color.RED) }
+        val b2 = th.fetch(M3Phone.PRIVATE_MID, 2000)!!.also { it.eraseColor(Color.RED) }
+        // b0 and b1 left the cache; b1 is on no tile, so it is blanked; b0 is still on one.
+        assertEquals(0, b1.getPixel(0, 0))
+        assertEquals(Color.RED, b0.getPixel(0, 0))
+        assertEquals(1, th.retiredCount())
+        th.wipe()
+        assertEquals(0, b0.getPixel(0, 0))
+        assertEquals(0, b2.getPixel(0, 0))
+    }
+
+    @Test fun onlyPrivatePlayersRefusePlaybackCapture(): Unit = M3Phone().use { p ->
+        val link = p.link()
+        val priv = TvPlayers.make(context, link, isPrivate = true)
+        val pub = TvPlayers.make(context, link)
+        try {
+            assertEquals(C.ALLOW_CAPTURE_BY_NONE, priv.audioAttributes.allowedCapturePolicy)
+            assertEquals(C.USAGE_MEDIA, priv.audioAttributes.usage)
+            assertEquals(C.ALLOW_CAPTURE_BY_ALL, pub.audioAttributes.allowedCapturePolicy)
+        } finally {
+            priv.release()
+            pub.release()
+        }
+    }
+
     @Test fun aPrivatePlayerCarriesNoTitleAndIsReleasedOnLock(): Unit = M3Phone().use { p ->
         val home = opened(p)
         val player = Robolectric.buildActivity(
@@ -404,6 +483,8 @@ class TvPrivateTest {
         assertNull(pl.currentMediaItem!!.mediaMetadata.title)
         assertNull(pl.currentMediaItem!!.mediaMetadata.displayTitle)
         assertEquals(PhoneDataSource.uriOf(M3Phone.PRIVATE_MID), pl.currentMediaItem!!.localConfiguration!!.uri)
+        // FLAG_SECURE blacks out only the picture: no other app may record the sound either.
+        assertEquals(C.ALLOW_CAPTURE_BY_NONE, pl.audioAttributes.allowedCapturePolicy)
         for (absent in listOf("androidx.media3.session.MediaSession", "android.support.v4.media.session.MediaSessionCompat",
             "androidx.tvprovider.media.tv.TvContractCompat")) {
             try { Class.forName(absent); fail("$absent must not be in VB TV") } catch (_: ClassNotFoundException) { }

@@ -97,7 +97,7 @@ class WallActivity : SecureActivity(), PrivateScreen {
             row!!.addView(surface, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { setMargins(2, 2, 2, 2) })
             // Each tile takes every n-th clip; with fewer clips than tiles, tiles share them.
             val mine = order.filterIndexed { k, _ -> k % n == i }.ifEmpty { listOf(order[i % order.size]) }
-            val p = TvPlayers.make(this, link)
+            val p = TvPlayers.make(this, link, isPrivate = isPrivate)
             p.setVideoSurfaceView(surface)
             p.setMediaItems(mine.map { TvPlayers.item(it.mid, it.start, it.end) })
             p.repeatMode = Player.REPEAT_MODE_ALL

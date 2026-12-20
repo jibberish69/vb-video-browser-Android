@@ -128,6 +128,8 @@ object TvSession {
         val area = privateArea ?: return null
         try {
             area.link.privateLibrary(area.library?.rev)?.let { if (area.open) area.library = it }
+            // A 200 or a 304: the phone counted it as use (§8.7).
+            area.phoneUsedAt = clock()
         } catch (e: PhoneLink.PhoneError) {
             if (e.status == 404) lockPrivate(PrivateArea.STOPPED, tellPhone = false)
             throw e
@@ -195,8 +197,15 @@ object TvSession {
         val now = clock()
         // Private playback counts as use, as a key does.
         if (screens.any { runCatching { it.playingPrivate() }.getOrDefault(false) }) area.lastUse = now
-        if (now - area.lastUse >= area.idleMs || now >= area.capAt) lockPrivate(PrivateArea.IDLE)
-        else main.postDelayed(idleCheck, IDLE_TICK_MS)
+        if (now - area.lastUse >= area.idleMs || now >= area.capAt) { lockPrivate(PrivateArea.IDLE); return }
+        // In use here (keys, playback) but the phone hasn't been asked for anything lately (the
+        // pictures were all in memory): a cheap If-None-Match 304 keeps the phone's idle timer,
+        // which counts only private library, picture and media requests, in step with this one.
+        if (area.lastUse > area.phoneUsedAt && now - area.phoneUsedAt >= area.idleMs / 2) {
+            area.phoneUsedAt = now
+            Thread({ runCatching { refreshPrivate() } }, "vbtv-keepalive").apply { isDaemon = true }.start()
+        }
+        main.postDelayed(idleCheck, IDLE_TICK_MS)
     }
 
     /**
@@ -267,8 +276,13 @@ class PrivateArea internal constructor(
     openedAt: Long,
 ) {
     @Volatile var library: TvLibrary? = null
-    val thumbs = Thumbs(link, secret = true, gone = { TvSession.checkPrivate() })
     @Volatile var lastUse: Long = openedAt
+    /**
+     * When the phone last counted a request as use (the unlock, a private library 200 or 304, a
+     * private picture): its own idle timer runs from here, so the TV keeps it in step (§8.7).
+     */
+    @Volatile var phoneUsedAt: Long = openedAt
+    val thumbs = Thumbs(link, secret = true, gone = { TvSession.checkPrivate() }, fetched = { phoneUsedAt = TvSession.clock() })
     /** The cap on the TV's own clock, so a wrong wall clock can't stretch it. */
     val capAt: Long = openedAt + app.videobrowser.player.desk.DeskMath.SCOPE_CAP_MS
     @Volatile var open = true

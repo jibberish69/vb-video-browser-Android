@@ -51,7 +51,7 @@ class PlayerActivity : SecureActivity(), PrivateScreen {
         if (link == null || mid == null || (isPrivate && TvSession.privateArea == null)) { finish(); return }
         val start = intent.getLongExtra(START, -1)
         val end = intent.getLongExtra(END, -1)
-        val p = TvPlayers.make(this, link)
+        val p = TvPlayers.make(this, link, isPrivate = isPrivate)
         player = p
         p.setVideoSurfaceView(findViewById<SurfaceView>(R.id.surface))
         // A clip's position counts from its own start, as the player reports it.

@@ -1202,6 +1202,13 @@ The existing functions keep their signatures and **delegate**:
   `cancel`. It wipes without sending `/lock` on `locked:true` from `/changes` and on a 404 from
   `library?area=private`; a 404 on a private `/media` or `/thumb` makes it ask for the private
   library, so a closed scope wipes there. A `/changes` that can't reach the phone wipes too.
+- **Idle in step with the phone:** keys and private playback reset the TV's timer, but the phone
+  counts only private library, `/thumb` and `/media` requests. When the TV is in use but the phone
+  hasn't been asked for anything for half of `idleMs` (every picture was in memory), the TV sends
+  a `library?area=private` with `If-None-Match` (a 304), as the PC does.
+- **Private pictures** are blanked on lock wherever they are: the private `Thumbs` keeps every
+  picture its LRU lets go of until it is blanked, at the wipe or once more than 24 MB of them pile
+  up and no tile shows it. A picture decoded while the lock runs is blanked, never cached.
 - **The PIN pad** is a 3 × 4 grid of focusable buttons for the D-pad. A remote's number keys
   (`KEYCODE_0`..`KEYCODE_9`, and the number pad's) also type. There is no `EditText` in the
   hierarchy, so the IME never sees the PIN: the keys and the dots are views that draw themselves.
@@ -1211,6 +1218,8 @@ The existing functions keep their signatures and **delegate**:
   ones. No `Log` call carries a name or mid. There is no media session (Media3's session module
   is not a dependency), a `MediaItem` carries no `MediaMetadata`, and nothing is published to
   Android TV's Watch Next or recommendation rows (no `tvprovider`, no EPG permission).
+  Private players set `ALLOW_CAPTURE_BY_NONE` on their audio attributes, so no other app can
+  record their sound with playback capture (`FLAG_SECURE` covers only the picture).
 - The Home screen's **🔒 Private** entry is greyed out until `hello.features` has `private`, and
   then opens the pad.
 
@@ -1388,7 +1397,7 @@ are allowed only in a REAL scope (§8.7).
 | Another app on the phone | No loopback or self-address peers. A client certificate is required. Bridge stays loopback-only with its own token, unchanged. |
 | Google cloud backup | Every domain is left out (decision 2). Desk files live in `noBackupFilesDir`, and Keystore-wrapped keys would be useless restored elsewhere. |
 | Someone who later takes the PC's disk | Nothing private is written: the mirror, names and thumbnails stay in RAM. The identity and pinned phones are DPAPI-sealed. Sealed `.vbv` renders only (M7). |
-| Screen capture or screen sharing on the PC | Private windows use `WDA_EXCLUDEFROMCAPTURE` (M3, §8.13). On the TV, `FLAG_SECURE`. |
+| Screen capture or screen sharing on the PC | Private windows use `WDA_EXCLUDEFROMCAPTURE` (M3, §8.13). On the TV, `FLAG_SECURE`, and private players' sound can't be captured (`ALLOW_CAPTURE_BY_NONE`). |
 | Someone who walks up to an open PC or TV later | The scope ends on idle (at least 1 minute), at 2 hours, on Windows lock or sleep, and when the TV app leaves the screen (§8.7, §8.13). |
 | Someone guessing PINs from a paired device | The phone's own counter and backoff (§8.12.2), 5 tries per minute, the break-in log, and the tap on the phone even for a right PIN. |
 | A LAN observer watching traffic | Sees only that TLS traffic flows between two LAN hosts, and how much. Content, names and mids are encrypted. |
