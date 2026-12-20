@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import app.videobrowser.desk.secure.NoDumps
 import app.videobrowser.desk.secure.WindowCrash
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.LocalWindowExceptionHandlerFactory
 import androidx.compose.ui.window.WindowExceptionHandlerFactory
@@ -137,19 +138,28 @@ private fun desk(args: Array<String>) = application {
         },
     )
     if (TrayRules.showTray(values, tray)) DeskTray(status.text, onOpen = { shown = true }, onQuit = quitAll)
-    CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides remember(app) { windowExceptions(app) }) {
-        DeskWindow(app, ui, shown, onClose = {
-            when (TrayRules.onClose(values, tray)) {
-                // To the tray: the private area locks and the player stops first.
-                TrayRules.Close.HIDE -> { app.priv.lock("user"); app.playing = null; shown = false }
-                TrayRules.Close.QUIT -> quitAll()
-            }
-        })
-    }
+    val chrome = WindowChrome(ui, shown, onClose = {
+        when (TrayRules.onClose(values, tray)) {
+            // To the tray: the owner's own lock (what's queued goes first), and the player stops.
+            TrayRules.Close.HIDE -> { app.priv.lockByOwner(); app.playing = null; shown = false }
+            TrayRules.Close.QUIT -> quitAll()
+        }
+    })
+    // The window is made inside the crash handler's provider (Window reads it where it is called).
+    CompositionLocalProvider(LocalWindowChrome provides chrome, LocalWindowExceptionHandlerFactory provides remember(app) { windowExceptions(app) }) { DeskWindow(app) }
 }
 
+/** What the window takes from the application around it: the ⋯ menu's background rows, shown or in the tray, and closing. */
+internal class WindowChrome(val ui: BackgroundUi, val shown: Boolean, val onClose: () -> Unit)
+
+private val LocalWindowChrome = compositionLocalOf<WindowChrome> { error("no window chrome") }
+
 @Composable
-private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp, ui: BackgroundUi, shown: Boolean, onClose: () -> Unit) {
+private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp) {
+    val chrome = LocalWindowChrome.current
+    val ui = chrome.ui
+    val shown = chrome.shown
+    val onClose = chrome.onClose
     Window(
         // Quitting: every player is stopped and released, and libVLC let go, before the JVM goes
         // (the private area is wiped and the phone told first). To the tray: only hidden.
