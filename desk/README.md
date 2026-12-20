@@ -22,7 +22,7 @@ Wi-Fi with pinned mutual TLS (the protocol and threat model are in
 
 ### Without building it
 
-The `VB-Desk-1.0.0-windows.zip` build holds one jar with the Windows parts and
+The `VB-Desk-1.1.0-windows.zip` build holds one jar with the Windows parts and
 `Start VB Desk.bat` (from `desk/windows/`). Install VLC 3.x and Java 17 or newer (both 64-bit),
 unzip, and double-click `Start VB Desk.bat`. The jar is built on any machine with
 `./gradlew -p desk -Pvbdesk.windows packageUberJarForCurrentOS` (its file name says the build
