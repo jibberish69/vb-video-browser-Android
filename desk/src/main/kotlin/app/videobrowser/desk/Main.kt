@@ -42,7 +42,19 @@ import androidx.compose.ui.window.WindowExceptionHandlerFactory
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.isTraySupported
 import androidx.compose.ui.window.rememberWindowState
+import app.videobrowser.desk.background.Autostart
+import app.videobrowser.desk.background.Background
+import app.videobrowser.desk.background.BackgroundSettings
+import app.videobrowser.desk.background.DeskTray
+import app.videobrowser.desk.background.Finder
+import app.videobrowser.desk.background.HomeNetwork
+import app.videobrowser.desk.background.NetworkId
+import app.videobrowser.desk.background.TrayRules
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Every window's title, always (docs/DESK.md §8.13): never a video's, a folder's or a playlist's
@@ -51,14 +63,14 @@ import androidx.compose.ui.window.rememberWindowState
 const val WINDOW_TITLE = "VB Desk"
 
 /** 🖥 VB Desk: the phone's videos, one player, and the clip wall, on a Windows PC. */
-fun main() {
+fun main(args: Array<String>) {
     // Idle connections to the phone end soon after use (the phone ends them after 30 s anyway).
     System.setProperty("jdk.httpclient.keepalive.timeout", "20")
     // No crash box or Windows Error Reporting dump, and crash reports without messages.
     NoDumps.apply()
     // Pictures are decoded from memory; ImageIO would otherwise cache streams in temp files.
     javax.imageio.ImageIO.setUseCache(false)
-    desk()
+    desk(args)
 }
 
 /**
@@ -68,19 +80,81 @@ fun main() {
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun windowExceptions(app: DeskApp): WindowExceptionHandlerFactory = WindowCrash.factory(onCrash = { app.quit() })
 
+/**
+ * 🌙 The background settings and what they drive (ROADMAP-5 §1.7), for the window's menu.
+ * [status] never names a video or a phone.
+ */
+internal class BackgroundUi(
+    val values: BackgroundSettings.Values,
+    val status: Background.Status,
+    val autostartSupported: Boolean,
+    val traySupported: Boolean,
+    val setKeepInTray: (Boolean) -> Unit,
+    val setStartWithWindows: (Boolean) -> Unit,
+)
+
+/** The background pieces for [app]: the finder (pinned to the paired phone) and the mailbox. */
+internal fun backgroundFor(app: DeskApp, home: java.nio.file.Path?): Background {
+    val finder = Finder(
+        probe = { host, port ->
+            val id = app.identity
+            val p = app.phone
+            id != null && p != null && Finder.pinnedProbe(id, p.fpBytes)(host, port)
+        },
+        network = NetworkId.forThisPc(),
+        home = HomeNetwork(home),
+    )
+    return Background(finder, onMoved = { _, host -> app.scope.launch { app.moveTo(host) } })
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
-private fun desk() = application {
+private fun desk(args: Array<String>) = application {
     val app = remember { DeskApp() }
-    LaunchedEffect(Unit) { Vlc.warmUp(); app.start() }
-    CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides remember(app) { windowExceptions(app) }) { DeskWindow(app) }
+    val home = remember { runCatching { DeskFiles.privateDir(DeskFiles.home()) }.getOrNull() }
+    val settings = remember { BackgroundSettings(home) }
+    var values by remember { mutableStateOf(settings.values) }
+    val autostart = remember { Autostart.forThisPc() }
+    val tray = remember { isTraySupported }
+    var shown by remember { mutableStateOf(!TrayRules.startHidden(args, settings.values, tray)) }
+    val bg = remember { backgroundFor(app, home) }
+    var status by remember { mutableStateOf(Background.Status.IDLE) }
+    LaunchedEffect(Unit) {
+        bg.onStatus = { s -> app.scope.launch { status = s } }
+        bg.start()
+        // A Run value left by an older copy in another folder is put right (or removed).
+        withContext(Dispatchers.IO) { autostart.apply(settings.values.startWithWindows) }
+        Vlc.warmUp(); app.start()
+    }
+    // Follows the phone VB Desk talks to (paired, moved, forgotten).
+    LaunchedEffect(app.phone) { bg.attach(app.client, app.phone) }
+    val quitAll = { bg.stop(); app.quit(); Vlc.shutdown(); exitApplication() }
+    val ui = BackgroundUi(
+        values, status, autostart.supported, tray,
+        setKeepInTray = { on -> values = settings.update { it.copy(keepInTray = on) }; if (!on) shown = true },
+        setStartWithWindows = { on ->
+            values = settings.update { it.copy(startWithWindows = on) }
+            app.scope.launch(Dispatchers.IO) { autostart.apply(on) }
+        },
+    )
+    if (TrayRules.showTray(values, tray)) DeskTray(status.text, onOpen = { shown = true }, onQuit = quitAll)
+    CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides remember(app) { windowExceptions(app) }) {
+        DeskWindow(app, ui, shown, onClose = {
+            when (TrayRules.onClose(values, tray)) {
+                // To the tray: the private area locks and the player stops first.
+                TrayRules.Close.HIDE -> { app.priv.lock("user"); app.playing = null; shown = false }
+                TrayRules.Close.QUIT -> quitAll()
+            }
+        })
+    }
 }
 
 @Composable
-private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp) {
+private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp, ui: BackgroundUi, shown: Boolean, onClose: () -> Unit) {
     Window(
-        // Every player is stopped and released, and libVLC let go, before the JVM goes (the
-        // private area is wiped and the phone told first).
-        onCloseRequest = { app.quit(); Vlc.shutdown(); exitApplication() },
+        // Quitting: every player is stopped and released, and libVLC let go, before the JVM goes
+        // (the private area is wiped and the phone told first). To the tray: only hidden.
+        onCloseRequest = onClose,
+        visible = shown,
         title = WINDOW_TITLE,
         state = rememberWindowState(width = 1280.dp, height = 820.dp),
         // Any key counts as use for the private area's idle timer (never read otherwise).
@@ -96,13 +170,13 @@ private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp)
                     awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); app.priv.touch() } }
                 },
                 color = MaterialTheme.colorScheme.background,
-            ) { Shell(app) }
+            ) { Shell(app, ui) }
         }
     }
 }
 
 @Composable
-private fun Shell(app: DeskApp) {
+private fun Shell(app: DeskApp, ui: BackgroundUi) {
     val id = app.identity
     when {
         app.identityTrouble != null -> Message(app.identityTrouble!!) {
@@ -114,7 +188,7 @@ private fun Shell(app: DeskApp) {
         app.tab != DeskApp.Tab.PRIVATE && app.playing != null -> PlayerScreen(app, app.playing!!) { app.playing = null }
         app.tab == DeskApp.Tab.PRIVATE && app.priv.playing != null -> PrivateScreen(app)
         else -> Column(Modifier.fillMaxSize()) {
-            TopBar(app)
+            TopBar(app, ui)
             app.trouble?.let { Trouble(app, it) }
             when (app.tab) {
                 DeskApp.Tab.VIDEOS -> VideosScreen(app)
@@ -126,7 +200,7 @@ private fun Shell(app: DeskApp) {
 }
 
 @Composable
-private fun TopBar(app: DeskApp) {
+private fun TopBar(app: DeskApp, ui: BackgroundUi) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(440.dp)) {
@@ -137,11 +211,20 @@ private fun TopBar(app: DeskApp) {
         Spacer(Modifier.weight(1f))
         LockButton(app)
         if (app.loading) CircularProgressIndicator(Modifier.padding(end = 8.dp).width(20.dp))
+        if (ui.status == Background.Status.AWAY) Text("🏠 Away from home  ", style = MaterialTheme.typography.bodyMedium)
         Text("📱 ${app.phone?.name.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
         TextButton(onClick = { app.refreshNow() }) { Text("⟳ Refresh") }
         Box {
             TextButton(onClick = { menu = true }) { Text("⋯") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (ui.traySupported) DropdownMenuItem(
+                    text = { Text((if (ui.values.keepInTray) "☑" else "☐") + " Keep running in the tray") },
+                    onClick = { menu = false; ui.setKeepInTray(!ui.values.keepInTray) },
+                )
+                if (ui.autostartSupported) DropdownMenuItem(
+                    text = { Text((if (ui.values.startWithWindows) "☑" else "☐") + " Start with Windows") },
+                    onClick = { menu = false; ui.setStartWithWindows(!ui.values.startWithWindows) },
+                )
                 DropdownMenuItem(text = { Text("🗑 Forget this phone") }, onClick = { menu = false; app.forget() })
             }
         }

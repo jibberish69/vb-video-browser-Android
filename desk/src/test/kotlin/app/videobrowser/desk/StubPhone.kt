@@ -27,10 +27,9 @@ import javax.net.ssl.X509ExtendedTrustManager
  * private area (§8.7 to §8.11): `unlock` (a real and a decoy PIN, a tap that comes, is refused or
  * never comes), `lock`, `changes`, `library?area=private` and private mids under REAL only.
  */
-class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
+class StubPhone(val code: String = "7Q2K9M4XHT", val id: DesktopIdentity = DesktopIdentity.create()) : Closeable {
     enum class Lie { NONE, BAD_PROOF, OTHER_FP_IN_HELLO, OTHER_FP_IN_PAIR }
 
-    val id: DesktopIdentity = DesktopIdentity.create()
     val fp: ByteArray get() = id.fingerprint
     @Volatile var lie = Lie.NONE
     val paired: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
@@ -108,6 +107,56 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
 
     /** Serves `/v1/ops` over [model]; the stub's public and private libraries are built from it from now on. */
     fun serveOps(model: StubOps = StubOps()): StubOps { opsModel = model; model.publish(this); return model }
+
+    /** `/v1/events` (ROADMAP-5 §1.3), once [serveEvents] is called. */
+    @Volatile var events: StubEvents? = null
+
+    fun serveEvents(e: StubEvents = StubEvents()): StubEvents { events = e; return e }
+
+    /** The phone's mailbox: a queue per device, a `run`, and a long poll of [waitMs]. */
+    class StubEvents(@Volatile var waitMs: Long = 2_000) {
+        @Volatile var run = "run1"
+        private var seq = 0L
+        private val queues = HashMap<String, ArrayList<String>>() // device → event JSON with its seq first
+        private val seqs = HashMap<String, ArrayList<Long>>()
+        private val lock = Object()
+        /** Every (run, after) a device sent. */
+        val polls = CopyOnWriteArrayList<Pair<String, Long>>()
+
+        fun queue(clientHex: String, type: String, body: String) = synchronized(lock) {
+            seq++
+            queues.getOrPut(clientHex) { ArrayList() } += """{"seq":$seq,"type":"$type","at":$seq,"body":$body}"""
+            seqs.getOrPut(clientHex) { ArrayList() } += seq
+            lock.notifyAll()
+        }
+
+        /** The phone's server starts again: a new run, the queues start empty. */
+        fun restart(newRun: String) = synchronized(lock) { run = newRun; queues.clear(); seqs.clear(); lock.notifyAll() }
+
+        fun serve(req: HttpCore.Request, clientHex: String): Reply {
+            val q = req.query.split('&').filter { it.contains('=') }.associate { it.substringBefore('=') to it.substringAfter('=') }
+            val theirRun = q["run"].orEmpty()
+            var after = q["after"]?.toLongOrNull() ?: 0
+            polls += theirRun to after
+            if (theirRun != run) after = 0
+            val until = System.currentTimeMillis() + waitMs
+            synchronized(lock) {
+                while (true) {
+                    val list = queues[clientHex].orEmpty()
+                    val ss = seqs[clientHex].orEmpty()
+                    // The phone drops what the device has handled.
+                    val keep = ss.indices.filter { ss[it] > after }
+                    queues[clientHex] = ArrayList(keep.map { list[it] }); seqs[clientHex] = ArrayList(keep.map { ss[it] })
+                    val left = until - System.currentTimeMillis()
+                    if (keep.isNotEmpty() || left <= 0) {
+                        val next = seqs[clientHex]?.lastOrNull() ?: after
+                        return Reply.json(200, """{"run":"$run","events":[${queues[clientHex].orEmpty().joinToString(",")}],"next":$next}""")
+                    }
+                    lock.wait(left)
+                }
+            }
+        }
+    }
 
     /* ---------- routes added by later features' tests ---------- */
 
@@ -220,6 +269,7 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
                 out.write(HttpCore.head(204, "No Content", listOf("Content-Length" to "0", "Cache-Control" to "no-store")))
             }
             path == "/v1/changes" -> changes(req, clientHex, out)
+            path == "/v1/events" && events != null -> events!!.serve(req, clientHex).write(out)
             path == "/v1/ops" && req.method == "POST" && opsModel != null -> opsModel!!.serve(this, body, clientHex, scopeOf(clientHex), epochs[clientHex] ?: 0).write(out)
             path == "/v1/library" && req.query == "area=private" -> when (scopeOf(clientHex)) {
                 Scope.REAL -> if (req.header("If-None-Match") == "\"$privateRev\"") {
