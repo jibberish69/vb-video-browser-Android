@@ -93,11 +93,55 @@ object VaultCrypto {
              progress: (Long) -> Unit = {}, cancelled: () -> Boolean = { false }): ByteArray {
         require(vaultKey.size == KEY_BYTES && fileId.size == 16 && meta.size <= MAX_META - TAG_BYTES)
         val key = fileKey(vaultKey, fileId)
-        val m = gcm(Cipher.ENCRYPT_MODE, key, fileId, META_COUNTER, true).doFinal(meta)
-        out.write(MAGIC); out.write(fileId)
-        out.write(ByteBuffer.allocate(8).putInt(CHUNK).putInt(m.size).array())
-        out.write(m)
-        // One chunk is read ahead, so the last one is known to be the last when it's written.
+        try {
+            val m = sealMeta(key, fileId, meta)
+            out.write(header(fileId, m.size))
+            out.write(m)
+            sealChunks(key, fileId, input, out, progress, cancelled)
+        } finally {
+            key.fill(0)
+        }
+        out.flush()
+        return fileId
+    }
+
+    /* ---------- the file-key forms (docs/ROADMAP-5.md §9.3) ----------
+     * For whoever holds one file's key and never the vault key: a PC that renders a private video
+     * gets the key of a new file the phone made up (HKDF of the vault key, as [fileKey]), seals
+     * the render with it, and the phone and the Python PC vault open it with the vault key as any
+     * other .vbv. The same nonce rules hold, so a fileId MUST never seal two different plaintexts:
+     * in particular its meta is sealed exactly once ([sealReservedMeta]).
+     */
+
+    /** The 28 bytes before the meta: "VBV1" · fileId · chunkSize · metaLen. */
+    fun header(fileId: ByteArray, metaLen: Int, chunkSize: Int = CHUNK): ByteArray {
+        require(fileId.size == 16 && metaLen in TAG_BYTES..MAX_META && chunkSize in 1..(64 shl 20))
+        return ByteBuffer.allocate(HEADER_BYTES).put(MAGIC).put(fileId).putInt(chunkSize).putInt(metaLen).array()
+    }
+
+    /** The meta [meta] sealed with the file key [fileKey]: what goes right after the header (meta + 16-byte tag). */
+    fun sealMeta(fileKey: ByteArray, fileId: ByteArray, meta: ByteArray): ByteArray {
+        require(fileKey.size == KEY_BYTES && fileId.size == 16 && meta.size <= MAX_META - TAG_BYTES)
+        return gcm(Cipher.ENCRYPT_MODE, fileKey, fileId, META_COUNTER, true).doFinal(meta)
+    }
+
+    /**
+     * Chunk number [counter] ([last] for the final one, which is always written, empty for an
+     * empty video) sealed with the file key: [len] plain bytes of [bytes] from [off], at most a
+     * chunk, and exactly [CHUNK] for every chunk but the last.
+     */
+    fun sealChunk(fileKey: ByteArray, fileId: ByteArray, counter: Int, last: Boolean, bytes: ByteArray, off: Int = 0, len: Int = bytes.size - off): ByteArray {
+        require(fileKey.size == KEY_BYTES && fileId.size == 16 && counter >= 0 && len in 0..CHUNK && (last || len == CHUNK))
+        return gcm(Cipher.ENCRYPT_MODE, fileKey, fileId, counter, last).doFinal(bytes, off, len)
+    }
+
+    /**
+     * Every chunk of [input] sealed with the file key to [out], one chunk read ahead so the last is
+     * known to be the last when it's written. Gives the plain size. [progress]: plain bytes done so
+     * far; [cancelled]: stop (throws [Cancelled]).
+     */
+    fun sealChunks(fileKey: ByteArray, fileId: ByteArray, input: InputStream, out: OutputStream,
+                   progress: (Long) -> Unit = {}, cancelled: () -> Boolean = { false }): Long {
         var cur = ByteArray(CHUNK); var curLen = readFully(input, cur)
         var next = ByteArray(CHUNK)
         var counter = 0
@@ -106,16 +150,40 @@ object VaultCrypto {
             if (cancelled()) throw Cancelled()
             val nextLen = if (curLen == CHUNK) readFully(input, next) else 0
             val last = nextLen == 0
-            out.write(gcm(Cipher.ENCRYPT_MODE, key, fileId, counter, last).doFinal(cur, 0, curLen))
+            out.write(sealChunk(fileKey, fileId, counter, last, cur, 0, curLen))
             done += curLen
             progress(done)
             if (last) break
             counter++
             val t = cur; cur = next; next = t; curLen = nextLen
         }
-        out.flush()
-        return fileId
+        return done
     }
+
+    /**
+     * A reserved meta, for a file whose meta is known only once its video is written (a render
+     * streamed from ffmpeg): its header says `metaLen` = [RESERVED_META_LEN], the meta area is
+     * left as zero bytes (not encrypted) while the chunks go after it, and at the end this seals
+     * the real meta, padded with spaces to exactly [RESERVED_META] bytes, once, to be written into
+     * that area. The padded JSON still reads as the same JSON on the phone and in the Python vault.
+     */
+    fun sealReservedMeta(fileKey: ByteArray, fileId: ByteArray, meta: ByteArray): ByteArray =
+        sealMeta(fileKey, fileId, padMeta(meta)).also { check(it.size == RESERVED_META_LEN) }
+
+    /** [meta] padded with spaces to exactly [RESERVED_META] bytes. Refused when it's longer. */
+    fun padMeta(meta: ByteArray): ByteArray {
+        require(meta.size <= RESERVED_META) { "meta over ${RESERVED_META} bytes" }
+        return meta.copyOf(RESERVED_META).also { it.fill(' '.code.toByte(), meta.size, RESERVED_META) }
+    }
+
+    /** The header of a file whose meta is reserved ([sealReservedMeta]). */
+    fun reservedHeader(fileId: ByteArray): ByteArray = header(fileId, RESERVED_META_LEN)
+
+    /** Where the meta starts in a file: right after the header. */
+    const val HEADER_BYTES = 4 + 16 + 4 + 4
+    /** A reserved meta's plain size (padded with spaces) and its size in the file (with its tag). */
+    const val RESERVED_META = 4096
+    const val RESERVED_META_LEN = RESERVED_META + TAG_BYTES
 
     class Cancelled : Exception("cancelled")
     class Damaged(why: String) : Exception(why)
@@ -125,15 +193,29 @@ object VaultCrypto {
     class Opened(val fileId: ByteArray, val meta: ByteArray)
 
     /** Decrypts a .vbv from [input] to [out] (the video). Throws [Damaged] for a wrong key, or a changed, cut-short or lengthened file. */
-    fun open(vaultKey: ByteArray, input: InputStream, out: OutputStream, maxChunkBytes: Int = 64 shl 20): Opened {
-        val head = ByteArray(4 + 16 + 8)
+    fun open(vaultKey: ByteArray, input: InputStream, out: OutputStream, maxChunkBytes: Int = 64 shl 20): Opened =
+        openFile(input, out, maxChunkBytes) { fileId -> fileKey(vaultKey, fileId) }
+
+    /**
+     * [open] for whoever holds only this file's key [fileKey] (a PC checking the render it sealed).
+     * A file of another id is refused as [Damaged], as a wrong key would be.
+     */
+    fun openWithFileKey(fileKey: ByteArray, input: InputStream, out: OutputStream, maxChunkBytes: Int = 64 shl 20): Opened =
+        openFile(input, out, maxChunkBytes) { fileKey.copyOf() }
+
+    private fun openFile(input: InputStream, out: OutputStream, maxChunkBytes: Int, keyFor: (ByteArray) -> ByteArray): Opened {
+        val head = ByteArray(HEADER_BYTES)
         if (readFully(input, head) != head.size || !head.copyOfRange(0, 4).contentEquals(MAGIC)) throw Damaged("not a VB vault file")
         val fileId = head.copyOfRange(4, 20)
         val bb = ByteBuffer.wrap(head, 20, 8)
         val chunk = bb.int; val metaLen = bb.int
         if (chunk <= 0 || chunk > (64 shl 20) || metaLen < TAG_BYTES || metaLen > MAX_META) throw Damaged("not a VB vault file")
         if (chunk > maxChunkBytes) throw UnsupportedChunkSize()
-        val key = fileKey(vaultKey, fileId)
+        val key = keyFor(fileId)
+        try { return openBody(key, fileId, chunk, metaLen, input, out) } finally { key.fill(0) }
+    }
+
+    private fun openBody(key: ByteArray, fileId: ByteArray, chunk: Int, metaLen: Int, input: InputStream, out: OutputStream): Opened {
         val mc = ByteArray(metaLen)
         if (readFully(input, mc) != metaLen) throw Damaged("cut short")
         val meta = try { gcm(Cipher.DECRYPT_MODE, key, fileId, META_COUNTER, true).doFinal(mc) } catch (e: Exception) { throw Damaged("wrong key, or the file was changed") }

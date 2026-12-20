@@ -53,6 +53,8 @@ class DeskServer(
     val scopes: DeskScopes = DeskScopes(mono),
     private val confirmer: Confirmer = Confirmer.None,
     private val pins: Pins = Pins.Phone,
+    /** The routes beyond M1 to M3 (docs/ROADMAP-5.md §1.1): the registry, or a test's own. */
+    private val routes: List<DeskRoute> = DeskRoutes.all,
 ) {
     /** Asks the phone's owner to allow a device's request (the notification, §8.8.1). */
     interface Confirmer {
@@ -149,6 +151,15 @@ class DeskServer(
         @Volatile var paired = false
         /** Serving a private video now: closed the moment its scope ends. */
         @Volatile var privateStream = false
+        /** Set once the handshake is done: the connection's streams and who it is. */
+        lateinit var input: InputStream
+        lateinit var out: OutputStream
+        lateinit var fpHex: String
+        lateinit var desktopFp: ByteArray
+        /** Requests taken on it so far (at most [DeskMath.MAX_REQUESTS]). */
+        var served = 0
+        /** A route's call parked on it ([LongPolls]): it dies when the connection closes. */
+        @Volatile var parkedCall: DeskCall? = null
     }
     private val conns = ConcurrentHashMap.newKeySet<Conn>()
     private val pairedOpen = AtomicInteger()
@@ -252,12 +263,15 @@ class DeskServer(
             }
             if (!ok) { runCatching { c.close() }; continue }
             pool.execute {
-                try { serve(conn) } catch (_: Exception) {} finally { close(conn) }
+                // A call parked on it keeps it open, and goes on with it when it's answered.
+                var parked = false
+                try { parked = serve(conn) } catch (_: Exception) {} finally { if (!parked) close(conn) }
             }
         }
     }
 
     private fun close(conn: Conn) {
+        conn.parkedCall?.dead = true
         val was = conns.remove(conn)
         runCatching { conn.ssl?.close() }
         runCatching { conn.socket.close() }
@@ -276,7 +290,8 @@ class DeskServer(
         snapshots.keys.toList().forEach { id -> if (pairing.devices().none { it.id == id }) snapshots.remove(id) }
     }
 
-    private fun serve(conn: Conn) {
+    /** The handshake, then requests until the connection ends. True: a parked call has it now (left open). */
+    private fun serve(conn: Conn): Boolean {
         val raw = conn.socket
         raw.soTimeout = handshakeMs.toInt()
         // A deadline for the whole handshake: the read timeout alone restarts with every byte.
@@ -288,35 +303,96 @@ class DeskServer(
         ssl.enabledProtocols = ssl.supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
         ssl.enabledCipherSuites = ssl.supportedCipherSuites.filter { it in SUITES }.toTypedArray()
         try { ssl.startHandshake() } finally { deadline.cancel(false) }
-        val peerCert = ssl.session.peerCertificates.firstOrNull() as? X509Certificate ?: return
+        val peerCert = ssl.session.peerCertificates.firstOrNull() as? X509Certificate ?: return false
         val desktopFp = DeskMath.fingerprint(peerCert.encoded)
         val fpHex = DeskMath.hex(desktopFp)
         val isPaired = pairing.byFingerprint(fpHex) != null
         val ok = synchronized(conns) {
-            if (conn !in conns) return
+            if (conn !in conns) return false
             conn.fp = fpHex
             conn.shaking = false
             val open = conns.filter { !it.shaking }
             open.size <= DeskMath.MAX_CONNECTIONS && open.count { it.peer == conn.peer } <= DeskMath.MAX_PER_PEER &&
                 (isPaired || open.count { it.fp?.let { f -> pairing.byFingerprint(f) == null } == true } <= DeskMath.MAX_UNPAIRED)
         }
-        if (!ok) return
+        if (!ok) return false
         raw.soTimeout = DeskMath.IDLE_MS
-        val input = BufferedInputStream(ssl.inputStream)
-        val out = BufferedOutputStream(ssl.outputStream, 64 * 1024)
-        repeat(DeskMath.MAX_REQUESTS) {
-            val req = HttpCore.readRequest(input, maxTotal = DeskMath.MAX_HEAD_BYTES) ?: return
-            val device = pairing.byFingerprint(fpHex)
+        conn.input = BufferedInputStream(ssl.inputStream)
+        conn.out = BufferedOutputStream(ssl.outputStream, 64 * 1024)
+        conn.fpHex = fpHex
+        conn.desktopFp = desktopFp
+        return requests(conn)
+    }
+
+    /** Takes requests on [conn] until it's to close (false) or a call parks on it (true: left open). */
+    private fun requests(conn: Conn): Boolean {
+        val input = conn.input
+        val out = conn.out
+        while (conn.served < DeskMath.MAX_REQUESTS) {
+            conn.served++
+            val req = HttpCore.readRequest(input, maxTotal = DeskMath.MAX_HEAD_BYTES) ?: return false
+            val device = pairing.byFingerprint(conn.fpHex)
             if (device != null && !conn.paired) {
                 conn.paired = true
                 if (pairedOpen.incrementAndGet() == 1 && !isStopped()) runCatching { onActive?.invoke(true) }
             }
             device?.let { pairing.seen(it.id) }
             headOnly.set(req.method == "HEAD")
-            val keep = route(req, input, out, conn, device, desktopFp)
+            parkedHere.set(false)
+            val keep = route(req, input, out, conn, device, conn.desktopFp)
+            // Parked: another thread answers it, flushes and goes on; this one lets go.
+            if (parkedHere.get()) { parkedHere.set(false); return true }
             out.flush()
-            if (!keep || req.header("Connection").equals("close", true)) return
+            if (!keep || req.header("Connection").equals("close", true)) return false
         }
+        return false
+    }
+
+    /** Set on this thread when the call it just ran parked. */
+    private val parkedHere = ThreadLocal.withInitial { false }
+
+    /* ---------- the registry's routes (docs/ROADMAP-5.md §1.1) ---------- */
+
+    /**
+     * Answers [req] with route [r], after the body rules of §1.1: `Transfer-Encoding` 400, a body
+     * on GET or HEAD 400, no `Content-Length` 411, over the cap whatever [DeskRoute.tooLarge]
+     * says (413 by default). Whatever body the route leaves unread closes the connection.
+     */
+    private fun dispatch(r: DeskRoute, req: HttpCore.Request, input: InputStream, out: OutputStream, conn: Conn, device: DeskPairing.Device, path: String): Boolean {
+        if (req.header("Transfer-Encoding") != null) { error(out, 400, "bad_request"); return false }
+        val bodyless = req.method == "GET" || req.method == "HEAD"
+        val len = req.header("Content-Length")
+        val n = when {
+            len != null -> len.toLongOrNull()?.takeIf { it >= 0 } ?: run { error(out, 400, "bad_request"); return false }
+            bodyless -> 0L
+            else -> { error(out, 411, "length_required"); return false }
+        }
+        if (bodyless && n > 0) { error(out, 400, "bad_request"); return false }
+        val call = DeskCall(req, path, device, scopes, n, input, out, host(conn))
+        val keep = if (n > r.bodyCap) r.tooLarge(call) else r.handle(call)
+        if (call.parked) { parkedHere.set(true); return true }
+        return keep && call.bodyDone && !call.closeAfter
+    }
+
+    private fun host(conn: Conn) = object : DeskCall.Host {
+        override val base: List<Pair<String, String>> get() = this@DeskServer.base
+        override fun video(device: DeskPairing.Device, mid: String): DeskCall.Video? =
+            this@DeskServer.video(device, mid)?.let { DeskCall.Video(it.ref, it.private, it.epoch) }
+        override fun parked(call: DeskCall) {
+            conn.parkedCall = call
+            // Closed before it parked: no answer can go.
+            if (conn !in conns) call.dead = true
+        }
+        override fun resume(call: DeskCall, keep: Boolean) {
+            if (conn.parkedCall === call) conn.parkedCall = null
+            var parked = false
+            try {
+                conn.out.flush()
+                if (keep && !call.dead && conn in conns && !isStopped() && !call.request.header("Connection").equals("close", true)) parked = requests(conn)
+            } catch (_: Exception) {
+            } finally { if (!parked) close(conn) }
+        }
+        override fun execute(task: Runnable) = pool.execute(task)
     }
 
     /* ---------- answers ---------- */
@@ -351,8 +427,11 @@ class DeskServer(
     /* ---------- routes ---------- */
 
     /**
-     * Only `POST /v1/pair` reads a body. Any other request that comes with one is answered and the
-     * connection closed: the unread body would otherwise be taken for the next request.
+     * Of the server's own routes only `/v1/pair`, `/v1/unlock` and `/v1/lock` read a body. A paired
+     * device's request to any other path goes to the first registry route that matches it
+     * ([dispatch], with §1.1's body rules); whatever is left is answered as before, and a request
+     * that comes with a body has the connection closed: the unread body would otherwise be taken
+     * for the next request.
      */
     private fun route(req: HttpCore.Request, input: InputStream, out: OutputStream, conn: Conn, device: DeskPairing.Device?, desktopFp: ByteArray): Boolean {
         val hasBody = req.header("Content-Length")?.let { it != "0" } == true || req.header("Transfer-Encoding") != null
@@ -360,6 +439,9 @@ class DeskServer(
         if (req.method == "POST" && path == "/v1/pair") return pair(req, input, out, conn, desktopFp)
         if (req.method == "POST" && device != null && path == "/v1/unlock") return unlock(req, input, out, device)
         if (req.method == "POST" && device != null && path == "/v1/lock") return lock(req, input, out, device)
+        if (device != null && path != null && !DeskRoutes.builtIn(path)) {
+            routes.firstOrNull { it.matches(req.method, path) }?.let { return dispatch(it, req, input, out, conn, device, path) }
+        }
         return answer(req, out, conn, device, hasBody) && !hasBody
     }
 
@@ -390,6 +472,9 @@ class DeskServer(
         }
     }
 
+    /** The M3 list, then every registered route's own, once each, in registry order (§1.1). */
+    private val features = DeskRoutes.features(routes)
+
     private fun hello(out: OutputStream, device: DeskPairing.Device?): Boolean {
         val phone = JSONObject().put("name", identity.name).put("fp", identity.fingerprintHex)
         val o = JSONObject().put("api", DeskMath.API)
@@ -399,7 +484,7 @@ class DeskServer(
             o.put("app", "VB Player").put("appVersion", BuildConfig.VERSION_NAME).put("phone", phone).put("paired", true)
                 .put("device", JSONObject().put("id", device.id).put("name", device.name))
                 // The same for every paired device, whatever its PIN state (§8.3).
-                .put("features", JSONArray(listOf("library", "media", "thumb", "changes", "private")))
+                .put("features", JSONArray(features))
                 .put("limits", JSONObject().put("maxConnections", DeskMath.MAX_PER_PEER))
                 .put("time", clock())
         }
@@ -734,8 +819,14 @@ class DeskServer(
         private val REASONS = mapOf(
             200 to "OK", 204 to "No Content", 304 to "Not Modified", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
             404 to "Not Found", 405 to "Method Not Allowed", 409 to "Conflict", 411 to "Length Required",
-            413 to "Payload Too Large", 422 to "Unprocessable Content", 429 to "Too Many Requests", 503 to "Service Unavailable",
+            413 to "Payload Too Large", 416 to "Range Not Satisfiable", 422 to "Unprocessable Content", 429 to "Too Many Requests",
+            503 to "Service Unavailable", 206 to "Partial Content",
         )
+
+        /** A status line's reason for [code] (what every answer of the server says). */
+        internal fun reason(code: Int): String = REASONS[code] ?: "Error"
+        /** An error's fixed message for [name]. */
+        internal fun message(name: String): String = MESSAGES[name] ?: "Error"
 
         private val MESSAGES = mapOf(
             "bad_request" to "Bad request", "not_paired" to "Not paired", "pair_failed" to "Pairing failed",
