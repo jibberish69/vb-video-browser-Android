@@ -26,8 +26,8 @@ android {
         applicationId = "app.videobrowser.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 74
-        versionName = "4.18.0"
+        versionCode = 80
+        versionName = "4.20.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
