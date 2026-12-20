@@ -210,9 +210,56 @@ object Store {
     fun removeListener(l: () -> Unit) { listeners -= l }
 
     private fun changed() {
+        // Inside a [batch] on its own thread: told once, when the batch ends.
+        if (batchThread === Thread.currentThread()) { batchChanged = true; return }
         main.removeCallbacks(saveSoon)
         if (!writeBlocked) main.postDelayed(saveSoon, 600)
         listeners.toList().forEach { it() }
+    }
+
+    /* ---------- 🧺 several changes as one ---------- */
+
+    /** The thread running the outermost [batch] now (it holds the Store's monitor all along), or null. */
+    @Volatile private var batchThread: Thread? = null
+    /** How deep [batch]es are nested on [batchThread]. */
+    private var batchDepth = 0
+    /** Something changed inside the batch running now: listeners are told once it ends. */
+    private var batchChanged = false
+
+    /** Saved data has been read (and can be written): false before [init], or when the file couldn't be read. */
+    val loaded: Boolean @Synchronized get() = file != null && !writeBlocked
+
+    /**
+     * 🧺 Runs [block] as one change (docs/ROADMAP-5.md §1.2, `/v1/ops`): the Store's monitor is held
+     * across all of it (it's re-entrant, so the setters' own `synchronized` still works), so readers
+     * on other threads (VB Desk's server, the scans, the export worker) see the Store before or
+     * after it, never half of it. The setters inside it don't tell the listeners one by one: they
+     * are told once, when the outermost batch ends, on the main thread (at once when it ran there),
+     * and only if anything changed. Batches nest; an inner one ends with the outer one.
+     */
+    fun <T> batch(block: () -> T): T {
+        var fire = false
+        try {
+            return synchronized(this) {
+                if (batchThread == null) { batchThread = Thread.currentThread(); batchDepth = 0; batchChanged = false }
+                batchDepth++
+                try {
+                    block()
+                } finally {
+                    batchDepth--
+                    if (batchDepth == 0) {
+                        fire = batchChanged
+                        batchChanged = false
+                        batchThread = null
+                    }
+                }
+            }
+        } finally {
+            // Also when [block] threw: what it changed before is told.
+            if (fire) {
+                if (Looper.myLooper() == Looper.getMainLooper()) changed() else main.post { changed() }
+            }
+        }
     }
 
     /** Writes now (background thread). Called when leaving a screen. */
@@ -549,15 +596,36 @@ object Store {
         changed()
     }
 
-    fun addClip(ref: VideoRef, start: Long, end: Long, repeat: Int, rating: Int, zoom: Zoom?): Clip {
-        val c = Clip(
-            id = UUID.randomUUID().toString().substring(0, 8),
-            start = minOf(start, end), end = maxOf(start, end),
-            repeat = repeat, rating = rating, zoom = zoom?.takeIf { it.isZoomed },
-        )
-        synchronized(this) { touch(ref).clips += c }
+    fun addClip(ref: VideoRef, start: Long, end: Long, repeat: Int, rating: Int, zoom: Zoom?): Clip =
+        addClip(ref, Clip(id = "", start = start, end = end, repeat = repeat, rating = rating, zoom = zoom))
+
+    /**
+     * ✂ Saves [clip] to [ref] whole, in one write (name, tags and on/off too): what VB Desk's
+     * `clip.add` makes (docs/ROADMAP-5.md §1.2). It gets a new id when its own is empty or the video
+     * has one with that id already; A and B are put in order and a zoom that doesn't zoom is
+     * dropped, as [addClip] always did. Returns the clip as saved.
+     */
+    fun addClip(ref: VideoRef, clip: Clip): Clip {
+        val c: Clip
+        synchronized(this) {
+            val list = touch(ref).clips
+            val id = clip.id.takeIf { it.isNotEmpty() && list.none { o -> o.id == it } } ?: newClipId(list)
+            c = clip.copy(
+                id = id, start = minOf(clip.start, clip.end), end = maxOf(clip.start, clip.end),
+                zoom = clip.zoom?.takeIf { it.isZoomed },
+            )
+            list += c
+        }
         changed()
         return c
+    }
+
+    /** A new clip id, not one of [taken]'s. */
+    private fun newClipId(taken: List<Clip>): String {
+        while (true) {
+            val id = UUID.randomUUID().toString().substring(0, 8)
+            if (taken.none { it.id == id }) return id
+        }
     }
 
     /** ↩ A clip put back as it was (a delete undone); nothing if the video has one with its id. */
@@ -1263,6 +1331,7 @@ object Store {
         blockedProblem = null
         lastError = null
         file = null
+        batchChanged = false
     }
 
     /** Waits behind pending disk writes without sleeping or advancing Robolectric's main clock. */
