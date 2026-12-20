@@ -49,18 +49,113 @@ class SettingsActivity : VBActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("backupInterval", backupInterval)
+        outState.putBoolean("backupPrivate", backupPrivate)
+        // Recreated with the picker open (turned sideways): it still knows the unlock is its own to close.
+        outState.putBoolean("unlockedForBackup", unlockedForBackup)
+        outState.putBoolean("inPicker", inPicker)
+        outState.putLong("pickerSince", pickerSince)
     }
 
-    /** 💾 Writes the backup to the file picked (the private area's too only while it's unlocked). */
+    /** 💾 Whether the backup being saved takes in the private area (decided when 💾 was tapped, after unlocking). */
+    private var backupPrivate = false
+
+    /**
+     * 💾 Writes the backup to the file picked, then reads it back and says what it holds. The
+     * private area's records go in when it was unlocked for this (asked before the file is picked).
+     */
     private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri == null) return@registerForActivityResult
-        val result = runCatching {
-            // Validate the complete document before opening/truncating the selected backup file.
-            val text = Store.backupText(Privacy.unlocked && !Privacy.decoy)
-            contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray()) }
+        inPicker = false
+        pickerTookTooLong()
+        if (uri == null) { endBackupUnlock(); return@registerForActivityResult }
+        // Asked for the private area, but it locked meanwhile (the screen went off): unlocked again first, or left out.
+        if (backupPrivate && (!Privacy.unlocked || Privacy.decoy)) {
+            val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔒 The private area locked")
+                .setMessage("Unlock it again to include its records, or save the backup without them.")
+                .setPositiveButton("🔒 Unlock") { _, _ -> Unlock.open(this) { unlockedForBackup = true; writeBackup(uri, true) } }
+                .setNegativeButton("Without it") { _, _ -> writeBackup(uri, false) }
+                .setCancelable(false).create()
+            PrivacyDialogs.protect(d, this); d.show()
+            return@registerForActivityResult
         }
-        val error = (result.exceptionOrNull() as? Store.PersistenceException)?.problem?.message
-        android.widget.Toast.makeText(this, if (result.isSuccess) "💾 Backup saved" else error ?: "The backup couldn't be saved there", android.widget.Toast.LENGTH_LONG).show()
+        writeBackup(uri, backupPrivate)
+    }
+
+    /** Opened for this backup only: closed again once it's done (Settings isn't a private screen that would lock it). */
+    private var unlockedForBackup = false
+    private var inPicker = false
+
+    private fun endBackupUnlock() {
+        if (unlockedForBackup) { unlockedForBackup = false; Privacy.lock() }
+    }
+
+    /** When the file picker was opened with the area unlocked for the backup (0: not now). */
+    private var pickerSince = 0L
+
+    override fun onStop() {
+        super.onStop()
+        // Left while it was open for a backup (not for the file picker): locked, as leaving a private screen would.
+        if (!inPicker && !isChangingConfigurations) endBackupUnlock()
+        else if (inPicker && unlockedForBackup && pickerSince == 0L) pickerSince = android.os.SystemClock.elapsedRealtime()
+    }
+
+    /** Away in the picker longer than a system screen is allowed (as Privacy.Guard allows): locked, asked again. */
+    private fun pickerTookTooLong(): Boolean {
+        val since = pickerSince
+        pickerSince = 0L
+        if (!unlockedForBackup || since == 0L) return false
+        if (android.os.SystemClock.elapsedRealtime() - since < maxOf(Prefs.lockAfterMs, Privacy.SYSTEM_SCREEN_MS)) return false
+        endBackupUnlock()
+        return true
+    }
+
+    private fun writeBackup(uri: android.net.Uri, wantPrivate: Boolean) {
+        val withPrivate = wantPrivate && Privacy.unlocked && !Privacy.decoy
+        val result = runCatching {
+            val b = Store.backup(withPrivate)
+            val bytes = b.text.toByteArray()
+            contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes); it.flush() }
+            // Read back what was written: the same bytes, and a backup a restore can read.
+            val back = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            check(back.contentEquals(bytes)) { "The file read back isn't what was written (${back.size} of ${bytes.size} bytes)" }
+            val got = Store.inspect(String(back, Charsets.UTF_8)) ?: error("The file written can't be read back as a backup")
+            b to got
+        }
+        endBackupUnlock()
+        result.onSuccess { (b, got) -> backupSaved(b, got, withPrivate) }.onFailure { e ->
+            // Nothing usable there: the empty file Android made is taken away again where it allows.
+            runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) }
+            val why = (e as? Store.PersistenceException)?.problem?.message ?: e.message ?: "unknown"
+            app.videobrowser.player.util.CrashLog.note("backup failed: $why")
+            val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("💾 The backup wasn't saved")
+                .setMessage("$why\n\nNothing on the phone was changed.").setPositiveButton("OK", null).create()
+            PrivacyDialogs.protect(d, this); d.show()
+        }
+    }
+
+    private fun backupSaved(b: Store.Backup, got: Store.BackupContents, withPrivate: Boolean) {
+        val msg = buildString {
+            append("Checked: the file reads back whole.\n\n")
+            append("${got.videos} videos (${got.privateVideos} private), ${got.clips} clips, ${got.marks} marks, ${got.edits} edits and timelines, ${got.playlists} playlists.")
+            if (!withPrivate && Privacy.hasPin()) append("\n\n🔒 The private area's records are NOT in it (it was locked).")
+            if (b.mended > 0) append("\n\n🛠 ${b.mended} timeline${if (b.mended == 1) "" else "s"} had a video recorded as shorter than its parts; the recorded length was corrected, the parts are unchanged.")
+            if (b.leftOut.isNotEmpty()) append("\n\n⚠ Left out (couldn't be written): " + b.leftOut.joinToString(", "))
+            append("\n\nNot in any backup: the video files themselves, the vault's encrypted copies, saved pictures, waiting or finished save jobs and the files they made, scene-finder results and 👍/👎, settings, the PIN and the PC vault key.")
+        }
+        val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("💾 Backup saved").setMessage(msg).setPositiveButton("OK", null).create()
+        PrivacyDialogs.protect(d, this); d.show()
+    }
+
+    /** 💾 Saves a backup: the private area is unlocked first if there is one, so its records go in too. */
+    private fun startBackup() {
+        val name = "VB Player backup ${java.time.LocalDate.now()}.json"
+        fun pick() { inPicker = true; saveBackup.launch(name) }
+        if (!Privacy.hasPin() || (Privacy.unlocked && !Privacy.decoy)) { backupPrivate = Privacy.unlocked && !Privacy.decoy; pick(); return }
+        val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("💾 Include the private area?")
+            .setMessage("Its clips, marks, playlists and timelines go in only after unlocking it.")
+            .setPositiveButton("🔒 Unlock and include it") { _, _ -> Unlock.open(this) { unlockedForBackup = true; backupPrivate = !Privacy.decoy; pick() } }
+            .setNegativeButton("Without it") { _, _ -> backupPrivate = false; pick() }
+            .create()
+        PrivacyDialogs.protect(d, this); d.show()
     }
 
     private val openBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
@@ -104,6 +199,10 @@ class SettingsActivity : VBActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         backupInterval = savedInstanceState?.getInt("backupInterval", 1) ?: 1
+        backupPrivate = savedInstanceState?.getBoolean("backupPrivate") ?: false
+        unlockedForBackup = savedInstanceState?.getBoolean("unlockedForBackup") ?: false
+        inPicker = savedInstanceState?.getBoolean("inPicker") ?: false
+        pickerSince = savedInstanceState?.getLong("pickerSince") ?: 0L
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)
@@ -412,7 +511,7 @@ class SettingsActivity : VBActivity() {
             (if (withPrivate) "The private area is unlocked, so its clips and names are included: keep the file somewhere safe."
             else "The private area's aren't included unless it's unlocked first."), 13f, R.color.muted), "backup restore save file", lp(MATCH, WRAP))
         add(pill("💾 Save a backup (${n.videos} videos, ${n.edits} edits)") {
-            saveBackup.launch("VB Player backup ${java.time.LocalDate.now()}.json")
+            startBackup()
         }.named("settings:backup"), "backup save file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("📂 Restore a backup…") { openBackup.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }.named("settings:restore"),
             "backup restore file", lp(WRAP, WRAP).apply { topMargin = dp(8) })

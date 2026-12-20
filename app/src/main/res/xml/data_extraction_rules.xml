@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12 and newer: private videos VB Player made stay out of Google's cloud backup.
-     Moving to a new phone (cable or Wi-Fi, phone to phone) still takes them along. -->
+<!-- Android 12 and newer: nothing of VB Player's goes to Google's cloud backup (saved clips,
+     edits and the private area's records included); Settings → Backup is the way to carry them.
+     Moving to a new phone directly (cable or Wi-Fi, phone to phone) still takes everything along. -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="file" path="private-videos/" />
-        <!-- 🔑 The PC vault key is wrapped by this phone's Keystore: no use anywhere else. -->
-        <exclude domain="sharedpref" path="pcvault.xml" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </cloud-backup>
+    <device-transfer>
+        <!-- 🔑 The PC vault key is wrapped by this phone's Keystore: no use on another phone. -->
+        <exclude domain="sharedpref" path="pcvault.xml" />
+    </device-transfer>
 </data-extraction-rules>
