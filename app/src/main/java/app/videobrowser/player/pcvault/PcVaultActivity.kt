@@ -21,6 +21,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.R
+import app.videobrowser.player.data.DecoyMemory
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
@@ -44,7 +45,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 🖥 PC vault: the key that locks videos sent to the PC (made here, backed up as a
  * passphrase-locked file and as recovery words), and sending the private videos picked: over the
  * home network to the PC vault program, or as encrypted files into a folder. In the private area
- * only, and never under the 🎭 decoy PIN.
+ * only.
+ *
+ * 🎭 Under the decoy PIN the same screen opens, as for a REAL private area with nothing in it and no
+ * key yet (ROADMAP-5 §0.4 rule 2): "make a key" and the two ways to restore one. What is done there
+ * (a key made or restored, its backups checked) is kept in [DecoyMemory] for that session only; the
+ * real key is never read, shown, replaced or compared against.
  */
 class PcVaultActivity : VBActivity() {
     private val guard = Privacy.Guard(this)
@@ -59,10 +65,14 @@ class PcVaultActivity : VBActivity() {
     private var archiveGeneration: String? = null
     private var folderGeneration: String? = null
     private var pendingFolder: Uri? = null
+    /** Opened under the decoy PIN: the key below is the decoy session's, and nothing real is shown. */
+    private var decoy = false
+    private val keys: KeyBox by lazy { if (decoy) DecoyKeyBox else RealKeyBox(applicationContext) }
 
-    private fun realSession() = Privacy.unlocked && !Privacy.decoy && !isFinishing && !isDestroyed
+    /** Still the session this screen was opened in (a lock, or the other PIN, closes it). */
+    private fun session() = Privacy.unlocked && Privacy.decoy == decoy && !isFinishing && !isDestroyed
 
-    private fun canOperate() = realSession() && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    private fun canOperate() = session() && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     private fun message(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
@@ -80,7 +90,7 @@ class PcVaultActivity : VBActivity() {
     }
 
     private fun compatibleResult(generation: String?): Boolean =
-        canOperate() && VaultKey.generation(this) == generation
+        canOperate() && keys.generation() == generation
 
     private val saveKey = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val text = pendingBackup
@@ -94,7 +104,7 @@ class PcVaultActivity : VBActivity() {
                 app.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
             }.isSuccess
             runOnUiThread {
-                if (saved && VaultKey.generation(app) == generation) VaultKey.recordFileSaved(app)
+                if (saved && keys.generation() == generation) keys.recordFileSaved()
                 if (!compatibleResult(generation)) return@runOnUiThread
                 message(if (saved) "Backup file saved. Check recovery with the saved file and passphrase." else "Couldn’t save the backup file.")
                 paint()
@@ -131,7 +141,7 @@ class PcVaultActivity : VBActivity() {
 
     private fun chooseBackupFile() {
         if (!canOperate()) return
-        readGeneration = VaultKey.generation(this)
+        readGeneration = keys.generation()
         guard.expectReturn()
         openKey.launch(arrayOf("*/*"))
     }
@@ -140,13 +150,13 @@ class PcVaultActivity : VBActivity() {
         val generation = archiveGeneration
         archiveGeneration = null
         if (uri == null || generation == null || !compatibleResult(generation)) return@registerForActivityResult
-        val key = VaultKey.get(this) ?: return@registerForActivityResult
+        val key = keys.get() ?: return@registerForActivityResult
         checkArchive(uri, key, generation)
     }
 
     private fun chooseArchive() {
         if (!canOperate()) return
-        archiveGeneration = VaultKey.generation(this) ?: return
+        archiveGeneration = keys.generation() ?: return
         guard.expectReturn()
         openArchive.launch(arrayOf("*/*"))
     }
@@ -214,7 +224,7 @@ class PcVaultActivity : VBActivity() {
     }
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if (tree == null || !realSession()) return@registerForActivityResult
+        if (tree == null || !session()) return@registerForActivityResult
         pendingFolder = tree
         startFolderWhenReady()
     }
@@ -224,8 +234,8 @@ class PcVaultActivity : VBActivity() {
         if (loadingSelection || !canOperate()) return
         pendingFolder = null
         if (!compatibleResult(folderGeneration)) return
-        val key = VaultKey.get(this) ?: return
-        if (refs.isNotEmpty()) PcVaultExport.start(this, refs, key, tree = tree)
+        val key = keys.get() ?: return
+        if (refs.isNotEmpty() && !decoy) PcVaultExport.start(this, refs, key, tree = tree)
         paint()
     }
 
@@ -235,7 +245,8 @@ class PcVaultActivity : VBActivity() {
         Store.init(this)
         guard.create()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (!realSession()) { finish(); return }
+        decoy = Privacy.decoy
+        if (!session()) { finish(); return }
         pendingBackup = savedInstanceState?.getString("pendingBackup")
         backupGeneration = savedInstanceState?.getString("backupGeneration")
         readGeneration = savedInstanceState?.getString("readGeneration")
@@ -249,13 +260,14 @@ class PcVaultActivity : VBActivity() {
                 val selected = runCatching { PcVaultSelection.read(this, selection) }.getOrNull()
                 runOnUiThread {
                     if (isDestroyed || isFinishing) return@runOnUiThread
-                    if (!realSession()) { finish(); return@runOnUiThread }
+                    if (!session()) { finish(); return@runOnUiThread }
                     loadingSelection = false
                     if (selected == null) {
                         message("The saved selection could not be opened. Select the videos again.")
                         finish()
                     } else {
-                        refs = selected.filter { Store.isPrivate(it.key) && !it.isRemote }
+                        // 🎭 Nothing private is ever picked under the decoy PIN.
+                        refs = if (decoy) emptyList() else selected.filter { Store.isPrivate(it.key) && !it.isRemote }
                         paint()
                         startFolderWhenReady()
                     }
@@ -263,7 +275,7 @@ class PcVaultActivity : VBActivity() {
             }.start()
         } else {
             @Suppress("DEPRECATION")
-            refs = (intent.getParcelableArrayListExtra<VideoRef>(EXTRA_REFS) ?: arrayListOf()).filter { Store.isPrivate(it.key) && !it.isRemote }
+            refs = if (decoy) emptyList() else (intent.getParcelableArrayListExtra<VideoRef>(EXTRA_REFS) ?: arrayListOf()).filter { Store.isPrivate(it.key) && !it.isRemote }
         }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -300,16 +312,17 @@ class PcVaultActivity : VBActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (!realSession()) { finish(); return }
+        if (!session()) { finish(); return }
         if (!guard.start()) return
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        PcVaultExport.addListener(changed)
+        // 🎭 The real area's sending is no business of a decoy session's screen.
+        if (!decoy) PcVaultExport.addListener(changed)
         if (::list.isInitialized) paint()
     }
 
     override fun onResume() {
         super.onResume()
-        if (realSession()) startFolderWhenReady()
+        if (session()) startFolderWhenReady()
     }
 
     override fun onStop() {
@@ -331,10 +344,10 @@ class PcVaultActivity : VBActivity() {
     private fun note(s: String) = list.addView(text(s, 13f, R.color.muted), lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
 
     private fun paint() {
-        if (!realSession()) { finish(); return }
+        if (!session()) { finish(); return }
         list.removeAllViews()
-        val has = VaultKey.has(this)
-        val key = if (has) VaultKey.get(this) else null
+        val has = keys.has()
+        val key = if (has) keys.get() else null
         head("🔑 The vault key")
         when {
             !has -> {
@@ -353,9 +366,9 @@ class PcVaultActivity : VBActivity() {
             }
         }
         key!!
-        list.addView(text("Key ${VaultCrypto.fingerprint(key)} · ${VaultKey.status(this)}", 14f, R.color.text, bold = true).named("pcv:key"))
+        list.addView(text("Key ${VaultCrypto.fingerprint(key)} · ${keys.status()}", 14f, R.color.text, bold = true).named("pcv:key"))
         note("Keep the passphrase or recovery words somewhere safe. Check either backup here by entering it again.")
-        list.addView(pill("💾 Back up to a file…", primary = !VaultKey.backedUp(this)) { backupToFile(key) }.named("pcv:backupFile"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
+        list.addView(pill("💾 Back up to a file…", primary = !keys.backedUp()) { backupToFile(key) }.named("pcv:backupFile"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
         list.addView(pill("🔤 Show the recovery words") { showWords(key) }.named("pcv:words"), lp(WRAP, WRAP))
         list.addView(pill("Check a saved backup file…") { chooseBackupFile() }.named("pcv:checkFile"), lp(WRAP, WRAP))
         list.addView(pill("Check my written words…") { askWords() }.named("pcv:checkWords"), lp(WRAP, WRAP))
@@ -368,7 +381,7 @@ class PcVaultActivity : VBActivity() {
         note("Choose an exported .vbv file to verify its contents without saving a decrypted copy.")
 
         head("📤 Send to the PC vault")
-        val job = PcVaultExport.current
+        val job = if (decoy) null else PcVaultExport.current
         if (job != null && !job.finished) {
             val r = job.refs.getOrNull(job.index)
             list.addView(text("⏳ Video ${job.index + 1} of ${job.refs.size} to ${job.where}" + (r?.let { ": ${it.name} · ${Format.size(job.bytes)}" + (if (it.size > 0) " of ${Format.size(it.size)}" else "") } ?: ""), 14f, R.color.text).named("pcv:progress"))
@@ -397,7 +410,7 @@ class PcVaultActivity : VBActivity() {
         note("${refs.size} private video${if (refs.size == 1) "" else "s"} · ${Format.size(refs.sumOf { it.size.coerceAtLeast(0) })}. Each is encrypted on the phone first; they stay on the phone too (delete them here yourself once you've checked the PC has them).")
         val address = EditText(this).apply {
             hint = "The PC vault's address, like 192.168.1.20:${PcVaultExport.DEFAULT_PORT}"
-            setText(VaultKey.address(this@PcVaultActivity))
+            setText(keys.address())
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine()
             setTextColor(color(R.color.text)); setHintTextColor(color(R.color.muted))
@@ -408,14 +421,14 @@ class PcVaultActivity : VBActivity() {
             if (!canOperate()) return@pill
             val base = PcVaultExport.base(address.text.toString())
             if (base == null) { Toast.makeText(this, "Type the address the PC vault shows, like 192.168.1.20:${PcVaultExport.DEFAULT_PORT}", Toast.LENGTH_LONG).show(); return@pill }
-            VaultKey.setAddress(this, address.text.toString())
-            PcVaultExport.start(this, refs, key, base = base)
+            keys.setAddress(address.text.toString())
+            if (!decoy) PcVaultExport.start(this, refs, key, base = base)
             paint()
         }.named("pcv:wifi"), lp(WRAP, WRAP).apply { topMargin = dp(4); bottomMargin = dp(6) })
         note("The phone and the PC must be on the same Wi-Fi, with the PC vault program open and holding this key.")
         list.addView(pill("📁 Save encrypted files to a folder…") {
             if (canOperate()) {
-                folderGeneration = VaultKey.generation(this)
+                folderGeneration = keys.generation()
                 guard.expectReturn()
                 pickFolder.launch(null)
             }
@@ -424,37 +437,37 @@ class PcVaultActivity : VBActivity() {
     }
 
     private fun makeKey() {
-        if (!canOperate() || VaultKey.has(this)) return
-        if (!VaultKey.set(this, VaultCrypto.newKey())) {
+        if (!canOperate() || keys.has()) return
+        if (!keys.set(VaultCrypto.newKey())) {
             Toast.makeText(this, "This phone's secure storage refused to keep a key", Toast.LENGTH_LONG).show()
             return
         }
         paint()
-        VaultKey.get(this)?.let { backupToFile(it) }
+        keys.get()?.let { backupToFile(it) }
     }
 
     private fun acceptRecovery(key: ByteArray, generation: String?) {
         if (!compatibleResult(generation)) return
-        val matches = VaultKey.matchesInstalled(this, key)
+        val matches = keys.matchesInstalled(key)
         if (matches == false) {
             message("This backup belongs to a different vault key.")
             return
         }
-        val installed = VaultKey.get(this)
+        val installed = keys.get()
         if (installed != null) {
             if (!java.security.MessageDigest.isEqual(installed, key)) {
                 message("This backup belongs to a different vault key.")
                 return
             }
-            VaultKey.recordVerified(this)
+            keys.recordVerified()
             message("Recovery checked. The backup opens the current vault key.")
             paint()
             return
         }
         fun install() {
             if (!compatibleResult(generation)) return
-            if (!VaultKey.set(this, key)) { message("This phone could not store the recovered key."); return }
-            VaultKey.recordVerified(this)
+            if (!keys.set(key)) { message("This phone could not store the recovered key."); return }
+            keys.recordVerified()
             message("Key ${VaultCrypto.fingerprint(key)} recovered. Compare it with the key on your PC.")
             paint()
         }
@@ -470,7 +483,7 @@ class PcVaultActivity : VBActivity() {
 
     private fun backupToFile(key: ByteArray) {
         if (!canOperate()) return
-        val generation = VaultKey.generation(this) ?: return
+        val generation = keys.generation() ?: return
         askPassphrase("💾 A passphrase for the key backup", confirm = true) { pass ->
             Thread {
                 val text = try { runCatching { VaultCrypto.lockKey(key, pass) }.getOrNull() }
@@ -523,7 +536,7 @@ class PcVaultActivity : VBActivity() {
         if (!canOperate()) return
         val words = VaultCrypto.toWords(key)
         val shown = words.chunked(4).mapIndexed { i, row -> row.mapIndexed { j, w -> "${i * 4 + j + 1}. $w" }.joinToString("   ") }.joinToString("\n")
-        VaultKey.recordWordsShown(this)
+        keys.recordWordsShown()
         protectedDialog(AlertDialog.Builder(this)
             .setTitle("🔤 Recovery words for key ${VaultCrypto.fingerprint(key)}")
             .setMessage("Write these ${words.size} words down in order, on paper, and keep it somewhere safe. Anyone who has them can open the videos sent to the PC.\n\n$shown")
@@ -538,8 +551,8 @@ class PcVaultActivity : VBActivity() {
 
     private fun askWords() {
         if (!canOperate()) return
-        val generation = VaultKey.generation(this)
-        val check = VaultKey.get(this) != null
+        val generation = keys.generation()
+        val check = keys.get() != null
         val typed = EditText(this).apply {
             hint = "The ${VaultCrypto.KEY_BYTES + 2} words, in order"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -564,5 +577,89 @@ class PcVaultActivity : VBActivity() {
         const val MIN_PASS = 10
         fun intent(context: Context, refs: List<VideoRef>): Intent = Intent(context, PcVaultActivity::class.java)
             .putExtra(EXTRA_SELECTION, PcVaultSelection.write(context, refs))
+    }
+}
+
+/** The PC-vault key as the screen uses it: the phone's ([RealKeyBox]) or a decoy session's ([DecoyKeyBox]). */
+internal interface KeyBox {
+    fun has(): Boolean
+    /** A copy, which the caller may zero. */
+    fun get(): ByteArray?
+    fun generation(): String?
+    fun matchesInstalled(candidate: ByteArray): Boolean?
+    fun set(key: ByteArray): Boolean
+    fun backedUp(): Boolean
+    fun status(): String
+    fun recordFileSaved()
+    fun recordWordsShown()
+    fun recordVerified()
+    fun address(): String
+    fun setAddress(a: String)
+}
+
+internal class RealKeyBox(private val context: Context) : KeyBox {
+    override fun has() = VaultKey.has(context)
+    override fun get() = VaultKey.get(context)
+    override fun generation() = VaultKey.generation(context)
+    override fun matchesInstalled(candidate: ByteArray) = VaultKey.matchesInstalled(context, candidate)
+    override fun set(key: ByteArray) = VaultKey.set(context, key)
+    override fun backedUp() = VaultKey.backedUp(context)
+    override fun status() = VaultKey.status(context)
+    override fun recordFileSaved() = VaultKey.recordFileSaved(context)
+    override fun recordWordsShown() = VaultKey.recordWordsShown(context)
+    override fun recordVerified() = VaultKey.recordVerified(context)
+    override fun address() = VaultKey.address(context)
+    override fun setAddress(a: String) = VaultKey.setAddress(context, a)
+}
+
+/**
+ * 🎭 The decoy session's PC-vault key, kept in [DecoyMemory]: made, restored and checked exactly as
+ * [VaultKey] does it, with the same answers and words, and gone when the decoy session locks.
+ */
+internal object DecoyKeyBox : KeyBox {
+    class State {
+        var key: ByteArray? = null
+        var generation: String? = null
+        var fileSaved = false
+        var wordsShown = false
+        var verified = false
+        var address = ""
+    }
+
+    val slot = DecoyMemory.Slot("pcvault", ::State) { it.key?.fill(0); it.key = null }
+
+    private fun state() = DecoyMemory.get(slot)
+
+    override fun has() = state().key != null
+    override fun get() = state().key?.copyOf()
+    override fun generation() = state().generation
+    override fun matchesInstalled(candidate: ByteArray): Boolean? =
+        state().key?.let { java.security.MessageDigest.isEqual(it, candidate) }
+
+    override fun set(key: ByteArray): Boolean {
+        if (key.size != VaultCrypto.KEY_BYTES) return false
+        val next = State().apply {
+            this.key = key.copyOf()
+            generation = java.util.UUID.randomUUID().toString()
+            address = state().address
+        }
+        // Outside a decoy session nothing is kept, as a refusal of the phone's storage would show.
+        return DecoyMemory.set(slot, next)
+    }
+
+    override fun backedUp() = state().verified
+    override fun status() = statusOf(verified = state().verified, fileSaved = state().fileSaved, wordsShown = state().wordsShown)
+    override fun recordFileSaved() { state().fileSaved = true }
+    override fun recordWordsShown() { state().wordsShown = true }
+    override fun recordVerified() { state().verified = true }
+    override fun address() = state().address
+    override fun setAddress(a: String) { state().address = a.trim() }
+
+    /** [VaultKey.status]'s words for a key made since that file's older flags (a decoy key always is). */
+    fun statusOf(verified: Boolean, fileSaved: Boolean, wordsShown: Boolean): String = when {
+        verified -> "recovery checked on this phone"
+        fileSaved -> "backup file saved · recovery unchecked"
+        wordsShown -> "recovery words shown · recovery unchecked"
+        else -> "not backed up yet"
     }
 }

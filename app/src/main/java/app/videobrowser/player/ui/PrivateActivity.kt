@@ -21,6 +21,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.R
 import app.videobrowser.player.clips.ClipsActivity
+import app.videobrowser.player.data.DecoyMemory
 import app.videobrowser.player.data.HiddenRepo
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Prefs
@@ -39,6 +40,10 @@ import app.videobrowser.player.util.text
 /**
  * 🔒 The private area: videos other apps have hidden on the phone, and videos hidden in
  * VB Player. Opened with the PIN; closes itself as soon as you leave the app.
+ *
+ * 🎭 Under the decoy PIN it is a private area with nothing in it (ROADMAP-5 §0.4 rule 2): the same
+ * menu, entry for entry, and what is done there (a folder added, a search, a PC-vault key made) is
+ * kept in [DecoyMemory] for that session only. Nothing real is read for it or changed by it.
  */
 class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     private val guard = Privacy.Guard(this)
@@ -60,14 +65,36 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     @Suppress("unused") private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions, { true })
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if (tree != null) {
+        if (tree != null) folderPicked(tree)
+    }
+
+    /** A folder was picked to look through (📂 Add a folder…). */
+    internal fun folderPicked(tree: Uri) {
+        if (!Privacy.unlocked) return
+        if (Privacy.decoy) {
+            // 🎭 Remembered for this decoy session only: the real list (and Android's grants) stay as they are.
+            DecoyMemory.update(DECOY_FOLDERS) { it + tree.toString() }
+        } else {
             // Keep reading and writing (deleting) after a restart; fall back to reading only if writing wasn't offered.
             runCatching { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
                 .onFailure { runCatching { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
             Prefs.privateFolders = Prefs.privateFolders + tree.toString()
-            reportNextScan = true
-            library.reload()
         }
+        reportNextScan = true
+        reloadLibrary()
+    }
+
+    /** Looks through the phone again; under the decoy PIN, reports finding nothing as an empty real area would. */
+    private fun reloadLibrary() {
+        library.reload()
+        if (!Privacy.decoy || !reportNextScan) return
+        val searched = DecoyMemory.get(DECOY_SEARCHED) && HiddenRepo.canSearchPhone(this)
+        // About as long as looking through a folder with nothing in it takes.
+        library.postDelayed({
+            if (Privacy.unlocked && Privacy.decoy && !isFinishing && !isDestroyed) {
+                onScanned(HiddenRepo.Result(emptyList(), emptyMap(), searchedPhone = searched))
+            }
+        }, DECOY_SCAN_MS)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -195,16 +222,18 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
     override fun onSendToPc(refs: List<VideoRef>) {
-        if (preparingPcSelection || Privacy.decoy || !Privacy.unlocked) return
+        if (preparingPcSelection || !Privacy.unlocked) return
         preparingPcSelection = true
-        val selected = refs.filterNot { it.isRemote }
+        // 🎭 The decoy session opens the same screen, as a real area with nothing in it does.
+        val decoy = Privacy.decoy
+        val selected = if (decoy) emptyList() else refs.filterNot { it.isRemote }
         Thread({
             val result = runCatching { PcVaultActivity.intent(applicationContext, selected) }
             runOnUiThread {
                 preparingPcSelection = false
                 val next = result.getOrNull()
                 if (isFinishing || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
-                    !Privacy.unlocked || Privacy.decoy) {
+                    !Privacy.unlocked || Privacy.decoy != decoy) {
                     PcVaultSelection.discard(this, next?.getStringExtra(PcVaultActivity.EXTRA_SELECTION))
                 } else if (next != null) {
                     startActivity(next)
@@ -252,19 +281,24 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             .show()
     }
 
+    /** The added folders as this session sees them: the real list, or under the decoy PIN its own. */
+    private fun addedFolders(): Set<String> = if (Privacy.decoy) DecoyMemory.get(DECOY_FOLDERS) else Prefs.privateFolders
+
     override fun onMenu(anchor: View) {
         PopupMenu(this, anchor).apply {
+            // 🎭 Every entry is here under the decoy PIN too (ROADMAP-5 §0.4 rule 2): each reads and
+            // changes the decoy session's own state there, never the real one. A new entry is added
+            // once, here, for both, with its decoy state in DecoyMemory.
             menu.add(0, 1, 1, "🔍 Find hidden videos on the phone")
             menu.add(0, 2, 2, "📂 Add a folder…")
-            // 🎭 Not in a decoy session: it would show there are folders (and change them).
-            if (Prefs.privateFolders.isNotEmpty() && !Privacy.decoy) menu.add(0, 3, 3, "Forget the added folders")
+            if (addedFolders().isNotEmpty()) menu.add(0, 3, 3, "Forget the added folders")
             menu.add(0, 4, 4, "✂ Private clips")
             menu.add(0, 7, 4, "🎬 Private edits")
             menu.add(0, 9, 4, "📷 Pictures (${app.videobrowser.player.data.Privacy.shown(app.videobrowser.player.data.PrivatePictures.list(this@PrivateActivity)).size})")
             menu.add(0, 10, 4, "⬇ Private jobs (saving videos)")
             menu.add(0, 11, 4, "💾 Storage: space used, duplicates")
-            // 🎭 Not in a decoy session: there is nothing to send, and no key to show.
-            if (!Privacy.decoy) menu.add(0, 12, 4, "🖥 PC vault: key, send videos")
+            // 🎭 Under the decoy PIN: the "make a key" screen, as for a real area with no key yet.
+            menu.add(0, 12, 4, "🖥 PC vault: key, send videos")
             menu.add(0, 5, 5, "Change the PIN")
             menu.add(0, 6, 6, "🔒 Lock now")
             menu.add(0, 8, 8, "❓ Help")
@@ -272,7 +306,10 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                 when (it.itemId) {
                     1 -> findHidden()
                     2 -> addFolder()
-                    3 -> { Prefs.privateFolders = emptySet(); library.reload() }
+                    3 -> {
+                        if (Privacy.decoy) DecoyMemory.set(DECOY_FOLDERS, emptySet()) else { Prefs.privateFolders = emptySet() }
+                        library.reload()
+                    }
                     4 -> onClips()
                     7 -> startActivity(app.videobrowser.player.edits.EditsActivity.intent(this@PrivateActivity, private = true))
                     9 -> startActivity(PicturesActivity.intent(this@PrivateActivity))
@@ -324,9 +361,19 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     }
 
     private fun startPhoneSearch() {
-        Prefs.privateScanAll = true
+        // 🎭 A decoy session searches (finding nothing) without changing the real setting.
+        if (Privacy.decoy) DecoyMemory.set(DECOY_SEARCHED, true) else Prefs.privateScanAll = true
         reportNextScan = true
         Toast.makeText(this, "Looking for hidden videos…", Toast.LENGTH_SHORT).show()
-        library.reload()
+        reloadLibrary()
+    }
+
+    companion object {
+        /** 🎭 Folders added under the decoy PIN, for that session. */
+        internal val DECOY_FOLDERS = DecoyMemory.Slot<Set<String>>("privateFolders", { emptySet() })
+        /** 🎭 "Find hidden videos on the phone" tapped under the decoy PIN, for that session. */
+        internal val DECOY_SEARCHED = DecoyMemory.Slot("searchedPhone", { false })
+        /** How long the decoy session's search for hidden videos seems to take. */
+        internal const val DECOY_SCAN_MS = 900L
     }
 }
