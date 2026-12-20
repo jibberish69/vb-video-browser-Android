@@ -145,7 +145,10 @@ object Prefs {
     /** The stars a clip needs to show, while ★ ratings are on. */
     val clipMinStarsNow: Int get() = if (clipStars) clipMinStars else 0
 
-    /** ✂ The first time a video opens: set where it really starts and ends (its "Main part" clip). */
+    /**
+     * ✂ Was: the first time a video opened, the clip tools asked where it really starts and ends.
+     * They no longer ask by themselves (it's in their ⋮); kept so saved settings and backups still read.
+     */
     var askMainPart: Boolean
         get() = sp.getBoolean("askMainPart", true)
         set(v) = sp.edit().putBoolean("askMainPart", v).apply()

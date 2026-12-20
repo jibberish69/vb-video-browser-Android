@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("✂", "The clip tools open straight on marking: A, B and ★ Save clip are all in view, with the strip of pictures under them. ✂ Mark, ▤ Saved and 🧩 Build are at the bottom, and the top is one small row. The compact bar, and setting where a video really starts and ends (✂ Trim the video or keep its Main part), are in the clip tools' ⋮; it no longer asks by itself."),
         Line("📺", "Watch on a TV: Settings → 🖥 Desktop access lets VB TV on a Fire TV or Android TV (and soon the VB Desk app on a PC) stream your public videos and clips over home Wi-Fi. Off until you turn it on; pairing takes a one-time code; nothing private is sent."),
         Line("☁", "Nothing of VB Player's goes into Google's cloud backup any more. Keep your own backups with 💾 Save a backup."),
         Line("💾", "Save a backup works again: a timeline whose video was recorded as shorter than its parts no longer stops it (or the phone's own saving). It asks to unlock the private area so its records go in, reads the file back to check it, and says what it holds and what it leaves out."),

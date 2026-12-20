@@ -1174,8 +1174,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     /**
-     * ✂ The first time a video opens on its own: the clip tools ask where it really starts and
-     * ends (past the intro, before the credits), kept as its "Main part" clip.
+     * A video is ready: ⏭ Skip intro if its Main part is known; and for videos picked in the library
+     * to set their Main part one after another, the clip tools ask where it really starts and ends.
      */
     override fun onVideoReady(tile: VideoTile) {
         if (tile.mode == VideoTile.Mode.NORMAL) tile.ref?.let { r ->
@@ -1199,12 +1199,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             clipPanel.askMainPart()
             return
         }
-        if (!Prefs.askMainPart) return
-        if (r.isRemote || Prefs.mainPartAsked(r.key) || (tile.duration().takeIf { it > 1_000 } ?: r.durationMs) < MAIN_PART_MIN_MS) return
-        if (Store.clips(r.key).any { it.name == app.videobrowser.player.player.ClipNames.MAIN }) return
-        if (clipPanel.visibility == View.VISIBLE || editPanel.visibility == View.VISIBLE || kidsLock.locked) return
-        onClips(tile)
-        clipPanel.askMainPart()
+        // Otherwise never by itself: the clip tools open straight on marking A and B, and "where it
+        // really starts and ends" is in their ⋮ when wanted.
     }
 
     /** ✂ The next video picked to set its Main part (or done: back to the library). */
@@ -2587,8 +2583,6 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         private const val MAX_WALL_SKIPS = 200
         /** ⋯ ids for 🔐 Open in a trusted app (one per app). */
         private const val MORE_OPEN_IN = 50
-        /** ✂ Shorter videos aren't asked where they really start and end. */
-        internal const val MAIN_PART_MIN_MS = 60_000L
         // Clear of MORE_OPEN_IN's range (one id per installed companion app, up to 10).
         internal const val MORE_GRID = 70
         internal const val MORE_NIGHT = 71
