@@ -38,8 +38,12 @@ object Verifier {
 
     sealed interface Prepared {
         class Ready(val challenge: Challenge) : Prepared
-        /** It can't be asked: `changed` (the file changed in place), `unreadable`, or `mismatch` (the PC's copy isn't what was sent). */
-        class Failed(val why: String) : Prepared
+        /**
+         * It can't be asked: `changed` (a file changed in place: [changed] is its `fileId` in hex,
+         * so the caller knows which file of a segment needs a new id), `unreadable`, or
+         * `mismatch` (the PC's copy isn't what was sent).
+         */
+        class Failed(val why: String, val changed: String? = null) : Prepared
     }
 
     /**
@@ -51,7 +55,7 @@ object Verifier {
         val ranges = TransferMath.pickChallenges(source.size, random, source.aligned, count)
         val expected = ArrayList<String>()
         for (r in ranges) {
-            val b = (try { source.bytes(r) } catch (_: ChunkHashes.Changed) { return Prepared.Failed("changed") } catch (_: IOException) { null })
+            val b = (try { source.bytes(r) } catch (x: ChunkHashes.Changed) { return Prepared.Failed("changed", TransferMath.hex(x.id)) } catch (_: IOException) { null })
                 ?: return Prepared.Failed(if (source is Recorded) "mismatch" else "unreadable")
             if (b.size.toLong() != r.last - r.first + 1) return Prepared.Failed("unreadable")
             expected += TransferMath.challengeHash(nonce, b)

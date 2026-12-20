@@ -24,7 +24,8 @@ import java.security.SecureRandom
  * - `POST /v1/verify/{reqId}` (`{"sha256","ranges":[…]}`, at most 4 KiB): the PC's answer to a
  *   [challenge]. `204` when its whole hash and every range's hash are right; `409 conflict`
  *   otherwise. The `reqId` is checked before the body is read: unknown, used, run out or another
- *   device's is `404`, closed.
+ *   device's is `404`, closed. It lives [verifyMs] (60 s plus the file read at 50 MB/s), as the
+ *   PC reads the whole file again first.
  *
  * A file counts as stored and checked only when [State.stored] and [State.verified] both hold
  * (a segment the PC kept from an earlier night needs only [State.verified]). Every event about
@@ -72,6 +73,11 @@ class DeskSealed(
         val failure: String? = null,
         /** How many `stored` didn't match. */
         val tries: Int = 0,
+        /**
+         * With [failure] `changed`: the `fileId` (hex) of the file that changed in place (one of
+         * the segment's files, or the file itself), which gets a new `fileId` (§1.5.1).
+         */
+        val changed: String? = null,
     )
 
     private class Entry(val deviceId: String, val offer: Offer) {
@@ -127,20 +133,21 @@ class DeskSealed(
         val src = o.check ?: run { update(e) { it.copy(failure = "unreadable") }; return false }
         val nonce = ByteArray(16).also { random.nextBytes(it) }
         val c = when (val p = Verifier.prepare(src, whole, nonce, random, count)) {
-            is Verifier.Prepared.Failed -> { update(e) { it.copy(verified = false, failure = p.why) }; return false }
+            is Verifier.Prepared.Failed -> { update(e) { it.copy(verified = false, failure = p.why, changed = p.changed) }; return false }
             is Verifier.Prepared.Ready -> p.challenge
         }
         val reqId = DeskMath.b64u(ByteArray(16).also { random.nextBytes(it) })
+        val valid = verifyMs(o.size)
         synchronized(this) {
             if (offers[key(device.id, store, id)] !== e) return false
             sweep()
-            challenges[reqId] = Pending(reqId, device.id, device.fp, key(device.id, store, id), c, clock() + DeskUpload.VALID_MS)
+            challenges[reqId] = Pending(reqId, device.id, device.fp, key(device.id, store, id), c, clock() + valid)
         }
         val ranges = JSONArray()
         c.ranges.forEach { ranges.put(JSONArray().put(it.first).put(it.last)) }
         val body = JSONObject().put("reqId", reqId).put("fileId", id).put("store", store)
             .put("nonce", DeskMath.b64u(nonce)).put("ranges", ranges)
-        if (events.post(device, "verify", body, o.kind, DeskUpload.VALID_MS, key = "verify:$reqId") < 0) {
+        if (events.post(device, "verify", body, o.kind, valid, key = "verify:$reqId") < 0) {
             synchronized(this) { challenges.remove(reqId) }
             return false
         }
@@ -192,7 +199,7 @@ class DeskSealed(
             if (stopped) return -1
             return try { f() } catch (x: ChunkHashes.Changed) {
                 stopped = true
-                update(e) { it.copy(stored = false, verified = false, failure = "changed") }
+                update(e) { it.copy(stored = false, verified = false, failure = "changed", changed = TransferMath.hex(x.id)) }
                 -1
             }
         }
@@ -224,7 +231,7 @@ class DeskSealed(
             // Both compared, whatever the first gives.
             val ok = TransferMath.sameHex(sha, whole) and (size == e.offer.size)
             if (ok) {
-                update(e) { it.copy(stored = true, failure = null) }
+                update(e) { it.copy(stored = true, failure = null, changed = null) }
                 return call.json(200, JSONObject().put("ok", true))
             }
             update(e) { val t = it.tries + 1; it.copy(stored = false, verified = false, tries = t, failure = if (t >= MAX_TRIES) "failed" else it.failure) }
@@ -276,7 +283,7 @@ class DeskSealed(
             val e = synchronized(this@DeskSealed) { offers[p.key] }
             if (e == null) return call.notFound()
             if (!ok) { failed(p); return call.error(409, "conflict") }
-            update(e) { it.copy(verified = true, failure = null) }
+            update(e) { it.copy(verified = true, failure = null, changed = null) }
             return call.send(204)
         }
     }
@@ -293,6 +300,16 @@ class DeskSealed(
         val STORES = setOf("backup", "offload")
         /** How many `stored` may fail before the file fails for the night. */
         const val MAX_TRIES = 3
+        /** The slowest disk read a challenge allows for (50 MB/s), in bytes per millisecond. */
+        const val READ_BYTES_PER_MS = 50_000L
+
+        /**
+         * How long a `verify` event and its `reqId` live for a file of [size] bytes: the PC must
+         * read the whole file again from its disk for its `sha256` before it answers, so 60 s
+         * ([DeskUpload.VALID_MS]) plus that read at 50 MB/s. A 256 MiB segment gets about 65 s;
+         * a 10 GB public offload about 4 minutes 20 s.
+         */
+        fun verifyMs(size: Long): Long = DeskUpload.VALID_MS + maxOf(0L, size) / READ_BYTES_PER_MS
 
         /** The phone's one, for the registry (docs/ROADMAP-5.md §1.1). */
         val shared: DeskSealed by lazy { DeskSealed(DeskEvents.shared) }

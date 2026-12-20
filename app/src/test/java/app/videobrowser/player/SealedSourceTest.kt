@@ -3,6 +3,7 @@ package app.videobrowser.player
 import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.transfer.ChunkHashes
 import app.videobrowser.player.transfer.SealedSource
+import app.videobrowser.player.transfer.Verifier
 import app.videobrowser.player.transfer.core.PackMath
 import app.videobrowser.player.transfer.core.TransferMath
 import org.junit.Assert.assertArrayEquals
@@ -15,6 +16,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Random
@@ -187,11 +189,120 @@ class SealedSourceTest {
         assertFalse(key.all { it == 0.toByte() })
     }
 
-    @Test fun relayedCiphertextIsPassedOnUnchanged() {
-        val raw = bytes(3 * mib + 11, 10)
-        val id = fid(11)
-        val src = SealedSource(id, raw.size.toLong(), listOf(SealedSource.Stretch.Raw(0, raw.size.toLong(), 0) { from -> ByteArrayInputStream(raw, from.toInt(), raw.size - from.toInt()) }), { key.copyOf() }, hashes())
-        assertArrayEquals(raw, src.open(0).all())
-        assertArrayEquals(raw.copyOfRange(2 * mib, raw.size), src.open(2L * mib).all())
+    /** A segment the PC holds from an earlier night, with its slices recorded as they went. */
+    private fun sentBefore(h: ChunkHashes, id: ByteArray, b: ByteArray) {
+        val log = h.log(id)
+        for (i in 0 until TransferMath.slices(b.size.toLong())) {
+            val r = TransferMath.slice(i, b.size.toLong())
+            assertTrue(log.recordSlice(i, TransferMath.sliceHash(b, r.first.toInt(), (r.last - r.first + 1).toInt())))
+        }
+    }
+
+    private fun drain(s: InputStream, out: ByteArrayOutputStream): Throwable? = runCatching {
+        s.use { val b = ByteArray(64 * 1024); while (true) { val n = it.read(b); if (n < 0) break; out.write(b, 0, n) } }
+    }.exceptionOrNull()
+
+    @Test fun relayedCiphertextIsCheckedAgainstWhatWasSentAndPassedOnUnchanged() {
+        val h = hashes()
+        val old = bytes(5 * mib + 11, 10)
+        val oldId = fid(13)
+        sentBefore(h, oldId, old)
+        // What the PC sends when asked: its copy of the old segment.
+        val pc = old.copyOf()
+        val opened = ArrayList<Long>()
+        val rawOffset = mib + 1000L
+        val n = 3L * mib + 5
+        fun relay(id: ByteArray, from: ByteArray = oldId) = SealedSource(id, n, listOf(SealedSource.Stretch.Raw(0, n, from, old.size.toLong(), rawOffset) { at ->
+            opened += at; ByteArrayInputStream(pc, at.toInt(), pc.size - at.toInt())
+        }), { key.copyOf() }, h)
+        val want = old.copyOfRange(rawOffset.toInt(), (rawOffset + n).toInt())
+        assertArrayEquals(want, relay(fid(14)).open(0).all())
+        assertArrayEquals(want.copyOfRange(2 * mib, want.size), relay(fid(14)).open(2L * mib).all())
+        assertTrue("whole slices of the source only: $opened", opened.all { it % mib == 0L })
+        // A byte rotted in slice 3 of the PC's copy: nothing of that slice is passed on.
+        pc[3 * mib + 7] = (pc[3 * mib + 7].toInt() xor 1).toByte()
+        val out = ByteArrayOutputStream()
+        val e = drain(relay(fid(15)).open(0), out)
+        assertTrue("stopped: $e", e is IOException)
+        assertTrue("${out.size()} bytes went", rawOffset + out.size() <= 3L * mib)
+        assertArrayEquals(want.copyOf(out.size()), out.toByteArray())
+        assertNull("never counted as sent", relay(fid(15)).sentSha())
+        // A source with nothing recorded is never relayed.
+        val none = ByteArrayOutputStream()
+        assertTrue(drain(relay(fid(16), from = fid(17)).open(0), none) is IOException)
+        assertEquals(0, none.size())
+    }
+
+    /** One video across the two segments PackMath lays it out in; each with the bytes it must be. */
+    private fun spanning(v: Video, segBytes: Long, h: ChunkHashes, sealer: SealedSource.Sealer): List<Pair<SealedSource, ByteArray>> {
+        val f = v.file()
+        val ids = ArrayDeque(listOf(fid(90), fid(91)))
+        val p = PackMath.pack(listOf(PackMath.Item(f.idHex, f.size)), { TransferMath.hex(ids.removeFirst()) }, segBytes)
+        assertEquals(2, p.segments.size)
+        val sealedFile = v.sealed(key)
+        return p.segments.map { seg ->
+            val segId = TransferMath.unhex(seg.segId)!!
+            val want = ByteArray(segBytes.toInt())
+            PackMath.layout(seg.segId, p.pieces, segBytes).forEach { s ->
+                val b = if (s.fileId == null) PackMath.padding(PackMath.padKey(key, segId), s.offset, s.length.toInt())
+                    else sealedFile.copyOfRange(s.fileOffset.toInt(), (s.fileOffset + s.length).toInt())
+                System.arraycopy(b, 0, want, s.offset.toInt(), b.size)
+            }
+            SealedSource.segment(segId, p.pieces, mapOf(f.idHex to f), { key.copyOf() }, h, sealer, segBytes) to want
+        }
+    }
+
+    @Test fun aFileAcrossTwoSegmentsGoesInAnyOrderOnceRecordedAtPlanTime() {
+        val v = Video(fid(12), bytes(3 * mib + 500, 12))
+        val segBytes = 2L * mib
+        // Not recorded first: the second segment starts past what is recorded, so it can't go first.
+        val (late, _) = spanning(v, segBytes, ChunkHashes(tmp.newFolder(), ByteArray(32) { 9 }), SealedSource.Sealer.Vault)[1]
+        assertTrue(runCatching { late.open(0).all() }.exceptionOrNull() is ChunkHashes.Changed)
+        // Recorded when its fileId was minted: any order, resumed, at once, and checked.
+        val h = ChunkHashes(tmp.newFolder(), ByteArray(32) { 9 })
+        val watch = Watching()
+        val segs = spanning(v, segBytes, h, watch)
+        v.file().recordAll(h)
+        assertEquals("recording seals nothing", 0, watch.chunks)
+        assertEquals(TransferMath.sealedRange(v.plain.size.toLong(), v.meta.size + 16).chunks, h.log(v.id).plainCount)
+        val (a, wantA) = segs[0]
+        val (b, wantB) = segs[1]
+        assertArrayEquals(wantB, b.open(0).all())
+        val partA = ByteArray(mib + 10)
+        a.open(0).use { s -> var got = 0; while (got < partA.size) got += s.read(partA, got, partA.size - got) }
+        assertArrayEquals(wantB.copyOfRange(mib, wantB.size), b.open(mib.toLong()).all())
+        assertArrayEquals(wantA.copyOfRange(mib, wantA.size), a.open(mib.toLong()).all())
+        assertArrayEquals(wantA, a.open(0).all())
+        for ((s, want) in segs) {
+            assertEquals(TransferPc.listHash(want), s.sentSha())
+            val p = Verifier.prepare(Verifier.sealed(s), s.sentSha()!!, ByteArray(16) { 1 }, Random(5))
+            assertTrue("$p", p is Verifier.Prepared.Ready)
+            val c = (p as Verifier.Prepared.Ready).challenge
+            val answers = c.ranges.map { r -> TransferMath.challengeHash(c.nonce, want, r.first.toInt(), (r.last - r.first + 1).toInt()) }
+            assertTrue(Verifier.check(c, TransferPc.listHash(want), answers))
+        }
+        assertEquals("no (key, nonce) ever sealed two plaintexts", 0, watch.clashes)
+        // Joined, the two hold the video, which opens with K.
+        val out = ByteArrayOutputStream()
+        VaultCrypto.open(key, ByteArrayInputStream((wantA + wantB).copyOf(v.file().size.toInt())), out)
+        assertArrayEquals(v.plain, out.toByteArray())
+        // Recorded again: compared only. Changed since: refused, and nothing of it is sealed.
+        v.file().recordAll(h)
+        val orig = v.plain
+        v.plain = orig.copyOf().also { it[3 * mib + 1] = (it[3 * mib + 1].toInt() xor 1).toByte() }
+        assertEquals(3L, (runCatching { v.file().recordAll(h) }.exceptionOrNull() as ChunkHashes.Changed).chunk)
+        assertTrue(runCatching { b.open(0, record = false).all() }.exceptionOrNull() is ChunkHashes.Changed)
+        v.plain = orig.copyOf(orig.size - 1)
+        assertTrue("shorter than it was", runCatching { SealedSource.SealedFile(v.id, v.meta, orig.size.toLong()) { ByteArrayInputStream(v.plain) }.recordAll(h) }.exceptionOrNull() is ChunkHashes.Changed)
+        assertEquals(0, watch.clashes)
+    }
+
+    @Test fun recordingAFileAtPlanTimeSyncsOnce() {
+        val h = hashes()
+        val v = Video(fid(18), bytes(5 * mib, 18))
+        val before = h.syncs
+        v.file().recordAll(h)
+        assertEquals(1L, h.syncs - before)
+        assertEquals(5L, ChunkHashes(tmp.root, ByteArray(32) { 9 }).log(v.id).plainCount)
     }
 }

@@ -22,7 +22,9 @@ import java.security.SecureRandom
  * - A PC that can't send posts no body with `X-VB-Error: missing` or `io`: `204`, and that fetch
  *   fails with that reason.
  * - A private fetch lives only while the scope it was asked under is REAL: when that scope ends
- *   its `fetch` event goes, its reader is let go, and its `reqId` gets 404.
+ *   its `fetch` event goes, its reader is let go, and its `reqId` gets 404. A body already on its
+ *   way stops too: the reader's next read throws (or it is never handed out), and the PC gets
+ *   `409 conflict`.
  *
  * Its cap is over 4 KiB (8 MiB, [TransferMath.CHUNK_REQ]) because it carries file bytes; it reads
  * them as a stream, never into one array. Nothing about a fetch is logged.
@@ -76,6 +78,8 @@ class DeskUpload(
         fun take(ms: Long): InputStream? {
             val s = relay.take(ms)
             if (s == null && failure == null) failure = "timeout"
+            // Failed while the body was offered but not yet taken (its scope ended): never handed out.
+            if (s != null && failure != null) { relay.giveUp(); return null }
             return s
         }
 
@@ -86,10 +90,16 @@ class DeskUpload(
     }
 
     private val pending = HashMap<String, Fetch>()
+    /** Private fetches whose body is coming now (used, so no longer [pending]); under `pending`'s lock. */
+    private val inFlight = HashSet<Fetch>()
 
     init {
-        // A scope that ends takes its private fetches with it.
-        events.scopeEnded += { fp -> drop { it.kind == DeskEvents.Kind.PRIVATE && it.fp == fp }.forEach { it.fail("gone") } }
+        // A scope that ends takes its private fetches with it, those whose body is on its way too.
+        events.scopeEnded += { fp ->
+            val mine = { f: Fetch -> f.kind == DeskEvents.Kind.PRIVATE && f.fp == fp }
+            val streaming = synchronized(pending) { inFlight.filter(mine) }
+            (drop(mine) + streaming).forEach { it.fail("gone") }
+        }
     }
 
     private fun drop(which: (Fetch) -> Boolean): List<Fetch> = synchronized(pending) {
@@ -149,15 +159,21 @@ class DeskUpload(
         return f
     }
 
-    /** Used now: no second body for it. False when another call took it first. */
-    private fun use(f: Fetch): Boolean = synchronized(pending) { pending.remove(f.reqId) === f }
+    /** Used now: no second body for it (a private one is [inFlight] until [settled]). False when another call took it first. */
+    private fun use(f: Fetch): Boolean = synchronized(pending) {
+        val mine = pending.remove(f.reqId) === f
+        if (mine && f.kind == DeskEvents.Kind.PRIVATE) inFlight += f
+        mine
+    }
+
+    private fun settled(f: Fetch) { synchronized(pending) { inFlight.remove(f) } }
 
     private fun unknown(call: DeskCall): Boolean { call.closeAfter(); call.notFound(); return false }
 
     override fun tooLarge(call: DeskCall): Boolean {
         events.attach(call.scopes)
         val f = valid(call, call.path.removePrefix(PREFIX)) ?: return unknown(call)
-        if (use(f)) f.fail("bad")
+        if (use(f)) { settled(f); f.fail("bad") }
         call.closeAfter()
         call.error(413, "too_large")
         return false
@@ -168,6 +184,11 @@ class DeskUpload(
         // Checked from the headers alone: nothing of the body is read for an id that isn't valid.
         val f = valid(call, call.path.removePrefix(PREFIX)) ?: return unknown(call)
         if (!use(f)) return unknown(call)
+        try { return relay(call, f) } finally { settled(f) }
+    }
+
+    /** The body of [f], used now, checked and handed to its reader. */
+    private fun relay(call: DeskCall, f: Fetch): Boolean {
         val n = call.contentLength
         call.header("X-VB-Error")?.let { why ->
             if (n != 0L) { f.fail("bad"); call.closeAfter(); call.error(400, "bad_request"); return false }
@@ -189,6 +210,8 @@ class DeskUpload(
 
     /** How many fetches wait for a body now (tests). */
     internal val waiting: Int get() = synchronized(pending) { pending.size }
+    /** How many private bodies are on their way now (tests). */
+    internal val streaming: Int get() = synchronized(pending) { inFlight.size }
 
     companion object {
         const val PREFIX = "/v1/put/"

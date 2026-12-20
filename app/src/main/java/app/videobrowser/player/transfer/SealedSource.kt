@@ -17,6 +17,12 @@ import java.security.MessageDigest
  * (§1.5.1): a file changed in place stops the stream before any byte of the changed chunk goes out
  * ([ChunkHashes.Changed]). As the bytes go, each 1 MiB slice of the output is recorded too, so
  * [sentSha] is known once all of it has gone once, whatever resumes it took.
+ *
+ * A video bigger than what is left of a segment spans several (§1.5.2), and the PC may pull them
+ * in any order, at once, or again. A chunk can only be checked against a record that holds it, so
+ * whoever mints a fresh `fileId` records the whole file first ([SealedFile.recordAll]), before any
+ * of its bytes are sealed; every seal after that, from any segment, only compares. A chunk past
+ * what is recorded is still refused ([ChunkHashes.Changed]): that is a record that was lost.
  */
 class SealedSource(
     /** What it is served as: a `segId`, or the `fileId` of a single sealed file. */
@@ -45,6 +51,32 @@ class SealedSource(
         /** Its whole `.vbv` size. */
         val size: Long get() = range.total
         val idHex: String get() = TransferMath.hex(fileId)
+
+        /**
+         * Records the hash of its meta and of every plain chunk, in order, reading the plaintext
+         * once from the start: done when its `fileId` is minted (at plan time), before any of
+         * its bytes are sealed, so any segment holding any part of it can be served first. Chunks
+         * recorded already are compared, so it may be called again. All of it is on the disk
+         * before this returns. Throws [ChunkHashes.Changed] when the plaintext isn't what was
+         * recorded or isn't [plainSize] bytes long (then the file needs a new `fileId`), and
+         * [IOException] when it can't be read or the record can't be written.
+         */
+        fun recordAll(hashes: ChunkHashes) {
+            val log = hashes.log(fileId)
+            log.checkMeta(sha(meta, meta.size), sync = false)
+            val buf = ByteArray(TransferMath.VBV_CHUNK)
+            openPlain(0).use { p ->
+                for (i in 0 until range.chunks) {
+                    val n = range.plainLen(i)
+                    var got = 0
+                    while (got < n) { val r = p.read(buf, got, n - got); if (r < 0) break; got += r }
+                    if (got < n) throw ChunkHashes.Changed(fileId, i)
+                    if (range.last(i) && p.read() >= 0) throw ChunkHashes.Changed(fileId, i)
+                    log.checkPlain(i, sha(buf, n), sync = false)
+                }
+            }
+            log.sync()
+        }
     }
 
     sealed class Stretch(val offset: Long, val length: Long) {
@@ -52,8 +84,18 @@ class SealedSource(
         class Vbv(offset: Long, length: Long, val file: SealedFile, val fileOffset: Long) : Stretch(offset, length)
         /** Padding made with the segment's pad key. */
         class Pad(offset: Long, length: Long) : Stretch(offset, length)
-        /** Ciphertext the phone only relays (an offloaded file being re-packed): [open] gives it from [rawOffset] + n. */
-        class Raw(offset: Long, length: Long, val rawOffset: Long, val open: (from: Long) -> InputStream) : Stretch(offset, length)
+        /**
+         * Ciphertext the phone only relays (an offloaded file being re-packed): bytes [rawOffset]
+         * on of what was sent before as [source] (a `segId` or `fileId`, [sourceSize] bytes),
+         * which only the PC holds now. [open] gives that from a 1 MiB boundary on. Each whole
+         * slice is checked against the slice hash recorded when [source] went
+         * ([ChunkHashes.Log.slice]) before any byte of it is handed on, so a copy that rotted, or
+         * a PC that lies, can't pass its bytes into a new segment ([IOException] stops it).
+         */
+        class Raw(offset: Long, length: Long, val source: ByteArray, val sourceSize: Long, val rawOffset: Long,
+                  val open: (from: Long) -> InputStream) : Stretch(offset, length) {
+            init { require(source.size == 16 && rawOffset >= 0 && rawOffset + length <= sourceSize) { "a stretch inside its source" } }
+        }
     }
 
     /** How sealing is done (a test swaps in one that watches every nonce). */
@@ -89,7 +131,10 @@ class SealedSource(
         private var pos = 0
         private var cursor: VbvCursor? = null
         private var rawIn: InputStream? = null
+        private var rawFrom: Stretch.Raw? = null
         private var rawAt = -1L
+        private var rawIndex = -1L
+        private var rawBytes = ByteArray(0)
         private var closed = false
         private val log = hashes.log(id)
         private val hasher = if (record) TransferMath.SliceHasher(start / TransferMath.SLICE) { i, h ->
@@ -126,13 +171,10 @@ class SealedSource(
                 is Stretch.Pad -> PackMath.padding(padKey ?: PackMath.padKey(key, id).also { padKey = it }, at, minOf(left, PIECE).toInt())
                 is Stretch.Raw -> {
                     val want = s.rawOffset + inStretch
-                    if (rawIn == null || rawAt != want) { runCatching { rawIn?.close() }; rawIn = s.open(want); rawAt = want }
-                    val n = minOf(left, PIECE).toInt()
-                    val r = ByteArray(n)
-                    var got = 0
-                    while (got < n) { val k = rawIn!!.read(r, got, n - got); if (k < 0) throw IOException("cut short"); got += k }
-                    rawAt += n
-                    r
+                    val i = TransferMath.sliceOf(want)
+                    val slice = rawSlice(s, i)
+                    val from = (want - i * TransferMath.SLICE).toInt()
+                    slice.copyOfRange(from, from + minOf(left, (slice.size - from).toLong()).toInt())
                 }
                 is Stretch.Vbv -> {
                     val fo = s.fileOffset + inStretch
@@ -148,6 +190,30 @@ class SealedSource(
             at += next.size
             if (s is Stretch.Vbv && at == s.offset + s.length) { cursor?.close(); cursor = null }
             return true
+        }
+
+        /** Slice [i] of [s]'s source, read whole from the PC and checked against its recorded hash. */
+        private fun rawSlice(s: Stretch.Raw, i: Long): ByteArray {
+            if (rawFrom === s && rawIndex == i) return rawBytes
+            val r = TransferMath.slice(i, s.sourceSize)
+            val n = (r.last - r.first + 1).toInt()
+            if (rawIn == null || rawFrom !== s || rawAt != r.first) {
+                runCatching { rawIn?.close() }
+                rawIn = null
+                rawIn = s.open(r.first); rawFrom = s; rawAt = r.first
+            }
+            rawIndex = -1
+            val b = ByteArray(n)
+            var got = 0
+            while (got < n) { val k = rawIn!!.read(b, got, n - got); if (k < 0) throw IOException("cut short"); got += k }
+            rawAt += n
+            val log = hashes.log(s.source)
+            val recorded = if (log.damaged) null else log.slice(i)
+            if (recorded == null || !MessageDigest.isEqual(recorded, TransferMath.sliceHash(b))) {
+                throw IOException("slice $i of the relayed source isn't what was sent")
+            }
+            rawIndex = i; rawBytes = b
+            return b
         }
 
         override fun close() {
@@ -204,7 +270,7 @@ class SealedSource(
     }
 
     companion object {
-        /** How much padding or relayed ciphertext is made at a time. */
+        /** How much padding is made at a time. */
         private const val PIECE = 256L * 1024
 
         private fun sha(b: ByteArray, n: Int): ByteArray = MessageDigest.getInstance("SHA-256").apply { update(b, 0, n) }.digest()

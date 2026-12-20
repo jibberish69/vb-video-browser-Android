@@ -23,6 +23,7 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.util.Random
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 🔎 The check before anything counts as stored (docs/ROADMAP-5.md §1.5): `stored`, then a
@@ -34,9 +35,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 class VerifyTest {
     @get:Rule val tmp = TemporaryFolder()
     private lateinit var rig: DeskRig
-    private val events = DeskEvents().apply { waitMs = 1000 }
+    private val now = AtomicLong(7_000_000)
+    private val events = DeskEvents(clock = { now.get() }).apply { waitMs = 1000 }
     private val upload = DeskUpload(events)
-    private val sealed = DeskSealed(events)
+    private val sealed = DeskSealed(events, clock = { now.get() })
     private val key = ByteArray(32) { (it * 5 + 2).toByte() }
     private val mib = TransferMath.SLICE.toInt()
     private val segBytes = 3L * mib
@@ -162,17 +164,58 @@ class VerifyTest {
 
     @Test fun aChallengeOfAFileChangedInPlaceIsNeverAsked() {
         start()
-        val id = ByteArray(16) { (it + 3).toByte() }
-        var plain = ByteArray(2 * mib).also { Random(2).nextBytes(it) }
-        val f = SealedSource.SealedFile(id, "{}".toByteArray(), plain.size.toLong()) { from -> ByteArrayInputStream(plain, from.toInt(), plain.size - from.toInt()) }
-        val src = SealedSource.single(f, { key.copyOf() }, hashes)
+        // A segment of two files; only the second changes.
+        fun file(seed: Int, n: Int, plain: () -> ByteArray) = SealedSource.SealedFile(ByteArray(16) { (it + seed).toByte() }, "{}".toByteArray(), n.toLong()) { from ->
+            val p = plain(); ByteArrayInputStream(p, from.toInt(), p.size - from.toInt())
+        }
+        val one = ByteArray(300_000).also { Random(5).nextBytes(it) }
+        var two = ByteArray(2 * mib - 100_000).also { Random(2).nextBytes(it) }
+        val f1 = file(30, one.size) { one }
+        val f2 = file(3, two.size) { two }
+        val segId = ByteArray(16) { (it + 88).toByte() }
+        val p = PackMath.pack(listOf(PackMath.Item(f1.idHex, f1.size), PackMath.Item(f2.idHex, f2.size)), { TransferMath.hex(segId) }, segBytes)
+        val src = SealedSource.segment(segId, p.pieces, mapOf(f1.idHex to f1, f2.idHex to f2), { key.copyOf() }, hashes, segment = segBytes)
         val o = DeskSealed.Offer(src.idHex, "backup", src.size, source = src)
         sealed.offer(rig.device(), o)
         rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup")
-        plain = plain.copyOf().also { it[10] = 1 }
+        two = two.copyOf().also { it[10] = (it[10].toInt() xor 1).toByte() }
         assertFalse(sealed.challenge(rig.device(), "backup", o.id))
         assertEquals("changed", state(o).failure)
+        assertEquals("the file that changed, not the segment", f2.idHex, state(o).changed)
         assertTrue("nothing was asked", TransferPc(rig).events().isEmpty())
+    }
+
+    @Test fun aBigPublicFilesVerifyIdLivesLongEnoughToReadItAllAgain() {
+        start()
+        // 10 GB on the PC: read again at 50 MB/s that is over 3 minutes, far past 60 s.
+        val size = 10_000_000_000L
+        fun at(pos: Long) = ((pos * 2654435761L) ushr 13).toByte()
+        val read = { pos: Long, len: Int -> ByteArray(len) { at(pos + it) } }
+        val sha = "ab".repeat(32)
+        val id = "f".repeat(32)
+        sealed.offer(rig.device(), DeskSealed.Offer(id, "offload", size, sha256 = sha, check = Verifier.plain(size, read)))
+        val ttl = DeskSealed.verifyMs(size)
+        assertEquals(DeskUpload.VALID_MS + size / 50_000, ttl)
+        assertEquals("a small file keeps 60 s", DeskUpload.VALID_MS, DeskSealed.verifyMs(4096))
+        val pc = TransferPc(rig)
+        fun answer(ev: JSONObject): JSONObject {
+            val nonce = java.util.Base64.getUrlDecoder().decode(ev.getString("nonce"))
+            val r = ev.getJSONArray("ranges")
+            val hashes = JSONArray()
+            for (i in 0 until r.length()) { val a = r.getJSONArray(i).getLong(0); val b = r.getJSONArray(i).getLong(1); hashes.put(TransferMath.challengeHash(nonce, read(a, (b - a + 1).toInt()))) }
+            return JSONObject().put("sha256", sha).put("ranges", hashes)
+        }
+        assertTrue(sealed.challenge(rig.device(), "offload", id))
+        // The PC took minutes to read it all: the event and its reqId are both still there.
+        now.addAndGet(ttl - 5_000)
+        val ev = pc.next("verify")
+        assertEquals(204, pc.verify(ev.getString("reqId"), answer(ev)).code)
+        assertTrue(sealed.state(rig.device().id, "offload", id)!!.verified)
+        // It does run out.
+        assertTrue(sealed.challenge(rig.device(), "offload", id))
+        val ev2 = pc.next("verify")
+        now.addAndGet(ttl)
+        assertEquals(404, pc.verify(ev2.getString("reqId"), answer(ev2)).code)
     }
 
     @Test fun aPlainFileIsCheckedAtAnyOffsetAndItsEventIsPublic() {

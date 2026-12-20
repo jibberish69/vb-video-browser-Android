@@ -27,13 +27,19 @@ import javax.crypto.spec.SecretKeySpec
  * wrapped by the Keystore), with a random nonce of its own. An entry is written before the bytes
  * it records leave the phone. A torn last entry (the phone died while writing it) is left out; any
  * other entry that doesn't open makes the record [Log.damaged], which the caller treats as "this
- * file changed" (a new `fileId`), never as "seal again under the same id".
+ * file changed" (a new `fileId`), never as "seal again under the same id". Plain-chunk and meta
+ * entries are synced to the disk before the call that makes them returns, so no power cut can
+ * lose one whose chunk was already sealed and sent; slice entries are synced now and then, as a
+ * lost one only makes a resume past it fail (the PC then pulls again from 0).
  *
  * Plain Java I/O and crypto: tested on the computer.
  */
 class ChunkHashes(private val dir: File, dk: ByteArray, private val random: SecureRandom = SecureRandom()) {
     private val dk = dk.copyOf()
     private val logs = HashMap<String, Log>()
+    /** How many times a record was synced to the disk (tests). */
+    @Volatile internal var syncs = 0L
+        private set
 
     init { require(dk.size == 32) { "Dk is 32 bytes" } }
 
@@ -79,31 +85,42 @@ class ChunkHashes(private val dir: File, dk: ByteArray, private val random: Secu
 
         /**
          * Plain chunk [i] of the file hashes to [hash]. The next chunk after those recorded is
-         * recorded (and on disk before this returns); one recorded already must match. Throws
-         * [Changed] on a mismatch, for a chunk past the next one (nothing recorded to compare
-         * with), and for a damaged record.
+         * recorded (and synced to the disk before this returns); one recorded already must match.
+         * Throws [Changed] on a mismatch, for a chunk past the next one (nothing recorded to
+         * compare with), and for a damaged record; [java.io.IOException] when the entry can't be
+         * written and synced.
+         *
+         * [sync] false leaves the sync to a later [sync] call: only for a record made before any
+         * byte it covers is sealed to go anywhere (`SealedSource.SealedFile.recordAll`).
          */
-        fun checkPlain(i: Long, hash: ByteArray) = synchronized(this) {
+        fun checkPlain(i: Long, hash: ByteArray, sync: Boolean = true) = synchronized(this) {
             require(hash.size == 32)
             if (damaged) throw Changed(id, i)
             when {
                 i < plain.size -> if (!MessageDigest.isEqual(plain[i.toInt()], hash)) throw Changed(id, i)
-                i == plain.size.toLong() -> { append(KIND_PLAIN, i, hash); plain += hash.copyOf() }
+                i == plain.size.toLong() -> { append(KIND_PLAIN, i, hash, sync); plain += hash.copyOf() }
                 else -> throw Changed(id, i)
             }
         }
 
         /**
          * The file's plain meta hashes to [hash]: recorded the first time, compared after (the
-         * meta is sealed under its own nonce, so it too may never change under one id). Throws
-         * [Changed] (chunk -1) on a mismatch or a damaged record.
+         * meta is sealed under its own nonce, so it too may never change under one id), and
+         * synced like a plain chunk's. Throws [Changed] (chunk -1) on a mismatch or a damaged
+         * record. [sync] as for [checkPlain].
          */
-        fun checkMeta(hash: ByteArray) = synchronized(this) {
+        fun checkMeta(hash: ByteArray, sync: Boolean = true) = synchronized(this) {
             require(hash.size == 32)
             if (damaged) throw Changed(id, -1)
             val m = meta
-            if (m == null) { append(KIND_META, 0, hash); meta = hash.copyOf() }
+            if (m == null) { append(KIND_META, 0, hash, sync); meta = hash.copyOf() }
             else if (!MessageDigest.isEqual(m, hash)) throw Changed(id, -1)
+        }
+
+        /** Everything written so far, synced to the disk (after [checkPlain] or [checkMeta] with `sync = false`). */
+        fun sync() = synchronized(this) {
+            val f = file(id)
+            if (f.exists()) FileOutputStream(f, true).use { o -> o.fd.sync(); syncs++ }
         }
 
         /**
@@ -161,7 +178,11 @@ class ChunkHashes(private val dir: File, dk: ByteArray, private val random: Secu
             Triple(kind, index, hash)
         }.getOrNull()
 
-        private fun append(kind: Int, index: Long, hash: ByteArray) {
+        /**
+         * Adds one entry. [sync]: on the disk before this returns (a failed sync throws). Without
+         * it, slice entries are still synced now and then (and at the start).
+         */
+        private fun append(kind: Int, index: Long, hash: ByteArray, sync: Boolean = false) {
             val nonce = ByteArray(NONCE).also { random.nextBytes(it) }
             val p = ByteBuffer.allocate(PLAIN).put(kind.toByte()).putLong(index).put(hash).array()
             val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -174,8 +195,10 @@ class ChunkHashes(private val dir: File, dk: ByteArray, private val random: Secu
                 o.write(entry)
                 o.flush()
                 appended++
-                // To the disk now and then (and at the start): a process that dies keeps every entry written.
-                if (appended % SYNC_EVERY == 1) runCatching { o.fd.sync() }
+                // flush() hands it to the kernel, so a process that dies keeps it. A plain or meta
+                // entry must also outlive a power cut, as the chunk it records may go out next.
+                if (sync) { o.fd.sync(); syncs++ }
+                else if (kind == KIND_SLICE && appended % SYNC_EVERY == 1) runCatching { o.fd.sync(); syncs++ }
             }
         }
     }

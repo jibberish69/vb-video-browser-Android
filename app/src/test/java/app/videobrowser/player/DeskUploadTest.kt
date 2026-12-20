@@ -17,6 +17,10 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -198,6 +202,58 @@ class DeskUploadTest {
         // A new REAL scope doesn't bring it back.
         TransferPc.openScope(rig, PinKind.REAL)
         assertEquals(404, pc.put(f.reqId, bytes(10), 10).code)
+    }
+
+    @Test fun aPrivateBodyOnItsWayStopsWhenItsScopeEnds() {
+        start()
+        upload.stallMs = 20_000
+        val d = rig.device()
+        TransferPc.openScope(rig, PinKind.REAL)
+        val f = upload.fetch(d, file, 0, 99_999, "render", DeskEvents.Kind.PRIVATE)!!
+        val readSome = CountDownLatch(1)
+        val readMore = CountDownLatch(1)
+        val after = AtomicReference<Throwable?>()
+        val reader = Thread {
+            val s = f.take(10_000)!!
+            val b = ByteArray(1000)
+            var got = 0
+            while (got < b.size) got += s.read(b, got, b.size - got)
+            readSome.countDown()
+            readMore.await()
+            after.set(runCatching { s.read(ByteArray(1000)) }.exceptionOrNull())
+        }.apply { start() }
+        val code = AtomicInteger()
+        val sender = Thread { code.set(TransferPc(rig).put(f.reqId, bytes(100_000), 100_000).code) }.apply { start() }
+        assertTrue(readSome.await(10, TimeUnit.SECONDS))
+        assertEquals(1, upload.streaming)
+        rig.scopes.end(d.fp, EndReason.IDLE)
+        sender.join(5000)
+        assertFalse("answered at once, not after a stall", sender.isAlive)
+        assertEquals(409, code.get())
+        assertEquals("gone", f.failure)
+        readMore.countDown()
+        reader.join(5000)
+        assertTrue("the reader's next read fails: ${after.get()}", after.get() is IOException)
+        assertFalse(f.done())
+        assertEquals(0, upload.streaming)
+    }
+
+    @Test fun aPrivateBodyNotYetTakenWhenItsScopeEndsIsNeverHandedOut() {
+        start()
+        val d = rig.device()
+        TransferPc.openScope(rig, PinKind.REAL)
+        val f = upload.fetch(d, file, 0, 9, "render", DeskEvents.Kind.PRIVATE)!!
+        val code = AtomicInteger()
+        val sender = Thread { code.set(TransferPc(rig).put(f.reqId, bytes(10), 10).code) }.apply { start() }
+        val until = System.nanoTime() + 10_000_000_000
+        while (f.relay.open && System.nanoTime() < until) Thread.sleep(10)
+        assertFalse("the body is offered", f.relay.open)
+        rig.scopes.end(d.fp, EndReason.IDLE)
+        assertNull(f.take(1000))
+        sender.join(5000)
+        assertFalse(sender.isAlive)
+        assertEquals(409, code.get())
+        assertEquals("gone", f.failure)
     }
 
     @Test fun pullReadsARangeIntoOneArray() {

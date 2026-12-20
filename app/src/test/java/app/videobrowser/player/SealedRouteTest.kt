@@ -186,8 +186,10 @@ class SealedRouteTest {
 
     @Test fun aFileChangedInPlaceStopsTheStreamBeforeTheChangedChunk() {
         start()
+        // Two files in the segment; only the second changes.
+        val first = video(8, mib / 2)
         val v = video(7, 3 * mib)
-        val (o, want) = offer(listOf(v))
+        val (o, want) = offer(listOf(first, v))
         // All of it went once: every chunk recorded.
         assertArrayEquals(want, rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup").body)
         // Changed in chunk 2 (same size, same time); the PC resumes from 2 MiB.
@@ -195,10 +197,13 @@ class SealedRouteTest {
         val c = rig.conn()
         val r = c.request("GET", "/v1/sealed/${o.id}?store=backup", mapOf("Range" to "bytes=${2 * mib}-"))
         assertEquals(206, r.code)
-        val chunk2 = TransferMath.sealedRange(v.plain.size.toLong(), v.meta.size + 16).start(2)
+        val chunk2 = first.file().size + TransferMath.sealedRange(v.plain.size.toLong(), v.meta.size + 16).start(2)
         assertTrue("${r.body.size} bytes came", 2L * mib + r.body.size <= chunk2)
         assertArrayEquals(want.copyOfRange(2 * mib, 2 * mib + r.body.size), r.body)
         assertTrue(c.closedByServer())
-        assertEquals("changed", sealed.state(rig.device().id, "backup", o.id)!!.failure)
+        val st = sealed.state(rig.device().id, "backup", o.id)!!
+        assertEquals("changed", st.failure)
+        // The segment says which of its files changed, so that one alone gets a new fileId.
+        assertEquals(TransferMath.hex(v.id), st.changed)
     }
 }

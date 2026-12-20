@@ -46,6 +46,32 @@ class ChunkHashesTest {
         assertEquals(6L, store().log(id).plainCount)
     }
 
+    @Test fun everyPlainAndMetaEntryIsOnTheDiskBeforeItReturns() {
+        val s = store()
+        val log = s.log(id)
+        val before = s.syncs
+        log.checkMeta(h(99))
+        for (i in 0 until 5) log.checkPlain(i.toLong(), h(i))
+        assertEquals("one sync for each, before the chunk it records can go", 6L, s.syncs - before)
+        // Compared again: nothing written, nothing synced.
+        for (i in 0 until 5) log.checkPlain(i.toLong(), h(i))
+        log.checkMeta(h(99))
+        assertEquals(6L, s.syncs - before)
+        // Slices stay batched: a lost one only makes the PC pull again from 0.
+        val mid = s.syncs
+        for (i in 0 until 10) assertTrue(log.recordSlice(i.toLong(), h(i)))
+        assertTrue("${s.syncs - mid} syncs", s.syncs - mid <= 1)
+        // A batch made before anything is sealed: synced once, at the end.
+        val other = ByteArray(16) { 3 }
+        val b = s.log(other)
+        val start = s.syncs
+        for (i in 0 until 5) b.checkPlain(i.toLong(), h(i), sync = false)
+        assertEquals(start, s.syncs)
+        b.sync()
+        assertEquals(start + 1, s.syncs)
+        assertEquals(5L, store().log(other).plainCount)
+    }
+
     @Test fun slicesGiveTheWholeHashOnceAllAreThere() {
         val log = store().log(id)
         assertTrue(log.recordSlice(0, h(0)))
