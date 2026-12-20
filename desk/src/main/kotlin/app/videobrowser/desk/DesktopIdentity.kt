@@ -47,17 +47,35 @@ class DesktopIdentity(val key: PrivateKey, val certDer: ByteArray) {
             return DesktopIdentity(kp.private, der)
         }
 
-        /** The identity saved in [dir], or a new one saved there when there's none yet. */
+        /**
+         * The identity saved in [dir], or a new one saved there when there's none yet. A key whose
+         * password can't be opened throws [Unreadable]; a [Sealer] that doesn't work now throws
+         * [Sealer.Broken], and then nothing is made, changed or deleted.
+         */
         fun loadOrCreate(dir: Path, sealer: Sealer = Sealer.forThisPc): DesktopIdentity {
+            if (sealer is Sealer.Unavailable) throw Sealer.Broken(sealer.reason)
             val p12 = dir.resolve(P12)
             val pw = dir.resolve(PW + sealer.suffix)
-            if (Files.exists(p12)) return load(p12, pw, sealer)
+            if (Files.exists(p12)) {
+                adoptPlain(dir.resolve(PW), pw, sealer)
+                return load(p12, pw, sealer)
+            }
             val id = create()
             save(id, p12, pw, sealer)
             return id
         }
 
-        /** 🗑 Forgets this PC's key: every phone must pair again. */
+        /**
+         * An unsealed file left by an older run (written when sealing wasn't used) is sealed now
+         * and the plain copy deleted, so a secret never stays readable next to its key.
+         */
+        internal fun adoptPlain(plain: Path, sealed: Path, sealer: Sealer) {
+            if (sealer.suffix.isEmpty() || plain == sealed || Files.exists(sealed) || !Files.exists(plain)) return
+            DeskFiles.writePrivate(sealed, sealer.seal(Files.readAllBytes(plain)))
+            Files.delete(plain)
+        }
+
+        /** 🗑 Forgets this PC's key, under every name it may have been kept: every phone must pair again. */
         fun forget(dir: Path) {
             for (n in listOf(P12, PW, PW + Sealer.Dpapi.suffix)) Files.deleteIfExists(dir.resolve(n))
         }
@@ -69,6 +87,8 @@ class DesktopIdentity(val key: PrivateKey, val certDer: ByteArray) {
             val cert = ks.getCertificate(ALIAS) as X509Certificate
             password.fill('\u0000')
             DesktopIdentity(key, cert.encoded).also { check(DeskMath.isP256(it.cert.publicKey)) }
+        } catch (e: Sealer.Broken) {
+            throw e
         } catch (e: Exception) {
             throw Unreadable(e)
         }

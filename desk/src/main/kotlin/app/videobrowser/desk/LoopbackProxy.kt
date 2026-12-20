@@ -19,6 +19,11 @@ import java.util.concurrent.Executors
  * made fresh each run, so another program on the PC can't read through it; the links live in
  * memory only. A Range header goes to the phone as it came, and the phone's 200/206/416 comes
  * back as it was, so seeking works.
+ *
+ * libVLC itself plays through [PhoneMedia] (no link at all, so a system proxy set in Windows can
+ * never see one); these links are for tools that can only take a URL (ffmpeg, docs/DESK-PLAN.md
+ * §4), and for `-Dvbdesk.vlc=links`. [close] cuts every connection still open, not only the
+ * listener, so a forgotten phone stops streaming at once.
  */
 class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = SecureRandom()) : AutoCloseable {
     /** Where the bytes come from (the phone, or a stand-in in the tests). */
@@ -36,18 +41,27 @@ class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = Secur
     private val tokenBytes = token.toByteArray(Charsets.US_ASCII)
     private var server: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "vbdesk-proxy").apply { isDaemon = true } }
+    private val open: MutableSet<Closeable> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+    @Volatile private var closed = false
 
     val port: Int get() = server?.localPort ?: -1
 
     @Synchronized
     fun start(): Int {
+        check(!closed) { "Closed" }
         server?.takeIf { !it.isClosed }?.let { return it.localPort }
-        val s = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val s = ServerSocket(0, 50, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
         server = s
         Thread({
             while (!s.isClosed) {
                 val c = runCatching { s.accept() }.getOrNull() ?: continue
-                pool.execute { runCatching { serve(c) }; runCatching { c.close() } }
+                if (closed) { runCatching { c.close() }; continue }
+                open += c
+                runCatching {
+                    pool.execute {
+                        try { runCatching { serve(c) } } finally { runCatching { c.close() }; open -= c }
+                    }
+                }.onFailure { runCatching { c.close() }; open -= c }
             }
         }, "vbdesk-proxy-accept").apply { isDaemon = true }.start()
         return s.localPort
@@ -61,13 +75,16 @@ class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = Secur
 
     @Synchronized
     override fun close() {
+        closed = true
         runCatching { server?.close() }
         server = null
+        for (c in open.toList()) runCatching { c.close() }
+        open.clear()
         pool.shutdownNow()
     }
 
     private fun serve(c: Socket) {
-        if (!c.inetAddress.isLoopbackAddress) return
+        if (!accepts(c.inetAddress)) return
         c.soTimeout = 30_000
         val input = BufferedInputStream(c.getInputStream())
         val out = c.getOutputStream()
@@ -83,12 +100,17 @@ class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = Secur
         } catch (e: Exception) {
             return answer(out, 502)
         } ?: return answer(out, 404)
-        a.use {
+        open += a
+        if (closed) { a.close(); return }
+        try {
             val headers = a.headers.filter { (k, _) -> k.lowercase() in PASSED } +
                 listOf("Cache-Control" to "no-store", "Connection" to "close")
             out.write(HttpCore.head(a.status, reason(a.status), headers))
             if (!head && a.status != 304 && a.status != 416) copy(a.body, out)
             out.flush()
+        } finally {
+            open -= a
+            a.close()
         }
     }
 
@@ -106,7 +128,10 @@ class LoopbackProxy(private val upstream: Upstream, random: SecureRandom = Secur
         out.flush()
     }
 
-    private companion object {
+    internal companion object {
+        /** Only programs on this PC: the listener is on 127.0.0.1, and every connection is checked again. */
+        fun accepts(peer: InetAddress): Boolean = peer.isLoopbackAddress
+
         val PASSED = setOf("content-type", "content-length", "content-range", "accept-ranges")
 
         fun reason(code: Int) = when (code) {

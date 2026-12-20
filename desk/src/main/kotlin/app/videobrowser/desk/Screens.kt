@@ -1,0 +1,244 @@
+package app.videobrowser.desk
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.videobrowser.player.data.ClipRef
+import app.videobrowser.player.data.Look
+import app.videobrowser.player.player.TileMath
+import app.videobrowser.player.util.Format
+
+/* ---------- 🎞 Videos ---------- */
+
+/** The phone's public videos as a grid of pictures (fetched as they come into view, kept in memory only). */
+@Composable
+internal fun VideosScreen(app: DeskApp) {
+    var filter by remember { mutableStateOf("") }
+    val lib = app.library
+    val shown = remember(lib, filter) {
+        val f = filter.trim().lowercase()
+        lib.videos.filter { f.isEmpty() || it.ref.name.lowercase().contains(f) || it.tags.any { t -> t.contains(f) } }
+            .sortedByDescending { it.ref.modified }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(filter, { filter = it }, label = { Text("🔎 Find") }, singleLine = true, modifier = Modifier.width(320.dp))
+            Spacer(Modifier.weight(1f))
+            Text("${shown.size} videos", style = MaterialTheme.typography.bodySmall)
+        }
+        if (lib.videos.isEmpty()) {
+            Message(if (app.loading) "Loading the phone's videos…" else "No videos from the phone yet.")
+            return@Column
+        }
+        LazyVerticalGrid(GridCells.Adaptive(220.dp), Modifier.fillMaxSize().padding(8.dp)) {
+            items(shown, key = { it.mid }) { v -> VideoCard(app, v) }
+        }
+    }
+}
+
+@Composable
+private fun VideoCard(app: DeskApp, v: DeskVideo) {
+    val thumbs = app.thumbs
+    val pic by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, v.mid, thumbs) { value = thumbs?.get(v.mid) }
+    Column(Modifier.padding(6.dp).clickable { app.playing = v }) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black), Alignment.Center) {
+            pic?.let { Image(it, null, Modifier.fillMaxSize().look(v.look), contentScale = ContentScale.Fit) }
+            Text(
+                Format.dur(v.ref.durationMs), Modifier.align(Alignment.BottomEnd).background(Color(0xAA000000)).padding(4.dp, 1.dp),
+                color = Color.White, style = MaterialTheme.typography.labelSmall,
+            )
+            if (v.clips.isNotEmpty()) Text(
+                "✂ ${v.clips.size}", Modifier.align(Alignment.TopStart).background(Color(0xAA000000)).padding(4.dp, 1.dp),
+                color = Color.White, style = MaterialTheme.typography.labelSmall,
+            )
+        }
+        Text((if (v.fav) "★ " else "") + v.ref.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/** A video's own turn and mirror, as on the phone. */
+private fun Modifier.look(l: Look): Modifier =
+    if (l.isPlain) this else graphicsLayer { rotationZ = l.turn.toFloat(); scaleX = if (l.mirror) -1f else 1f }
+
+/* ---------- 📺 a player ---------- */
+
+/** Draws [tile]'s pictures. */
+@Composable
+private fun Picture(tile: VlcTile?, look: Look, modifier: Modifier = Modifier) {
+    Box(modifier.background(Color.Black), Alignment.Center) {
+        tile?.sink?.frame?.let { Image(it, null, Modifier.fillMaxSize().look(look), contentScale = ContentScale.Fit) }
+    }
+}
+
+/** A libVLC player for as long as the screen shows it, or null (with [Vlc.MISSING] shown) when there's no libVLC. */
+@Composable
+private fun rememberTile(app: DeskApp, maxW: Int, key: Any?): VlcTile? {
+    val factory = Vlc.factory.getOrNull() ?: return null
+    val tile = remember(key) { VlcTile(factory, maxW).also(app::register) }
+    DisposableEffect(tile) { onDispose { app.unregister(tile) } }
+    return tile
+}
+
+/** ▶ One video, big, with play/pause, a seek bar and sound. */
+@Composable
+internal fun PlayerScreen(app: DeskApp, v: DeskVideo, onBack: () -> Unit) {
+    val client = app.client
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("← Videos") }
+            Text(v.ref.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val missing = Vlc.trouble()
+        if (missing != null || client == null) { Message(missing ?: "Not connected to the phone."); return@Column }
+        val tile = rememberTile(app, 1920, v.mid) ?: return@Column
+        LaunchedEffect(tile) { tile.play(client, app.links(), v.mid, v.ref.size, ":start-time=${Vlc.secs(v.pos)}") }
+        Picture(tile, v.look, Modifier.weight(1f).fillMaxWidth())
+        var muted by remember { mutableStateOf(false) }
+        var dragging by remember { mutableStateOf<Float?>(null) }
+        val length = tile.lengthMs.takeIf { it > 0 } ?: v.ref.durationMs
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = tile::togglePause) { Text(if (tile.isPlaying) "⏸" else "▶") }
+            Text(Format.dur(tile.timeMs), style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = dragging ?: if (length > 0) (tile.timeMs.toFloat() / length).coerceIn(0f, 1f) else 0f,
+                onValueChange = { dragging = it },
+                onValueChangeFinished = { dragging?.let { tile.seek((it * length).toLong()) }; dragging = null },
+                modifier = Modifier.weight(1f),
+            )
+            Text(Format.dur(length), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { muted = !muted; tile.mute(muted) }) { Text(if (muted) "🔇" else "🔊") }
+        }
+        if (tile.failed) Text("This video can't be played here.", Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error)
+        if (v.clips.isNotEmpty()) Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (c in v.clips.take(12)) TextButton(onClick = { tile.seek(c.start) }) { Text("✂ " + Format.clipTitle(c)) }
+        }
+    }
+}
+
+/* ---------- ▦ Wall ---------- */
+
+/** ▦ 1 to 12 tiles looping the phone's public clips, shuffled or in order. */
+@Composable
+internal fun WallScreen(app: DeskApp) {
+    val client = app.client
+    var asked by remember { mutableStateOf(DeskWall.USUAL) }
+    var shuffle by remember { mutableStateOf(true) }
+    var round by remember { mutableStateOf(0) }
+    val wall = remember(app.library, shuffle, round) { DeskWall(app.library, shuffle) }
+    val n = wall.tiles(asked)
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Tiles", style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { asked = (asked - 1).coerceAtLeast(1) }, enabled = asked > 1) { Text("−") }
+            Text("$n")
+            TextButton(onClick = { asked = (asked + 1).coerceAtMost(TileMath.MAX_TILES) }, enabled = asked < TileMath.MAX_TILES && n < wall.clips.size) { Text("+") }
+            FilterChip(shuffle, onClick = { shuffle = !shuffle }, label = { Text("🔀 Shuffle") })
+            TextButton(onClick = { round++ }) { Text("⟳ Start again") }
+            Spacer(Modifier.weight(1f))
+            Text("${wall.clips.size} clips", style = MaterialTheme.typography.bodySmall)
+        }
+        val missing = Vlc.trouble()
+        when {
+            missing != null -> Message(missing)
+            client == null -> Message("Not connected to the phone.")
+            wall.isEmpty -> Message("No clips yet. Make clips on the phone (✂ in the player), and they show up here.")
+            else -> WallGrid(app, client, wall, n)
+        }
+    }
+}
+
+@Composable
+private fun WallGrid(app: DeskApp, client: PhoneClient, wall: DeskWall, n: Int) {
+    // What each tile shows, by video key, so a tile's next clip avoids videos already up.
+    val showing = remember(wall, n) { mutableStateListOf<ClipRef?>().apply { addAll(wall.firstPicks(n)) } }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
+        val density = LocalDensity.current
+        val w = with(density) { maxWidth.roundToPx() }
+        val h = with(density) { maxHeight.roundToPx() }
+        val boxes = TileMath.layout(n, w, h, 0.5f, with(density) { 4.dp.roundToPx() }, true)
+        val tileW = (if (n <= 1) 1280 else if (n <= 4) 800 else 480)
+        boxes.forEachIndexed { i, b ->
+            val first = showing.getOrNull(i) ?: return@forEachIndexed
+            key(wall, n, i) {
+                WallTile(
+                    app, client, first, tileW,
+                    next = {
+                        val others = showing.filterIndexed { j, c -> j != i && c != null }.map { it!!.video.key }
+                        wall.next(others)?.also { showing[i] = it }
+                    },
+                    modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(b.left, b.top) }
+                        .size(with(density) { b.width.toDp() }, with(density) { b.height.toDp() }),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WallTile(app: DeskApp, client: PhoneClient, first: ClipRef, maxW: Int, next: () -> ClipRef?, modifier: Modifier) {
+    val tile = rememberTile(app, maxW, first) ?: return
+    var now by remember { mutableStateOf(first) }
+    DisposableEffect(tile) {
+        fun play(c: ClipRef) {
+            val mid = app.library.midOf(c.video) ?: return
+            tile.play(client, app.links(), mid, c.video.size, *Vlc.clipOptions(c.clip.start, c.clip.end, DeskWall.plays(c)))
+        }
+        tile.onFinished = {
+            // On libVLC's thread: the queue is read on the window's thread, then the clip starts.
+            javax.swing.SwingUtilities.invokeLater {
+                if (!tile.closed) next()?.let { c -> now = c; tile.player.submit { if (!tile.closed) play(c) } }
+            }
+        }
+        play(first)
+        onDispose { tile.onFinished = null }
+    }
+    val look = app.library.byMid[app.library.midOf(now.video)]?.look ?: Look()
+    Box(modifier.clickable { tile.onFinished?.invoke() }) {
+        Picture(tile, look, Modifier.fillMaxSize())
+        Text(
+            now.video.name, Modifier.align(Alignment.BottomStart).background(Color(0x88000000)).padding(4.dp, 1.dp),
+            color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

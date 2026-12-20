@@ -26,16 +26,24 @@ import java.util.concurrent.Semaphore
  *
  * At most 2 new connections are opened at a time, as the phone asks (§4.2): a request holds a
  * place only until its answer's headers arrive.
+ *
+ * One HttpClient for the client's life. [close] cuts every stream still open (a video playing,
+ * a picture loading) and shuts the client down, so nothing keeps reading from the phone after
+ * the PC has let it go.
  */
 class PhoneClient(
     private val identity: DesktopIdentity,
     val phone: PairedPhone,
     addressAllowed: (InetAddress) -> Boolean = DeskMath::bindable,
 ) : LoopbackProxy.Upstream, AutoCloseable {
+    private val base: String = baseUrl(phone.host, phone.port, addressAllowed)
     private val pool: ExecutorService = daemonPool()
     private val http: HttpClient = client(identity, DeskTls.Pinned(phone.fpBytes), pool)
-    private val base: String = baseUrl(phone.host, phone.port, addressAllowed)
     private val opening = Semaphore(MAX_OPENING)
+    private val streams: MutableSet<InputStream> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+    @Volatile private var closed = false
+
+    val isClosed: Boolean get() = closed
 
     /** The phone answered with an error ([status] and its [code], e.g. `not_paired`). */
     class PhoneError(val status: Int, val code: String) : IOException("The phone said $status $code")
@@ -52,6 +60,18 @@ class PhoneClient(
         val r = send(get("/v1/hello"), HttpResponse.BodyHandlers.ofString())
         if (r.statusCode() != 200) throw error(r.statusCode(), r.body())
         return parseHello(r.body())
+    }
+
+    /**
+     * [hello], checked: the phone speaks this API, still knows this PC, and serves what the PC
+     * needs (docs/DESK.md §8.1: "Update VB Player on your phone" otherwise).
+     */
+    fun checkHello(): Hello {
+        val h = hello()
+        if (h.api != DeskMath.API) throw PhoneError(200, "api")
+        if (!h.paired) throw PhoneError(401, "not_paired")
+        if (!h.features.containsAll(NEEDED)) throw PhoneError(200, "api")
+        return h
     }
 
     /** The public library, or [LibraryAnswer.Same] when it is still [rev]. */
@@ -88,21 +108,34 @@ class PhoneClient(
             .method(if (head) "HEAD" else "GET", HttpRequest.BodyPublishers.noBody())
         if (range != null) b.header("Range", range)
         val r = send(b, HttpResponse.BodyHandlers.ofInputStream())
-        if (r.statusCode() == 404) { r.body().close(); return null }
+        val body = Tracked(r.body())
+        if (closed) { body.close(); throw IOException("Closed") }
+        if (r.statusCode() == 404) { body.close(); return null }
         val keep = listOf("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges")
         val headers = keep.mapNotNull { k -> r.headers().firstValue(k).orElse(null)?.let { k to it } }
-        return LoopbackProxy.Answer(r.statusCode(), headers, r.body())
+        return LoopbackProxy.Answer(r.statusCode(), headers, body)
+    }
+
+    /** A body that's cut when the client closes, and forgotten once it's closed itself. */
+    private inner class Tracked(private val inner: InputStream) : java.io.FilterInputStream(inner) {
+        init { streams += this }
+        override fun close() { streams -= this; runCatching { inner.close() } }
     }
 
     private fun get(path: String): HttpRequest.Builder =
         HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(30)).GET()
 
     private fun <T> send(b: HttpRequest.Builder, body: HttpResponse.BodyHandler<T>): HttpResponse<T> {
+        if (closed) throw IOException("Closed")
         opening.acquire()
         try { return http.send(b.build(), body) } finally { opening.release() }
     }
 
-    override fun close() { pool.shutdownNow() }
+    override fun close() {
+        closed = true
+        for (s in streams.toList()) s.close()
+        shutDown(http, pool)
+    }
 
     /**
      * 🤝 Pairing with a phone not known yet (docs/DESK.md §5.2): [look] connects and shows whose
@@ -125,8 +158,8 @@ class PhoneClient(
         /** Connects with any well-formed phone certificate and reads `/v1/hello`. */
         fun look(): Seen {
             val pool = daemonPool()
+            val http = client(identity, DeskTls.Pinned(null), pool)
             try {
-                val http = client(identity, DeskTls.Pinned(null), pool)
                 val r = http.send(HttpRequest.newBuilder(URI.create("$base/v1/hello")).timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.ofString())
                 val fp = seenFp(r)
                 if (r.statusCode() != 200) throw error(r.statusCode(), r.body())
@@ -134,7 +167,7 @@ class PhoneClient(
                 if (hello.api != DeskMath.API) throw PhoneError(r.statusCode(), "api")
                 if (!DeskMath.same(DeskMath.unhex(hello.phoneFp), fp)) throw DeskTls.NotYourPhone("hello names another certificate")
                 return Seen(fp, hello)
-            } finally { pool.shutdownNow() }
+            } finally { shutDown(http, pool) }
         }
 
         /**
@@ -144,8 +177,8 @@ class PhoneClient(
         fun pair(seen: Seen, typedCode: String, name: String): PairedPhone {
             val code = DeskMath.normalizeCode(typedCode) ?: throw IllegalArgumentException("Not a pairing code")
             val pool = daemonPool()
+            val http = client(identity, DeskTls.Pinned(seen.phoneFp), pool)
             try {
-                val http = client(identity, DeskTls.Pinned(seen.phoneFp), pool)
                 val proof = DeskMath.desktopProof(code, seen.phoneFp, identity.fingerprint)
                 val body = J.obj("v" to 1, "name" to name, "proof" to DeskMath.b64u(proof)).toString()
                 val req = HttpRequest.newBuilder(URI.create("$base/v1/pair")).timeout(Duration.ofSeconds(15))
@@ -160,13 +193,25 @@ class PhoneClient(
                 val fpOk = DeskMath.same(DeskMath.unhex(phone?.str("fp").orEmpty()), fp) && DeskMath.same(fp, seen.phoneFp)
                 if (!proofOk || !fpOk) throw DeskTls.NotYourPhone("The phone's proof doesn't match")
                 return PairedPhone(DeskMath.hex(fp), phone?.str("name").orEmpty().ifEmpty { "VB Player" }, host, port, o.obj("device")?.str("id").orEmpty())
-            } finally { pool.shutdownNow() }
+            } finally { shutDown(http, pool) }
         }
     }
 
     companion object {
         const val MAX_OPENING = 2
         private const val THUMB_TRIES = 4
+        /** What VB Desk M2 needs from the phone. */
+        val NEEDED = listOf("library", "media", "thumb")
+
+        /**
+         * Lets an HttpClient go: on Java 21 and later `shutdownNow()` drops its connections at
+         * once; on 17 the pool is stopped and its idle connections end with the keep-alive
+         * timeout (Main sets it short; the phone also closes idle ones after 30 s).
+         */
+        internal fun shutDown(http: HttpClient, pool: ExecutorService) {
+            runCatching { HttpClient::class.java.getMethod("shutdownNow").invoke(http) }
+            pool.shutdownNow()
+        }
 
         private val IPV4 = Regex("""^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$""")
 

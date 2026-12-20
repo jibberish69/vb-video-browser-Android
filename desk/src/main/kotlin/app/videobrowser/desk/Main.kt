@@ -37,7 +37,13 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 
 /** 🖥 VB Desk: the phone's public videos, one player, and the clip wall, on a Windows PC. */
-fun main() = application {
+fun main() {
+    // Idle connections to the phone end soon after use (the phone ends them after 30 s anyway).
+    System.setProperty("jdk.httpclient.keepalive.timeout", "20")
+    desk()
+}
+
+private fun desk() = application {
     val app = remember { DeskApp() }
     LaunchedEffect(Unit) { app.start() }
     Window(
@@ -56,7 +62,10 @@ fun main() = application {
 private fun Shell(app: DeskApp) {
     val id = app.identity
     when {
-        app.identityTrouble != null -> Message(app.identityTrouble!!) { Button(onClick = { app.newKey() }) { Text("🗝 Make a new key") } }
+        app.identityTrouble != null -> Message(app.identityTrouble!!) {
+            if (app.storeBroken) Button(onClick = { app.start() }) { Text("⟳ Try again") }
+            else Button(onClick = { app.newKey() }) { Text("🗝 Make a new key") }
+        }
         id == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
         app.phone == null -> PairScreen(id) { app.paired(it) }
         app.playing != null -> PlayerScreen(app, app.playing!!) { app.playing = null }

@@ -56,7 +56,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
 
-    testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }
 
@@ -69,8 +68,14 @@ tasks.test {
 compose.desktop {
     application {
         mainClass = "app.videobrowser.desk.MainKt"
-        // libVLC logs URLs; keep it quiet (docs/DESK.md §10). The app adds --quiet itself too.
-        jvmArgs += listOf("-Dvlcj.log=OFF")
+        // libVLC runs native code in this process. If it ever crashes, no memory dump and no
+        // hs_err file (they would hold keys and names, docs/DESK.md §10). libVLC's own logging is
+        // off through its arguments (Vlc.ARGS). Idle connections to the phone end soon.
+        val nowhere = if (System.getProperty("os.name").startsWith("Windows")) "NUL" else "/dev/null"
+        jvmArgs += listOf(
+            "-XX:-CreateCoredumpOnCrash", "-XX:ErrorFile=$nowhere", "-XX:-HeapDumpOnOutOfMemoryError",
+            "-Djdk.httpclient.keepalive.timeout=20",
+        )
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
             packageName = "VB Desk"

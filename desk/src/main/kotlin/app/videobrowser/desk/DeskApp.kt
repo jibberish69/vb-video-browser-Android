@@ -3,6 +3,8 @@ package app.videobrowser.desk
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.videobrowser.player.desk.DeskMath
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,18 +17,29 @@ import kotlinx.coroutines.withContext
 import java.nio.file.Path
 
 /**
- * 🖥 What VB Desk holds while it runs: this PC's identity, the paired phone, the client and the
- * loopback links, and the phone's public library (in memory only). The screens read it; changes
- * go through here, off the window's thread.
+ * 🖥 What VB Desk holds while it runs: this PC's identity, the paired phone, the client, and the
+ * phone's public library (in memory only). The screens read it; changes go through here, with
+ * file and network work off the window's thread.
+ *
+ * Every libVLC player made for a screen is [register]ed, so [close] (forget, a new address, quit)
+ * stops all of them before the client goes, and nothing keeps streaming from the phone.
  */
-class DeskApp(private val home: Path = DeskFiles.home()) {
+class DeskApp(
+    private val home: Path = DeskFiles.home(),
+    private val sealer: Sealer = Sealer.forThisPc,
+    main: CoroutineDispatcher = Dispatchers.Main,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val clientFor: (DesktopIdentity, PairedPhone) -> PhoneClient = { id, p -> PhoneClient(id, p) },
+) {
     enum class Tab { VIDEOS, WALL }
 
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val phones = PhoneBook(home)
+    val scope = CoroutineScope(SupervisorJob() + main)
+    private val phones = PhoneBook(home, sealer)
 
     var identity by mutableStateOf<DesktopIdentity?>(null); private set
     var identityTrouble by mutableStateOf<String?>(null); private set
+    /** The trouble is the secret store (DPAPI), not the key: try again, never make a new key over it. */
+    var storeBroken by mutableStateOf(false); private set
     var phone by mutableStateOf<PairedPhone?>(null); private set
     var library by mutableStateOf(DeskLibrary.EMPTY); private set
     var trouble by mutableStateOf<String?>(null); private set
@@ -35,48 +48,67 @@ class DeskApp(private val home: Path = DeskFiles.home()) {
     var playing by mutableStateOf<DeskVideo?>(null)
 
     var client: PhoneClient? = null; private set
-    var proxy: LoopbackProxy? = null; private set
     var thumbs: Thumbs? = null; private set
+    private var links: LoopbackProxy? = null
     private var poll: Job? = null
+    private var manual: Job? = null
+    private var helloChecked = false
+    private val tiles = LinkedHashSet<VlcTile>()
 
     /** Reads (or makes) this PC's key, then opens the first paired phone. */
     fun start() = scope.launch {
-        val r = withContext(Dispatchers.IO) { runCatching { DesktopIdentity.loadOrCreate(DeskFiles.privateDir(home)) to phones.all() } }
+        val r = withContext(io) { runCatching { DesktopIdentity.loadOrCreate(DeskFiles.privateDir(home), sealer) to phones.all() } }
         r.onSuccess { (id, list) ->
             identity = id
+            identityTrouble = null
             list.firstOrNull()?.let(::open)
-        }.onFailure { identityTrouble = "This PC's VB Desk key can't be read (it may come from another Windows user). Make a new key and pair again." }
+        }.onFailure { e -> identityTrouble = identityMessage(e); storeBroken = e is Sealer.Broken }
     }
 
-    /** 🗝 Makes a new key: every phone must pair again. */
+    /** 🗝 Makes a new key: every phone must pair again. Refused (nothing deleted) while sealing doesn't work. */
     fun newKey() = scope.launch {
-        withContext(Dispatchers.IO) { DesktopIdentity.forget(home); phones.all().forEach { phones.forget(it.fp) } }
+        close()
+        val r = withContext(io) {
+            runCatching {
+                if (sealer is Sealer.Unavailable) throw Sealer.Broken(sealer.reason)
+                DesktopIdentity.forget(home)
+                phones.forgetAll()
+            }
+        }
+        r.onFailure { identityTrouble = identityMessage(it); storeBroken = it is Sealer.Broken; return@launch }
+        phone = null
+        identity = null
         identityTrouble = null
         start()
     }
 
-    /** Paired just now: keep the phone (pinned), and open it. */
+    /** Paired just now: keep the phone (pinned), and open it. When it can't be kept, it's still opened for now. */
     fun paired(p: PairedPhone) = scope.launch {
-        withContext(Dispatchers.IO) { phones.save(p) }
+        val saved = withContext(io) { runCatching { phones.save(p) } }
         open(p)
+        saved.onFailure { trouble = "Paired, but this PC couldn't keep the pairing (${it::class.simpleName}). You'll need to pair again next time." }
     }
 
     /** The phone's address changed (a new DHCP lease): same phone, same pin, new address. */
     fun moveTo(host: String) {
         val p = phone ?: return
         val moved = p.copy(host = host.trim())
-        runCatching { PhoneClient.baseUrl(moved.host, moved.port, app.videobrowser.player.desk.DeskMath::bindable) }
+        runCatching { PhoneClient.baseUrl(moved.host, moved.port, DeskMath::bindable) }
             .onFailure { trouble = phoneTrouble(it); return }
-        scope.launch { withContext(Dispatchers.IO) { phones.save(moved) }; open(moved) }
+        scope.launch {
+            val saved = withContext(io) { runCatching { phones.save(moved) } }
+            open(moved)
+            saved.onFailure { trouble = "This PC couldn't keep the new address (${it::class.simpleName})." }
+        }
     }
 
     /** 🗑 Forgets the phone here (the phone keeps its own list: forget this PC there too). */
     fun forget() = scope.launch {
         val p = phone ?: return@launch
         close()
-        withContext(Dispatchers.IO) { phones.forget(p.fp) }
         phone = null
-        library = DeskLibrary.EMPTY
+        val r = withContext(io) { runCatching { phones.forget(p.fp) } }
+        r.onFailure { trouble = "This PC couldn't forget the phone (${it::class.simpleName}). Try again." }
     }
 
     private fun open(p: PairedPhone) {
@@ -84,32 +116,65 @@ class DeskApp(private val home: Path = DeskFiles.home()) {
         val id = identity ?: return
         phone = p
         trouble = null
-        val c = runCatching { PhoneClient(id, p) }.getOrElse { trouble = phoneTrouble(it); return }
+        library = DeskLibrary.EMPTY
+        helloChecked = false
+        val c = runCatching { clientFor(id, p) }.getOrElse { trouble = phoneTrouble(it); return }
         client = c
-        proxy = LoopbackProxy(c).also { it.start() }
         thumbs = Thumbs(c)
         poll = scope.launch { while (isActive) { refresh(); delay(POLL_MS) } }
     }
 
-    /** Asks the phone for its library again (nothing comes back when it hasn't changed). */
+    /**
+     * Asks the phone for its library again (nothing comes back when it hasn't changed). An answer
+     * is used only while the client that asked is still the one in use.
+     */
     suspend fun refresh() {
         val c = client ?: return
         loading = true
-        val r = withContext(Dispatchers.IO) { runCatching { c.library(library.rev.ifEmpty { null }) } }
-        loading = false
-        r.onSuccess { a ->
-            trouble = null
-            if (a is PhoneClient.LibraryAnswer.Changed) library = a.library
-        }.onFailure { trouble = phoneTrouble(it) }
+        try {
+            val check = !helloChecked
+            val r = withContext(io) {
+                runCatching {
+                    if (check) c.checkHello()
+                    c.library(library.rev.ifEmpty { null })
+                }
+            }
+            if (client !== c) return
+            r.onSuccess { a ->
+                helloChecked = true
+                trouble = null
+                if (a is PhoneClient.LibraryAnswer.Changed) library = a.library
+            }.onFailure { trouble = phoneTrouble(it) }
+        } finally {
+            if (client === c || client == null) loading = false
+        }
     }
 
-    fun refreshNow() { scope.launch { refresh() } }
+    fun refreshNow() {
+        manual?.cancel()
+        manual = scope.launch { refresh() }
+    }
 
-    /** Stops talking to the phone (the links stop working). */
+    /** The loopback links (only when [Vlc.useLinks]; made on first use). */
+    fun links(): LoopbackProxy? {
+        if (!Vlc.useLinks) return null
+        val c = client ?: return null
+        return links ?: LoopbackProxy(c).also { it.start(); links = it }
+    }
+
+    /** A player made for a screen: stopped by [close] if the screen hasn't let it go first. */
+    fun register(t: VlcTile) { if (client == null) t.close() else tiles += t }
+    fun unregister(t: VlcTile) { tiles -= t; t.close() }
+
+    /** Stops talking to the phone: every player stops, every link and stream is cut. */
     fun close() {
         poll?.cancel(); poll = null
+        manual?.cancel(); manual = null
+        loading = false
         playing = null
-        proxy?.close(); proxy = null
+        for (t in tiles.toList()) t.close()
+        tiles.clear()
+        links?.close(); links = null
         client?.close(); client = null
         thumbs?.clear(); thumbs = null
     }
@@ -119,10 +184,16 @@ class DeskApp(private val home: Path = DeskFiles.home()) {
     companion object {
         const val POLL_MS = 30_000L
 
+        fun identityMessage(e: Throwable): String = when (e) {
+            is Sealer.Broken -> "Windows couldn't unlock VB Desk's protected key store on this PC (DPAPI). " +
+                "Nothing was changed. Close VB Desk and open it again; if this keeps happening, sign out of Windows and back in."
+            else -> "This PC's VB Desk key can't be read (it may come from another Windows user). Make a new key and pair again."
+        }
+
         /** How this PC is named to the phone ("VB Desk on DESKTOP-1"); shown there only. */
         fun pcName(): String {
             val n = System.getenv("COMPUTERNAME") ?: runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull()
-            return if (n.isNullOrBlank()) "VB Desk" else "VB Desk on ${n.take(40)}"
+            return if (n.isNullOrBlank()) "VB Desk" else "VB Desk on ${DeskMath.cleanName(n).take(40)}"
         }
     }
 }

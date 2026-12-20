@@ -7,8 +7,10 @@ package app.videobrowser.desk
  * - On Windows: sealed by DPAPI (`CryptProtectData`, this Windows user only, with the entropy
  *   `vbdesk-identity-v1`), through JNA's `Crypt32Util`. JNA already comes with vlcj, so this
  *   adds no library. Another Windows user, or the disk in another PC, can't open it.
- * - Elsewhere, or when DPAPI can't be reached: as it is, in a file only this user can read
- *   (0600 in a 0700 folder; an owner-only access list on Windows).
+ * - On Windows when DPAPI can't be reached: [Unavailable]. Nothing is read or written, and the
+ *   files already there are left alone (never quietly saved unsealed instead).
+ * - Elsewhere (a development machine): as it is, in a file only this user can read (0600 in a
+ *   0700 folder).
  *
  * [suffix] goes on the file name, so a sealed file is never read as a plain one.
  */
@@ -17,7 +19,7 @@ interface Sealer {
     fun seal(plain: ByteArray): ByteArray
     fun open(sealed: ByteArray): ByteArray
 
-    /** No sealing: the file's own permissions protect it. */
+    /** No sealing: the file's own permissions protect it. Not used on Windows. */
     object Plain : Sealer {
         override val suffix = ""
         override fun seal(plain: ByteArray) = plain.copyOf()
@@ -35,15 +37,33 @@ interface Sealer {
             com.sun.jna.platform.win32.Crypt32Util.cryptUnprotectData(sealed, ENTROPY, UI_FORBIDDEN, null)
     }
 
+    /** Windows, but DPAPI didn't work: everything fails with [Broken], and nothing is written. */
+    class Unavailable(val reason: String) : Sealer {
+        override val suffix = Dpapi.suffix
+        override fun seal(plain: ByteArray): ByteArray = throw Broken(reason)
+        override fun open(sealed: ByteArray): ByteArray = throw Broken(reason)
+    }
+
+    /** The secret store can't be used on this PC right now (DPAPI failed). The files stay as they are. */
+    class Broken(reason: String) : Exception("Windows couldn't protect VB Desk's key ($reason)")
+
     companion object {
-        /** DPAPI when this is Windows and it works (tried once), else [Plain]. */
-        val forThisPc: Sealer by lazy {
-            if (!DeskFiles.isWindows) Plain
-            else runCatching {
+        /** True when [s] can seal and open now. */
+        fun works(s: Sealer): Boolean = runCatching {
+            val probe = byteArrayOf(1, 2, 3)
+            s.open(s.seal(probe)).contentEquals(probe)
+        }.getOrDefault(false)
+
+        /** DPAPI on Windows ([Unavailable] when it fails: fail closed), [Plain] elsewhere. */
+        val forThisPc: Sealer by lazy { pick(DeskFiles.isWindows) }
+
+        internal fun pick(windows: Boolean, dpapi: Sealer = Dpapi): Sealer {
+            if (!windows) return Plain
+            val failure = runCatching {
                 val probe = byteArrayOf(1, 2, 3)
-                check(Dpapi.open(Dpapi.seal(probe)).contentEquals(probe))
-                Dpapi
-            }.getOrDefault(Plain)
+                check(dpapi.open(dpapi.seal(probe)).contentEquals(probe)) { "probe" }
+            }.exceptionOrNull() ?: return dpapi
+            return Unavailable(failure::class.simpleName ?: "DPAPI")
         }
     }
 }
