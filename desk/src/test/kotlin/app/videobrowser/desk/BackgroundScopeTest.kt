@@ -251,6 +251,83 @@ class BackgroundScopeTest {
         assertTrue(old.isFailure || old.getOrNull() == 404)
     }
 
+    @Test fun `the owner's lock goes at FLUSH_MS even while a flush is stuck in a blocking call`() {
+        // A phone that takes the request and never answers: PrivateClient.call blocks in
+        // HttpClient.send, which no coroutine cancel reaches. The lock must still go at FLUSH_MS.
+        val answer = java.util.concurrent.CountDownLatch(1)
+        phone.extra += { call -> if (call.path == "/v1/ops") { answer.await(30, java.util.concurrent.TimeUnit.SECONDS); StubPhone.Reply.json(200, "{}") } else null }
+        open()
+        val log = CopyOnWriteArrayList<String>()
+        val pc = onMain { area.privateClient() }!!
+        val ops = PrivateMirror.Key<PrivateMirror.Flushable>("ops")
+        onMain {
+            area.mirror!!.slot(ops) {
+                object : PrivateMirror.Flushable {
+                    override suspend fun flush() {
+                        log += "sending"
+                        try { pc.call("POST", "/v1/ops", "{}".toByteArray(), background = false); log += "answer kept" }
+                        catch (e: PrivateClient.Locked) { log += "answer dropped" }
+                    }
+                    override fun wipe() { log += "wiped" }
+                }
+            }
+        }
+        val t0 = System.currentTimeMillis()
+        onMain { area.lockByOwner() }
+        waitFor("sending") { log.contains("sending") }
+        waitFor("locked anyway", ms = 20_000) { !area.isOpen }
+        val took = System.currentTimeMillis() - t0
+        assertTrue("took $took ms", took in PrivateArea.FLUSH_MS - 100..PrivateArea.FLUSH_MS + 1_500)
+        assertNull(onMain { area.mirror })
+        waitFor("lock sent") { phone.lockReasons == listOf("user") }
+        assertEquals(listOf("sending", "wiped"), log)
+        // The phone answers late: the flush gets its answer only after the wipe, and drops it.
+        answer.countDown()
+        waitFor("late answer") { log.size == 3 }
+        assertEquals(listOf("sending", "wiped", "answer dropped"), log)
+    }
+
+    @Test fun `the wipe cuts private bodies still being read`() {
+        val big = "pB1gq2vX8sY1nC4dE5fG6h"
+        phone.privateFiles[big] = ByteArray(8_000_000) { (it % 253).toByte() }
+        open()
+        val pc = onMain { area.privateClient() }!!
+        val s = pc.stream("/v1/media/$big", background = true)
+        val a = pc.background.open(big, null, false)!!
+        assertEquals(200, s.status)
+        assertEquals(200, a.status)
+        val buf = ByteArray(1_000)
+        assertTrue(s.body.read(buf) > 0)
+        assertTrue(a.body.read(buf) > 0)
+        onMain { area.lock("idle") }
+        // Whatever was still on its way (or already buffered here) never reaches the reader.
+        for (body in listOf(s.body, a.body)) {
+            try { val n = body.read(buf); fail("read $n more private bytes after the lock") } catch (_: IOException) {}
+        }
+        // A stream asked for after the lock never starts.
+        try { pc.stream("/v1/media/$big", background = true); fail() } catch (_: PrivateClient.Locked) {}
+        waitFor("lock sent") { phone.lockReasons == listOf("idle") }
+    }
+
+    @Test fun `Ctrl+L is the owner's lock while open, and nothing otherwise`() {
+        assertFalse(onMain { area.lockKey() })
+        open()
+        val log = CopyOnWriteArrayList<String>()
+        onMain {
+            area.mirror!!.slot(PrivateMirror.Key<PrivateMirror.Flushable>("ops")) {
+                object : PrivateMirror.Flushable {
+                    override suspend fun flush() { log += "sent" }
+                    override fun wipe() { log += "wiped" }
+                }
+            }
+        }
+        assertTrue(onMain { area.lockKey() })
+        waitFor("locked") { !area.isOpen }
+        assertEquals(listOf("sent", "wiped"), log)
+        waitFor("lock sent") { phone.lockReasons == listOf("user") }
+        assertFalse(onMain { area.lockKey() })
+    }
+
     @Test fun `the owner's lock sends what the slots owe first, other locks drop it`() {
         open()
         val log = CopyOnWriteArrayList<String>()

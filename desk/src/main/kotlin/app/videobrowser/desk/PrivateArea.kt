@@ -8,6 +8,7 @@ import app.videobrowser.desk.secure.CaptureGuard
 import app.videobrowser.desk.secure.IdleTimer
 import app.videobrowser.desk.secure.PinPad
 import app.videobrowser.player.desk.DeskMath
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -389,9 +390,14 @@ class PrivateArea(
     }
 
     /**
-     * 🔒 The owner's own lock (the Lock button): what the mirror's slots still owe the phone
-     * (queued clip changes, ROADMAP-5 §4.5) goes first, for at most [FLUSH_MS], then [lock] with
-     * `user`. With nothing owed it locks at once. Any other lock meanwhile wins.
+     * 🔒 The owner's own lock (the Lock button, Ctrl+L): what the mirror's slots still owe the
+     * phone (queued clip changes, ROADMAP-5 §4.5) goes first, for at most [FLUSH_MS], then [lock]
+     * with `user`. With nothing owed it locks at once. Any other lock meanwhile wins.
+     *
+     * The area locks at [FLUSH_MS] even while a flush is stuck in a blocking call (a phone that
+     * doesn't answer): the lock waits for the flush's job, never for the flush itself. That flush
+     * may then still be running when the slots are wiped; whatever it gets back afterwards is
+     * dropped ([PrivateClient] refuses every answer once the mirror is dead).
      */
     fun lockByOwner() {
         val m = mirror
@@ -399,13 +405,28 @@ class PrivateArea(
         if (m == null || owed.isEmpty() || step != Step.OPEN) return lock("user")
         if (ownerLock?.isActive == true) return
         ownerLock = scope.launch {
-            withContext(io) {
-                withTimeoutOrNull(FLUSH_MS) {
-                    for (f in owed) runCatching { f.flush() }
+            // Its own job on io (a child, so any other lock cancels it too): join() can be
+            // cancelled at FLUSH_MS, a blocking send can't.
+            val sending = launch(io) {
+                for (f in owed) {
+                    if (!isActive || !m.alive) break
+                    try { f.flush() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 }
             }
+            withTimeoutOrNull(FLUSH_MS) { sending.join() }
+            sending.cancel()
             if (mirror === m) lock("user")
         }
+    }
+
+    /**
+     * Ctrl+L on the window: the owner's lock ([lockByOwner]) while the area is open. True when
+     * it locked (the key is used up); false when there was nothing to lock.
+     */
+    fun lockKey(): Boolean {
+        if (!isOpen) return false
+        lockByOwner()
+        return true
     }
 
     /** [lock], from any thread (Windows' messages, the poll). */
@@ -465,7 +486,8 @@ class PrivateArea(
         unlockJob = null
         ownerLock?.cancel(); ownerLock = null
         // 1. Every private player stops and is released (its bytes are cut first); so does every
-        // private read nobody watches: the scope's client dies, and its links are closed.
+        // private read nobody watches: the scope's client dies, the bodies it is still streaming
+        // are cut (PrivateClient's onWipe), and its links are closed.
         current = null
         mirror?.stop()
         for (t in tiles.toList()) t.close()

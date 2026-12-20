@@ -2,6 +2,7 @@ package app.videobrowser.desk
 
 import app.videobrowser.player.desk.DeskMath
 import java.io.IOException
+import java.io.InputStream
 
 /**
  * 🔒 The phone's private routes for one open private area (docs/DESK.md §8.10, ROADMAP-5 §1.9),
@@ -9,7 +10,8 @@ import java.io.IOException
  * watches (private picture indexing, a private render, a filmstrip read ahead).
  *
  * - **Only while [mirror] is alive.** Every request is refused here, before anything reaches the
- *   phone, once the area has locked; an answer that comes after the lock is dropped unread.
+ *   phone, once the area has locked; an answer that comes after the lock is dropped unread, and
+ *   every body still being streamed ([stream], [background]) is cut by the wipe.
  * - **A 404 means the scope ended on the phone** (docs/DESK.md §8.13): [gone] wipes. A route
  *   where a 404 can mean something else says so with `goneOn404 = false`.
  * - **Foreground or background.** A request the owner is waiting for (the private player, a
@@ -56,13 +58,82 @@ class PrivateClient internal constructor(
         return a
     }
 
-    /** A private body as a stream ([PhoneClient.stream]); the caller closes it. */
-    fun stream(path: String, range: String? = null, background: Boolean, goneOn404: Boolean = true): PhoneClient.Stream {
+    /**
+     * A private body as a stream ([PhoneClient.stream]); the caller closes it. The wipe cuts it
+     * wherever it is: the next read fails (an [IOException]), and nothing already on its way or
+     * buffered here reaches the reader.
+     */
+    fun stream(path: String, range: String? = null, background: Boolean, goneOn404: Boolean = true): Stream {
         if (!alive) throw Locked()
         val s = c.stream(path, range, background = background)
-        if (!alive) { s.close(); throw Locked() }
+        val st = Stream(s, held(s.body))
         settle(s.status, background, goneOn404)
-        return s
+        return st
+    }
+
+    /** What [stream] hands back: [PhoneClient.Stream]'s status, headers and body, the body cut by the wipe. */
+    class Stream internal constructor(private val s: PhoneClient.Stream, val body: InputStream) : AutoCloseable {
+        val status: Int get() = s.status
+        fun header(name: String): String? = s.header(name)
+        override fun close() = runCatching { body.close() }.let { }
+    }
+
+    /** The bodies this client handed out that are still open: the wipe cuts them all ([cutAll]). */
+    private val streaming = LinkedHashSet<Cut>()
+    private var cutOnWipe = false
+
+    /** [body], cut by the wipe; closed at once (and [Locked]) when the wipe came first. */
+    private fun held(body: InputStream): Cut {
+        val cut = Cut(body)
+        synchronized(streaming) {
+            // One listener for the whole client (it runs at once when the mirror is already dead).
+            if (!cutOnWipe) { cutOnWipe = true; mirror.onWipe(::cutAll) }
+            streaming += cut
+        }
+        // The mirror's `alive` goes false before its listeners run: a wipe that came after the
+        // add above but before its listener ran is caught here, as is one that came before.
+        if (!alive) { cut.cutNow(); throw Locked() }
+        return cut
+    }
+
+    private fun cutAll() {
+        val all = synchronized(streaming) { streaming.toList().also { streaming.clear() } }
+        for (b in all) b.cutNow()
+    }
+
+    /**
+     * A private body that stops at the wipe: every read checks first, and a read that was under
+     * way when the wipe came zeroes what it got and fails. The phone's body is closed then too,
+     * which wakes a read that waits for bytes and lets the connection go.
+     */
+    private inner class Cut(private val inner: InputStream) : InputStream() {
+        @Volatile private var cut = false
+
+        private fun check() { if (cut) throw Locked() }
+
+        override fun read(): Int {
+            check()
+            val r = inner.read()
+            check()
+            return r
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            check()
+            val n = inner.read(b, off, len)
+            if (cut) { if (n > 0) b.fill(0, off, off + n); throw Locked() }
+            return n
+        }
+
+        override fun skip(n: Long): Long { check(); return inner.skip(n).also { check() } }
+        override fun available(): Int { check(); return inner.available() }
+
+        fun cutNow() { cut = true; runCatching { inner.close() } }
+
+        override fun close() {
+            synchronized(streaming) { streaming -= this }
+            runCatching { inner.close() }
+        }
     }
 
     private fun settle(status: Int, background: Boolean, goneOn404: Boolean) {
@@ -102,9 +173,9 @@ class PrivateClient internal constructor(
             return LoopbackProxy.Answer(a.status, KEPT.mapNotNull { k -> a.header(k)?.let { k to it } }, java.io.ByteArrayInputStream(ByteArray(0)))
         }
         val s = c.stream(path, range, background = true)
-        if (!alive) { s.close(); throw Locked() }
-        if (s.status == 404) { s.close(); gone(); return null }
-        return LoopbackProxy.Answer(s.status, KEPT.mapNotNull { k -> s.header(k)?.let { k to it } }, s.body)
+        val body = held(s.body)
+        if (s.status == 404) { body.close(); gone(); return null }
+        return LoopbackProxy.Answer(s.status, KEPT.mapNotNull { k -> s.header(k)?.let { k to it } }, body)
     }
 
     private companion object {

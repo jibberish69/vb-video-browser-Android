@@ -109,7 +109,13 @@ class PrivateMirror(
      * gets a moment to [flush] first (ROADMAP-5 §4.5). On any other lock it's wiped unflushed.
      */
     interface Flushable : Wipeable {
-        /** Sends what is owed; called off the window's thread, cut after [PrivateArea.FLUSH_MS]. */
+        /**
+         * Sends what is owed; called off the window's thread. The area locks after
+         * [PrivateArea.FLUSH_MS] whether or not this has returned: a flush stuck in a blocking
+         * call may still be running when [wipe] is called (on another thread), so a flushable
+         * slot MUST be thread-safe, and MUST send through [PrivateClient], which drops any answer
+         * that comes after the wipe.
+         */
         suspend fun flush()
     }
 
