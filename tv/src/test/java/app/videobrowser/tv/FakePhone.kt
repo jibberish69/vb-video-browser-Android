@@ -30,6 +30,8 @@ import javax.net.ssl.X509ExtendedTrustManager
 class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
     class Request(val method: String, val path: String, val headers: Map<String, String>, val clientFp: String?, val body: ByteArray = ByteArray(0)) {
         val text: String get() = String(body, Charsets.UTF_8)
+        /** Marked as work the owner didn't ask for (`X-VB-Bg: 1`, docs/ROADMAP-5.md §1.9). Header names are kept lower-case. */
+        val background: Boolean get() = headers[PhoneLink.BG_HEADER.lowercase()] == "1"
     }
     class Response(val status: Int, val body: ByteArray = ByteArray(0), val headers: Map<String, String> = emptyMap()) {
         constructor(status: Int, text: String, type: String = "application/json; charset=utf-8") :
@@ -141,6 +143,10 @@ class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
  * a decoy PIN and a pretend tap ([tap]), `/lock`, `/changes`, `library?area=private`, and private
  * mids that answer only under a REAL scope. The decoy gets the empty private view, exactly as a
  * REAL scope over an empty private area does.
+ *
+ * As the phone's `touch` does (docs/ROADMAP-5.md §1.9), a request marked `X-VB-Bg: 1` is never
+ * counted as use. Routes it doesn't know go to [more] first (the mailbox and the remote's state,
+ * for the lanes that add them), then answer 404.
  */
 class M3Phone(
     /** The private library a REAL scope reads. */
@@ -157,6 +163,13 @@ class M3Phone(
     /** Answer every /unlock with 429 and this Retry-After (0: don't). */
     @Volatile var limitedFor = 0
     @Volatile var idleMs = 60_000L
+    /** What `/v1/hello` offers. */
+    @Volatile var features = listOf("library", "media", "thumb", "changes", "private")
+    /** Routes this stand-in doesn't know: an answer, or null for its own 404. */
+    @Volatile var more: ((FakePhone.Request) -> FakePhone.Response?)? = null
+    /** How many requests the phone counted as use, and how many it didn't because they were marked background. */
+    val touches = java.util.concurrent.atomic.AtomicInteger()
+    val backgroundSkips = java.util.concurrent.atomic.AtomicInteger()
     /**
      * The phone's clock for its idle timer: it ends a scope [idleMs] after the last request it
      * counts as use (the unlock, a private library, a private picture or video), as DeskScopes
@@ -190,7 +203,12 @@ class M3Phone(
         if (o && clock() - touchedAt >= idleMs) { scope = "none"; gate.notifyAll(); false } else o
     }
 
-    private fun touch() { touchedAt = clock() }
+    /** Counts [r] as use, unless it is marked background. */
+    private fun touch(r: FakePhone.Request) {
+        if (r.background) { backgroundSkips.incrementAndGet(); return }
+        touches.incrementAndGet()
+        touchedAt = clock()
+    }
 
     private fun privateBody(): String = if (scope == "decoy") EMPTY_PRIVATE else privateLib
 
@@ -202,9 +220,9 @@ class M3Phone(
 
     private fun answer(r: FakePhone.Request): FakePhone.Response = when {
         r.path == "/v1/hello" -> FakePhone.Response(200,
-            """{"api":1,"app":"VB Player","phone":{"name":"VB-TEST","fp":"${DeskMath.hex(fake.fp)}"},"paired":true,"features":["library","media","thumb","changes","private"]}""")
+            """{"api":1,"app":"VB Player","phone":{"name":"VB-TEST","fp":"${DeskMath.hex(fake.fp)}"},"paired":true,"features":[${features.joinToString(",") { "\"$it\"" }}]}""")
         r.path == "/v1/library?area=public" -> FakePhone.Response(200, publicLib)
-        r.path == "/v1/library?area=private" -> if (open()) { touch(); FakePhone.Response(200, privateBody()) } else notFound()
+        r.path == "/v1/library?area=private" -> if (open()) { touch(r); FakePhone.Response(200, privateBody()) } else notFound()
         r.path == "/v1/unlock" && r.method == "POST" -> unlock(r)
         r.path == "/v1/lock" && r.method == "POST" -> {
             locks += runCatching { JSONObject(r.text).optString("reason") }.getOrDefault("")
@@ -215,15 +233,15 @@ class M3Phone(
         r.path.startsWith("/v1/thumb/") -> {
             val mid = r.path.removePrefix("/v1/thumb/").substringBefore('?')
             if (mid in privateMids() && (!open() || scope != "real")) notFound()
-            else { if (mid in privateMids()) touch(); FakePhone.Response(200, JPEG, mapOf("Content-Type" to "image/jpeg")) }
+            else { if (mid in privateMids()) touch(r); FakePhone.Response(200, JPEG, mapOf("Content-Type" to "image/jpeg")) }
         }
         r.path.startsWith("/v1/media/") -> {
             val mid = r.path.removePrefix("/v1/media/")
             if (mid in privateMids() && (!open() || scope != "real")) notFound()
-            else if (mid in privateMids()) { touch(); FakePhone.Response(206, ByteArray(1024), mapOf("Content-Type" to "video/mp4", "Content-Range" to "bytes 0-1023/1024")) }
+            else if (mid in privateMids()) { touch(r); FakePhone.Response(206, ByteArray(1024), mapOf("Content-Type" to "video/mp4", "Content-Range" to "bytes 0-1023/1024")) }
             else FakePhone.Response(206, ByteArray(1024), mapOf("Content-Type" to "video/mp4", "Content-Range" to "bytes 0-1023/1024"))
         }
-        else -> notFound()
+        else -> more?.invoke(r) ?: notFound()
     }
 
     private fun unlock(r: FakePhone.Request): FakePhone.Response {

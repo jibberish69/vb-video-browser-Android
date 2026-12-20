@@ -20,6 +20,11 @@ import javax.net.ssl.SSLSocketFactory
  * the LAN). Only private home-network addresses are called ([addressAllowed]; tests allow loopback).
  * Read-only. The private area (M3, §8.8 to §8.11) opens with [unlock] and closes with [lock]; its
  * library comes from [privateLibrary], and [changes] says when it ended on the phone.
+ *
+ * 🌙 Private requests the owner didn't ask for (the private library read again because the phone
+ * said it changed, the check after a 404) pass `background = true` and carry [BG_HEADER]: the
+ * phone never counts them as use, so they can't keep a private scope open (docs/ROADMAP-5.md
+ * §1.9). Routes added later (the mailbox, the remote's state) go through [request].
  */
 class PhoneLink(
     identity: TvIdentity,
@@ -76,10 +81,12 @@ class PhoneLink(
 
     /**
      * The private library (§8.10.1), or null when it is still [rev]. Without an open scope the phone
-     * answers 404, thrown as a [PhoneError] with status 404: the private area is closed.
+     * answers 404, thrown as a [PhoneError] with status 404: the private area is closed. With
+     * [background] the phone doesn't count it as use.
      */
-    fun privateLibrary(rev: String?): TvLibrary? = call("/v1/library?area=private", { c ->
+    fun privateLibrary(rev: String?, background: Boolean = false): TvLibrary? = call("/v1/library?area=private", { c ->
         if (!rev.isNullOrEmpty()) c.setRequestProperty("If-None-Match", "\"$rev\"")
+        if (background) markBackground(c)
     }) { c ->
         when (c.responseCode) {
             304 -> null
@@ -180,11 +187,17 @@ class PhoneLink(
         }
     }
 
-    /** A JPEG of [mid] at [atMs] (-1: the poster frame), [w] pixels wide; null when there is none. Waits and asks again while the phone is busy. [gone] hears of a 404. */
-    fun thumb(mid: String, atMs: Long = -1, w: Int = 320, gone: () -> Unit = {}): ByteArray? {
+    /**
+     * A JPEG of [mid] at [atMs] (-1: the poster frame), [w] pixels wide; null when there is none.
+     * Waits and asks again while the phone is busy. [gone] hears of a 404. With [background] the
+     * phone doesn't count it as use.
+     */
+    fun thumb(mid: String, atMs: Long = -1, w: Int = 320, gone: () -> Unit = {}, background: Boolean = false): ByteArray? {
         require(DeskMath.validMid(mid))
         repeat(THUMB_TRIES) {
-            val got: Pair<ByteArray?, Long> = call("/v1/thumb/$mid?atMs=$atMs&w=${w.coerceIn(64, 640)}") { c ->
+            val got: Pair<ByteArray?, Long> = call("/v1/thumb/$mid?atMs=$atMs&w=${w.coerceIn(64, 640)}", { c ->
+                if (background) markBackground(c)
+            }) { c ->
                 when (c.responseCode) {
                     200 -> readBytes(c.inputStream, DeskMath.MAX_THUMB_BYTES) to 0L
                     404 -> { gone(); null to 0L }
@@ -202,13 +215,70 @@ class PhoneLink(
     /**
      * An open connection to [mid]'s bytes from [from] (to [to], inclusive, or the end when null),
      * its answer's headers already read. The caller reads and closes it ([HttpURLConnection.disconnect]).
+     * Playback the owner watches is use; with [background] (a prefetch nobody watches) it isn't.
      */
-    fun media(mid: String, from: Long, to: Long?): HttpsURLConnection {
+    fun media(mid: String, from: Long, to: Long?, background: Boolean = false): HttpsURLConnection {
         require(DeskMath.validMid(mid))
         val c = open("/v1/media/$mid")
         c.setRequestProperty("Range", "bytes=$from-" + (to?.toString() ?: ""))
+        if (background) markBackground(c)
         connect(c)
         return c
+    }
+
+    /**
+     * What the phone said to [request]: its [status], the whole [body] (of a success or an error),
+     * the error's [code] (empty on success) and Retry-After in seconds (0 when none was sent).
+     */
+    class Answer(val status: Int, val body: ByteArray, val code: String, val retryAfterS: Long) {
+        val ok: Boolean get() = status in 200..299
+        val text: String get() = String(body, Charsets.UTF_8)
+    }
+
+    /**
+     * 🔧 Any other route of the phone's (`/v1/...`), for the parts built on this link (the mailbox
+     * `/v1/events` and `/v1/remote/state` of docs/ROADMAP-5.md §1.3 and §12): [method] `GET`,
+     * `POST` or `HEAD`, a JSON [body] for a POST, read for up to [readTimeoutMs] and at most
+     * [maxBytes]. A [longWait] answer (a long poll) holds no place among the [MAX_OPENING] while it
+     * waits, so pictures and videos never queue behind it. [background] adds [BG_HEADER].
+     * Every answer is returned, errors too; only a lost connection throws.
+     */
+    fun request(
+        method: String,
+        path: String,
+        body: ByteArray? = null,
+        readTimeoutMs: Int = 30_000,
+        maxBytes: Int = 64 * 1024,
+        longWait: Boolean = false,
+        background: Boolean = false,
+    ): Answer {
+        require(method == "GET" || method == "POST" || method == "HEAD") { "Not a method the phone takes" }
+        require(path.startsWith("/v1/") && path.none { it <= ' ' || it == '#' }) { "Not a phone route" }
+        require(body == null || method == "POST") { "Only a POST has a body" }
+        val c = open(path)
+        try {
+            c.readTimeout = readTimeoutMs
+            c.requestMethod = method
+            if (background) markBackground(c)
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.setFixedLengthStreamingMode(body.size)
+            }
+            if (body != null || longWait) connectOnly(c)
+            if (body != null) c.outputStream.use { it.write(body) }
+            val status = if (longWait || body != null) c.responseCode else { connect(c); c.responseCode }
+            val wait = c.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(0, 3600) ?: 0L
+            val stream = if (status >= 400) c.errorStream else if (method == "HEAD") null else c.inputStream
+            val bytes = stream?.let { readBytes(it, maxBytes) } ?: ByteArray(0)
+            val code = if (status >= 400) runCatching {
+                JSONObject(String(bytes, Charsets.UTF_8)).getJSONObject("error").getString("code")
+            }.getOrDefault("") else ""
+            return Answer(status, bytes, code, wait)
+        } finally {
+            runCatching { c.errorStream?.close() }
+            c.disconnect()
+        }
     }
 
     private fun open(path: String): HttpsURLConnection {
@@ -235,6 +305,11 @@ class PhoneLink(
     }
 
     companion object {
+        /** Marks work the owner didn't ask for: the phone's `touch` skips it (docs/ROADMAP-5.md §1.9). */
+        const val BG_HEADER = "X-VB-Bg"
+
+        private fun markBackground(c: HttpURLConnection) = c.setRequestProperty(BG_HEADER, "1")
+
         /** The phone asks for at most 2 new connections at a time (§4.2): one holds a place until its answer's headers arrive. */
         const val MAX_OPENING = 2
         private const val THUMB_TRIES = 4

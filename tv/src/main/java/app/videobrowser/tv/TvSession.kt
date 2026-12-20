@@ -17,6 +17,14 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * 🔒 While the private area is open, [privateArea] holds its library and pictures, also in memory
  * only, and [lockPrivate] wipes them (docs/DESK.md §8.13).
+ *
+ * 🌙 Its idle timer counts only the owner's keys and the private playback the owner watches. The
+ * private requests the owner didn't ask for (reading the private library again because the phone
+ * said it changed, or to check after a 404) go as background requests, which the phone doesn't
+ * count as use either (docs/ROADMAP-5.md §1.9), so neither side's scope outlives the owner.
+ *
+ * 📺 [onScreen] says whether a VB TV screen is on the TV's screen, and [addScreenListener] hears
+ * when that changes: for work that runs only while VB TV is in front (the phone's remote).
  */
 object TvSession {
     @Volatile var link: PhoneLink? = null
@@ -40,6 +48,9 @@ object TvSession {
     /** How many VB TV screens are started (main thread only); 0 means VB TV left the screen. */
     private var started = 0
     private var receiver: Pair<Context, BroadcastReceiver>? = null
+    private val screenListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    /** What [screenListeners] were last told (main thread only). */
+    private var told = false
     private val idleCheck = Runnable { checkIdle() }
 
     /** The link to the paired phone, made once; null when the TV isn't paired yet. */
@@ -124,12 +135,12 @@ object TvSession {
      * Reads the private library again (off the main thread). A 404 means the phone has no open
      * scope for this TV any more: the area is wiped. Null when the area is closed.
      */
-    fun refreshPrivate(): TvLibrary? {
+    fun refreshPrivate(background: Boolean = false): TvLibrary? {
         val area = privateArea ?: return null
         try {
-            area.link.privateLibrary(area.library?.rev)?.let { if (area.open) area.library = it }
-            // A 200 or a 304: the phone counted it as use (§8.7).
-            area.phoneUsedAt = clock()
+            area.link.privateLibrary(area.library?.rev, background)?.let { if (area.open) area.library = it }
+            // A 200 or a 304: the phone counted it as use (§8.7), unless it was a background one.
+            if (!background) area.phoneUsedAt = clock()
         } catch (e: PhoneLink.PhoneError) {
             if (e.status == 404) lockPrivate(PrivateArea.STOPPED, tellPhone = false)
             throw e
@@ -137,10 +148,13 @@ object TvSession {
         return if (area.open) area.library else null
     }
 
-    /** A private picture or video got a 404: ask the phone whether the area is still open (a 404 there wipes it). */
+    /**
+     * A private picture or video got a 404: ask the phone whether the area is still open (a 404
+     * there wipes it). Only a question, so a background one: it never keeps the scope open.
+     */
     fun checkPrivate() {
         if (privateArea == null) return
-        Thread({ runCatching { refreshPrivate() } }, "vbtv-check").apply { isDaemon = true }.start()
+        Thread({ runCatching { refreshPrivate(background = true) } }, "vbtv-check").apply { isDaemon = true }.start()
     }
 
     /** Someone used the private area (a key on the remote): the idle timer starts again. */
@@ -178,18 +192,50 @@ object TvSession {
     fun unregister(s: PrivateScreen) { screens.remove(s) }
 
     /** A VB TV screen started (main thread). */
-    internal fun screenStarted() { started++ }
+    internal fun screenStarted() {
+        started++
+        tellScreen(true)
+    }
 
     /** A VB TV screen stopped: when none is left on the screen (Home, another app, the screen saver, the TV off), the private area locks. */
     internal fun screenStopped(changingConfigurations: Boolean) {
         started = (started - 1).coerceAtLeast(0)
-        if (started == 0 && !changingConfigurations) lockPrivate(PrivateArea.STOPPED)
+        if (started == 0 && !changingConfigurations) {
+            lockPrivate(PrivateArea.STOPPED)
+            tellScreen(false)
+        }
     }
 
-    /** For tests: no screen counted, none registered. */
+    /**
+     * True while a VB TV screen is started, which is what "on the screen" means here. A move inside
+     * VB TV starts the next screen before the last one stops, so it never reads false meanwhile;
+     * a turn of the screen (a configuration change) doesn't either. Main thread.
+     */
+    val onScreen: Boolean get() = started > 0
+
+    /**
+     * [l] hears `true` when VB TV comes onto the screen and `false` when it leaves (the same moments
+     * the private area locks), on the main thread. It is told the current state at once when VB TV
+     * is on the screen already.
+     */
+    fun addScreenListener(l: (Boolean) -> Unit) {
+        if (screenListeners.addIfAbsent(l) && told) main.post { if (told && l in screenListeners) l(true) }
+    }
+
+    fun removeScreenListener(l: (Boolean) -> Unit) { screenListeners.remove(l) }
+
+    private fun tellScreen(now: Boolean) {
+        if (now == told) return
+        told = now
+        screenListeners.forEach { runCatching { it(now) } }
+    }
+
+    /** For tests: no screen counted, none registered, no listener. */
     internal fun resetScreens() {
         started = 0
+        told = false
         screens.clear()
+        screenListeners.clear()
     }
 
     private fun checkIdle() {
@@ -224,7 +270,7 @@ object TvSession {
                     // An older phone: look at the private library every 30 s instead.
                     Thread.sleep(POLL_MS)
                     if (!area.open) return
-                    if (refreshPrivate() != null) main.post { screens.forEach { s -> runCatching { s.privateChanged() } } }
+                    if (refreshPrivate(background = true) != null) main.post { screens.forEach { s -> runCatching { s.privateChanged() } } }
                     continue
                 }
                 val ch = area.link.changes(since, privateSince, open = true)
@@ -236,7 +282,8 @@ object TvSession {
                 }
                 if (ch.privateRev != privateSince) {
                     privateSince = ch.privateRev
-                    refreshPrivate()
+                    // The phone's news, not the owner's doing: a background read.
+                    refreshPrivate(background = true)
                     if (area.open) main.post { screens.forEach { s -> runCatching { s.privateChanged() } } }
                 }
             } catch (e: PhoneLink.PhoneError) {
