@@ -120,3 +120,12 @@ Android's `Parcelable` and `@Parcelize`.
 - The M2 gate: CPU with 9 wall tiles on a real Windows PC. Starting it with the environment
   variable `VBDESK_VLC=links` plays through the loopback links instead of callbacks, to compare
   the two (with a system proxy set in Windows, check then that nothing reaches the proxy).
+
+## Manual checks on Windows
+
+These can't run headless on the Linux build host. Each desk lane adds its rows here when it lands
+(the full list is in [`docs/ROADMAP-5.md`](../docs/ROADMAP-5.md) §14.9) and runs them on a real
+Windows 10 or 11 PC before it is merged.
+
+| Check | Lane |
+|---|---|
