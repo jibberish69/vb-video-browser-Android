@@ -35,10 +35,18 @@ class DeskVideo(
     val marks: List<Long> = emptyList(),
     /** The private area's virtual folder it's in ("" for none, and always for public videos). */
     val vaultFolder: String = "",
-)
+    /** Parts cut out of it, `[first, last]` in ms (`Store.removals`), as the phone sorts them. */
+    val removals: List<Pair<Long, Long>> = emptyList(),
+) {
+    /** The clip called [clipId], or null. */
+    fun clip(clipId: String): Clip? = clips.firstOrNull { it.id == clipId }
+}
 
-/** 📃 A public playlist: its videos by mid (some may be missing from [DeskLibrary.videos]). */
-data class DeskPlaylist(val id: String, val name: String, val mids: List<String>)
+/**
+ * 📃 A public playlist: its videos by mid (some may be missing from [DeskLibrary.videos]).
+ * [updated] is what a change or delete sent through `/v1/ops` expects (ROADMAP-5 §1.2).
+ */
+data class DeskPlaylist(val id: String, val name: String, val mids: List<String>, val created: Long = 0, val updated: Long = 0)
 
 /**
  * 📚 The phone's public library (docs/DESK.md §8.4), read from `/v1/library?area=public`, or its
@@ -54,6 +62,7 @@ class DeskLibrary(
     val folders: List<String> = emptyList(),
 ) {
     val byMid: Map<String, DeskVideo> = videos.associateBy { it.mid }
+    val playlistById: Map<String, DeskPlaylist> = playlists.associateBy { it.id }
 
     /** Every clip that's on, newest first, as the phone's wall takes them (`Store.allClips`). */
     fun clips(): List<ClipRef> =
@@ -77,7 +86,9 @@ class DeskLibrary(
             if (o.str("area") != area) return null
             val videos = o.arr("videos").mapNotNull { (it as? JsonObject)?.let(::video) }
             val playlists = o.arr("playlists").mapNotNull { e ->
-                (e as? JsonObject)?.let { p -> DeskPlaylist(p.str("id"), p.str("name"), p.strings("videos").filter(DeskMath::validMid)) }
+                (e as? JsonObject)?.let { p ->
+                    DeskPlaylist(p.str("id"), p.str("name"), p.strings("videos").filter(DeskMath::validMid), p.long("created"), p.long("updated"))
+                }
             }
             return DeskLibrary(o.str("rev"), o.long("generated"), videos, playlists, if (area == PRIVATE) o.strings("folders") else emptyList())
         }
@@ -92,8 +103,16 @@ class DeskLibrary(
             return DeskVideo(
                 mid, ref, fav = v.bool("fav"), pos = v.long("pos"), views = v.int("views"), last = v.long("last"),
                 tags = v.strings("tags"), look = look, clips = v.arr("clips").mapNotNull { (it as? JsonObject)?.let(::clip) },
-                marks = v.longs("marks"), vaultFolder = v.str("vaultFolder"),
+                marks = v.longs("marks"), vaultFolder = v.str("vaultFolder"), removals = removals(v),
             )
+        }
+
+        /** `[[first, last], ...]`; pairs that aren't two numbers in order are skipped. */
+        private fun removals(v: JsonObject): List<Pair<Long, Long>> = v.arr("removals").mapNotNull { e ->
+            val a = (e as? kotlinx.serialization.json.JsonArray)?.takeIf { it.size == 2 } ?: return@mapNotNull null
+            val first = (a[0] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+            val last = (a[1] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+            if (first == null || last == null || last < first) null else first to last
         }
 
         private fun clip(c: JsonObject): Clip? {

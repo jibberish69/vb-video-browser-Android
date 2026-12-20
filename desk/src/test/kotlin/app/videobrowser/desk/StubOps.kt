@@ -1,0 +1,210 @@
+package app.videobrowser.desk
+
+import app.videobrowser.desk.J.arr
+import app.videobrowser.desk.J.bool
+import app.videobrowser.desk.J.int
+import app.videobrowser.desk.J.long
+import app.videobrowser.desk.J.obj
+import app.videobrowser.desk.J.str
+import app.videobrowser.desk.J.strings
+import app.videobrowser.player.desk.DeskMath
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * 📱 The phone's side of `POST /v1/ops` (ROADMAP-5 §1.2) for [StubPhone]: a small store with the
+ * phone's rules, in their order (private scope, replay, check every op, check every `expect`,
+ * apply all or nothing), and the public and private libraries built from it.
+ */
+class StubOps {
+    class Clip(var id: String, var start: Long, var end: Long, var repeat: Int = 1, var rating: Int = 0, var name: String = "",
+               var tags: List<String> = emptyList(), var zoom: JsonElement = JsonNull, var on: Boolean = true, val created: Long = 0)
+    class Video(val mid: String, val name: String, val durationMs: Long) {
+        var fav = false
+        var tags: List<String> = emptyList()
+        val clips = ArrayList<Clip>()
+        val marks = sortedSetOf<Long>()
+        val removals = ArrayList<Pair<Long, Long>>()
+    }
+    class Playlist(val id: String, var name: String, var mids: List<String>, var updated: Long)
+    class Area(val name: String) {
+        val videos = LinkedHashMap<String, Video>()
+        val playlists = LinkedHashMap<String, Playlist>()
+        var rev = 0
+        fun copy(): Area = Area(name)
+    }
+
+    val pub = Area(DeskLibrary.PUBLIC)
+    val priv = Area(DeskLibrary.PRIVATE)
+    /** Answer 503 to every batch. */
+    @Volatile var busy = false
+    /** How many batches were applied. */
+    @Volatile var applied = 0
+    /** Every batch body, as received. */
+    val bodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private var clock = 1_000L
+    private var nextClip = 0
+    /** Replay entries per (device, area, scope epoch): op id → result. */
+    private val replay = HashMap<String, LinkedHashMap<String, JsonObject>>()
+    private val replayAnswers = HashMap<String, String>()
+
+    fun video(area: Area, mid: String, name: String = "v.mp4", durationMs: Long = 60_000): Video =
+        Video(mid, name, durationMs).also { area.videos[mid] = it; area.rev++ }
+
+    fun clip(v: Video, start: Long, end: Long): Clip = Clip("c%07d".format(nextClip++), start, end, created = clock++).also { v.clips += it }
+
+    /** Something changes on the phone itself (another device, or its own clip tools). */
+    @Synchronized fun phoneEdit(area: Area, f: () -> Unit) { f(); area.rev++ }
+
+    @Synchronized fun serve(phone: StubPhone, body: String, client: String, scope: StubPhone.Scope, epoch: Int): StubPhone.Reply {
+        bodies += body
+        if (body.length > 256 * 1024) return StubPhone.Reply.error(413, "too_large", close = true)
+        val o = J.parse(body) ?: return StubPhone.Reply.error(400, "bad_request")
+        val areaName = o.str("area")
+        val area = when (areaName) {
+            DeskLibrary.PUBLIC -> pub
+            DeskLibrary.PRIVATE -> when (scope) {
+                StubPhone.Scope.REAL -> priv
+                StubPhone.Scope.DECOY -> Area(DeskLibrary.PRIVATE) // nothing private under DECOY
+                else -> return StubPhone.Reply.error(404, "not_found")
+            }
+            else -> return StubPhone.Reply.error(400, "bad_request")
+        }
+        if (busy) return StubPhone.Reply.error(503, "busy")
+        val ops = o.arr("ops").map { it as? JsonObject ?: return StubPhone.Reply.error(400, "bad_request") }
+        if (o.int("v") != 1 || ops.isEmpty() || ops.size > 500) return StubPhone.Reply.error(400, "bad_request")
+        val key = "$client|$areaName|${if (areaName == DeskLibrary.PRIVATE) epoch else 0}"
+        val seen = replay.getOrPut(key) { LinkedHashMap() }
+        val known = ops.count { it.str("id") in seen }
+        if (known == ops.size) return StubPhone.Reply.json(200, replayAnswers.getValue(key + "|" + ops.joinToString(",") { it.str("id") }))
+        if (known > 0) return StubPhone.Reply.error(400, "bad_request")
+        // Check every op.
+        ops.forEachIndexed { i, op ->
+            val why = check(area, op)
+            if (why != null) return StubPhone.Reply.json(422, """{"error":{"code":"op_failed","message":"Not applied"},"failed":$i,"opCode":"$why"}""")
+        }
+        val conflicts = ops.filter { !expectHolds(area, it) }.map { it.str("id") }
+        if (conflicts.isNotEmpty()) {
+            return StubPhone.Reply.json(409, """{"error":{"code":"conflict","message":"Changed on the phone"},"conflicts":[${conflicts.joinToString(",") { "\"$it\"" }}]}""")
+        }
+        val results = ops.map { apply(area, it) }
+        area.rev++
+        applied++
+        publish(phone)
+        val answer = J.obj("rev" to revOf(area), "results" to JsonArray(results)).toString()
+        for ((op, r) in ops.zip(results)) seen[op.str("id")] = r
+        replayAnswers[key + "|" + ops.joinToString(",") { it.str("id") }] = answer
+        return StubPhone.Reply.json(200, answer)
+    }
+
+    private fun check(a: Area, op: JsonObject): String? {
+        val kind = op.str("op")
+        if (op.str("id").length != 22) return "invalid"
+        if (kind.startsWith("playlist.")) {
+            val mids = op.strings("mids")
+            if ((kind == "playlist.add" || "mids" in op) && (mids.isEmpty() || mids.any { it !in a.videos })) return if (mids.isEmpty()) "invalid" else "not_found"
+            if (kind != "playlist.add" && op.str("playlistId") !in a.playlists) return "not_found"
+            if (op.str("name").length > 200) return "invalid"
+            return null
+        }
+        val v = a.videos[op.str("mid")] ?: return "not_found"
+        return when (kind) {
+            "clip.add" -> clipValues(v, op.long("start"), op.long("end"), op)
+            "clip.set", "clip.delete" -> {
+                val c = v.clips.firstOrNull { it.id == op.str("clipId") } ?: return "not_found"
+                if (kind == "clip.set") clipValues(v, if ("start" in op) op.long("start") else c.start, if ("end" in op) op.long("end") else c.end, op) else null
+            }
+            "mark.add", "mark.delete" -> if (op.long("atMs", -1) !in 0..v.durationMs) "invalid" else null
+            "removal.add", "removal.delete" -> if (op.long("first") < 0 || op.long("last") < op.long("first") || op.long("last") > v.durationMs) "invalid" else null
+            "video.set" -> if (op.strings("tags").size > 8) "invalid" else null
+            else -> "invalid"
+        }
+    }
+
+    private fun clipValues(v: Video, start: Long, end: Long, op: JsonObject): String? = when {
+        end <= start || start < 0 || end > v.durationMs -> "invalid"
+        op.strings("tags").size > 8 || op.str("name").length > 200 -> "invalid"
+        else -> null
+    }
+
+    private fun expectHolds(a: Area, op: JsonObject): Boolean {
+        val e = op.obj("expect") ?: return true
+        return when (op.str("op")) {
+            "clip.set", "clip.delete" -> {
+                val c = a.videos[op.str("mid")]?.clips?.firstOrNull { it.id == op.str("clipId") } ?: return false
+                e.all { (k, v) -> field(c, k) == v }
+            }
+            "playlist.set", "playlist.delete" -> a.playlists[op.str("playlistId")]?.updated == e.long("updated")
+            else -> true
+        }
+    }
+
+    private fun field(c: Clip, k: String): JsonElement = when (k) {
+        "start" -> JsonPrimitive(c.start); "end" -> JsonPrimitive(c.end); "repeat" -> JsonPrimitive(c.repeat)
+        "rating" -> JsonPrimitive(c.rating); "name" -> JsonPrimitive(c.name); "tags" -> JsonArray(c.tags.map(::JsonPrimitive))
+        "zoom" -> c.zoom; "on" -> JsonPrimitive(c.on); else -> JsonNull
+    }
+
+    private fun apply(a: Area, op: JsonObject): JsonObject {
+        val id = op.str("id")
+        val kind = op.str("op")
+        val v = a.videos[op.str("mid")]
+        when (kind) {
+            "clip.add" -> {
+                val c = Clip("c%07d".format(nextClip++), op.long("start"), op.long("end"), op.int("repeat", 1), op.int("rating"),
+                    op.str("name"), op.strings("tags"), op["zoom"] ?: JsonNull, op.bool("on", true), clock++)
+                v!!.clips += c
+                return J.obj("id" to id, "clipId" to c.id)
+            }
+            "clip.set" -> {
+                val c = v!!.clips.first { it.id == op.str("clipId") }
+                if ("start" in op) c.start = op.long("start"); if ("end" in op) c.end = op.long("end")
+                if ("repeat" in op) c.repeat = op.int("repeat"); if ("rating" in op) c.rating = op.int("rating")
+                if ("name" in op) c.name = op.str("name"); if ("tags" in op) c.tags = op.strings("tags")
+                if ("zoom" in op) c.zoom = op["zoom"]!!; if ("on" in op) c.on = op.bool("on", true)
+            }
+            "clip.delete" -> v!!.clips.removeIf { it.id == op.str("clipId") }
+            "mark.add" -> v!!.marks += op.long("atMs")
+            "mark.delete" -> v!!.marks -= op.long("atMs")
+            "removal.add" -> (op.long("first") to op.long("last")).let { if (it !in v!!.removals) v.removals += it }
+            "removal.delete" -> v!!.removals -= (op.long("first") to op.long("last"))
+            "video.set" -> { if ("fav" in op) v!!.fav = op.bool("fav"); if ("tags" in op) v!!.tags = op.strings("tags") }
+            "playlist.add" -> {
+                val p = Playlist("p%07d".format(nextClip++), op.str("name"), op.strings("mids"), clock++)
+                a.playlists[p.id] = p
+                return J.obj("id" to id, "playlistId" to p.id)
+            }
+            "playlist.set" -> a.playlists.getValue(op.str("playlistId")).let { p ->
+                if ("name" in op) p.name = op.str("name"); if ("mids" in op) p.mids = op.strings("mids"); p.updated = clock++
+            }
+            "playlist.delete" -> a.playlists.remove(op.str("playlistId"))
+        }
+        return J.obj("id" to id)
+    }
+
+    private fun revOf(a: Area) = DeskMath.b64u(DeskMath.sha256("${a.name}${a.rev}".toByteArray())).take(22)
+
+    fun json(a: Area): String = J.obj(
+        "area" to a.name, "rev" to revOf(a), "generated" to 1,
+        "videos" to JsonArray(a.videos.values.map { v ->
+            J.obj("mid" to v.mid, "name" to v.name, "durationMs" to v.durationMs, "size" to 1000, "fav" to v.fav, "tags" to v.tags,
+                "marks" to v.marks.toList(), "removals" to JsonArray(v.removals.map { JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second))) }),
+                "clips" to JsonArray(v.clips.map { c ->
+                    J.obj("id" to c.id, "start" to c.start, "end" to c.end, "repeat" to c.repeat, "rating" to c.rating, "on" to c.on,
+                        "created" to c.created, "name" to c.name, "tags" to c.tags, "zoom" to c.zoom)
+                }))
+        }),
+        "playlists" to JsonArray(a.playlists.values.map { p -> J.obj("id" to p.id, "name" to p.name, "created" to 1, "updated" to p.updated, "videos" to p.mids) }),
+        "edits" to JsonArray(emptyList()), "folders" to JsonArray(emptyList()),
+    ).toString()
+
+    /** Puts the libraries built from this store into [phone]. */
+    @Synchronized fun publish(phone: StubPhone) {
+        phone.library = json(pub); phone.rev = revOf(pub)
+        phone.privateLibrary = json(priv); phone.privateRev = revOf(priv)
+        phone.poke()
+    }
+}

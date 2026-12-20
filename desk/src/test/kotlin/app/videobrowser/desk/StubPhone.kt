@@ -92,11 +92,22 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
     val unlocks = java.util.concurrent.atomic.AtomicInteger()
 
     fun scopeOf(clientHex: String) = scopes[clientHex] ?: Scope.NONE
-    private fun setScope(clientHex: String, s: Scope) = synchronized(scopeLock) { scopes[clientHex] = s; scopeLock.notifyAll() }
+    private fun setScope(clientHex: String, s: Scope) = synchronized(scopeLock) {
+        if (s != scopes[clientHex]) epochs.merge(clientHex, 1, Int::plus)
+        scopes[clientHex] = s; scopeLock.notifyAll()
+    }
+    /** Each device's scope epoch: moves whenever its scope changes (ROADMAP-5 §0.3). */
+    val epochs = java.util.concurrent.ConcurrentHashMap<String, Int>()
     /** The phone ends every scope by itself (its own lock, a PIN change, idle, ...). */
-    fun endAll() = synchronized(scopeLock) { for (k in scopes.keys) scopes[k] = Scope.NONE; scopeLock.notifyAll() }
+    fun endAll() = synchronized(scopeLock) { for (k in scopes.keys) { epochs.merge(k, 1, Int::plus); scopes[k] = Scope.NONE }; scopeLock.notifyAll() }
     /** Something changed on the phone (a `/changes` waiter looks again). */
     fun poke() = synchronized(scopeLock) { scopeLock.notifyAll() }
+
+    /** `/v1/ops` with the phone's rules (ROADMAP-5 §1.2), once [serveOps] is called. */
+    @Volatile var opsModel: StubOps? = null
+
+    /** Serves `/v1/ops` over [model]; the stub's public and private libraries are built from it from now on. */
+    fun serveOps(model: StubOps = StubOps()): StubOps { opsModel = model; model.publish(this); return model }
 
     /* ---------- routes added by later features' tests ---------- */
 
@@ -209,6 +220,7 @@ class StubPhone(val code: String = "7Q2K9M4XHT") : Closeable {
                 out.write(HttpCore.head(204, "No Content", listOf("Content-Length" to "0", "Cache-Control" to "no-store")))
             }
             path == "/v1/changes" -> changes(req, clientHex, out)
+            path == "/v1/ops" && req.method == "POST" && opsModel != null -> opsModel!!.serve(this, body, clientHex, scopeOf(clientHex), epochs[clientHex] ?: 0).write(out)
             path == "/v1/library" && req.query == "area=private" -> when (scopeOf(clientHex)) {
                 Scope.REAL -> if (req.header("If-None-Match") == "\"$privateRev\"") {
                     out.write(HttpCore.head(304, "Not Modified", listOf("ETag" to "\"$privateRev\"", "Content-Length" to "0")))

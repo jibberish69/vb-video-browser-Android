@@ -39,4 +39,16 @@ class DeskLibraryTest {
         assertNull(DeskLibrary.parse("[1,2]"))
         assertNull(lib.midOf(app.videobrowser.player.data.VideoRef("content://media/1", "x")))
     }
+
+    @Test fun `reads removals and playlist times, for ops that expect them`() {
+        val lib = DeskLibrary.parse("""{"area":"public","rev":"r","videos":[{"mid":"Qn3bxyE-wyekfeUpTkrqRB","name":"a",
+            "removals":[[0,2000],[5000,4000],[1],"x",[3000,3500]],"clips":[{"id":"c1","start":1,"end":9}]}],
+          "playlists":[{"id":"p","name":"S","created":3,"updated":17,"videos":[]}]}""")!!
+        val v = lib.videos.single()
+        assertEquals(listOf(0L to 2000L, 3000L to 3500L), v.removals)
+        assertEquals(9L, v.clip("c1")!!.end)
+        assertNull(v.clip("nope"))
+        assertEquals(17L, lib.playlistById["p"]!!.updated)
+        assertEquals(3L, lib.playlists.single().created)
+    }
 }
