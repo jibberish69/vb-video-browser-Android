@@ -16,6 +16,7 @@ import java.security.Signature
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.concurrent.CopyOnWriteArrayList
+import org.json.JSONObject
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
@@ -27,7 +28,9 @@ import javax.net.ssl.X509ExtendedTrustManager
  * certificate (client certificate required), one request per connection, answers from [answer].
  */
 class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
-    data class Request(val method: String, val path: String, val headers: Map<String, String>, val clientFp: String?)
+    class Request(val method: String, val path: String, val headers: Map<String, String>, val clientFp: String?, val body: ByteArray = ByteArray(0)) {
+        val text: String get() = String(body, Charsets.UTF_8)
+    }
     class Response(val status: Int, val body: ByteArray = ByteArray(0), val headers: Map<String, String> = emptyMap()) {
         constructor(status: Int, text: String, type: String = "application/json; charset=utf-8") :
             this(status, text.toByteArray(), mapOf("Content-Type" to type))
@@ -95,8 +98,8 @@ class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
             if (lines.isEmpty()) return@use
             val (method, path) = lines[0].split(' ').let { it[0] to it[1] }
             val headers = lines.drop(1).associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
-            headers["content-length"]?.toIntOrNull()?.let { n -> input.readNBytes(n) }
-            val req = Request(method, path, headers, clientFp)
+            val body = headers["content-length"]?.toIntOrNull()?.let { n -> input.readNBytes(n) } ?: ByteArray(0)
+            val req = Request(method, path, headers, clientFp, body)
             requests += req
             val r = answer(req)
             val out = s.outputStream
@@ -132,3 +135,136 @@ class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
             """{"api":1,"app":"VB Player","phone":{"name":"VB-TEST","fp":"${DeskMath.hex(fp)}"},"paired":true,"features":["library","media","thumb"]}"""
     }
 }
+
+/**
+ * 🧪 The stand-in phone with the M3 routes (docs/DESK.md §8.8 to §8.11): `/unlock` with a real and
+ * a decoy PIN and a pretend tap ([tap]), `/lock`, `/changes`, `library?area=private`, and private
+ * mids that answer only under a REAL scope. The decoy gets the empty private view, exactly as a
+ * REAL scope over an empty private area does.
+ */
+class M3Phone(
+    /** The private library a REAL scope reads. */
+    @Volatile var privateLib: String = PRIVATE_LIB,
+    val publicLib: String = PUBLIC_LIB,
+) : AutoCloseable {
+    enum class Tap { ALLOW, DENY, NONE }
+
+    @Volatile var realPin = "2468"
+    @Volatile var decoyPin = "1357"
+    @Volatile var tap = Tap.ALLOW
+    /** Retry-After on a wrong PIN (0: none). */
+    @Volatile var wrongRetryAfter = 0
+    /** Answer every /unlock with 429 and this Retry-After (0: don't). */
+    @Volatile var limitedFor = 0
+    @Volatile var idleMs = 60_000L
+    /** How long a /changes waits for something to happen. */
+    @Volatile var changesWaitMs = 400L
+    /** none, pending, real or decoy. */
+    @Volatile var scope = "none"
+        private set
+    val locks = CopyOnWriteArrayList<String>()
+    val unlockBodies = CopyOnWriteArrayList<String>()
+    private val gate = Object()
+    val fake = FakePhone(::answer)
+
+    fun link() = PhoneLink(TvIdentity.software(), fake.phone(), FakePhone.loopbackOk)
+
+    /** The phone ends the scope itself (its owner locked it, idle, the 2 h cap). */
+    fun endScope() = synchronized(gate) { scope = "none"; gate.notifyAll() }
+
+    /** As if the PIN and the tap had happened: [kind] is real or decoy. */
+    fun openScope(kind: String) = synchronized(gate) { scope = kind; gate.notifyAll() }
+
+    private fun open() = scope == "real" || scope == "decoy"
+
+    private fun privateBody(): String = if (scope == "decoy") EMPTY_PRIVATE else privateLib
+
+    private fun revOf(body: String) = Regex(""""rev":"([^"]*)"""").find(body)!!.groupValues[1]
+
+    private fun privateMids(): Set<String> = Regex(""""mid":"([A-Za-z0-9_-]{22})"""").findAll(privateLib).map { it.groupValues[1] }.toSet()
+
+    private fun notFound() = FakePhone.Response(404, """{"error":{"code":"not_found","message":"Not found"}}""")
+
+    private fun answer(r: FakePhone.Request): FakePhone.Response = when {
+        r.path == "/v1/hello" -> FakePhone.Response(200,
+            """{"api":1,"app":"VB Player","phone":{"name":"VB-TEST","fp":"${DeskMath.hex(fake.fp)}"},"paired":true,"features":["library","media","thumb","changes","private"]}""")
+        r.path == "/v1/library?area=public" -> FakePhone.Response(200, publicLib)
+        r.path == "/v1/library?area=private" -> if (open()) FakePhone.Response(200, privateBody()) else notFound()
+        r.path == "/v1/unlock" && r.method == "POST" -> unlock(r)
+        r.path == "/v1/lock" && r.method == "POST" -> {
+            locks += runCatching { JSONObject(r.text).optString("reason") }.getOrDefault("")
+            endScope()
+            FakePhone.Response(204)
+        }
+        r.path.startsWith("/v1/changes?") -> changes()
+        r.path.startsWith("/v1/thumb/") -> {
+            val mid = r.path.removePrefix("/v1/thumb/").substringBefore('?')
+            if (mid in privateMids() && scope != "real") notFound()
+            else FakePhone.Response(200, JPEG, mapOf("Content-Type" to "image/jpeg"))
+        }
+        r.path.startsWith("/v1/media/") -> {
+            val mid = r.path.removePrefix("/v1/media/")
+            if (mid in privateMids() && scope != "real") notFound()
+            else FakePhone.Response(206, ByteArray(1024), mapOf("Content-Type" to "video/mp4", "Content-Range" to "bytes 0-1023/1024"))
+        }
+        else -> notFound()
+    }
+
+    private fun unlock(r: FakePhone.Request): FakePhone.Response {
+        unlockBodies += r.text
+        if (limitedFor > 0) return FakePhone.Response(429, """{"error":{"code":"rate_limited","message":"Too many requests"}}""").with("Retry-After", "$limitedFor")
+        val pin = JSONObject(r.text).getString("pin")
+        val kind = when (pin) { realPin -> "real"; decoyPin -> "decoy"; else -> null }
+        if (kind == null) {
+            val res = FakePhone.Response(403, """{"error":{"code":"wrong_pin","message":"Wrong PIN"}}""")
+            return if (wrongRetryAfter > 0) res.with("Retry-After", "$wrongRetryAfter") else res
+        }
+        synchronized(gate) {
+            if (scope == "pending") return FakePhone.Response(409, """{"error":{"code":"unlock_pending","message":"Already waiting"}}""")
+            scope = "pending"
+            gate.notifyAll()
+            when (tap) {
+                Tap.ALLOW -> { scope = kind; gate.notifyAll() }
+                Tap.DENY -> { scope = "none"; gate.notifyAll() }
+                Tap.NONE -> {
+                    val until = System.currentTimeMillis() + 15_000
+                    while (scope == "pending" && System.currentTimeMillis() < until) gate.wait(50)
+                    if (scope == "pending") scope = "none"
+                }
+            }
+            if (scope != kind) return FakePhone.Response(403, """{"error":{"code":"not_confirmed","message":"Not confirmed"}}""")
+        }
+        return FakePhone.Response(200, """{"scope":"private","until":${System.currentTimeMillis() + 7_200_000},"idleMs":$idleMs}""")
+    }
+
+    private fun changes(): FakePhone.Response {
+        synchronized(gate) {
+            val was = scope
+            val until = System.currentTimeMillis() + changesWaitMs
+            while (scope == was && open() && System.currentTimeMillis() < until) gate.wait(20)
+        }
+        val o = open()
+        return FakePhone.Response(200, """{"rev":"${revOf(publicLib)}","privateRev":"${if (o) revOf(privateBody()) else ""}","locked":${!o}}""")
+    }
+
+    override fun close() { endScope(); fake.close() }
+
+    companion object {
+        const val PUBLIC_MID = "Qn3bxyE-wyekfeUpTkrqRB"
+        const val PRIVATE_MID = "pT0wq2vX8sY1nC4dE5fG6h"
+        val PUBLIC_LIB = """{"area":"public","rev":"pubR1","videos":[{"mid":"$PUBLIC_MID","name":"holiday.mp4","durationMs":93000,
+            "clips":[{"id":"a1","start":1000,"end":5000,"on":true,"name":"Jump"}]}]}"""
+        val PRIVATE_LIB = """{"area":"private","rev":"privR1","generated":1765800000000,"videos":[
+            {"mid":"$PRIVATE_MID","name":"trip.mp4","durationMs":61000,"width":1920,"height":1080,
+             "clips":[{"id":"p1","start":2000,"end":6000,"on":true,"name":"Dive"}],"marks":[],"removals":[],"vaultFolder":"Trips"}],
+            "playlists":[],"edits":[],"folders":["Trips"]}"""
+        /** What the decoy PIN gets, and a REAL scope over an empty private area: the same bytes but `generated`. */
+        val EMPTY_PRIVATE = """{"area":"private","rev":"privEmpty","generated":1765800000000,"videos":[],"playlists":[],"edits":[],"folders":[]}"""
+        /** A real 16x9 JPEG, as the phone sends. */
+        val JPEG: ByteArray = java.util.Base64.getDecoder().decode(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAJABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDLoooriPpj/9k=",
+        )
+    }
+}
+
+private fun FakePhone.Response.with(name: String, value: String) = FakePhone.Response(status, body, headers + (name to value))

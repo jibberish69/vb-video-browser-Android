@@ -14,8 +14,13 @@ import androidx.media3.exoplayer.ExoPlayer
 /**
  * 📺 One video (or one clip, looping) from the phone, full screen. The remote: OK or play/pause
  * to pause, left and right to step 10 s, rewind and fast-forward for 30 s, Back to leave.
+ *
+ * 🔒 With [HomeActivity.PRIVATE] it plays a private video, the same way: through
+ * [PhoneDataSource] with no cache, no media session and no title anywhere but this screen's own
+ * OSD. When the private area locks, the player is released and the screen closes.
  */
-class PlayerActivity : SecureActivity() {
+class PlayerActivity : SecureActivity(), PrivateScreen {
+    private val isPrivate by lazy { intent.getBooleanExtra(HomeActivity.PRIVATE, false) }
     internal var player: ExoPlayer? = null
         private set
     /** Where to pick up after a stop (Home, another app, a system screen); -1 is from the start. */
@@ -27,6 +32,8 @@ class PlayerActivity : SecureActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isPrivate && TvSession.privateArea == null) { finish(); return }
+        if (isPrivate) TvSession.register(this)
         setContentView(R.layout.activity_player)
         osd = findViewById(R.id.osd)
         window.decorView.keepScreenOn = true
@@ -41,7 +48,7 @@ class PlayerActivity : SecureActivity() {
         super.onStart()
         val link = TvSession.link
         val mid = intent.getStringExtra(MID)
-        if (link == null || mid == null) { finish(); return }
+        if (link == null || mid == null || (isPrivate && TvSession.privateArea == null)) { finish(); return }
         val start = intent.getLongExtra(START, -1)
         val end = intent.getLongExtra(END, -1)
         val p = TvPlayers.make(this, link)
@@ -54,6 +61,8 @@ class PlayerActivity : SecureActivity() {
         p.repeatMode = if (end > 0) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         p.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                // A private 404 may mean the phone closed the area: ask it (a 404 there wipes).
+                if (isPrivate && error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND) TvSession.checkPrivate()
                 show("This video can't play here (the phone may be off the Wi-Fi, or the TV can't decode it).", keep = true)
             }
             override fun onPlaybackStateChanged(state: Int) {
@@ -62,7 +71,26 @@ class PlayerActivity : SecureActivity() {
         })
         p.prepare()
         p.playWhenReady = resumePlaying
-        show(TvSession.library?.video(mid)?.name.orEmpty())
+        show(TvSession.libraryOf(isPrivate)?.video(mid)?.name.orEmpty())
+    }
+
+    override fun releasePrivatePlayers() {
+        player?.release()
+        player = null
+        resumeMs = -1
+    }
+
+    override fun closePrivate() {
+        main.removeCallbacks(hideOsd)
+        if (::osd.isInitialized) osd.text = ""
+        finish()
+    }
+
+    override fun playingPrivate(): Boolean = player?.isPlaying == true
+
+    override fun onDestroy() {
+        if (isPrivate) TvSession.unregister(this)
+        super.onDestroy()
     }
 
     override fun onStop() {

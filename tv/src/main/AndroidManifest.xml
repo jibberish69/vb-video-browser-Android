@@ -43,6 +43,12 @@
             android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".HomeActivity" android:exported="false" android:excludeFromRecents="true" />
+        <!-- 🔢 The PIN pad for the private area: drawn by VB TV, never a text field, so the keyboard stays shut. -->
+        <activity
+            android:name=".PinActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="stateAlwaysHidden" />
         <activity
             android:name=".PlayerActivity"
             android:exported="false"

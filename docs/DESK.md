@@ -1162,19 +1162,33 @@ The existing functions keep their signatures and **delegate**:
 
 **VB TV (`:tv`):**
 
-- Private screens are `SecureActivity` (`FLAG_SECURE`, already).
+- Private screens are `SecureActivity` (`FLAG_SECURE`, already, and `setRecentsScreenshotEnabled(false)`
+  on Android 13+). The private Home, player and Wall are the public ones with a `private` extra,
+  reading `TvSession.privateArea` (its library and its own `Thumbs`), so REAL, DECOY and an empty
+  REAL area look the same.
 - It locks with `reason:"stopped"` on:
-  - `onStop` of any activity while a scope is open (this covers the Home button and switching apps);
+  - `onStop` of the last started VB TV screen while a scope is open (this covers the Home button,
+    switching apps, the screen saver and the TV going off). Moves inside VB TV start the next
+    screen with `FLAG_ACTIVITY_NO_USER_ACTION`, so they never count as leaving;
   - `onUserLeaveHint`;
-  - `ACTION_SCREEN_OFF` (a receiver registered while a scope is open);
+  - `ACTION_SCREEN_OFF` and `ACTION_DREAMING_STARTED` (a receiver registered while a scope is open);
   - and Back out of the private section.
+
+  The Lock button sends `user`, its idle timer `idle`, and Back while it waits for the tap
+  `cancel`. It wipes without sending `/lock` on `locked:true` from `/changes` and on a 404 from
+  `library?area=private`; a 404 on a private `/media` or `/thumb` makes it ask for the private
+  library, so a closed scope wipes there. A `/changes` that can't reach the phone wipes too.
 - **The PIN pad** is a 3 × 4 grid of focusable buttons for the D-pad. A remote's number keys
-  (`KEYCODE_0`..`KEYCODE_9`) also type. There is no `EditText` in the hierarchy, so the IME never
-  sees the PIN.
+  (`KEYCODE_0`..`KEYCODE_9`, and the number pad's) also type. There is no `EditText` in the
+  hierarchy, so the IME never sees the PIN: the keys and the dots are views that draw themselves.
+  The digits are kept in a `CharArray` (`PinBuffer`), the body is built byte by byte from it,
+  and both are zeroed once the request is written.
 - ExoPlayer reads private videos through `PhoneDataSource` with no cache, as it does for public
-  ones. No `Log` call carries a name or mid.
-- The Home screen's **🔒 Private** entry (now greyed out) opens the pad once `features` has
-  `private`.
+  ones. No `Log` call carries a name or mid. There is no media session (Media3's session module
+  is not a dependency), a `MediaItem` carries no `MediaMetadata`, and nothing is published to
+  Android TV's Watch Next or recommendation rows (no `tvprovider`, no EPG permission).
+- The Home screen's **🔒 Private** entry is greyed out until `hello.features` has `private`, and
+  then opens the pad.
 
 ### 8.14 Tests M3 MUST add
 
@@ -1280,13 +1294,19 @@ The existing functions keep their signatures and **delegate**:
 
 **VB TV (`:tv`):**
 
-- **`TvPrivateTest`** (Robolectric):
-  - The pad has no `EditText`.
+- **`TvPrivateTest`** (Robolectric, against `M3Phone`, the mutual-TLS stand-in with the M3 routes):
+  - The pad has no `EditText` (and no view a keyboard would type into); the D-pad moves through
+    it; the number keys type; at most 8 digits; the PIN is zeroed on send, focus loss and stop.
   - `FLAG_SECURE` is on the private screens.
-  - `onStop`, `onUserLeaveHint` and screen-off each send `/lock` and wipe.
-  - DECOY and empty REAL render the same.
-- **`NothingOnDiskTest`** (extended) covers the private flow.
-- `FakePhone` gains the M3 routes.
+  - REAL opens the private library; WRONG (with and without `Retry-After`), `not_confirmed`,
+    `429` and Back while waiting (`/lock` with `cancel`) each say what §8.8.2 says.
+  - `onStop`, `onUserLeaveHint`, screen-off, the screen saver, Back, the Lock button, idle,
+    `locked:true` and losing the phone each wipe (and send `/lock` where the TV started it).
+  - DECOY and empty REAL render the same, on the Home and the Wall.
+  - A private player has no media session and no title, and is released on lock.
+- **`NothingOnDiskTest`** (extended) covers the private flow: unlock, library, thumbnails,
+  playback and lock leave `filesDir`, `cacheDir`, `noBackupFilesDir` and the databases as they were.
+- `FakePhone` gains the M3 routes (`M3Phone`).
 
 ## 9. Routes kept for later milestones
 

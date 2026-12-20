@@ -94,6 +94,8 @@ fingerprint, and never through a proxy. It never reaches the internet.
 | Home | Arrows move between the **Clips** row and the **Videos** grid. OK plays. |
 | Player | OK or play/pause pauses and plays. Left and right step 10 s. Rewind and fast-forward jump 30 s. Back closes it. A clip loops, and a whole video closes at its end. |
 | Wall | 1 to 4 tiles, each looping public clips. Up and down add or remove a tile. OK pauses them all. Left or right skips to the next clip. Only the first tile plays sound. |
+| PIN pad | Arrows move between the keys and OK presses one. The remote's number keys type too, and its delete key deletes. Back leaves, or cancels while the TV waits for your phone. |
+| 🔒 Private | The same Home, Player and Wall as above, over the private area. **🔒 Lock** or Back locks it. |
 
 **Why the Wall stops at 4 tiles:** a TV's video chip can rarely decode more than 2 to 4 videos at
 once. Fire TV sticks often manage only 2 in HD. Past that, tiles stay black, so 4 is the cap. The
@@ -104,14 +106,44 @@ also play HEVC. Nothing is converted on the way. A video the TV can't decode sho
 
 ## 5. Private videos
 
-**Not on the TV yet.** VB TV shows the phone's **public** library only. The phone answers the TV
-exactly as it answers a paired PC: private videos, clips, edits and playlists aren't sent, and
-asking for one gets the same "not found" as a video that doesn't exist (docs/DESK.md §7).
+The private area opens on the TV the same way as on a PC (docs/DESK.md §8.8): with **the PIN
+typed on the TV and a tap on your phone**. Neither one alone is enough.
 
-The Home screen has a greyed-out **🔒 Private (coming soon)** entry. It will open with the phone's
-milestone M3. That will need the PIN typed on the TV **and** a confirming tap on the phone, and
-the decoy PIN will show the same empty private area as on the phone. VB TV has no other way into
-private content.
+1. On Home, choose **🔒 Private**. It is greyed out until the phone says it offers the private
+   area; with an older VB Player it reads *🔒 Private (update VB Player)*.
+2. Type the PIN on the pad with the remote (the arrows and OK, or the number keys), then **OK**.
+   The pad is drawn by VB TV itself and is not a text field, so the TV's keyboard never sees the
+   PIN and can't learn it. The digits are dots on the screen, and the TV forgets them as soon as
+   they are sent, when you go back, and when the pad leaves the screen.
+3. The TV shows **Tap Allow on your phone** with a 60 s countdown. Your phone shows *Open the
+   private area? Asked by TV VB TV xxxx*. Unlock the phone and tap **Allow**. Back on the remote
+   calls the request off.
+4. The private area opens: the same Clips row, Videos grid, player and Wall (1 to 4 tiles) as
+   the public library, with **🔒 Lock** in place of Forget phone.
+
+The decoy PIN is answered exactly like the real one, the same prompt on the phone and the same
+waits on the TV, and opens the same empty private area the phone shows for it: *No private
+videos yet.* The TV can't tell which PIN it was, and shows no hint.
+
+What the TV says when it doesn't open: *Wrong PIN* (with a wait after a few wrong tries, during
+which the pad is off), *Not allowed on the phone* (denied, or not answered in time), *Answer the
+request on your phone first*, *Too many tries. Try again in N s*, or *Update VB Player on your
+phone*. Wrong PINs from the TV appear in the phone's break-in log as *TV VB TV xxxx*, and they
+count toward the same wait as wrong PINs typed on the phone.
+
+**It locks by itself**, and wipes everything private from the TV's memory, when:
+
+- you choose **🔒 Lock**, or press Back out of the private area;
+- VB TV leaves the screen: the Home button, another app, the screen saver, or the TV turning off;
+- nothing was pressed and nothing private played for the phone's lock time (at least 1 minute;
+  the phone's ⚙ Lock timer of 5 or 15 minutes gives 5 or 15), or 2 hours have passed;
+- the phone locks it: its own lock button, Quick lock, **Lock PCs and TVs now**, a PIN change,
+  forgetting the TV, or turning Use on a PC off;
+- the TV can't reach the phone any more.
+
+On a lock the private players stop and are released, the private screens close, the pictures'
+pixels are blanked, the library is dropped, and the TV tells the phone (unless the phone started
+it). You are back on the public Home.
 
 ## 6. What the TV keeps, and what it doesn't
 
@@ -131,6 +163,11 @@ private content.
   them at once; pressing Home keeps them until you come back or Android ends the app.
 - **The library:** video names, clips and lengths are held in memory only, and dropped the same
   way. They are fetched again when the library opens after Back, and each time VB TV starts.
+- **The private area:** its library and pictures live in their own memory-only cache, apart from
+  the public ones, and are wiped as section 5 says. Its videos stream like public ones, with no
+  cache. Nothing private is ever in a notification, a media session (there is none), Android
+  TV's *Watch Next* or recommendation rows (VB TV publishes none), the recent-apps list, a log,
+  or a file. The PIN is never stored, not even in memory once sent.
 - **Logs:** VB TV writes no log lines of its own. Media3 logs playback errors, so a network error
   reaches it only as its kind (connection failed or timed out), never the socket's message, which
   would name the phone's and the TV's addresses.
@@ -154,10 +191,24 @@ list under **Use on a PC**. Uninstalling VB TV deletes its key.
 - Pieces: `TvIdentity` (Keystore key), `TvTls` (key manager, pinned `X509ExtendedTrustManager`,
   TLS 1.3/1.2 with the ECDHE-ECDSA suites, and a host-name check that re-checks the pin),
   `PhoneLink` (hello, pair, library, thumb and media over `HttpsURLConnection` with
-  `Proxy.NO_PROXY`), `PhoneDataSource` (Media3 `DataSource` sending `Range`), `Thumbs` (memory LRU),
-  and plain Views screens with focus frames (androidx.tv and Leanback aren't in the offline Gradle
-  cache).
+  `Proxy.NO_PROXY`; M3's `unlock`, `lock`, `privateLibrary` and `changes`), `PhoneDataSource`
+  (Media3 `DataSource` sending `Range`), `Thumbs` (memory LRU; a private one blanks its pictures
+  on wipe), and plain Views screens with focus frames (androidx.tv and Leanback aren't in the
+  offline Gradle cache).
+- The private area (docs/DESK.md §8.13): `PinActivity` with `PinPad`, `PadKey` and `PinDots`
+  (views that draw themselves; the digits in a `PinBuffer` `CharArray`), `TvSession.privateArea`
+  (a `PrivateArea`: memory only) with `openPrivate`, `lockPrivate` (the wipe, in the contract's
+  order), the idle timer, the screen-off and screen-saver receiver and the `/changes` long poll.
+  `SecureActivity` counts started screens and locks when the last one stops or on
+  `onUserLeaveHint`; moves inside VB TV use `FLAG_ACTIVITY_NO_USER_ACTION`. `HomeActivity`,
+  `PlayerActivity` and `WallActivity` take a `private` extra and are `PrivateScreen`s. Pairing
+  sends `"kind":"tv"`.
 - Tests: `./gradlew :tv:testDebugUnitTest` covers pinning against a local mutual-TLS server (the
   right fingerprint is accepted, a wrong one never sends a request), pairing proofs both ways,
   `Range` from the DataSource, nothing written under files, cache or no-backup after loading a
-  library and thumbnails, the remote's keys, and the grid's D-pad focus order.
+  library and thumbnails, the remote's keys, and the grid's D-pad focus order. `TvPrivateTest`
+  runs the private area against `M3Phone`, the stand-in phone with the M3 routes: the pad with
+  D-pad keys, the PIN zeroed, each `/unlock` answer (real, decoy, wrong, not confirmed, rate
+  limited, cancelled), the decoy rendering exactly like an empty real area, every lock trigger
+  wiping, and a private player with no media session or title. `NothingOnDiskTest` also checks
+  that a whole private session writes nothing.

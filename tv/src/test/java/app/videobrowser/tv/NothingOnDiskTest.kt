@@ -58,4 +58,36 @@ class NothingOnDiskTest {
             assertTrue("no databases", files(context.getDatabasePath("x").parentFile).isEmpty())
         }
     }
+
+    @Test fun aPrivateSessionWritesNothingEither(): Unit = M3Phone().use { p ->
+        val before = Triple(files(context.filesDir), files(context.cacheDir), files(context.noBackupFilesDir))
+        TvSession.resetScreens()
+        val link = TvSession.use(p.link())
+        TvSession.refresh()
+        // Unlock with the PIN and the (pretend) tap, browse, look at pictures, play, then lock.
+        val open = link.unlock(p.realPin.toCharArray()) as PhoneLink.Unlock.Open
+        val area = TvSession.openPrivate(context, link, open)
+        val lib = TvSession.refreshPrivate()!!
+        assertEquals(1, lib.videos.size)
+        assertNotNull(area.thumbs.fetch(lib.videos[0].mid))
+        assertNotNull(area.thumbs.fetch(lib.clips[0].mid, lib.clips[0].start))
+        val player = org.robolectric.Robolectric.buildActivity(
+            PlayerActivity::class.java,
+            android.content.Intent(context, PlayerActivity::class.java).putExtra(PlayerActivity.MID, lib.videos[0].mid)
+                .putExtra(PlayerActivity.START, -1L).putExtra(PlayerActivity.END, -1L).putExtra(HomeActivity.PRIVATE, true),
+        ).setup()
+        val until = System.currentTimeMillis() + 2000
+        while (System.currentTimeMillis() < until) { Thread.sleep(20); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle() }
+        TvSession.lockPrivate(PrivateArea.USER)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        player.pause().stop().destroy()
+
+        assertEquals(before, Triple(files(context.filesDir), files(context.cacheDir), files(context.noBackupFilesDir)))
+        assertTrue("nothing under filesDir", files(context.filesDir).isEmpty())
+        assertTrue("nothing under cacheDir", files(context.cacheDir).isEmpty())
+        assertTrue("nothing under no-backup storage", files(context.noBackupFilesDir).isEmpty())
+        assertTrue("no databases", files(context.getDatabasePath("x").parentFile).isEmpty())
+        assertTrue("no shared prefs", files(java.io.File(context.applicationInfo.dataDir, "shared_prefs")).isEmpty())
+        TvSession.resetScreens()
+    }
 }

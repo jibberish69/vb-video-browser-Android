@@ -18,7 +18,8 @@ import javax.net.ssl.SSLSocketFactory
  * 📡 Talks to VB Player on the phone (docs/DESK.md §8) over mutual TLS pinned to [phone]'s
  * fingerprint, never through a proxy (the phone is on the home Wi-Fi, and nothing of it may leave
  * the LAN). Only private home-network addresses are called ([addressAllowed]; tests allow loopback).
- * Read-only and public only: the private area is not served to the TV (it comes with M3).
+ * Read-only. The private area (M3, §8.8 to §8.11) opens with [unlock] and closes with [lock]; its
+ * library comes from [privateLibrary], and [changes] says when it ended on the phone.
  */
 class PhoneLink(
     identity: TvIdentity,
@@ -33,6 +34,29 @@ class PhoneLink(
     class PhoneError(val status: Int, val code: String) : IOException("The phone said $status $code")
 
     data class Hello(val api: Int, val phoneName: String, val phoneFp: String, val paired: Boolean, val features: List<String>)
+
+    /** What the phone said to `POST /v1/unlock` (§8.8.2). The TV can't tell the real PIN from the decoy, and never tries. */
+    sealed class Unlock {
+        /** Allowed on the phone: open until [until] (wall time) at the latest, locking after [idleMs] without use. */
+        data class Open(val until: Long, val idleMs: Long) : Unlock()
+        /** Neither PIN; [waitS] > 0 when the next try must wait that long. */
+        data class WrongPin(val waitS: Long) : Unlock()
+        /** Denied on the phone, not answered in time, or cancelled. */
+        object NotConfirmed : Unlock()
+        /** An earlier request from this TV still waits for its tap. */
+        object Pending : Unlock()
+        /** Too many tries: wait [waitS] seconds. */
+        data class Limited(val waitS: Long) : Unlock()
+        /** The phone has no private area to offer (an older VB Player). */
+        object Update : Unlock()
+        /** Anything else the phone said (busy, bad request). */
+        object TryAgain : Unlock()
+        /** No answer: the connection failed or timed out. */
+        object NoAnswer : Unlock()
+    }
+
+    /** `GET /v1/changes` (§8.11): the current public and private revs, and whether this TV holds no open scope. */
+    data class Changes(val rev: String, val privateRev: String, val locked: Boolean)
 
     fun hello(): Hello = call("/v1/hello") { c ->
         if (c.responseCode != 200) throw error(c)
@@ -50,14 +74,121 @@ class PhoneLink(
         }
     }
 
-    /** A JPEG of [mid] at [atMs] (-1: the poster frame), [w] pixels wide; null when there is none. Waits and asks again while the phone is busy. */
-    fun thumb(mid: String, atMs: Long = -1, w: Int = 320): ByteArray? {
+    /**
+     * The private library (§8.10.1), or null when it is still [rev]. Without an open scope the phone
+     * answers 404, thrown as a [PhoneError] with status 404: the private area is closed.
+     */
+    fun privateLibrary(rev: String?): TvLibrary? = call("/v1/library?area=private", { c ->
+        if (!rev.isNullOrEmpty()) c.setRequestProperty("If-None-Match", "\"$rev\"")
+    }) { c ->
+        when (c.responseCode) {
+            304 -> null
+            200 -> TvLibrary.parse(readText(c.inputStream, DeskMath.maxLibraryBytes), PRIVATE) ?: throw PhoneError(200, "bad_library")
+            else -> throw error(c)
+        }
+    }
+
+    /**
+     * 🔓 `POST /v1/unlock` with the PIN typed on the TV (§8.8). The body is built straight from
+     * [pin]; the array and the body are zeroed as soon as the request is written, whatever happens.
+     * It waits up to 75 s for the owner's tap on the phone, on its own connection, and is never
+     * sent again by itself: every try needs the PIN typed again.
+     */
+    fun unlock(pin: CharArray): Unlock {
+        var body: ByteArray? = null
+        val c = open("/v1/unlock")
+        try {
+            require(pin.size in 4..8 && pin.all { it in '0'..'9' }) { "Not a PIN" }
+            body = unlockBody(pin)
+            c.readTimeout = UNLOCK_READ_MS
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            // A fixed length streams the body: nothing keeps a copy to send again.
+            c.setFixedLengthStreamingMode(body.size)
+            connectOnly(c)
+            try {
+                c.outputStream.use { it.write(body) }
+            } finally {
+                body.fill(0)
+                pin.fill('\u0000')
+            }
+            // The tap on the phone can take a minute: this connection waits outside [opening].
+            val status = c.responseCode
+            val wait = c.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(0, 3600) ?: 0L
+            if (status == 200) {
+                val o = JSONObject(readText(c.inputStream, 4096))
+                if (o.optString("scope") != "private") return Unlock.TryAgain
+                return Unlock.Open(o.optLong("until"), o.optLong("idleMs", DeskMath.MIN_IDLE_MS).coerceAtLeast(1000))
+            }
+            val code = error(c).code
+            return when {
+                status == 403 && code == "wrong_pin" -> Unlock.WrongPin(wait)
+                status == 403 && code == "not_confirmed" -> Unlock.NotConfirmed
+                status == 409 && code == "unlock_pending" -> Unlock.Pending
+                status == 429 -> Unlock.Limited(wait.coerceAtLeast(1))
+                status == 404 -> Unlock.Update
+                else -> Unlock.TryAgain
+            }
+        } catch (e: IOException) {
+            return Unlock.NoAnswer
+        } finally {
+            body?.fill(0)
+            pin.fill('\u0000')
+            runCatching { c.errorStream?.close() }
+            c.disconnect()
+        }
+    }
+
+    /**
+     * 🔒 `POST /v1/lock` (§8.9): ends this TV's private scope (or its waiting request) on the phone.
+     * [reason] is one of the contract's words (`user`, `idle`, `cancel`, `stopped`). True on 204.
+     */
+    fun lock(reason: String): Boolean {
+        val body = JSONObject().put("reason", reason).toString().toByteArray()
+        val c = open("/v1/lock")
+        try {
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setFixedLengthStreamingMode(body.size)
+            connectOnly(c)
+            c.outputStream.use { it.write(body) }
+            return c.responseCode == 204
+        } finally {
+            runCatching { c.errorStream?.close() }
+            c.disconnect()
+        }
+    }
+
+    /**
+     * ⏳ `GET /v1/changes` (§8.11), a long poll of up to 25 s: [since] and [privateSince] are the
+     * revs held, [open] whether this TV thinks its private area is open.
+     */
+    fun changes(since: String, privateSince: String, open: Boolean): Changes {
+        require(DeskMath.validRev(since) && DeskMath.validRev(privateSince))
+        val c = open("/v1/changes?since=$since&privateSince=$privateSince&open=${if (open) 1 else 0}")
+        try {
+            c.readTimeout = CHANGES_READ_MS
+            connectOnly(c)
+            if (c.responseCode != 200) throw error(c)
+            val o = JSONObject(readText(c.inputStream, 4096))
+            return Changes(o.optString("rev"), o.optString("privateRev"), o.optBoolean("locked", true))
+        } finally {
+            runCatching { c.errorStream?.close() }
+            c.disconnect()
+        }
+    }
+
+    /** A JPEG of [mid] at [atMs] (-1: the poster frame), [w] pixels wide; null when there is none. Waits and asks again while the phone is busy. [gone] hears of a 404. */
+    fun thumb(mid: String, atMs: Long = -1, w: Int = 320, gone: () -> Unit = {}): ByteArray? {
         require(DeskMath.validMid(mid))
         repeat(THUMB_TRIES) {
             val got: Pair<ByteArray?, Long> = call("/v1/thumb/$mid?atMs=$atMs&w=${w.coerceIn(64, 640)}") { c ->
                 when (c.responseCode) {
                     200 -> readBytes(c.inputStream, DeskMath.MAX_THUMB_BYTES) to 0L
-                    404, 422 -> null to 0L
+                    404 -> { gone(); null to 0L }
+                    422 -> null to 0L
                     503, 429 -> null to (c.getHeaderField("Retry-After")?.toLongOrNull() ?: 1L).coerceIn(1, 5)
                     else -> throw error(c)
                 }
@@ -107,11 +238,34 @@ class PhoneLink(
         /** The phone asks for at most 2 new connections at a time (§4.2): one holds a place until its answer's headers arrive. */
         const val MAX_OPENING = 2
         private const val THUMB_TRIES = 4
+        /** `/unlock` waits up to 60 s for the tap and the phone answers within 65 s (§8.8.2). */
+        const val UNLOCK_READ_MS = 75_000
+        /** `/changes` answers within 25 s. */
+        const val CHANGES_READ_MS = 40_000
+        const val PRIVATE = "private"
         private val opening = Semaphore(MAX_OPENING)
 
         private fun connect(c: HttpURLConnection) {
             opening.acquire()
             try { c.responseCode } finally { opening.release() }
+        }
+
+        /** Only the connection and handshake hold a place: for answers that take long to come (the tap, the long poll). */
+        private fun connectOnly(c: HttpURLConnection) {
+            opening.acquire()
+            try { c.connect() } finally { opening.release() }
+        }
+
+        private val UNLOCK_HEAD = "{\"v\":1,\"pin\":\"".toByteArray(Charsets.US_ASCII)
+        private val UNLOCK_TAIL = "\"}".toByteArray(Charsets.US_ASCII)
+
+        /** `{"v":1,"pin":"<digits>"}` written byte by byte from [pin]: the PIN is never a String. */
+        internal fun unlockBody(pin: CharArray): ByteArray {
+            val b = ByteArray(UNLOCK_HEAD.size + pin.size + UNLOCK_TAIL.size)
+            UNLOCK_HEAD.copyInto(b)
+            for (i in pin.indices) b[UNLOCK_HEAD.size + i] = pin[i].code.toByte()
+            UNLOCK_TAIL.copyInto(b, UNLOCK_HEAD.size + pin.size)
+            return b
         }
 
         private val IPV4 = Regex("""^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$""")
@@ -152,19 +306,25 @@ class PhoneLink(
             return PhoneError(c.responseCode, code)
         }
 
+        /** The whole answer; the buffers it went through are zeroed after, so only the returned copy holds it. */
         internal fun readBytes(input: InputStream, max: Int): ByteArray = input.use { s ->
-            val out = ByteArrayOutputStream()
+            val out = object : ByteArrayOutputStream() { fun wipe() = buf.fill(0) }
             val buf = ByteArray(16 * 1024)
-            while (true) {
-                val n = s.read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
-                if (out.size() > max) throw IOException("Answer too large")
+            try {
+                while (true) {
+                    val n = s.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > max) throw IOException("Answer too large")
+                }
+                out.toByteArray()
+            } finally {
+                buf.fill(0)
+                out.wipe()
             }
-            out.toByteArray()
         }
 
-        internal fun readText(input: InputStream, max: Int) = String(readBytes(input, max), Charsets.UTF_8)
+        internal fun readText(input: InputStream, max: Int): String = readBytes(input, max).let { b -> String(b, Charsets.UTF_8).also { b.fill(0) } }
 
         /** The fingerprint of the certificate [c]'s answer came over. */
         internal fun seenFp(c: HttpsURLConnection): ByteArray =
@@ -221,7 +381,7 @@ class PhoneLink(
             val c = open("/v1/pair", seen.phoneFp)
             try {
                 val proof = DeskMath.desktopProof(code, seen.phoneFp, identity.fingerprint)
-                val body = JSONObject().put("v", 1).put("name", identity.name).put("proof", DeskMath.b64u(proof)).toString().toByteArray()
+                val body = JSONObject().put("v", 1).put("name", identity.name).put("kind", "tv").put("proof", DeskMath.b64u(proof)).toString().toByteArray()
                 c.requestMethod = "POST"
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")

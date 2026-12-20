@@ -1,10 +1,22 @@
 package app.videobrowser.tv
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * 🧠 What VB TV knows while it runs: the link to the paired phone, the phone's public library and
  * the pictures. All of it is in memory: it is fetched again each time Home opens after Back.
+ *
+ * 🔒 While the private area is open, [privateArea] holds its library and pictures, also in memory
+ * only, and [lockPrivate] wipes them (docs/DESK.md §8.13).
  */
 object TvSession {
     @Volatile var link: PhoneLink? = null
@@ -12,6 +24,23 @@ object TvSession {
     @Volatile var library: TvLibrary? = null
     @Volatile var thumbs: Thumbs? = null
         private set
+    /** What the phone offers (`hello.features`), once asked; null until then. */
+    @Volatile var features: List<String>? = null
+
+    /** The private area while it is open on this TV; null when it is closed. */
+    @Volatile var privateArea: PrivateArea? = null
+        private set
+
+    /** Durations (idle, the cap) count on this clock, which never jumps. Tests may replace it. */
+    @Volatile internal var clock: () -> Long = { SystemClock.elapsedRealtime() }
+
+    private val main = Handler(Looper.getMainLooper())
+    /** The private screens now open: told to let go when the area closes. */
+    private val screens = CopyOnWriteArrayList<PrivateScreen>()
+    /** How many VB TV screens are started (main thread only); 0 means VB TV left the screen. */
+    private var started = 0
+    private var receiver: Pair<Context, BroadcastReceiver>? = null
+    private val idleCheck = Runnable { checkIdle() }
 
     /** The link to the paired phone, made once; null when the TV isn't paired yet. */
     fun connect(context: Context): PhoneLink? {
@@ -35,20 +64,232 @@ object TvSession {
         return library
     }
 
+    /** What the phone offers, asked once per link (off the main thread). */
+    fun features(): List<String> {
+        features?.let { return it }
+        val l = link ?: return emptyList()
+        return l.hello().features.also { if (link === l) features = it }
+    }
+
     /**
      * Lets go of the library and the pictures but keeps the link (which holds no names): for when
      * the user leaves VB TV with Back, so nothing of the phone's stays in memory meanwhile.
      */
     fun dropContent() {
+        lockPrivate(PrivateArea.STOPPED)
         thumbs?.clear()
         thumbs = link?.let { Thumbs(it) }
         library = null
     }
 
     fun clear() {
+        lockPrivate(PrivateArea.STOPPED)
         thumbs?.clear()
         thumbs = null
         library = null
         link = null
+        features = null
     }
+
+    /* ---------- 🔒 the private area ---------- */
+
+    /** The library of the area a screen shows: the private one when [private]. */
+    fun libraryOf(private: Boolean): TvLibrary? = if (private) privateArea?.library else library
+
+    /** The pictures of the area a screen shows. */
+    fun thumbsOf(private: Boolean): Thumbs? = if (private) privateArea?.thumbs else thumbs
+
+    /**
+     * The phone allowed it ([open]): the private area is now open on this TV. Main thread. It
+     * starts watching for the screen going off, the phone ending it (`/changes`), and idle.
+     */
+    fun openPrivate(context: Context, l: PhoneLink, open: PhoneLink.Unlock.Open): PrivateArea {
+        // An older area (there shouldn't be one) is wiped here; the phone already replaced its scope.
+        lockPrivate(PrivateArea.STOPPED, tellPhone = false)
+        val area = PrivateArea(l, open.idleMs, open.until, clock())
+        privateArea = area
+        val app = context.applicationContext
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) { lockPrivate(PrivateArea.STOPPED) }
+        }
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_DREAMING_STARTED) }
+        ContextCompat.registerReceiver(app, r, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        receiver = app to r
+        main.postDelayed(idleCheck, IDLE_TICK_MS)
+        Thread({ watch(area) }, "vbtv-changes").apply { isDaemon = true }.start()
+        return area
+    }
+
+    /**
+     * Reads the private library again (off the main thread). A 404 means the phone has no open
+     * scope for this TV any more: the area is wiped. Null when the area is closed.
+     */
+    fun refreshPrivate(): TvLibrary? {
+        val area = privateArea ?: return null
+        try {
+            area.link.privateLibrary(area.library?.rev)?.let { if (area.open) area.library = it }
+        } catch (e: PhoneLink.PhoneError) {
+            if (e.status == 404) lockPrivate(PrivateArea.STOPPED, tellPhone = false)
+            throw e
+        }
+        return if (area.open) area.library else null
+    }
+
+    /** A private picture or video got a 404: ask the phone whether the area is still open (a 404 there wipes it). */
+    fun checkPrivate() {
+        if (privateArea == null) return
+        Thread({ runCatching { refreshPrivate() } }, "vbtv-check").apply { isDaemon = true }.start()
+    }
+
+    /** Someone used the private area (a key on the remote): the idle timer starts again. */
+    fun touchPrivate() {
+        privateArea?.let { it.lastUse = clock() }
+    }
+
+    /**
+     * 🔒 Closes the private area, from any thread, in the contract's order (§8.13): every private
+     * player stops and is released, the private screens close, the pictures are blanked, the
+     * library is dropped, and then (when [tellPhone], best effort) `POST /v1/lock` with [reason].
+     */
+    fun lockPrivate(reason: String, tellPhone: Boolean = true) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { lockPrivate(reason, tellPhone) }
+            return
+        }
+        val area = privateArea ?: return
+        privateArea = null
+        area.open = false
+        main.removeCallbacks(idleCheck)
+        receiver?.let { (c, r) -> runCatching { c.unregisterReceiver(r) } }
+        receiver = null
+        val now = screens.toList()
+        now.forEach { runCatching { it.releasePrivatePlayers() } }
+        now.forEach { runCatching { it.closePrivate() } }
+        area.thumbs.wipe()
+        area.library = null
+        if (tellPhone) {
+            Thread({ runCatching { area.link.lock(reason) } }, "vbtv-lock").apply { isDaemon = true }.start()
+        }
+    }
+
+    fun register(s: PrivateScreen) { screens.addIfAbsent(s) }
+    fun unregister(s: PrivateScreen) { screens.remove(s) }
+
+    /** A VB TV screen started (main thread). */
+    internal fun screenStarted() { started++ }
+
+    /** A VB TV screen stopped: when none is left on the screen (Home, another app, the screen saver, the TV off), the private area locks. */
+    internal fun screenStopped(changingConfigurations: Boolean) {
+        started = (started - 1).coerceAtLeast(0)
+        if (started == 0 && !changingConfigurations) lockPrivate(PrivateArea.STOPPED)
+    }
+
+    /** For tests: no screen counted, none registered. */
+    internal fun resetScreens() {
+        started = 0
+        screens.clear()
+    }
+
+    private fun checkIdle() {
+        val area = privateArea ?: return
+        val now = clock()
+        // Private playback counts as use, as a key does.
+        if (screens.any { runCatching { it.playingPrivate() }.getOrDefault(false) }) area.lastUse = now
+        if (now - area.lastUse >= area.idleMs || now >= area.capAt) lockPrivate(PrivateArea.IDLE)
+        else main.postDelayed(idleCheck, IDLE_TICK_MS)
+    }
+
+    /**
+     * ⏳ While [area] is open: the phone's long poll (§8.11) with `open=1`. `locked:true` or a 404
+     * wipes at once (the phone already ended it); losing the phone wipes too. A new private rev
+     * reads the private library again and tells the screens.
+     */
+    private fun watch(area: PrivateArea) {
+        var since = library?.rev.orEmpty()
+        var privateSince = area.library?.rev.orEmpty()
+        // A phone that offers `private` offers `changes` too; not knowing yet counts as yes.
+        val hasChanges = runCatching { features() }.getOrNull()?.contains("changes") != false
+        while (area.open) {
+            try {
+                if (!hasChanges) {
+                    // An older phone: look at the private library every 30 s instead.
+                    Thread.sleep(POLL_MS)
+                    if (!area.open) return
+                    if (refreshPrivate() != null) main.post { screens.forEach { s -> runCatching { s.privateChanged() } } }
+                    continue
+                }
+                val ch = area.link.changes(since, privateSince, open = true)
+                if (!area.open) return
+                if (ch.locked) { lockPrivate(PrivateArea.STOPPED, tellPhone = false); return }
+                if (ch.rev != since) {
+                    since = ch.rev
+                    runCatching { refresh() }
+                }
+                if (ch.privateRev != privateSince) {
+                    privateSince = ch.privateRev
+                    refreshPrivate()
+                    if (area.open) main.post { screens.forEach { s -> runCatching { s.privateChanged() } } }
+                }
+            } catch (e: PhoneLink.PhoneError) {
+                if (!area.open) return
+                if (e.status == 404 || e.status == 401) { lockPrivate(PrivateArea.STOPPED, tellPhone = false); return }
+                runCatching { Thread.sleep(BUSY_MS) }
+            } catch (e: IOException) {
+                // The phone can't be reached: nothing private stays on the TV meanwhile.
+                if (area.open) lockPrivate(PrivateArea.STOPPED)
+                return
+            } catch (_: InterruptedException) {
+                return
+            } catch (_: RuntimeException) {
+                // An answer that makes no sense: close rather than guess.
+                lockPrivate(PrivateArea.STOPPED)
+                return
+            }
+        }
+    }
+
+    private const val IDLE_TICK_MS = 1000L
+    private const val BUSY_MS = 5000L
+    private const val POLL_MS = 30_000L
+}
+
+/**
+ * 🔒 The private area while it is open on this TV: the link, the private library and its own
+ * pictures, held in memory only and never written anywhere (docs/DESK.md §8.13). Nothing here
+ * says whether the phone took the real PIN or the decoy: the TV can't tell, and never tries.
+ */
+class PrivateArea internal constructor(
+    val link: PhoneLink,
+    /** Locks after this long without a key or private playback (the phone's own idle limit). */
+    val idleMs: Long,
+    /** The phone's 2 h cap, as wall time. */
+    val until: Long,
+    openedAt: Long,
+) {
+    @Volatile var library: TvLibrary? = null
+    val thumbs = Thumbs(link, secret = true, gone = { TvSession.checkPrivate() })
+    @Volatile var lastUse: Long = openedAt
+    /** The cap on the TV's own clock, so a wrong wall clock can't stretch it. */
+    val capAt: Long = openedAt + app.videobrowser.player.desk.DeskMath.SCOPE_CAP_MS
+    @Volatile var open = true
+        internal set
+
+    companion object {
+        const val USER = "user"
+        const val IDLE = "idle"
+        const val CANCEL = "cancel"
+        const val STOPPED = "stopped"
+    }
+}
+
+/** A screen showing the private area: it lets go of its players and closes when the area locks. */
+interface PrivateScreen {
+    /** Stop and release every private player (step 1 of the wipe). */
+    fun releasePrivatePlayers() {}
+    /** Close (step 2 of the wipe). */
+    fun closePrivate()
+    /** The private library changed on the phone. */
+    fun privateChanged() {}
+    /** A private video is playing now (counts as use for the idle timer). */
+    fun playingPrivate(): Boolean = false
 }

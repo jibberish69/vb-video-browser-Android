@@ -28,7 +28,8 @@
             style="@style/TvButton"
             android:text="@string/tab_wall" />
 
-        <!-- 🔒 The private area comes with the phone's M3 (PIN on the TV and a tap on the phone). Not before. -->
+        <!-- 🔒 The private area: greyed out until the phone says it offers it (hello features has "private").
+             It opens with the PIN typed on the TV and a tap on the phone. In the private area it is Lock. -->
         <Button
             android:id="@+id/private_area"
             style="@style/TvButton"

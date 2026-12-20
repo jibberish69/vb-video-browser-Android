@@ -20,8 +20,9 @@ data class TvClip(val id: String, val mid: String, val start: Long, val end: Lon
 }
 
 /**
- * 📚 The phone's public library, held in memory only: nothing of it is written on the TV. Read
- * from `GET /v1/library?area=public`, with the phone's own field shapes; unknown fields are
+ * 📚 The phone's public library, or its private one (M3, §8.10.1), held in memory only: nothing of
+ * it is written on the TV. Read from `GET /v1/library?area=public|private`, with the phone's own
+ * field shapes; unknown fields (a private video's `vaultFolder`, the private `folders`) are
  * ignored and missing ones take their defaults (§8.1).
  */
 class TvLibrary(val rev: String, val videos: List<TvVideo>) {
@@ -31,10 +32,10 @@ class TvLibrary(val rev: String, val videos: List<TvVideo>) {
     fun video(mid: String): TvVideo? = videos.firstOrNull { it.mid == mid }
 
     companion object {
-        /** The library from the phone's answer, or null when it isn't one. */
-        fun parse(json: String): TvLibrary? = runCatching {
+        /** The library of [area] from the phone's answer, or null when it isn't one. */
+        fun parse(json: String, area: String = "public"): TvLibrary? = runCatching {
             val o = JSONObject(json)
-            if (o.optString("area") != "public") return null
+            if (o.optString("area") != area) return null
             val arr = o.optJSONArray("videos") ?: JSONArray()
             val videos = (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::video) }
             TvLibrary(o.optString("rev"), videos)
