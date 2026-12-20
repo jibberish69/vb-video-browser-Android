@@ -24,6 +24,12 @@ val shared = listOf(
     "app/videobrowser/player/net/Bridge.kt", // for BridgeMath (range, type)
     "app/videobrowser/player/desk/core/DeskMath.kt",
     "app/videobrowser/player/desk/core/DerCert.kt",
+    // ROADMAP-5 §1.5: the PC checks and stores what the phone sends with the phone's own maths.
+    "app/videobrowser/player/transfer/core/TransferMath.kt",
+    "app/videobrowser/player/transfer/core/PackMath.kt",
+    // The file-key forms (seal and open with one file's key) for renders the phone keys (§9.3).
+    "app/videobrowser/player/pcvault/VaultCrypto.kt",
+    "app/videobrowser/player/pcvault/Words.kt", // VaultCrypto's key words
 )
 
 sourceSets {
@@ -35,6 +41,15 @@ sourceSets {
             // Only the shared files from the app's tree; everything of the desk's own and the stubs.
             include(shared)
             include("app/videobrowser/desk/**", "android/**", "kotlinx/**")
+        }
+    }
+    test {
+        kotlin {
+            srcDir("src/test/kotlin")
+            srcDir("../app/src/test/java")
+            // The phone's own tests of the shared transfer maths run here too (plain JVM, JDK only).
+            include("app/videobrowser/desk/**")
+            include("app/videobrowser/player/TransferMathTest.kt", "app/videobrowser/player/PackMathTest.kt")
         }
     }
 }
