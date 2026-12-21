@@ -169,6 +169,23 @@ class ClipSaveFixTest {
         assertEquals(4, Store.allClips(private = true).size)
     }
 
+    @Test fun theFileAsItWasIsKeptOnceBeforeTheFirstHealingWrite() {
+        writeOldDocument()
+        val original = file.readBytes()
+        val kept = File(file.parentFile, Store.KEPT_COPY)
+        kept.delete()
+        Store.init(app)
+        Privacy.unlock()
+        Store.addClip(other, 30_000, 31_000, 1, 0, null)
+        Store.flush(); Store.awaitWritesForTest()
+        assertFalse("the saved file was rewritten", original.contentEquals(file.readBytes()))
+        assertArrayEquals("the copy is the file as it was", original, kept.readBytes())
+        // Never replaced by later loads.
+        Store.resetForTest(); Store.init(app)
+        assertArrayEquals(original, kept.readBytes())
+        kept.delete()
+    }
+
     @Test fun theOlderTimelineOpensOnTheTimelineTabAndTakesMoreClips() {
         writeOldDocument()
         Store.init(app)

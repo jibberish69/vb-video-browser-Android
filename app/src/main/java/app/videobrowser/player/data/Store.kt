@@ -184,6 +184,7 @@ object Store {
                 main.removeCallbacks(saveSoon)
                 return
             }
+            keepOriginal(f)
             records.putAll(staged.records)
             privateKeys.addAll(staged.privateKeys)
             staged.edits.forEach { edits[it.id] = it }
@@ -194,6 +195,22 @@ object Store {
         blockedProblem = null
         lastError = null
         writeGeneration++
+    }
+
+    /** 💾 The untouched copy of the saved data file made once by 4.21.1 (app's private storage only). */
+    internal const val KEPT_COPY = "$FILE.before-4.21.1"
+
+    /**
+     * 💾 4.21.1 loads files that 4.15 to 4.21.0 refused (a timeline part past its video's recorded
+     * length) and heals them at the next write. Before that first write, keep the file exactly as
+     * it was, once: if anything about the healing were wrong, nothing saved before is lost. Stays in
+     * the app's own storage (excluded from cloud backup); never overwritten, never read back.
+     */
+    private fun keepOriginal(f: File) {
+        runCatching {
+            val kept = File(f.parentFile, KEPT_COPY)
+            if (!kept.exists()) f.copyTo(kept)
+        }
     }
 
     /**
