@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.clips.ClipPanel
+import app.videobrowser.player.data.ClipCaption
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Prefs
@@ -115,16 +116,30 @@ class ShortSourceLengthTest {
         assertEquals(120_000, (saved as Store.SaveEditResult.Saved).edit.parts.single().video.durationMs)
     }
 
-    @Test fun anOvershootFarBeyondAnyKnownLengthIsStillRejectedWithAPlainExplanation() {
+    @Test fun anOvershootFarBeyondAnyKnownLengthSavesWithThePartsEndAsItsLength() {
+        // 4.21.1: B was set in the player there, so the video is at least that long.
         val part = EditPart(gallery, 95_000, 110_000)
-        val result = Store.trySaveEdit(Edit("far", "Far", listOf(EditPart(gallery, 0, 5_000), part)))
+        val saved = Store.trySaveEdit(Edit("far", "Far", listOf(EditPart(gallery, 0, 5_000), part)))
+        assertTrue("$saved", saved is Store.SaveEditResult.Saved)
+        val e = (saved as Store.SaveEditResult.Saved).edit
+        assertEquals(listOf(110_000L, 110_000L), e.parts.map { it.video.durationMs })
+        assertEquals(listOf(5_000L, 110_000L), e.parts.map { it.end })
+        assertEquals(e, Store.edit("far"))
+        // Written and read back: the document is valid.
+        Store.flush(); Store.awaitWritesForTest()
+        assertNull(Store.lastError)
+    }
+
+    @Test fun aCaptionPastItsPartAndEveryKnownLengthIsStillRefusedWithAPlainExplanation() {
+        val cue = ClipCaption("late", 96_000, 120_000, "Too late")
+        val result = Store.trySaveEdit(Edit("cap", "Cap", listOf(EditPart(gallery, 0, 5_000), EditPart(gallery, 95_000, 110_000, clipCaptions = listOf(cue)))))
         assertTrue(result is Store.SaveEditResult.Rejected)
         val problem = (result as Store.SaveEditResult.Rejected).problem
-        assertEquals("PART_SOURCE_BOUNDS", problem.code)
+        assertEquals("CUE_SOURCE_BOUNDS", problem.code)
         assertEquals(1, problem.partIndex)
-        assertEquals("Part 2 ends at 1:50.0, after the end of its video as VB Player knows it (1:37.0). " +
+        assertEquals("Part 2 has a caption ending after the end of its video as VB Player knows it (1:50.0). " +
             "Play that video once so VB Player can measure its full length, or set the end earlier, then try again.", problem.message)
-        assertNull(Store.edit("far"))
+        assertNull(Store.edit("cap"))
     }
 
     /* ---------- the Timeline tab, in Private mode, a new timeline ---------- */
@@ -170,26 +185,25 @@ class ShortSourceLengthTest {
         assertTrue(summary(a), summary(a).startsWith("3 clips"))
     }
 
-    @Test fun aRejectedAddLeavesANewTimelineEmptyAndTheNextAddWorks() {
-        // Far beyond any known length: still refused, but nothing of it may stay behind.
+    @Test fun aClipFarPastItsListedLengthAddsToANewTimelineEveryTime() {
+        // 4.21.1: far beyond any known length, and still the owner's clip: it is added each time.
         val v = gallery.copy(name = "far.mp4", durationMs = 10_000)
         Store.setPrivate(listOf(v), true)
         Privacy.unlock()
         Store.addClip(v, 0, 20_000, 1, 0, null)
         Store.addClip(v, 1_000, 3_000, 1, 0, null)
         val a = openTimeline(private = true)
-        repeat(3) {
+        repeat(3) { k ->
             ShadowToast.reset()
             clickShelf(a) { it.clip.end == 20_000L }
-            assertEquals(1, ShadowToast.shownToastCount())
-            assertTrue(toast(), toast()!!.startsWith("Part 1 ends at 0:20.0"))
-            assertTrue(a.blocksForTest().isEmpty())
-            assertEquals("Nothing in it yet", summary(a))
-            assertNull(Store.edit(a.editIdForTest()))
+            assertTrue(toast(), toast()!!.startsWith("Added"))
+            assertEquals(2 * k + 1, a.blocksForTest().size)
+            assertEquals(2 * k + 1, Store.edit(a.editIdForTest())!!.parts.size)
+            clickShelf(a) { it.clip.end == 3_000L }
+            assertEquals(2 * k + 2, Store.edit(a.editIdForTest())!!.parts.size)
         }
-        clickShelf(a) { it.clip.end == 3_000L }
-        assertEquals(1, Store.edit(a.editIdForTest())!!.parts.size)
-        assertEquals(1, a.blocksForTest().size)
+        assertEquals(6, a.blocksForTest().size)
+        assertTrue(Store.edit(a.editIdForTest())!!.parts.all { it.end <= it.video.durationMs })
     }
 
     @Test fun aRefusedAddAfterAnAcceptedOneKeepsJustTheAcceptedOneAndSaysNotAdded() {
@@ -200,17 +214,23 @@ class ShortSourceLengthTest {
         Store.addClip(v, 1_000, 3_000, 1, 0, null)
         val a = openTimeline(private = true)
         clickShelf(a) { it.clip.end == 3_000L }
+        assertEquals(1, Store.edit(a.editIdForTest())!!.parts.size)
+        // Saving refused from here on: the saved file was found unreadable (a failed load).
+        Store.flush(); Store.awaitWritesForTest()
+        File(app.filesDir, "videos.json").writeText("{ not json")
+        Store.resetForTest(); Store.init(app)
+        assertTrue(Store.writeBlocked)
+        Store.setPrivate(listOf(v), true)
+        Store.addClip(v, 0, 20_000, 1, 0, null)
         repeat(3) {
             ShadowToast.reset()
             clickShelf(a) { it.clip.end == 20_000L }
             assertEquals(1, ShadowToast.shownToastCount())
-            assertTrue(toast(), toast()!!.startsWith("Part 2 ends at 0:20.0, after the end of its video as VB Player knows it (0:10.0)."))
+            assertTrue(toast(), toast()!!.startsWith("The saved document could not be read."))
             assertEquals(1, a.blocksForTest().size)
-            assertEquals(1, Store.edit(a.editIdForTest())!!.parts.size)
             assertTrue(summary(a), summary(a).startsWith("1 clip "))
         }
-        // The clips themselves stay, both of them.
-        assertEquals(2, Store.clips(v.key).size)
+        File(app.filesDir, "videos.json").delete()
     }
 
     /* ---------- what the player measures ---------- */
@@ -218,8 +238,11 @@ class ShortSourceLengthTest {
     @Test fun thePlayersLengthRaisesTheRecordAndTimelinesButNeverLowersThem() {
         val short = gallery.copy(name = "measured.mp4", durationMs = 90_000)
         Store.addClip(short, 80_000, real, 1, 0, null)
-        // 7.29 s past the recorded length: nothing says the video is that long yet.
-        assertTrue(Store.trySaveEdit(Edit("m", "M", listOf(EditPart(short, 80_000, real)))) is Store.SaveEditResult.Rejected)
+        // 7.29 s past the recorded length: B there says the video is that long (4.21.1).
+        val first = Store.trySaveEdit(Edit("m", "M", listOf(EditPart(short, 80_000, real))))
+        assertEquals(real, (first as Store.SaveEditResult.Saved).edit.parts.single().video.durationMs)
+        // Only that part's copy: the record keeps what was listed or measured.
+        assertEquals(90_000, Store.get(short.key)!!.ref.durationMs)
         val earlier = Store.saveEdit(Edit("e", "E", listOf(EditPart(short, 0, 5_000))))
         assertEquals(90_000, earlier.parts.single().video.durationMs)
         Store.learnLength(short, real)
@@ -292,8 +315,11 @@ class ShortSourceLengthTest {
         assertEquals(60_000, Store.get(shortLink.key)!!.ref.durationMs)
         assertEquals(60_000, Store.knownLength(shortLink))
         assertEquals(60_000, Store.playlists().single().videos.single().durationMs)
-        // A part of the short one far past its end is still refused.
-        assertTrue(Store.trySaveEdit(Edit("s", "S", listOf(EditPart(shortLink, 0, 300_000)))) is Store.SaveEditResult.Rejected)
+        // A part of the short one far past its end saves with its own end as the length; the
+        // record, and the other video's measure, stay as they were.
+        val far = Store.trySaveEdit(Edit("s", "S", listOf(EditPart(shortLink, 0, 300_000))))
+        assertEquals(300_000, (far as Store.SaveEditResult.Saved).edit.parts.single().video.durationMs)
+        assertEquals(60_000, Store.knownLength(shortLink))
         // The long one's own measure still counts for it, and a shorter listed one replaces the length, as before.
         assertEquals(600_000, Store.knownLength(longLink))
         Store.touch(longLink.copy(durationMs = 0))
@@ -356,10 +382,11 @@ class ShortSourceLengthTest {
         // 🧩 The grid, the shortest's end at the player's length.
         val grid = Exports.startGrid(app, "grid", listOf(EditPart(gallery, 0, real), EditPart(gallery.copy(name = "b.mp4"), 0, real)), 0, false)
         runJob(grid).let { assertTrue("$it", it?.contains("could not be prepared") != true) }
-        // Far past every known length: still refused before anything is made.
+        // Far past every known length: queued and started too (4.21.1). The file's own end is
+        // where it stops (Exporter.fitToFiles); this test's file can't be read at all.
         val far = Exports.startFile(app, Exports.Made.TRIM, "far", gallery, listOf(EditPart(gallery, 90_000, 110_000)))
         val error = runJob(far)
-        assertTrue("$error", error?.contains("could not be prepared") == true)
+        assertTrue("$error", error?.contains("could not be prepared") != true)
     }
 
     /* ---------- the clip tools: Save clip, Quick, Build ---------- */

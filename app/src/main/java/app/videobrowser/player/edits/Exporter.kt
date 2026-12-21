@@ -80,11 +80,12 @@ class Exporter(private val context: Context) : Maker {
         // Resolve every source off the UI thread. Newly known bounds must reject an impossible
         // saved cut/caption, and finite music must stop at the accepted composition's endpoint.
         preparing = Thread {
-            val result = runCatching { prepareSources(accepted).mapValues { it.value.durationMs } }
+            val result = runCatching { prepareSources(accepted) }
             main.post {
                 if (attempt != generation) return@post
                 preparing = null
-                result.onSuccess { durations ->
+                result.onSuccess { prepared ->
+                    val durations = prepared.sources.mapValues { it.value.durationMs }
                     var reported = false
                     val once = object : Listener {
                         override fun onDone(result: ExportResult) {
@@ -100,7 +101,7 @@ class Exporter(private val context: Context) : Maker {
                         }
                     }
                     try {
-                        startPrepared(accepted, size, out, once, bitrate, durations)
+                        startPrepared(prepared.accepted, size, out, once, bitrate, durations)
                     } catch (_: Exception) {
                         // start() already returned before this callback. Invalid composition or
                         // encoder setup must finish the job, rather than escape the main looper.
@@ -113,7 +114,9 @@ class Exporter(private val context: Context) : Maker {
                             listener.onError("the video couldn't be prepared for export")
                         }
                     }
-                }.onFailure { listener.onError("a source file could not be read, or its saved cut/caption times exceed its duration") }
+                }.onFailure {
+                    listener.onError(if (it is PastEnd) it.message.orEmpty() else "a source file could not be read, or its saved cut/caption times exceed its duration")
+                }
             }
         }.apply { name = "export-source-metadata"; start() }
     }
@@ -191,9 +194,11 @@ class Exporter(private val context: Context) : Maker {
         return preparePreview(AcceptedRender.capture(e))
     }
 
-    internal fun preparePreview(accepted: AcceptedRender): () -> Composition {
+    internal fun preparePreview(given: AcceptedRender): () -> Composition {
+        val prepared = prepareSources(given)
+        val accepted = prepared.accepted
         val e = accepted.edit
-        val sources = prepareSources(accepted)
+        val sources = prepared.sources
         val first = e.parts.first().video
         val source = sources.getValue(first.uri)
         val shown = LookMath.shownSize(source.width, source.height, accepted.looks[first.key] ?: Look())
@@ -204,7 +209,10 @@ class Exporter(private val context: Context) : Maker {
         return { composition(accepted, size, durations, preview = true) }
     }
 
-    private fun prepareSources(accepted: AcceptedRender): Map<String, SourceInfo> {
+    /** What a video is made of once its files are read: the timeline as the files allow it, and each file's length and size. */
+    private class Prepared(val accepted: AcceptedRender, val sources: Map<String, SourceInfo>)
+
+    private fun prepareSources(accepted: AcceptedRender): Prepared {
         val e = accepted.edit
         val uris = e.parts.map { it.video.uri } + listOfNotNull(e.layers.music.takeIf { it.isNotBlank() })
         val read = uris.distinct().associateWith { uri ->
@@ -213,17 +221,21 @@ class Exporter(private val context: Context) : Maker {
         }
         // ⏱ The file's header length can be a little short of what the player plays (1:37.000 read,
         // 1:37.290 played): a part ending in that last stretch, or within what the player measured,
-        // ends at the video's real end, so that is its length here (as Store.mendLengths saves it).
+        // plays to its end. One reaching further than that ends at the file's end (fitToFiles): a
+        // length VB Player had short let it be saved, and here is where the file's real end is known.
         val byUri = e.parts.groupBy { it.video.uri }
         val sources = read.mapValues { (uri, info) ->
             val parts = byUri[uri] ?: return@mapValues info
             val reach = parts.maxOf { it.end }
-            val measured = parts.maxOf { app.videobrowser.player.data.Store.knownLength(it.video) }
-            if (reach > info.durationMs && (reach - info.durationMs <= app.videobrowser.player.data.Store.LENGTH_SLACK_MS || reach <= measured))
+            val measured = parts.maxOf { Store.knownLength(it.video) }
+            if (reach > info.durationMs && (reach - info.durationMs <= Store.LENGTH_SLACK_MS || reach <= measured))
                 info.copy(durationMs = reach) else info
         }
-        accepted.validateSourceDurations(sources.mapValues { it.value.durationMs })
-        return sources
+        val lengths = sources.mapValues { it.value.durationMs }
+        val fitted = fitToFiles(e, lengths)
+        val made = if (fitted === e) accepted else AcceptedRender.capture(fitted, accepted.looks)
+        made.validateSourceDurations(lengths)
+        return Prepared(made, sources)
     }
 
     internal fun previewComposition(e: Edit): Composition = preparePreview(e).invoke()
@@ -346,8 +358,37 @@ class Exporter(private val context: Context) : Maker {
         else -> "${e.errorCodeName} (${e.message ?: "no details"})"
     }
 
+    /** A part that starts at or after the end of its file: nothing of it is there to make. Its message says which. */
+    internal class PastEnd(message: String) : IllegalArgumentException(message)
+
     companion object {
         private data class SourceInfo(val durationMs: Long, val width: Int, val height: Int)
+
+        /**
+         * ⏱ [e] with each part that runs past its file's end ([lengthsMs], by address) ending there,
+         * and its captions with it (one starting after it goes), or [e] itself when every part fits.
+         * Only the times past the file's end change. A part starting at or after it (less than
+         * [EditPlan.MIN_PART_MS] of it left) has nothing to make: [PastEnd], naming it.
+         */
+        internal fun fitToFiles(e: Edit, lengthsMs: Map<String, Long>): Edit {
+            var changed = false
+            val parts = e.parts.mapIndexed { i, p ->
+                val length = lengthsMs[p.video.uri]?.takeIf { it > 0 } ?: return@mapIndexed p
+                val reach = maxOf(p.end, p.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
+                if (reach <= length) return@mapIndexed p
+                if (length - p.start < EditPlan.MIN_PART_MS) throw PastEnd(
+                    "part ${i + 1} starts at ${app.videobrowser.player.util.Format.exact(p.start)}, but its video ends at " +
+                        "${app.videobrowser.player.util.Format.exact(length)}, so nothing of it can be made. Set that part earlier, then try again",
+                )
+                changed = true
+                p.copy(
+                    end = minOf(p.end, length),
+                    clipCaptions = p.clipCaptions.filter { it.sourceStartMs < length }
+                        .map { if (it.sourceEndMs > length) it.copy(sourceEndMs = length) else it },
+                )
+            }
+            return if (changed) e.copy(parts = parts) else e
+        }
 
         private fun readSource(context: Context, uri: String): SourceInfo {
             val r = MediaMetadataRetriever()
