@@ -247,4 +247,50 @@ class PrivacyShiftTest {
         idle()
         assertEquals(1, calls)
     }
+    @Test fun aChangeMadeBeforeTheListenerIsAddedIsStillHandedOn() {
+        val seen = ArrayList<Set<String>>()
+        PrivacyShift.register(object : PrivacyShift.Step {
+            override val name = "watch"
+            override fun becamePrivate(context: Context, keys: Set<String>) { synchronized(seen) { seen += keys } }
+        })
+        // After the baseline, before the listener: this change fires no listener of PrivacyShift's.
+        PrivacyShift.baselineHook = { Store.setPrivate(listOf(a), true) }
+        PrivacyShift.start(app)
+        idle()
+        assertEquals(listOf(setOf(a.key)), synchronized(seen) { seen.toList() })
+    }
+
+    @Test fun storeChangedOnOtherThreadsNeverStopsTheWorker() {
+        val seen = java.util.Collections.synchronizedSet(HashSet<String>())
+        PrivacyShift.register(object : PrivacyShift.Step {
+            override val name = "watch"
+            override fun becamePrivate(context: Context, keys: Set<String>) { seen += keys }
+        })
+        PrivacyShift.start(app)
+        val refs = (0 until 40).map { VideoRef("content://media/x$it", "v$it.mp4", 1_000L + it, 10_000) }
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val failures = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val writers = (0 until 2).map { w ->
+            Thread {
+                runCatching {
+                    var n = 0
+                    while (!stop.get()) {
+                        val r = refs[(n * 7 + w) % refs.size]
+                        Store.setPrivate(listOf(r), n % 2 == 0)
+                        if (n % 5 == 0) Store.forget(listOf(r))
+                        n++
+                    }
+                }.onFailure { failures.set(it) }
+            }.apply { start() }
+        }
+        Thread.sleep(400)
+        stop.set(true)
+        writers.forEach { it.join(5_000) }
+        assertEquals(null, failures.get())
+        assertTrue("the worker still answers", PrivacyShift.awaitIdle())
+        // And it still hands keys on.
+        Store.setPrivate(listOf(b), true)
+        idle()
+        assertTrue(b.key in seen)
+    }
 }

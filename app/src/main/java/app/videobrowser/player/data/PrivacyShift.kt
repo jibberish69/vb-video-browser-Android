@@ -59,14 +59,21 @@ object PrivacyShift {
         val c = context.applicationContext ?: context
         Store.init(c)
         app = c
-        // The baseline now, on this thread, so no change made from here on is missed.
+        // The baseline now, on this thread. A change made before the listener is added fires no
+        // listener, so one check is queued after it: it runs after the baseline and finds the change.
         val now = privateNow()
         worker.execute {
             last = now
             if (now.isNotEmpty()) steps.forEach { run(it) { s -> s.becamePrivate(c, now) } }
         }
+        baselineHook?.invoke()
         Store.addListener(listener)
+        queueCheck()
     }
+
+    /** Tests only: runs in [start] between the baseline and the listener. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var baselineHook: (() -> Unit)? = null
 
     /**
      * Adds a step (from its own file). Already started: it is run over every private video now, so
@@ -92,18 +99,22 @@ object PrivacyShift {
         val c = app ?: return
         if (fromKey == toKey) return
         worker.execute {
-            if (!Store.isPrivate(toKey)) return@execute
-            steps.forEach { run(it) { s -> s.becamePrivate(c, setOf(toKey)) } }
-            if (Store.get(fromKey) == null) steps.forEach { run(it) { s -> s.gone(c, setOf(fromKey)) } }
+            runCatching {
+                // Both read under one hold of the Store, so they describe the same moment.
+                val (nowPrivate, oldGone) = synchronized(Store) { Store.isPrivate(toKey) to (Store.get(fromKey) == null) }
+                if (!nowPrivate) return@runCatching
+                steps.forEach { run(it) { s -> s.becamePrivate(c, setOf(toKey)) } }
+                if (oldGone) steps.forEach { run(it) { s -> s.gone(c, setOf(fromKey)) } }
+            }
         }
     }
 
     private fun queueCheck() {
         if (app == null) return
-        if (pending.compareAndSet(false, true)) worker.execute { pending.set(false); check() }
+        if (pending.compareAndSet(false, true)) worker.execute { pending.set(false); runCatching { check() } }
     }
 
-    /** Keys of every private video, as Store holds them now. */
+    /** Keys of every private video, as Store holds them now ([Store.all] reads under the Store's lock). */
     private fun privateNow(): Set<String> =
         Store.all(Store.Viewer(private = true, decoy = false)).mapTo(HashSet()) { it.ref.key }
 
@@ -117,7 +128,8 @@ object PrivacyShift {
         if (entered.isNotEmpty()) steps.forEach { run(it) { s -> s.becamePrivate(c, entered) } }
         if (left.isEmpty()) return
         // Still in the library, out of the private area: back to public. No record left: deleted.
-        val (back, gone) = left.partition { Store.get(it) != null && !Store.isPrivate(it) }
+        // Read under one hold of the Store, so every key is judged against the same moment.
+        val (back, gone) = synchronized(Store) { left.partition { Store.get(it) != null && !Store.isPrivate(it) } }
         if (back.isNotEmpty()) steps.forEach { run(it) { s -> s.becamePublic(c, back.toSet()) } }
         if (gone.isNotEmpty()) steps.forEach { run(it) { s -> s.gone(c, gone.toSet()) } }
     }
@@ -135,6 +147,7 @@ object PrivacyShift {
         Store.removeListener(listener)
         awaitIdle()
         steps.clear()
+        baselineHook = null
         app = null
         worker.submit { last = emptySet() }.get()
     }
