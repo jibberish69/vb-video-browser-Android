@@ -281,6 +281,29 @@ class VerifyTest {
         } finally { stop.set(true); serving.join(30_000) }
     }
 
+    @Test fun aPcThatNeverAnswersTheFetchIsUnreachableNotAMismatch() {
+        start()
+        val held = ByteArray(3 * mib + 10).also { Random(5).nextBytes(it) }
+        val slices = (0 until TransferMath.slices(held.size.toLong())).map { i ->
+            TransferMath.slice(i, held.size.toLong()).let { r -> TransferMath.sliceHash(held, r.first.toInt(), (r.last - r.first + 1).toInt()) }
+        }
+        val id = "c".repeat(32)
+        val dev = rig.device()
+        // The PC is away: nobody takes the fetch event, so the pull runs out.
+        val o = DeskSealed.Offer(id, "offload", held.size.toLong(), sha256 = TransferMath.listHashHex(slices), kind = DeskEvents.Kind.SEALED,
+            check = Verifier.recorded(held.size.toLong(), slices) { r -> upload.pull(dev, id, r.first, r.last, "offload", DeskEvents.Kind.SEALED, 300) })
+        sealed.offer(dev, o)
+        assertFalse(sealed.challenge(dev, "offload", id))
+        assertEquals("a good, sole copy isn't called bad", "unreachable", state(o).failure)
+        // The same for a pull that throws, and one that gives nothing; a slice that came and hashes wrong is a mismatch.
+        fun prepared(pull: (LongRange) -> ByteArray?) =
+            (Verifier.prepare(Verifier.recorded(held.size.toLong(), slices, pull), "0".repeat(64), ByteArray(16), Random(1)) as? Verifier.Prepared.Failed)?.why
+        assertEquals("unreachable", prepared { throw java.io.IOException("offline") })
+        assertEquals("unreachable", prepared { null })
+        assertEquals("mismatch", prepared { r -> held.copyOfRange(r.first.toInt(), r.last.toInt() + 1).also { it[0] = (it[0].toInt() xor 1).toByte() } })
+        assertEquals(null, prepared { r -> held.copyOfRange(r.first.toInt(), r.last.toInt() + 1) })
+    }
+
     @Test fun aSealedSourceNotSentYetCantBeChallenged() {
         start()
         val id = ByteArray(16) { (it + 50).toByte() }

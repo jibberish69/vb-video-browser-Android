@@ -13,9 +13,11 @@ import java.security.SecureRandom
  * 🔐 Sending and checking whole files (docs/ROADMAP-5.md §1.5), feature `sealed`:
  *
  * - `GET /v1/sealed/{id}?store=backup|offload`: a segment or a sealed records file, made as it's
- *   sent ([SealedSource]). `Range` only from a 1 MiB boundary (`bytes=<n·1 MiB>-`), `416`
- *   otherwise: that is all a resume needs. `404 not_found` for any id the phone didn't hand to
- *   **this** device in a plan ([offer]), so a device that only guesses gets nothing.
+ *   sent ([SealedSource]). `Range` only from a 1 MiB boundary (`bytes=<n·1 MiB>-`) no further
+ *   than the slices recorded as sent ([SealedSource.resumable]), `416` otherwise: that is all a
+ *   resume needs, and the PC then pulls from 0. `404 not_found` for any id the phone didn't hand
+ *   to **this** device in a plan ([offer]), so a device that only guesses gets nothing, and for
+ *   one whose own record is damaged (its state fails `changed`, naming that id: it needs a new one).
  * - `POST /v1/stored` (`{"store","fileId","size","sha256"}`, at most 4 KiB): the PC wrote the file,
  *   read it back from its disk and hashed it. `200 {"ok":true}` when size and whole hash
  *   (`listHash`) match what was sent, compared in constant time; `409 conflict` otherwise (the PC
@@ -28,7 +30,8 @@ import java.security.SecureRandom
  *   PC reads the whole file again first.
  *
  * A file counts as stored and checked only when [State.stored] and [State.verified] both hold
- * (a segment the PC kept from an earlier night needs only [State.verified]). Every event about
+ * and [State.failure] isn't `changed` (a segment the PC kept from an earlier night needs only
+ * [State.verified]). Every event about
  * sealed data is a sealed event. Nothing is logged.
  */
 class DeskSealed(
@@ -69,7 +72,13 @@ class DeskSealed(
     data class State(
         val stored: Boolean = false,
         val verified: Boolean = false,
-        /** `pc_full`, `failed` (too many bad `stored`), `challenge` (a wrong answer), `changed` (changed in place on the phone), `unsent`, `unreadable`, `mismatch`. */
+        /**
+         * `pc_full`, `failed` (too many bad `stored`), `challenge` (a wrong answer), `changed`
+         * (changed in place on the phone), `unsent`, `unreadable`, `unreachable` (an offloaded
+         * file's slice didn't come from the PC: ask again later), `mismatch` (it came, and isn't
+         * what was sent). `changed` stays, with [changed], whatever comes after (a matching
+         * `stored`, a passed challenge, another failure) until the offer is replaced.
+         */
         val failure: String? = null,
         /** How many `stored` didn't match. */
         val tries: Int = 0,
@@ -117,7 +126,13 @@ class DeskSealed(
     private fun entry(deviceId: String, store: String, id: String): Entry? = synchronized(this) { offers[key(deviceId, store, id)] }
 
     private fun update(e: Entry, f: (State) -> State) {
-        val s = synchronized(e) { f(e.state).also { e.state = it } }
+        val s = synchronized(e) {
+            val old = e.state
+            var new = f(old)
+            // A file changed in place needs a new id (§1.5.1): nothing that comes later may hide which.
+            if (old.failure == "changed" && new.failure != "changed") new = new.copy(failure = "changed", changed = old.changed)
+            new.also { e.state = it }
+        }
         e.offer.onChange?.let { l -> runCatching { l(s) } }
     }
 
@@ -177,9 +192,14 @@ class DeskSealed(
             if (!TransferMath.validId(id)) return call.notFound()
             val e = entry(call.device.id, store!!, id)
             val src = e?.offer?.source ?: return call.notFound()
+            if (src.damaged) {
+                // Its slices can't be recorded or checked: never served under this id again.
+                update(e) { it.copy(stored = false, verified = false, failure = "changed", changed = src.idHex) }
+                return call.notFound()
+            }
             return call.serveComputed(object : DeskCall.Computed {
                 override val size = src.size
-                override fun accepts(from: Long) = from % TransferMath.SLICE == 0L
+                override fun accepts(from: Long) = src.resumable(from)
                 override fun open(from: Long): InputStream = Watched(src.open(from), e)
             }, "application/octet-stream", keepGoing = { entry(call.device.id, store, id) === e })
         }

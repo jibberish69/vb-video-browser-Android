@@ -116,6 +116,21 @@ class SealedSource(
     fun sentSha(): String? = hashes.log(id).sentSha(TransferMath.slices(size))
 
     /**
+     * May a pull resume from [from]? Only from a slice boundary, and no further than the slices
+     * recorded as sent: past them, the slices between couldn't be recorded, so [sentSha] could
+     * never be known (a lost record after a power cut, as slice entries are synced now and then).
+     * Never while [damaged]. The route answers anything else `416`, and the PC pulls from 0.
+     */
+    fun resumable(from: Long): Boolean {
+        if (from < 0 || from > size || from % TransferMath.SLICE != 0L) return false
+        val log = hashes.log(id)
+        return !log.damaged && from / TransferMath.SLICE <= log.sliceCount
+    }
+
+    /** Its own record doesn't open: nothing may be served or sealed again under this id (§1.5.1); it needs a new one. */
+    val damaged: Boolean get() = hashes.log(id).damaged
+
+    /**
      * Its bytes from [from] on. With [record] (and [from] on a slice boundary), each slice that
      * goes is recorded, before its last byte is handed out. Reads throw [ChunkHashes.Changed] when
      * a file changed in place, and [IOException] when a plaintext can't be read.

@@ -41,13 +41,15 @@ class SealedRouteTest {
     private val mib = TransferMath.SLICE.toInt()
     private val segBytes = 4L * mib
     private lateinit var hashes: ChunkHashes
+    private lateinit var hashDir: java.io.File
 
     @After fun tearDown() { if (::rig.isInitialized) rig.stop() }
 
     private fun start() {
         rig = DeskRig(tmp.newFolder(), listOf(events) + sealed.routes)
         events.attach(rig.scopes)
-        hashes = ChunkHashes(tmp.newFolder(), ByteArray(32) { 3 })
+        hashDir = tmp.newFolder()
+        hashes = ChunkHashes(hashDir, ByteArray(32) { 3 })
         rig.conn(); rig.conn(rig.tv)
     }
 
@@ -103,6 +105,7 @@ class SealedRouteTest {
         start()
         val (o, _) = offer(listOf(video(3, 3000)))
         val c = rig.conn()
+        assertEquals(200, c.request("GET", "/v1/sealed/${o.id}?store=backup").code)
         for (bad in listOf("bytes=1000-", "bytes=${mib + 1}-", "bytes=${segBytes}-", "bytes=x")) {
             val r = c.request("GET", "/v1/sealed/${o.id}?store=backup", mapOf("Range" to bad))
             assertEquals(bad, 416, r.code)
@@ -205,5 +208,71 @@ class SealedRouteTest {
         assertEquals("changed", st.failure)
         // The segment says which of its files changed, so that one alone gets a new fileId.
         assertEquals(TransferMath.hex(v.id), st.changed)
+    }
+
+    @Test fun aResumePastTheSlicesRecordedIs416NotACutStream() {
+        start()
+        val (o, want) = offer(listOf(video(9, 2 * mib + 500)))
+        // It all went, then the power was cut: slice entries are synced now and then, so the
+        // phone's record kept only slice 0 while the PC's .part kept more.
+        assertArrayEquals(want, rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup").body)
+        java.io.RandomAccessFile(hashes.file(o.source!!.id), "rw").use { it.setLength(ChunkHashes.ENTRY.toLong()) }
+        hashes = ChunkHashes(hashDir, ByteArray(32) { 3 })
+        assertEquals(1L, hashes.log(o.source!!.id).sliceCount)
+        assertNull(o.source!!.sentSha())
+        // The PC's .part says 2 MiB: that resume can't be checked, so it isn't started.
+        val past = rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup", mapOf("Range" to "bytes=${2 * mib}-"))
+        assertEquals(416, past.code)
+        assertEquals("bytes */$segBytes", past.headers["content-range"])
+        // From the last slice recorded, it is; and then the whole hash is known.
+        val from1 = rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup", mapOf("Range" to "bytes=$mib-"))
+        assertEquals(206, from1.code)
+        assertArrayEquals(want.copyOfRange(mib, want.size), from1.body)
+        assertEquals(TransferPc.listHash(want), o.source!!.sentSha())
+        assertEquals(206, rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup", mapOf("Range" to "bytes=${3 * mib}-")).code)
+    }
+
+    @Test fun aSegmentWhoseOwnRecordIsDamagedIsNeverServedAndAsksForANewId() {
+        start()
+        val segId = ByteArray(16) { (it + 60).toByte() }
+        val vs = listOf(video(10, mib + 10))
+        val (o, _) = offer(vs, segId)
+        assertEquals(200, rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup").code)
+        // The phone restarts and the segment's record doesn't open.
+        val f = hashes.file(segId)
+        val b = f.readBytes(); b[20] = (b[20].toInt() xor 1).toByte(); f.writeBytes(b)
+        hashes = ChunkHashes(hashDir, ByteArray(32) { 3 })
+        val (again, _) = offer(vs, segId)
+        val unknown = rig.conn().request("GET", "/v1/nothing")
+        for (range in listOf(null, "bytes=$mib-")) {
+            val r = rig.conn().request("GET", "/v1/sealed/${again.id}?store=backup", range?.let { mapOf("Range" to it) } ?: emptyMap())
+            assertEquals("$range", unknown.bytes, r.bytes)
+        }
+        val st = sealed.state(rig.device().id, "backup", again.id)!!
+        assertEquals("changed", st.failure)
+        assertEquals("the segment gets a new segId", TransferMath.hex(segId), st.changed)
+    }
+
+    @Test fun aMatchingStoredAfterAChangeInPlaceKeepsTheChangedFile() {
+        start()
+        val v = video(11, 3 * mib)
+        val (o, want) = offer(listOf(v))
+        // All of it went once (an earlier night): the whole hash is known.
+        assertArrayEquals(want, rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup").body)
+        v.plain = v.plain.copyOf().also { it[2 * mib + 3] = (it[2 * mib + 3].toInt() xor 1).toByte() }
+        rig.conn().request("GET", "/v1/sealed/${o.id}?store=backup", mapOf("Range" to "bytes=${2 * mib}-"))
+        assertEquals("changed", sealed.state(rig.device().id, "backup", o.id)!!.failure)
+        // The PC's copy is what went then, so it reports a match.
+        assertEquals(200, TransferPc(rig).stored("backup", o.id, segBytes, TransferPc.listHash(want)).code)
+        val st = sealed.state(rig.device().id, "backup", o.id)!!
+        assertTrue(st.stored)
+        assertEquals("changed", st.failure)
+        assertEquals(TransferMath.hex(v.id), st.changed)
+        // Nor does a later failure hide it; a fresh offer starts clean.
+        rig.conn().request("POST", "/v1/stored", body = JSONObject().put("store", "backup").put("fileId", o.id).put("error", "pc_full").toString().toByteArray())
+        assertEquals(TransferMath.hex(v.id), sealed.state(rig.device().id, "backup", o.id)!!.changed)
+        assertEquals("changed", sealed.state(rig.device().id, "backup", o.id)!!.failure)
+        sealed.offer(rig.device(), DeskSealed.Offer(o.id, "backup", segBytes, source = o.source))
+        assertNull(sealed.state(rig.device().id, "backup", o.id)!!.failure)
     }
 }

@@ -116,6 +116,58 @@ class ChunkHashesTest {
         assertTrue(ChunkHashes(tmp.root, other).log(id).damaged)
     }
 
+    @Test fun twoInstancesOverOneFolderNeverRecordOneChunkTwice() {
+        // Last night's offer and tonight's: each made its own instance, both loaded before either wrote.
+        val a = store().log(id)
+        val b = store().log(id)
+        a.checkPlain(0, h(1))
+        // The plaintext changed in place since: B must not take chunk 0 as new and let it be sealed.
+        assertTrue(runCatching { b.checkPlain(0, h(2)) }.exceptionOrNull() is ChunkHashes.Changed)
+        assertEquals(1L, b.plainCount)
+        b.checkPlain(0, h(1))
+        b.checkPlain(1, h(11))
+        assertTrue("A sees what B recorded", runCatching { a.checkPlain(1, h(12)) }.exceptionOrNull() is ChunkHashes.Changed)
+        // Meta and slices the same way.
+        a.checkMeta(h(99))
+        assertTrue(runCatching { b.checkMeta(h(98)) }.exceptionOrNull() is ChunkHashes.Changed)
+        assertTrue(a.recordSlice(0, h(50)))
+        assertFalse(b.recordSlice(0, h(51)))
+        assertEquals(a.sentSha(1), b.sentSha(1))
+        // One entry each, never two for one index: the file reads back whole.
+        assertEquals(4L * ChunkHashes.ENTRY, store().file(id).length())
+        val again = store().log(id)
+        assertFalse(again.damaged)
+        assertEquals(2L, again.plainCount)
+        assertEquals(1L, again.sliceCount)
+    }
+
+    @Test fun aRecordDeletedByAnotherInstanceIsForgottenByAll() {
+        val s1 = store()
+        val a = s1.log(id)
+        val b = store().log(id)
+        for (i in 0 until 3) a.checkPlain(i.toLong(), h(i))
+        assertEquals(3L, b.plainCount)
+        s1.delete(id)
+        assertEquals(0L, b.plainCount)
+        // Recorded again from scratch (the same length as before): B reads it, not what it had.
+        for (i in 0 until 3) store().log(id).checkPlain(i.toLong(), h(i + 20))
+        assertArrayEquals(h(20), b.plain(0))
+        assertTrue(runCatching { b.checkPlain(0, h(0)) }.exceptionOrNull() is ChunkHashes.Changed)
+    }
+
+    @Test fun aRecordGrownOutsideTheProcessIsReadAgainBeforeAnAppend() {
+        val a = store().log(id)
+        a.checkPlain(0, h(0))
+        // Another writer (not under this process's lock) appends chunk 1: copied from a second record.
+        val other = File(tmp.newFolder(), "o")
+        val o = store(other).log(id)
+        o.checkPlain(0, h(0)); o.checkPlain(1, h(1))
+        store(other).file(id).copyTo(store().file(id), overwrite = true)
+        // A's count is stale by one entry; it must compare chunk 1, not record it.
+        assertTrue(runCatching { a.checkPlain(1, h(9)) }.exceptionOrNull() is ChunkHashes.Changed)
+        assertEquals(2L, a.plainCount)
+    }
+
     @Test fun itsNameSaysNothingAndItsBytesHoldNoHash() {
         val s = store()
         s.log(id).checkPlain(0, h(0))
