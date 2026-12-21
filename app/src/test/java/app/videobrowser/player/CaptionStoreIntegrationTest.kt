@@ -336,17 +336,29 @@ class CaptionStoreIntegrationTest {
         assertTrue(Store.edits().isEmpty())
     }
 
-    @Test fun knownSourceBoundsAreValidatedBeforeInstallingAnImportedDocument() {
+    @Test fun knownSourceBoundsAreMendedNotRefusedWhenAnImportedDocumentIsInstalled() {
+        // 4.21.1: a part or caption past the length recorded for its video (a backup, or a file
+        // written before lengths were checked) means that recorded length was short: the copy is
+        // raised to what it reaches, and nothing else changes. Refusing it paused every save.
         val raw = document()
         firstCue(raw).put("sourceEndMs", video.durationMs + 1)
-        assertNull(Store.restore(raw.toString()))
-        assertEquals("CUE_SOURCE_BOUNDS", Store.lastError?.code)
-        assertTrue(Store.all().isEmpty())
-        assertTrue(Store.edits().isEmpty())
+        assertNotNull(Store.restore(raw.toString()))
+        assertNull(Store.lastError)
+        val restored = Store.edit("caption-edit")!!.parts.single()
+        assertEquals(video.durationMs + 1, restored.clipCaptions.single().sourceEndMs)
+        assertEquals(video.durationMs + 1, restored.video.durationMs)
+        Store.resetForTest(); Store.init(context)
         val badPart = document()
-        part(badPart).put("end", video.durationMs + 1)
-        assertNull(Store.restore(badPart.toString()))
-        assertEquals("PART_SOURCE_BOUNDS", Store.lastError?.code)
+        part(badPart).put("end", video.durationMs + 5_000)
+        assertNotNull(Store.restore(badPart.toString()))
+        assertEquals(video.durationMs + 5_000, Store.edit("caption-edit")!!.parts.single().let { assertEquals(it.end, it.video.durationMs); it.end })
+        // What is impossible whatever the length still is: a part ending before it starts.
+        Store.resetForTest(); Store.init(context)
+        val backwards = document()
+        part(backwards).put("end", 500)
+        assertNull(Store.restore(backwards.toString()))
+        assertEquals(Store.ProblemKind.INVALID_EDIT, Store.lastError?.kind)
+        assertTrue(Store.edits().isEmpty())
     }
 
     @Test fun acceptedEditDoesNotKeepTheCallersMutableCaptionLists() {

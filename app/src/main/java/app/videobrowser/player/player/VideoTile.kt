@@ -1086,18 +1086,19 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
 
     /**
      * The edit was changed (a cut, a part moved, a speed…): saves it and plays on from [atMs]
-     * into the changed edit, playing or paused as before.
+     * into the changed edit, playing or paused as before. False: not saved (already said why).
      */
-    fun changeEdit(e: Edit, atMs: Long) {
-        if (mode != Mode.EDIT || e.parts.isEmpty()) return
+    fun changeEdit(e: Edit, atMs: Long): Boolean {
+        if (mode != Mode.EDIT || e.parts.isEmpty()) return false
         edit?.let { before ->
             editHistory.addLast(before)
             while (editHistory.size > 50) editHistory.removeFirst()
         }
         // Not saved (saving paused): the change is undone here too, history and all.
-        val saved = app.videobrowser.player.edits.EditSaves.save(context, e) ?: run { if (edit != null) editHistory.removeLastOrNull(); return }
+        val saved = app.videobrowser.player.edits.EditSaves.save(context, e) ?: run { if (edit != null) editHistory.removeLastOrNull(); return false }
         editDraft = false
         loadEdit(saved, atMs, play = player.playWhenReady)
+        return true
     }
 
     fun canUndoEdit() = mode == Mode.EDIT && editHistory.isNotEmpty()

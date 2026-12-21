@@ -66,10 +66,12 @@ object Store {
     }
 
     /**
-     * ⏱ How far a part may end past the length recorded for its video and still be taken as ending
-     * at the video's real end. Gallery, vault and hidden-file lengths come from the file's header
-     * (often rounded down, or short of its longest track), while the player plays the tracks to
-     * their end: 1:37.000 listed, 1:37.290 played. B set at the player's end must save.
+     * ⏱ How far a part may end past a file's header length when a video is made from it and still
+     * be played to that point: header lengths are often rounded down, or short of the longest
+     * track, while the tracks play on to their end (1:37.000 read, 1:37.290 played). A part ending
+     * further past the header than this and every length the player measured ends at the file's
+     * end ([app.videobrowser.player.edits.Exporter]). Saving never refuses a part for its length
+     * ([mendLengths]).
      */
     const val LENGTH_SLACK_MS = 1_500L
 
@@ -182,6 +184,7 @@ object Store {
                 main.removeCallbacks(saveSoon)
                 return
             }
+            keepOriginal(f)
             records.putAll(staged.records)
             privateKeys.addAll(staged.privateKeys)
             staged.edits.forEach { edits[it.id] = it }
@@ -192,6 +195,22 @@ object Store {
         blockedProblem = null
         lastError = null
         writeGeneration++
+    }
+
+    /** 💾 The untouched copy of the saved data file made once by 4.21.1 (app's private storage only). */
+    internal const val KEPT_COPY = "$FILE.before-4.21.1"
+
+    /**
+     * 💾 4.21.1 loads files that 4.15 to 4.21.0 refused (a timeline part past its video's recorded
+     * length) and heals them at the next write. Before that first write, keep the file exactly as
+     * it was, once: if anything about the healing were wrong, nothing saved before is lost. Stays in
+     * the app's own storage (excluded from cloud backup); never overwritten, never read back.
+     */
+    private fun keepOriginal(f: File) {
+        runCatching {
+            val kept = File(f.parentFile, KEPT_COPY)
+            if (!kept.exists()) f.copyTo(kept)
+        }
     }
 
     /**
@@ -442,13 +461,15 @@ object Store {
 
     /**
      * ⏱ [e] with each part's copy of its video's length brought up to date before it is checked:
-     * raised to the longest length known for that video (its record, or the player's measure), and
-     * a part ending at most [LENGTH_SLACK_MS] past that is taken as ending at the video's real end
-     * (a header length rounded down; B set at the player's end). Only that recorded length changes,
-     * never a part's or caption's times. A
-     * part further past every known length is left for the check to refuse: nothing says the video
-     * is that long, and cutting the part short would change what the owner chose. Unknown lengths
-     * (0) stay unknown.
+     * raised to the longest length known for that video (its record, the player's measure, the
+     * saved version's copy), and to the part's own end when it reaches further. A part's end was
+     * set in the player at a moment it reached, so the video is at least that long: a gallery,
+     * vault or hidden-file length (a file header) can be short of that by a fraction of a second
+     * or by much more, and a length VB Player has short is never a reason to refuse a clip
+     * (4.21.1). Only that recorded length changes, never a part's or caption's times; what the
+     * file really holds is settled when a video is made from it ([Exporter] ends a part at the
+     * file's end). A caption is placed by hand: one past the part's end and every known length is
+     * still refused. Unknown lengths (0) stay unknown (nothing is checked against them).
      */
     @Synchronized
     fun mendLengths(e: Edit): Edit {
@@ -460,9 +481,9 @@ object Store {
             val have = p.video.durationMs
             if (have <= 0) return@map p
             val held = before.filter { sameLength(p.video, it.video) }.maxOfOrNull { it.video.durationMs } ?: 0L
-            val known = maxOf(have, knownLength(p.video), held)
-            // The part's end only: a caption is placed by hand, and one past every known end stays refused.
-            val length = if (p.end > known && p.end - known <= LENGTH_SLACK_MS) p.end else known
+            // Every part of one video goes by the furthest any of them reaches: one length for it.
+            val reach = e.parts.filter { sameLength(p.video, it.video) }.maxOf { it.end }
+            val length = maxOf(have, knownLength(p.video), held, reach)
             if (length > have) { any = true; p.copy(video = p.video.copy(durationMs = length)) } else p
         }
         return if (any) e.copy(parts = parts) else e
@@ -1128,7 +1149,9 @@ object Store {
             }
             for ((id, e) in edits.entries.toList()) {
                 if (e.parts.none { it.video.key == from.key }) continue
-                edits[id] = e.copy(parts = e.parts.map { p -> if (p.video.key == from.key) p.copy(video = dest) else p })
+                // ⏱ The new place's listed length, but never below what the timeline's parts reach:
+                // a saved timeline stays valid as it is (a preview or a queued video reads it so).
+                edits[id] = reachLengths(e.copy(parts = e.parts.map { p -> if (p.video.key == from.key) p.copy(video = dest) else p }))
             }
             for ((id, p) in playlists.entries.toList()) {
                 if (p.videos.none { it.key == from.key }) continue
@@ -1217,15 +1240,27 @@ object Store {
     internal fun healEdits(): Int {
         var n = 0
         for ((id, e) in edits.entries.toList()) {
-            var changed = false
-            val parts = e.parts.map { p ->
-                val known = p.video.durationMs
-                val reach = maxOf(p.end, p.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
-                if (known > 0 && reach > known) { changed = true; p.copy(video = p.video.copy(durationMs = reach)) } else p
-            }
-            if (changed) { edits[id] = e.copy(parts = parts); n++ }
+            val healed = reachLengths(e)
+            if (healed !== e) { edits[id] = healed; n++ }
         }
         return n
+    }
+
+    /**
+     * 💾 [e] with each part's copy of its video's length raised to what the part and its captions
+     * reach, or [e] itself when none falls short. A saved timeline is read back like this: one
+     * written before VB Player checked lengths (4.14 and earlier) can hold a part a little past its
+     * video's recorded length, and that alone must never stop it loading, or pause saving for
+     * the whole app (4.21.1: every save was then refused in that old part's words).
+     */
+    internal fun reachLengths(e: Edit): Edit {
+        var changed = false
+        val parts = e.parts.map { p ->
+            val known = p.video.durationMs
+            val reach = maxOf(p.end, p.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
+            if (known > 0 && reach > known) { changed = true; p.copy(video = p.video.copy(durationMs = reach)) } else p
+        }
+        return if (changed) e.copy(parts = parts) else e
     }
 
     /** 💾 What a backup holds, read back the way a restore reads it (nothing is changed here). Null if it can't be read. */
@@ -1580,8 +1615,10 @@ object Store {
                         )
                     } ?: TimelineLayers(),
                 )
-                editProblem(edit)?.let { throw PersistenceException(it) }
-                out += freezeEdit(edit)
+                // ⏱ A length recorded short of what a part reaches is mended, not a reason to refuse the document.
+                val healed = reachLengths(edit)
+                editProblem(healed)?.let { throw PersistenceException(it) }
+                out += freezeEdit(healed)
             }
             return out
         }

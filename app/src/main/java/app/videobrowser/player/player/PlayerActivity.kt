@@ -1394,7 +1394,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             Toast.makeText(this, "VB Player doesn't know how long that video is yet. Play it once, then add it.", Toast.LENGTH_LONG).show()
             return
         }
-        tile.changeEdit(e.copy(parts = e.parts + added), tile.editPosition())
+        if (!tile.changeEdit(e.copy(parts = e.parts + added), tile.editPosition())) return
         val clips = added.size > 1 || added[0].start > 0 || added[0].end < lengthOf(ref)
         Toast.makeText(this, "Added to the edit: ${ref.name}" + if (clips) " (its clips)" else "", Toast.LENGTH_SHORT).show()
         if (editPanel.tile === tile) editPanel.paint(force = true)
