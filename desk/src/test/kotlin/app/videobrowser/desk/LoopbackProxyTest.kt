@@ -179,7 +179,9 @@ class LoopbackProxyTest {
             assertEquals("$mid null true", calls.last())
         } finally { p.close() }
         assertEquals("closing forgets every alias", 0, p.aliasCount)
-        try { p.alias(mid); fail() } catch (_: IllegalStateException) {}
+        // A worker that still holds the closed proxy stops the way every private request does.
+        try { p.alias(mid); fail() } catch (_: PrivateClient.Locked) {}
+        try { proxy.also { it.close() }.alias(mid); fail() } catch (_: java.io.IOException) {}
     }
 
     @Test fun `aliases are only made for real mids`() {

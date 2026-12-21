@@ -309,6 +309,41 @@ class BackgroundScopeTest {
         waitFor("lock sent") { phone.lockReasons == listOf("idle") }
     }
 
+    @Test fun `an answer that comes after the lock is zeroed before it is dropped`() {
+        // The phone takes a private request and answers only once the area has locked.
+        val answer = java.util.concurrent.CountDownLatch(1)
+        val secret = """{"name":"holiday-secret.mp4"}"""
+        phone.extra += { call -> if (call.path == "/v1/thumb/$mid") { answer.await(30, java.util.concurrent.TimeUnit.SECONDS); StubPhone.Reply.json(200, secret) } else null }
+        open()
+        val pc = onMain { area.privateClient() }!!
+        val dropped = CopyOnWriteArrayList<ByteArray>()
+        pc.dropped = { dropped += it }
+        val outcome = CopyOnWriteArrayList<String>()
+        val t = Thread {
+            try { pc.call("GET", "/v1/thumb/$mid?atMs=-1&w=224", background = true); outcome += "kept" }
+            catch (_: PrivateClient.Locked) { outcome += "locked" }
+        }.also { it.isDaemon = true; workers += it; it.start() }
+        waitFor("asked") { phone.calls.any { it.path == "/v1/thumb/$mid" } }
+        onMain { area.lock("idle") }
+        answer.countDown()
+        t.join(10_000)
+        assertEquals(listOf("locked"), outcome)
+        assertEquals(1, dropped.size)
+        assertEquals("the late answer had the private bytes", secret.length, dropped[0].size)
+        assertTrue("no private byte is left in it", dropped[0].all { it == 0.toByte() })
+        waitFor("lock sent") { phone.lockReasons == listOf("idle") }
+    }
+
+    @Test fun `a link asked for after the lock fails as Locked, an IOException`() {
+        open()
+        val links = area.links()!!
+        onMain { area.lock("idle") }
+        try { links.alias(mid); fail("a link after the lock") } catch (e: IOException) {
+            assertTrue("$e", e is PrivateClient.Locked)
+        }
+        waitFor("lock sent") { phone.lockReasons == listOf("idle") }
+    }
+
     @Test fun `Ctrl+L is the owner's lock while open, and nothing otherwise`() {
         assertFalse(onMain { area.lockKey() })
         open()

@@ -91,14 +91,22 @@ class LoopbackProxy(
     /**
      * A new link for [mid] that doesn't hold it: `…/<token>/<id>`, [id][ALIAS_BYTES] random each
      * call. Works until [revoke] or [close]. [start] first.
+     *
+     * After [close] it fails with an [IOException][java.io.IOException]: [PrivateClient.Locked] on
+     * an [opaque] proxy (the private area's, closed by the wipe), so a worker that still holds the
+     * proxy stops the way every private request does after a lock.
      */
     fun alias(mid: String): String {
         require(DeskMath.validMid(mid))
-        check(!closed) { "Closed" }
+        if (closed) throw closedError()
         var id: String
         do { id = ALIAS_PREFIX + DeskMath.b64u(ByteArray(ALIAS_BYTES).also(random::nextBytes)) } while (aliases.putIfAbsent(id, mid) != null)
+        // A close that came meanwhile: the new link never works.
+        if (closed) { aliases.remove(id); throw closedError() }
         return "http://127.0.0.1:$port/$token/$id"
     }
+
+    private fun closedError(): java.io.IOException = if (opaque) PrivateClient.Locked() else java.io.IOException("Closed")
 
     /** [link] (one [alias] gave) stops working; its connections still open are left to end. */
     fun revoke(link: String) { aliases.remove(link.substringAfterLast('/')) }

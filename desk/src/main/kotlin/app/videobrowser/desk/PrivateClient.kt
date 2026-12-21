@@ -10,7 +10,7 @@ import java.io.InputStream
  * watches (private picture indexing, a private render, a filmstrip read ahead).
  *
  * - **Only while [mirror] is alive.** Every request is refused here, before anything reaches the
- *   phone, once the area has locked; an answer that comes after the lock is dropped unread, and
+ *   phone, once the area has locked; an answer that comes after the lock is zeroed and dropped unread, and
  *   every body still being streamed ([stream], [background]) is cut by the wipe.
  * - **A 404 means the scope ended on the phone** (docs/DESK.md §8.13): [gone] wipes. A route
  *   where a 404 can mean something else says so with `goneOn404 = false`.
@@ -37,6 +37,9 @@ class PrivateClient internal constructor(
 
     val alive: Boolean get() = mirror.alive
 
+    /** For the tests: an answer [call] dropped because the area locked while it was on its way. */
+    internal var dropped: (ByteArray) -> Unit = {}
+
     /**
      * Any private route: [method] on [path] with [body], as [PhoneClient.call] sends it. With
      * [background], it carries `X-VB-Bg: 1` and never counts as use.
@@ -53,7 +56,8 @@ class PrivateClient internal constructor(
     ): PhoneClient.Answer {
         if (!alive) throw Locked()
         val a = c.call(method, path, body, headers, contentType, timeoutMs, background = background)
-        if (!alive) throw Locked()
+        // Read whole before the lock came: zero it, so no private byte stays on the heap.
+        if (!alive) { a.body.fill(0); dropped(a.body); throw Locked() }
         settle(a.status, background, goneOn404)
         return a
     }
