@@ -226,7 +226,9 @@ class ExportService : Service() {
         val ex = Exporter(applicationContext)
         exporter = ex
         runCatching { ex.start(accepted, size, out, object : Exporter.Listener {
-            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+            // ⏱ The parts as the file was made: one that ran past its file's real end ends there,
+            // so the new file's clips, marks and "Cut down to" go by what it holds.
+            override fun onDone(result: ExportResult) = save(job, ex.made?.edit?.parts ?: e.parts, out, result)
             override fun onError(message: String) = finish(job, null, message)
         }, bitrate = bitrate) }.onFailure {
             ex.cancel()

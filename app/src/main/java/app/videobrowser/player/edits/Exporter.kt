@@ -22,6 +22,7 @@ import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.exoplayer.MetadataRetriever
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -39,6 +40,7 @@ import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.player.LookMath
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * ⬇ Makes a video file from an edit with Media3's Transformer: each part clipped from its video,
@@ -66,6 +68,14 @@ class Exporter(private val context: Context) : Maker {
     private val holder = ProgressHolder()
 
     /**
+     * ⏱ The timeline as this file was made from it (set once its sources are read): a part that
+     * ran past its file's real end ends there ([fitToFiles]). What the new file's clips, marks and
+     * log go by ([ExportService]), as the file holds nothing past that end.
+     */
+    @Volatile internal var made: AcceptedRender? = null
+        private set
+
+    /**
      * Starts making [out] from [e], at [size] (from [ExportPlan.outputSize]); [bitrate]: bits a
      * second of picture asked of the encoder ([ExportPlan.videoBitrate]), 0 for its own choice.
      */
@@ -77,6 +87,7 @@ class Exporter(private val context: Context) : Maker {
         out.parentFile?.mkdirs()
         out.delete()
         val attempt = ++generation
+        made = null
         // Resolve every source off the UI thread. Newly known bounds must reject an impossible
         // saved cut/caption, and finite music must stop at the accepted composition's endpoint.
         preparing = Thread {
@@ -85,6 +96,7 @@ class Exporter(private val context: Context) : Maker {
                 if (attempt != generation) return@post
                 preparing = null
                 result.onSuccess { prepared ->
+                    made = prepared.accepted
                     val durations = prepared.sources.mapValues { it.value.durationMs }
                     var reported = false
                     val once = object : Listener {
@@ -223,13 +235,23 @@ class Exporter(private val context: Context) : Maker {
         // 1:37.290 played): a part ending in that last stretch, or within what the player measured,
         // plays to its end. One reaching further than that ends at the file's end (fitToFiles): a
         // length VB Player had short let it be saved, and here is where the file's real end is known.
+        // A part reaching further than both is no proof the file is short: the header can be off by
+        // more (VB Player measures only what plays in the player, and keeps it for this run when the
+        // video has no record), so the file is read as Media3 plays it, the length Transformer makes.
         val byUri = e.parts.groupBy { it.video.uri }
         val sources = read.mapValues { (uri, info) ->
             val parts = byUri[uri] ?: return@mapValues info
             val reach = parts.maxOf { it.end }
+            if (reach <= info.durationMs) return@mapValues info
             val measured = parts.maxOf { Store.knownLength(it.video) }
-            if (reach > info.durationMs && (reach - info.durationMs <= Store.LENGTH_SLACK_MS || reach <= measured))
-                info.copy(durationMs = reach) else info
+            if (reach - info.durationMs <= Store.LENGTH_SLACK_MS || reach <= measured) return@mapValues info.copy(durationMs = reach)
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val played = runCatching { playedLengthMs(context, uri) }.getOrElse { if (it is InterruptedException) throw it else 0L }
+            if (played <= info.durationMs) return@mapValues info
+            // Known from here on, as if the player had measured it (its record and timelines' copies too).
+            val ref = parts.first().video
+            main.post { Store.learnLength(ref, played) }
+            info.copy(durationMs = played)
         }
         val lengths = sources.mapValues { it.value.durationMs }
         val fitted = fitToFiles(e, lengths)
@@ -239,6 +261,9 @@ class Exporter(private val context: Context) : Maker {
     }
 
     internal fun previewComposition(e: Edit): Composition = preparePreview(e).invoke()
+
+    /** The timeline as a file would be made from it here ([made]), its sources read as [start] reads them. Off the main thread. */
+    internal fun madeFrom(accepted: AcceptedRender): AcceptedRender = prepareSources(accepted).accepted
 
     /**
      * 🔀 Parts blended one into the next: they overlap by the edit's fade time. The even parts go in
@@ -363,6 +388,28 @@ class Exporter(private val context: Context) : Maker {
 
     companion object {
         private data class SourceInfo(val durationMs: Long, val width: Int, val height: Int)
+
+        /**
+         * ⏱ How long Media3 plays the file at an address (its own reading of it, which the player
+         * shows and Transformer makes), or 0 when it can't tell. Asked only for a part that reaches
+         * further past the file's header length than [Store.LENGTH_SLACK_MS] and every length the
+         * player measured. Tests replace it.
+         */
+        @Volatile internal var playedLengthMs: (Context, String) -> Long = ::readPlayedLength
+
+        private fun readPlayedLength(context: Context, uri: String): Long = try {
+            MetadataRetriever.Builder(context, MediaItem.fromUri(uri)).build().use { r ->
+                val us = r.retrieveDurationUs().get(PLAYED_LENGTH_WAIT_S, TimeUnit.SECONDS)
+                if (us == C.TIME_UNSET || us <= 0) 0L else us / 1000
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (_: Exception) {
+            0L
+        }
+
+        private const val PLAYED_LENGTH_WAIT_S = 15L
 
         /**
          * ⏱ [e] with each part that runs past its file's end ([lengthsMs], by address) ending there,

@@ -166,7 +166,14 @@ object Exports {
         var any = false
         // Waiting ones: made from the video where it is now (and private from now on if it went there).
         fun moved(v: VideoRef) = v.key == from.key || v.uri == from.uri
-        fun follow(parts: List<EditPart>?) = parts?.map { p -> if (moved(p.video)) p.copy(video = to) else p }
+        // ⏱ The new place's listed length (a vault or gallery header) can be short of what a part
+        // reaches, which a save took as the video's length (Store.mendLengths): never below that,
+        // as Store.relocate keeps a saved timeline's copies, or the job's check refuses it here.
+        fun follow(parts: List<EditPart>?) = parts?.map { p ->
+            if (!moved(p.video)) return@map p
+            val reach = maxOf(p.end, p.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
+            p.copy(video = if (to.durationMs in 1 until reach) to.copy(durationMs = reach) else to)
+        }
         for (j in waiting) {
             val accepted = j.render
             if (j.grid?.any { moved(it.video) } != true && j.source?.any { moved(it.video) } != true && j.original?.let(::moved) != true && accepted?.edit?.parts?.any { moved(it.video) } != true) continue

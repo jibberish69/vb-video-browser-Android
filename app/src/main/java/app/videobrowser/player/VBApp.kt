@@ -28,12 +28,13 @@ class VBApp : Application() {
         // 🧩 A video hidden or deleted: the home-screen widget never goes on showing it.
         Privacy.lockHook = { app.videobrowser.player.ui.LibraryPanel.forgetPrivate() }
         app.videobrowser.player.data.Store.relocateHook = { from, to, private ->
-            app.videobrowser.player.player.PlayQueue.relocate(from, to, private)
-            app.videobrowser.player.player.MainBatch.relocate(from, to)
-            app.videobrowser.player.edits.Exports.relocate(from, to, private)
+            // Each on its own: one that fails never keeps the others from following the video.
+            runCatching { app.videobrowser.player.player.PlayQueue.relocate(from, to, private) }
+            runCatching { app.videobrowser.player.player.MainBatch.relocate(from, to) }
+            runCatching { app.videobrowser.player.edits.Exports.relocate(from, to, private) }
             // 🔎 What was found in it, and its 👍 / 👎, follow it under its new name.
-            app.videobrowser.player.catalog.Catalog.relocate(this, from.key, to.key)
-            app.videobrowser.player.catalog.Taste.relocate(from, to)
+            runCatching { app.videobrowser.player.catalog.Catalog.relocate(this, from.key, to.key) }
+            runCatching { app.videobrowser.player.catalog.Taste.relocate(from, to) }
         }
         // 🗑 A private video deleted: its 👍 / 👎 go with it, so they never count as an ordinary video's.
         app.videobrowser.player.data.Store.forgetHook = { keys -> app.videobrowser.player.catalog.Taste.forgotten(keys) }
