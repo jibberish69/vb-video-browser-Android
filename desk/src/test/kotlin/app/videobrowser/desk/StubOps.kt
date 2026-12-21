@@ -16,8 +16,8 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * 📱 The phone's side of `POST /v1/ops` (ROADMAP-5 §1.2) for [StubPhone]: a small store with the
- * phone's rules, in their order (private scope, replay, check every op, check every `expect`,
- * apply all or nothing), and the public and private libraries built from it.
+ * phone's rules, in their order (private scope, replay, check every op, check every `expect` in
+ * order, apply all or nothing), and the public and private libraries built from it.
  */
 class StubOps {
     class Clip(var id: String, var start: Long, var end: Long, var repeat: Int = 1, var rating: Int = 0, var name: String = "",
@@ -86,7 +86,7 @@ class StubOps {
             val why = check(area, op)
             if (why != null) return StubPhone.Reply.json(422, """{"error":{"code":"op_failed","message":"Not applied"},"failed":$i,"opCode":"$why"}""")
         }
-        val conflicts = ops.filter { !expectHolds(area, it) }.map { it.str("id") }
+        val conflicts = conflicts(area, ops)
         if (conflicts.isNotEmpty()) {
             return StubPhone.Reply.json(409, """{"error":{"code":"conflict","message":"Changed on the phone"},"conflicts":[${conflicts.joinToString(",") { "\"$it\"" }}]}""")
         }
@@ -130,16 +130,37 @@ class StubOps {
         else -> null
     }
 
-    private fun expectHolds(a: Area, op: JsonObject): Boolean {
-        val e = op.obj("expect") ?: return true
-        return when (op.str("op")) {
-            "clip.set", "clip.delete" -> {
-                val c = a.videos[op.str("mid")]?.clips?.firstOrNull { it.id == op.str("clipId") } ?: return false
-                e.all { (k, v) -> field(c, k) == v }
+    /**
+     * The ops whose `expect` doesn't hold, checked as the phone's StoreOps checks them: a clip op
+     * against the clip as the ops before it in the batch left it (a working copy each op changes,
+     * conflicting or not; a delete takes it out), a playlist op against the playlist before the batch.
+     */
+    private fun conflicts(a: Area, ops: List<JsonObject>): List<String> {
+        val work = HashMap<String, Clip?>()
+        val out = ArrayList<String>()
+        for (op in ops) {
+            val e = op.obj("expect")
+            when (op.str("op")) {
+                "clip.set", "clip.delete" -> {
+                    val key = op.str("mid") + "/" + op.str("clipId")
+                    val c = if (work.containsKey(key)) work[key] else a.videos[op.str("mid")]?.clips?.firstOrNull { it.id == op.str("clipId") }?.let(::copy)
+                    if (c == null) { out += op.str("id"); continue }
+                    if (e == null || !e.all { (k, v) -> field(c, k) == v }) out += op.str("id")
+                    if (op.str("op") == "clip.delete") work[key] = null else { set(c, op); work[key] = c }
+                }
+                "playlist.set", "playlist.delete" -> if (a.playlists[op.str("playlistId")]?.updated != e?.long("updated")) out += op.str("id")
             }
-            "playlist.set", "playlist.delete" -> a.playlists[op.str("playlistId")]?.updated == e.long("updated")
-            else -> true
         }
+        return out
+    }
+
+    private fun copy(c: Clip) = Clip(c.id, c.start, c.end, c.repeat, c.rating, c.name, c.tags, c.zoom, c.on, c.created)
+
+    private fun set(c: Clip, op: JsonObject) {
+        if ("start" in op) c.start = op.long("start"); if ("end" in op) c.end = op.long("end")
+        if ("repeat" in op) c.repeat = op.int("repeat"); if ("rating" in op) c.rating = op.int("rating")
+        if ("name" in op) c.name = op.str("name").trim(); if ("tags" in op) c.tags = op.strings("tags")
+        if ("zoom" in op) c.zoom = op["zoom"]!!; if ("on" in op) c.on = op.bool("on", true)
     }
 
     private fun field(c: Clip, k: String): JsonElement = when (k) {
@@ -160,11 +181,7 @@ class StubOps {
                 return J.obj("id" to id, "clipId" to c.id)
             }
             "clip.set" -> {
-                val c = v!!.clips.first { it.id == op.str("clipId") }
-                if ("start" in op) c.start = op.long("start"); if ("end" in op) c.end = op.long("end")
-                if ("repeat" in op) c.repeat = op.int("repeat"); if ("rating" in op) c.rating = op.int("rating")
-                if ("name" in op) c.name = op.str("name"); if ("tags" in op) c.tags = op.strings("tags")
-                if ("zoom" in op) c.zoom = op["zoom"]!!; if ("on" in op) c.on = op.bool("on", true)
+                set(v!!.clips.first { it.id == op.str("clipId") }, op)
             }
             "clip.delete" -> v!!.clips.removeIf { it.id == op.str("clipId") }
             "mark.add" -> v!!.marks += op.long("atMs")

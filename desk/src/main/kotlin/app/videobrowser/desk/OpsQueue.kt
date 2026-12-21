@@ -128,7 +128,11 @@ object Ops {
  *   phone's replay check answers it safely if it had been applied.
  * - **`409`:** the area's library is fetched, and each conflicting op is made again against its
  *   target as it is now (new id, new `expect`), or dropped when the target is gone ("1 change
- *   couldn't be made: the clip was deleted on the phone"). The others keep their ids.
+ *   couldn't be made: the clip was deleted on the phone"). The others keep their ids. The phone
+ *   checks a clip op's `expect` against the clip as the ops before it in the batch left it, so the
+ *   batch is made again in order, each op against what the ones before it did. An op made again
+ *   [MAX_REBASES] times is dropped ("it kept changing on the phone"), and a 409 after a 409 waits
+ *   as a failure does, so a phone that keeps refusing is never asked in a tight loop.
  * - **`422` or `400`:** the batch is dropped, and [onStale] asks for the library again.
  * - **`404` on the private area:** the scope has ended: everything is [wipe]d, silently.
  *
@@ -165,6 +169,10 @@ class OpsQueue(
     private var lastAdd = 0L
     private var retryAt = 0L
     private var failures = 0
+    /** 409s in a row (reset by a 200): from the second on, the next batch waits as after a failure. */
+    private var conflictsInRow = 0
+    /** An op made again after a 409 (its new id) → how many times it has been made again. */
+    private val rebased = HashMap<String, Int>()
     /** Moves on every [wipe], so an answer to a batch sent before it is ignored. */
     private var generation = 0
     /** The rev the phone gave in its last 200, for the caller's cache. */
@@ -252,8 +260,9 @@ class OpsQueue(
                         if (sent.str("op") == "clip.add" && r.str("clipId").isNotEmpty()) resolved[Ops.pending(sent.str("id"))] = r.str("clipId")
                     }
                     J.parse(a.text)?.str("rev")?.takeIf { it.isNotEmpty() }?.let { rev = it }
-                    repeat(inflight) { ops.removeAt(0) }
+                    repeat(inflight) { rebased.remove(ops.removeAt(0).str("id")) }
                     inflight = 0
+                    conflictsInRow = 0
                     for (i in ops.indices) ops[i] = resolve(ops[i])
                     // Kept for [clipIdFor] a while; the oldest go first.
                     while (resolved.size > MAX_RESOLVED) resolved.remove(resolved.keys.first())
@@ -270,31 +279,37 @@ class OpsQueue(
                 val dropped = ArrayList<String>()
                 synchronized(lock) {
                     if (gen != generation) return Sent.WIPED
-                    val head = ArrayList<JsonObject>()
-                    for (o in ops.subList(0, inflight)) {
-                        if (o.str("id") !in conflicts) { head += o; continue }
-                        val (again, why) = rebase(o, lib)
-                        if (again != null) head += again else if (why != null) dropped += why
-                    }
+                    val head = rebaseBatch(ops.subList(0, inflight).toList(), conflicts, lib, dropped)
                     repeat(inflight) { ops.removeAt(0) }
                     ops.addAll(0, head)
                     inflight = 0
-                    ok()
+                    conflicted()
                     save()
                 }
                 notice(dropped)
                 onChange()
                 return Sent.CONFLICT_REBASED
             }
-            404 -> if (area == DeskLibrary.PRIVATE) { wipe(); return Sent.WIPED } else return later(gen)
+            404 -> {
+                if (area != DeskLibrary.PRIVATE) return later(gen)
+                // Checked and wiped under one lock: a 404 to a batch from a scope that has already
+                // ended (and been wiped) must not wipe what a new scope has queued since.
+                synchronized(lock) {
+                    if (gen != generation) return Sent.WIPED
+                    clear()
+                }
+                onChange()
+                return Sent.WIPED
+            }
             else -> {
                 // 400, 413, 422: this batch can never be made as it is.
                 val n: Int
                 synchronized(lock) {
                     if (gen != generation) return Sent.WIPED
                     n = inflight
-                    repeat(inflight) { ops.removeAt(0) }
+                    repeat(inflight) { rebased.remove(ops.removeAt(0).str("id")) }
                     inflight = 0
+                    conflictsInRow = 0
                     ok()
                     save()
                 }
@@ -315,22 +330,71 @@ class OpsQueue(
 
     private fun ok() { failures = 0; retryAt = 0 }
 
+    /** A 409 was handled: the first goes again at once, each one after it waits like a failure. */
+    private fun conflicted() {
+        conflictsInRow++
+        if (conflictsInRow <= 1) { failures = 0; retryAt = 0; return }
+        failures++
+        retryAt = now() + (RETRY_MS shl (failures - 1).coerceAtMost(4)).coerceAtMost(MAX_RETRY_MS)
+    }
+
     /**
-     * Makes [o] again against [lib]: a new id and `expect` from its target as it is now; or null
-     * (with why, or no reason when the op's intent already holds, as a delete of what's gone).
+     * [batch] made again against [lib] after a 409, in order, as the phone checks it: each clip
+     * the batch touches is followed in a working copy that every op of the batch changes in turn
+     * (a delete takes it out), and a conflicting op's new `expect` is read from that copy, so the
+     * second of two changes to one clip expects what the first one left. The ops that didn't
+     * conflict keep their ids. Ops that can't be made again are left out, with why in [dropped].
      */
-    private fun rebase(o: JsonObject, lib: DeskLibrary): Pair<JsonObject?, String?> {
+    private fun rebaseBatch(batch: List<JsonObject>, conflicts: Set<String>, lib: DeskLibrary, dropped: MutableList<String>): List<JsonObject> {
+        // mid + clipId → the clip's fields as the batch has left it so far; null once deleted.
+        val work = HashMap<String, MutableMap<String, JsonElement>?>()
+        val head = ArrayList<JsonObject>()
+        for (o in batch) {
+            val kind = o.str("op")
+            val clipOp = kind == "clip.set" || kind == "clip.delete"
+            val key = o.str("mid") + "/" + o.str("clipId")
+            val goneHere = clipOp && work.containsKey(key) && work[key] == null
+            val cur: MutableMap<String, JsonElement>? = if (!clipOp) null else if (work.containsKey(key)) work[key] else
+                lib.byMid[o.str("mid")]?.clip(o.str("clipId"))?.let { c -> Ops.CLIP_FIELDS.associateWithTo(LinkedHashMap()) { Ops.clipField(c, it) } }
+            val id = o.str("id")
+            if (id in conflicts) {
+                val rounds = rebased.remove(id) ?: 0
+                val (again, why) = when {
+                    rounds >= MAX_REBASES -> null to "it kept changing on the phone"
+                    // An earlier op of this batch deleted the clip: nothing is left to change.
+                    goneHere -> null to null
+                    else -> rebase(o, lib, cur)
+                }
+                if (again != null) { head += again; rebased[again.str("id")] = rounds + 1 } else if (why != null) dropped += why
+                if (again == null) continue
+            } else head += o
+            // What this op leaves for the ops after it.
+            if (clipOp && cur != null) {
+                if (kind == "clip.delete") work[key] = null
+                else work[key] = cur.also { m -> for (f in Ops.CLIP_FIELDS) o[f]?.let { m[f] = if (f == "name") JsonPrimitive(o.str("name").trim()) else it } }
+            }
+        }
+        return head
+    }
+
+    /**
+     * Makes [o] again against [lib]: a new id and `expect` from its target as it is now ([clip]:
+     * the clip's fields as the ops before it in the batch left them); or null (with why, or no
+     * reason when the op's intent already holds, as a delete of what's gone).
+     */
+    private fun rebase(o: JsonObject, lib: DeskLibrary, clip: Map<String, JsonElement>?): Pair<JsonObject?, String?> {
         val kind = o.str("op")
         if (kind.startsWith("playlist.")) {
             val p = lib.playlistById[o.str("playlistId")]
                 ?: return null to (if (kind == "playlist.delete") null else "the playlist was deleted on the phone")
             return again(o, J.obj("updated" to p.updated)) to null
         }
-        val v = lib.byMid[o.str("mid")] ?: return null to "the video is no longer on the phone"
+        lib.byMid[o.str("mid")] ?: return null to "the video is no longer on the phone"
         if (kind != "clip.set" && kind != "clip.delete") return again(o, null) to null
-        val c = v.clip(o.str("clipId")) ?: return null to (if (kind == "clip.delete") null else "the clip was deleted on the phone")
+        val c = clip ?: return null to (if (kind == "clip.delete") null else "the clip was deleted on the phone")
         val changed = Ops.CLIP_FIELDS.filter { it in o }
-        return again(o, Ops.expect(c, changed)) to null
+        val keys = (listOf("start", "end") + changed).distinct()
+        return again(o, JsonObject(keys.associateWith { c.getValue(it) })) to null
     }
 
     private fun again(o: JsonObject, expect: JsonObject?): JsonObject {
@@ -378,12 +442,15 @@ class OpsQueue(
 
     /** Drops everything, silently (every lock of the private area, a phone forgotten). */
     fun wipe() {
-        synchronized(lock) {
-            generation++
-            ops.clear(); inflight = 0; resolved.clear(); ok()
-            save()
-        }
+        synchronized(lock) { clear() }
         onChange()
+    }
+
+    /** [wipe]'s work, with [lock] held. */
+    private fun clear() {
+        generation++
+        ops.clear(); inflight = 0; resolved.clear(); rebased.clear(); conflictsInRow = 0; ok()
+        save()
     }
 
     /**
@@ -436,6 +503,8 @@ class OpsQueue(
         const val RETRY_MS = 1_000L
         const val MAX_RETRY_MS = 30_000L
         const val MAX_RESOLVED = 2_000
+        /** How many times one change is made again after a 409 before it is dropped. */
+        const val MAX_REBASES = 3
 
         /** A queue that talks to [client] for [area]; [disk] only for the public one. */
         fun forPhone(client: PhoneClient, area: String, disk: PendingOps? = null): OpsQueue = OpsQueue(

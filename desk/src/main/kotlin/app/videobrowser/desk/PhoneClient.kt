@@ -31,6 +31,10 @@ import java.util.concurrent.Semaphore
  * One HttpClient for the client's life. [close] cuts every stream still open (a video playing,
  * a picture loading) and shuts the client down, so nothing keeps reading from the phone after
  * the PC has let it go.
+ *
+ * Every request first asks [gate] (ROADMAP-5 §1.7: on another network than the phone's home,
+ * nothing is sent at all); a closed gate fails the request with [Away] before any byte goes out.
+ * [onAnswer] hears every answer the pinned phone gave, so VB Desk can record where home is.
  */
 class PhoneClient(
     private val identity: DesktopIdentity,
@@ -40,6 +44,10 @@ class PhoneClient(
     private val stallMs: Long = STALL_MS,
     /** How long `/v1/unlock` waits for its answer (docs/DESK.md §8.8.2: 75 s; shorter in tests). */
     private val unlockTimeoutMs: Long = UNLOCK_TIMEOUT_MS,
+    /** Asked before every request: false sends nothing (the home-network rule). */
+    private val gate: () -> Boolean = { true },
+    /** The phone answered (anything, over its pinned TLS). */
+    private val onAnswer: () -> Unit = {},
 ) : LoopbackProxy.Upstream, AutoCloseable {
     private val base: String = baseUrl(phone.host, phone.port, addressAllowed)
     private val pool: ExecutorService = daemonPool()
@@ -67,6 +75,14 @@ class PhoneClient(
     )
 
     val isClosed: Boolean get() = closed
+
+    /** Nothing was sent: the PC isn't on the phone's home network ([gate]). */
+    class Away : IOException("Away from home")
+
+    /** Throws [Away] when the gate is shut. */
+    private fun admit() { if (!gate()) throw Away() }
+
+    private fun answered() { runCatching { onAnswer() } }
 
     /** The phone answered with an error ([status] and its [code], e.g. `not_paired`). */
     class PhoneError(val status: Int, val code: String) : IOException("The phone said $status $code")
@@ -183,7 +199,8 @@ class PhoneClient(
         else b.method(method, HttpRequest.BodyPublishers.noBody())
         val handler = HttpResponse.BodyHandlers.ofInputStream()
         val r = if (lane == Lane.WAIT) sendWait(b, handler) else send(b, handler)
-        val bytes = r.body().use { readCapped(it, maxAnswer) }
+        // The request's timeout covers only the headers: the body is read under the stall cut.
+        val bytes = Tracked(r.body()).use { if (closed) throw IOException("Closed"); readCapped(it, maxAnswer) }
         return Answer(r.statusCode(), lowerHeaders(r), bytes)
     }
 
@@ -224,7 +241,7 @@ class PhoneClient(
             .header("Content-Type", "application/octet-stream")
             .POST(HttpRequest.BodyPublishers.fromPublisher(HttpRequest.BodyPublishers.ofInputStream(body), length))
         val r = send(b, HttpResponse.BodyHandlers.ofInputStream())
-        val bytes = r.body().use { readCapped(it, MAX_ANSWER) }
+        val bytes = Tracked(r.body()).use { if (closed) throw IOException("Closed"); readCapped(it, MAX_ANSWER) }
         return Answer(r.statusCode(), lowerHeaders(r), bytes)
     }
 
@@ -239,7 +256,8 @@ class PhoneClient(
 
     private fun <T> sendWait(b: HttpRequest.Builder, body: HttpResponse.BodyHandler<T>): HttpResponse<T> {
         if (closed) throw IOException("Closed")
-        return waitHttp.send(b.build(), body)
+        admit()
+        return waitHttp.send(b.build(), body).also { answered() }
     }
 
     /**
@@ -279,8 +297,9 @@ class PhoneClient(
 
     private fun <T> send(b: HttpRequest.Builder, body: HttpResponse.BodyHandler<T>): HttpResponse<T> {
         if (closed) throw IOException("Closed")
+        admit()
         opening.acquire()
-        try { return http.send(b.build(), body) } finally { opening.release() }
+        try { return http.send(b.build(), body).also { answered() } } finally { opening.release() }
     }
 
     override fun close() {
@@ -333,13 +352,13 @@ class PhoneClient(
         }
         pin.fill('\u0000')
         if (body == null) return Unlock.TryAgain
-        if (closed) { body.fill(0); return Unlock.NoAnswer }
+        if (closed || !gate()) { body.fill(0); return Unlock.NoAnswer }
         val once = daemonPool()
         val c = client(identity, DeskTls.Pinned(phone.fpBytes), once)
         try {
             val req = HttpRequest.newBuilder(URI.create("$base/v1/unlock")).timeout(Duration.ofMillis(unlockTimeoutMs))
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body)).build()
-            val r = try { c.send(req, HttpResponse.BodyHandlers.ofString()) } catch (e: IOException) {
+            val r = try { c.send(req, HttpResponse.BodyHandlers.ofString()).also { answered() } } catch (e: IOException) {
                 return Unlock.NoAnswer
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt(); return Unlock.NoAnswer
@@ -378,11 +397,11 @@ class PhoneClient(
     fun lock(reason: String, timeoutMs: Long = 5_000, tries: Int = 2): Boolean {
         val body = J.obj("reason" to reason).toString()
         repeat(tries) {
-            if (closed) return false
+            if (closed || !gate()) return false
             val ok = runCatching {
                 val req = HttpRequest.newBuilder(URI.create("$base/v1/lock")).timeout(Duration.ofMillis(timeoutMs))
                     .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build()
-                waitHttp.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() == 204
+                waitHttp.send(req, HttpResponse.BodyHandlers.discarding()).also { answered() }.statusCode() == 204
             }
             if (ok.isSuccess) return ok.getOrThrow()
         }
@@ -402,7 +421,8 @@ class PhoneClient(
         val p = privateSince.takeIf(DeskMath::validRev).orEmpty()
         val req = HttpRequest.newBuilder(URI.create("$base/v1/changes?since=$s&privateSince=$p&open=${if (open) 1 else 0}"))
             .timeout(Duration.ofSeconds(40)).GET().build()
-        val r = waitHttp.send(req, HttpResponse.BodyHandlers.ofString())
+        admit()
+        val r = waitHttp.send(req, HttpResponse.BodyHandlers.ofString()).also { answered() }
         if (r.statusCode() != 200) throw error(r.statusCode(), r.body())
         val o = J.parse(r.body()) ?: throw PhoneError(200, "bad_changes")
         return Changes(o.str("rev"), o.str("privateRev"), o.bool("locked", true))
@@ -620,6 +640,7 @@ fun phoneTrouble(e: Throwable): String = when {
         "busy" -> "The phone is busy. Try again in a moment."
         else -> "The phone answered something unexpected (${e.status})."
     }
+    e is PhoneClient.Away -> "Away from home: VB Desk talks to the phone only on your home network."
     e is IllegalArgumentException -> e.message ?: "That doesn't look right."
     e is java.net.ConnectException || e is java.net.http.HttpConnectTimeoutException ->
         "Can't reach the phone. Is VB Player's Desktop access on, and is this PC on the same Wi-Fi?"

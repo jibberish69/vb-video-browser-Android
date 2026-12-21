@@ -52,8 +52,10 @@ import app.videobrowser.desk.background.DeskTray
 import app.videobrowser.desk.background.Finder
 import app.videobrowser.desk.background.HomeNetwork
 import app.videobrowser.desk.background.NetworkId
+import app.videobrowser.desk.background.OwnRequests
 import app.videobrowser.desk.background.TrayRules
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -110,7 +112,10 @@ internal fun backgroundFor(app: DeskApp, home: java.nio.file.Path?): Background 
 
 @OptIn(ExperimentalComposeUiApi::class)
 private fun desk(args: Array<String>) = application {
-    val app = remember { DeskApp() }
+    // Every client VB Desk makes asks [OwnRequests] before each request (ROADMAP-5 §1.7): hidden in
+    // the tray, nothing goes to the phone away from home. Made right below, before the app starts.
+    val own = remember { arrayOfNulls<OwnRequests>(1) }
+    val app = remember { DeskApp(clientFor = { id, p -> own[0]?.client(id, p) ?: PhoneClient(id, p, gate = { false }) }) }
     val home = remember { runCatching { DeskFiles.privateDir(DeskFiles.home()) }.getOrNull() }
     val settings = remember { BackgroundSettings(home) }
     var values by remember { mutableStateOf(settings.values) }
@@ -118,6 +123,13 @@ private fun desk(args: Array<String>) = application {
     val tray = remember { isTraySupported }
     var shown by remember { mutableStateOf(!TrayRules.startHidden(args, settings.values, tray)) }
     val bg = remember { backgroundFor(app, home) }
+    val requests = remember { OwnRequests(bg).also { it.shown = shown; own[0] = it } }
+    // Shown: the window's requests may go (and say "Away from home" when they can't reach it).
+    // Hidden: the gate shuts once the owner's lock has had its time (what's queued, then the lock).
+    LaunchedEffect(shown) {
+        if (shown) { requests.shown = true; app.refreshNow() }
+        else if (requests.shown) { delay(HIDE_GRACE_MS); requests.shown = false }
+    }
     var status by remember { mutableStateOf(Background.Status.IDLE) }
     LaunchedEffect(Unit) {
         bg.onStatus = { s -> app.scope.launch { status = s } }
@@ -149,6 +161,9 @@ private fun desk(args: Array<String>) = application {
     // The window is made inside the crash handler's provider (Window reads it where it is called).
     CompositionLocalProvider(LocalWindowChrome provides chrome, LocalWindowExceptionHandlerFactory provides remember(app) { windowExceptions(app) }) { DeskWindow(app) }
 }
+
+/** How long the window's requests may still go after it is hidden: the owner's lock sends what's queued (2 s), then locks (2 tries of 5 s). */
+internal const val HIDE_GRACE_MS = 15_000L
 
 /** What the window takes from the application around it: the ⋯ menu's background rows, shown or in the tray, and closing. */
 internal class WindowChrome(val ui: BackgroundUi, val shown: Boolean, val onClose: () -> Unit)

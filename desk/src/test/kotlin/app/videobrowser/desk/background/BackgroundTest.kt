@@ -135,6 +135,9 @@ class BackgroundTest {
 
     private fun pinned(s: StubPhone) = Finder.pinnedProbe(me, s.fp, allowed = anyAddress)
 
+    /** A home network already recorded for [fps] (VB Desk reached the phone here before). */
+    private fun recorded(vararg fps: String) = HomeNetwork(dir, Sealer.Plain).apply { for (fp in fps) set(fp, homeNet) }
+
     @Test fun `on another network nothing is sent at all`() {
         val probes = AtomicInteger()
         val home = HomeNetwork(dir, Sealer.Plain).apply { set("fp", homeNet) }
@@ -154,7 +157,7 @@ class BackgroundTest {
 
     @Test fun `the last address is probed once a minute, and a refused one starts the sweep after 10 minutes`() {
         val probes = CopyOnWriteArrayList<String>()
-        val f = finder({ h, _ -> probes += h; false }, { _, port -> listOf("192.168.1.30" to port) })
+        val f = finder({ h, _ -> probes += h; false }, { _, port -> listOf("192.168.1.30" to port) }, recorded("fp"))
         val phone = PairedPhone("fp", "P", "192.168.1.20")
         assertEquals(Finder.State.LOST, f.tick(phone).state)
         assertEquals(Finder.State.LOST, f.tick(phone).state) // not yet a minute
@@ -179,7 +182,7 @@ class BackgroundTest {
         // Both answer TLS; only one shows the pinned certificate.
         assertFalse(probe("127.0.0.1", impostor.port))
         assertTrue(probe("127.0.0.1", mine.port))
-        val f = finder(probe, { _, _ -> listOf("127.0.0.1" to impostor.port, "127.0.0.1" to mine.port) })
+        val f = finder(probe, { _, _ -> listOf("127.0.0.1" to impostor.port, "127.0.0.1" to mine.port) }, recorded(gone.fp))
         f.tick(gone)
         clock += Finder.SWEEP_AFTER_MS
         val r = f.tick(gone)
@@ -203,13 +206,111 @@ class BackgroundTest {
 
     @Test fun `reaching the phone records this network as home`() {
         val home = HomeNetwork(dir, Sealer.Plain)
-        val f = finder({ _, _ -> true }, home = home)
+        val probes = AtomicInteger()
+        val f = finder({ _, _ -> probes.incrementAndGet(); true }, home = home)
         val phone = PairedPhone("fp", "P", "192.168.1.20")
-        assertTrue(f.atHome(phone)) // nothing recorded yet: the last address only
-        f.tick(phone)
+        // Nothing recorded yet: the background sends nothing; VB Desk's own first contact may go.
+        assertFalse(f.atHome(phone))
+        assertTrue(f.mayTalk(phone))
+        assertEquals(Finder.State.UNKNOWN, f.tick(phone).state)
+        assertEquals(0, probes.get())
+        f.reached(phone)
         assertEquals(NetworkId(homeNet.gatewayMac, homeNet.network), HomeNetwork(dir, Sealer.Plain).get("fp"))
+        assertTrue(f.atHome(phone))
+        clock += Finder.PROBE_MS
+        assertEquals(Finder.State.FOUND, f.tick(phone).state)
+        assertEquals(1, probes.get())
         here = cafe
         assertFalse(f.atHome(phone))
+        assertFalse(f.mayTalk(phone))
+    }
+
+    @Test fun `with no home recorded the background never probes or sweeps, on any network`() {
+        val probes = CopyOnWriteArrayList<String>()
+        val sweeps = AtomicInteger()
+        val f = finder({ h, _ -> probes += h; false }, { _, port -> sweeps.incrementAndGet(); listOf("10.0.0.30" to port) })
+        val phone = PairedPhone("fp", "P", "10.0.0.20")
+        here = cafe // a laptop opened in a cafe, the first run after pairing
+        // The phone can't be reached for 11 minutes, ticked every 5 s.
+        repeat((11 * 60_000 / 5_000).toInt()) { clock += 5_000; assertEquals(Finder.State.UNKNOWN, f.tick(phone).state) }
+        assertTrue(probes.isEmpty())
+        assertEquals(0, sweeps.get())
+        // And the background around it keeps no mailbox polling either.
+        val s = stub()
+        val ev = s.serveEvents(StubPhone.StubEvents(waitMs = 100))
+        client(s).use { c ->
+            val bg = Background(finder(pinned(s)), autoPoll = true)
+            bg.attach(c, s.phone())
+            repeat(3) { clock += Finder.SWEEP_AFTER_MS; bg.tick() }
+            assertNull(bg.mailbox)
+            assertEquals(Background.Status.IDLE, bg.status)
+            Thread.sleep(200)
+            assertTrue(ev.polls.isEmpty())
+            assertTrue(s.requests.isEmpty())
+            bg.stop()
+        }
+    }
+
+    @Test fun `hidden in the tray VB Desk's own requests follow the background's rule, shown they go`() {
+        val s = stub()
+        val fp = s.phone().fp
+        val home = HomeNetwork(dir, Sealer.Plain)
+        val bg = Background(finder(pinned(s), home = home), autoPoll = false)
+        val own = OwnRequests(bg)
+        // Started with Windows, hidden, the first run after this update: no home recorded yet.
+        own.shown = false
+        here = cafe
+        own.client(me, s.phone(), anyAddress).use { c ->
+            try { c.library(null); org.junit.Assert.fail() } catch (_: PhoneClient.Away) {}
+            assertTrue(s.requests.isEmpty())
+            // The owner opens the window: the window's request goes, and records where home is.
+            own.shown = true
+            c.library(null)
+            assertEquals(1, s.requests.size)
+            assertEquals(cafe.network, home.get(fp)!!.network)
+        }
+        // Hidden again, on another network than the recorded one: nothing goes.
+        here = homeNet
+        own.shown = false
+        own.client(me, s.phone(), anyAddress).use { c ->
+            try { c.call("GET", "/v1/library?area=public"); org.junit.Assert.fail() } catch (_: PhoneClient.Away) {}
+            assertEquals(1, s.requests.size)
+        }
+        // Hidden on the recorded network: it goes.
+        here = cafe
+        own.client(me, s.phone(), anyAddress).use { c ->
+            c.library(null)
+            assertEquals(2, s.requests.size)
+        }
+        bg.stop()
+    }
+
+    @Test fun `the client gate reads the network at most every 2 s, and home is recorded at most every 10 s`() {
+        val reads = AtomicInteger()
+        val home = recorded("fp")
+        val f = Finder({ _, _ -> false }, { reads.incrementAndGet(); here }, home, now = { clock }, allowed = { true })
+        val bg = Background(f, autoPoll = false)
+        val phone = PairedPhone("fp", "P", "192.168.1.20")
+        var t = 0L
+        val gate = bg.gateFor(phone, now = { t })
+        assertTrue(gate())
+        val after = reads.get()
+        repeat(50) { assertTrue(gate()) }
+        assertEquals(after, reads.get())
+        here = cafe
+        t += Background.GATE_MS
+        assertFalse(gate())
+        // The clock going back (a time change) asks again too.
+        here = homeNet
+        t -= 10
+        assertTrue(gate())
+        val answers = bg.answersFrom(phone, now = { t })
+        val before = reads.get()
+        repeat(50) { answers() }
+        assertEquals(before + 1, reads.get())
+        t += Background.REACHED_MS
+        answers()
+        assertEquals(before + 2, reads.get())
     }
 
     /* ---------- all of it together ---------- */
@@ -221,7 +322,7 @@ class BackgroundTest {
         val second = stub()
         second.serveEvents(StubPhone.StubEvents(waitMs = 200))
         val moved = CopyOnWriteArrayList<Pair<String, Int>>()
-        val f = finder(pinned(first), { _, _ -> listOf("127.0.0.1" to first.port + 0, "127.0.0.1" to second.port) })
+        val f = finder(pinned(first), { _, _ -> listOf("127.0.0.1" to first.port + 0, "127.0.0.1" to second.port) }, recorded(first.phone().fp))
         val phone = first.phone()
         var c = client(first)
         val bg = Background(f, onMoved = { _, host -> moved += host to 0 }, autoPoll = false)
@@ -252,7 +353,7 @@ class BackgroundTest {
     @Test fun `away from home the mailbox stops and nothing reaches the phone`() {
         val s = stub()
         s.serveEvents(StubPhone.StubEvents(waitMs = 100))
-        val home = HomeNetwork(dir, Sealer.Plain)
+        val home = recorded(s.phone().fp)
         val f = finder(pinned(s), home = home)
         client(s).use { c ->
             val bg = Background(f, autoPoll = false)
@@ -278,7 +379,7 @@ class BackgroundTest {
     @Test fun `a mailbox polling on its own sends nothing once the PC is on another network`() {
         val s = stub()
         val ev = s.serveEvents(StubPhone.StubEvents(waitMs = 150))
-        val home = HomeNetwork(dir, Sealer.Plain)
+        val home = recorded(s.phone().fp)
         val f = finder(pinned(s), home = home)
         client(s).use { c ->
             val bg = Background(f, autoPoll = true)
@@ -305,7 +406,7 @@ class BackgroundTest {
         val ev = s.serveEvents(StubPhone.StubEvents(waitMs = 100))
         ev.queue(me.fingerprintHex, "backup.due", """{"setId":"S1"}""")
         ev.queue(me.fingerprintHex, "store.delete", """{"store":"offload","fileId":"f"}""")
-        val f = finder(pinned(s))
+        val f = finder(pinned(s), home = recorded(s.phone().fp))
         client(s).use { c ->
             val bg = Background(f, autoPoll = false)
             val got = CopyOnWriteArrayList<Long>()
@@ -355,7 +456,7 @@ class BackgroundTest {
             lateinit var bg: Background
             var made: Mailbox? = null
             var other: Thread? = null
-            bg = Background(finder(pinned(s)), mailboxFor = { cl, progress, gate ->
+            bg = Background(finder(pinned(s), home = recorded(s.phone().fp)), mailboxFor = { cl, progress, gate ->
                 // Another thread moves VB Desk to no phone right while the mailbox is made.
                 other = Thread { bg.attach(null, null) }.apply { start() }
                 Thread.sleep(100)
@@ -399,7 +500,7 @@ class BackgroundTest {
     @Test fun `forgetting the phone forgets its home network`() {
         val s = stub()
         s.serveEvents(StubPhone.StubEvents(waitMs = 100))
-        val home = HomeNetwork(dir, Sealer.Plain)
+        val home = recorded(s.phone().fp)
         val f = finder(pinned(s), home = home)
         val fp = s.phone().fp
         client(s).use { c ->

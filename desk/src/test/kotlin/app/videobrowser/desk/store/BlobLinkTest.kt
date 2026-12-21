@@ -208,6 +208,29 @@ class BlobLinkTest {
         assertArrayEquals(bytes.copyOfRange(3145728, bytes.size), puts.getValue(req2).body)
     }
 
+    /** How many of this process's open files are [f] (Linux only; -1 elsewhere). */
+    private fun openHandles(f: java.nio.file.Path): Int {
+        val fds = java.io.File("/proc/self/fd").listFiles() ?: return -1
+        val want = f.toRealPath()
+        return fds.count { fd -> runCatching { Files.readSymbolicLink(fd.toPath()) == want }.getOrDefault(false) }
+    }
+
+    @Test fun `a fetch the phone hangs up on mid-body lets the file go`() = client().use { c ->
+        val l = link(c)
+        l.pull("/v1/sealed/$segId", "backup/seg/$segId.seg", bytes.size.toLong(), "backup", segId)
+        val file = dir.resolve("backup/seg/$segId.seg")
+        org.junit.Assume.assumeTrue(openHandles(file) == 0)
+        // The phone answers from the headers alone (its reader gave up) and closes the connection.
+        phone.early += { req, _ -> if (req.path.startsWith("/v1/put/")) StubPhone.Reply.error(409, "conflict", close = true) else null }
+        repeat(3) { i ->
+            val reqId = DeskMath.b64u(ByteArray(16) { (20 + i).toByte() })
+            l.fetch(event("fetch", """{"reqId":"$reqId","fileId":"$segId","start":0,"end":${TransferMath.CHUNK_REQ - 1},"store":"backup"}"""))
+        }
+        assertEquals(0, openHandles(file))
+        store.delete("backup/seg/$segId.seg")
+        assertTrue(Files.notExists(file))
+    }
+
     @Test fun `a fetch for a missing file says so and sends no bytes`() = client().use { c ->
         val reqId = DeskMath.b64u(ByteArray(16) { 9 })
         link(c).fetch(event("fetch", """{"reqId":"$reqId","fileId":"$segId","start":0,"end":100,"store":"backup"}"""))

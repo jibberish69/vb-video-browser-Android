@@ -8,7 +8,7 @@ import java.nio.file.Path
 /**
  * 🌙 VB Desk in the background (ROADMAP-5 §1.7): while a phone is paired and the PC is on the
  * home network, one mailbox poll stays open ([Mailbox]) and the [Finder] keeps track of where the
- * phone is; away from home, nothing is sent at all. Items that work while nobody looks (backups,
+ * phone is; away from home, and before any home is recorded, nothing is sent at all. Items that work while nobody looks (backups,
  * videos moved off the phone) [own] their event types here and check [storeAllowed] before they
  * touch the store folder.
  *
@@ -68,18 +68,57 @@ class Background(
     }
 
     /**
-     * True while VB Desk may send anything to [phone] (ROADMAP-5 §1.7): on its home network, or
-     * before one is recorded. Every background request, and VB Desk's own polls, ask this first.
+     * True while VB Desk's own requests may go to [phone] (ROADMAP-5 §1.7): on its home network,
+     * or, before one is recorded, to its last address only (that first contact records home).
+     * Background work asks the stricter [Finder.atHome]: it sends nothing until home is recorded.
      */
-    fun mayTalk(phone: PairedPhone): Boolean = finder.atHome(phone)
+    fun mayTalk(phone: PairedPhone): Boolean = finder.mayTalk(phone)
 
     /** [phone] answered (to anything): this network is its home, and the finder rests. */
     fun reached(phone: PairedPhone) = finder.reached(phone)
+
+    /**
+     * [Finder.atHome] (the background's own rule) as a gate for [phone]'s client, asked before
+     * every request: looked up again at most every [everyMs] of wall time (which runs on while
+     * the PC sleeps), so hundreds of pictures don't each read the network.
+     */
+    fun gateFor(phone: PairedPhone, everyMs: Long = GATE_MS, now: () -> Long = System::currentTimeMillis): () -> Boolean {
+        var at = Long.MIN_VALUE
+        var open = false
+        val lock = Any()
+        return {
+            synchronized(lock) {
+                val t = now()
+                if (at == Long.MIN_VALUE || t - at >= everyMs || t < at) { open = finder.atHome(phone); at = t }
+                open
+            }
+        }
+    }
+
+    /** [reached] for every answer [phone]'s client hears, at most every [everyMs]. */
+    fun answersFrom(phone: PairedPhone, everyMs: Long = REACHED_MS, now: () -> Long = System::currentTimeMillis): () -> Unit {
+        var at = Long.MIN_VALUE
+        val lock = Any()
+        return {
+            val due = synchronized(lock) {
+                val t = now()
+                (at == Long.MIN_VALUE || t - at >= everyMs || t < at).also { if (it) at = t }
+            }
+            if (due) reached(phone)
+        }
+    }
 
     /** One look: at home the mailbox runs, away it stops (and nothing is sent). */
     fun tick() {
         val (c, p) = synchronized(this) { client to phone }
         if (c == null || p == null) { set(Status.IDLE); return }
+        if (!finder.recorded(p)) {
+            // No home yet: nothing in the background until VB Desk itself has reached the phone.
+            stopMailbox()
+            finder.tick(p) // sends nothing
+            set(Status.IDLE)
+            return
+        }
         if (!finder.atHome(p)) {
             stopMailbox()
             finder.tick(p) // records AWAY; sends nothing
@@ -134,4 +173,41 @@ class Background(
         thread?.interrupt(); thread = null
         mailbox?.stop(); mailbox = null
     }
+
+    companion object {
+        /** How long [gateFor] keeps its answer. */
+        const val GATE_MS = 2_000L
+        /** How often [answersFrom] records home at most. */
+        const val REACHED_MS = 10_000L
+    }
+}
+
+/**
+ * 🚪 Which of VB Desk's own requests may go (ROADMAP-5 §1.7), for the client of each phone.
+ *
+ * - **While the window is [shown]** the owner is using VB Desk, and sees "Away from home" in the
+ *   top bar: the window's requests go, as they always have, and the phone's answer there records
+ *   that network as home (a new router or a first run heal themselves the moment the owner looks).
+ * - **While VB Desk runs hidden** (in the tray, as after Start with Windows): its requests follow
+ *   the background's rule exactly. Only on the recorded home network, and nothing at all before
+ *   one is recorded, so a laptop opened in a cafe sends nothing.
+ */
+class OwnRequests(private val bg: Background) {
+    @Volatile var shown: Boolean = true
+
+    /** The gate for [phone]'s client. */
+    fun gate(phone: PairedPhone): () -> Boolean {
+        val home = bg.gateFor(phone)
+        return { shown || home() }
+    }
+
+    /** What [phone]'s client calls on each answer. */
+    fun answers(phone: PairedPhone): () -> Unit = bg.answersFrom(phone)
+
+    /** A client for [phone] with this gate ([addressAllowed]: the tests allow loopback). */
+    fun client(
+        identity: app.videobrowser.desk.DesktopIdentity,
+        phone: PairedPhone,
+        addressAllowed: (java.net.InetAddress) -> Boolean = app.videobrowser.player.desk.DeskMath::bindable,
+    ): PhoneClient = PhoneClient(identity, phone, addressAllowed, gate = gate(phone), onAnswer = answers(phone))
 }

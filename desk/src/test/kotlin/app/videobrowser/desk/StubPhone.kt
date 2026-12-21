@@ -43,6 +43,8 @@ class StubPhone(val code: String = "7Q2K9M4XHT", val id: DesktopIdentity = Deskt
     val libraryGate = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>(null)
     /** When 0 or more, `/v1/media` sends that many bytes of a file and then nothing more (a phone gone quiet). */
     @Volatile var stallAfter = -1
+    /** Paths whose answer sends its headers and a few bytes, then goes quiet (a phone that left the Wi-Fi mid-answer). */
+    val stallPaths: MutableSet<String> = java.util.concurrent.CopyOnWriteArraySet()
     /** "METHOD target range" for each request. */
     val requests = CopyOnWriteArrayList<String>()
     /** The proofs the PCs sent (b64u). */
@@ -228,6 +230,13 @@ class StubPhone(val code: String = "7Q2K9M4XHT", val id: DesktopIdentity = Deskt
             val len = req.header("Content-Length")?.toLongOrNull() ?: 0
             if (len > MAX_STUB_BODY) return
             val body = ByteArray(len.toInt()).also { var o = 0; while (o < len) { val n = input.read(it, o, len.toInt() - o); if (n < 0) return; o += n } }
+            if (req.path in stallPaths) {
+                out.write(HttpCore.head(200, "OK", listOf("Content-Type" to "application/json", "Content-Length" to "100")))
+                out.write("{\"a\":".toByteArray())
+                out.flush()
+                Thread.sleep(30_000)
+                return
+            }
             if (clientHex in paired) {
                 val call = Call(req, body, clientHex)
                 calls += call

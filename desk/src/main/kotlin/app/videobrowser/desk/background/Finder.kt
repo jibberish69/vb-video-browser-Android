@@ -27,6 +27,10 @@ import javax.net.ssl.SSLSocket
  *
  * - **Away from home** (the PC's network isn't the one recorded when it last reached the phone):
  *   nothing is sent at all.
+ * - **No home recorded yet** (the first run after pairing or after this update, a phone forgotten
+ *   and paired again): the background sends nothing either, no probe, no sweep, no mailbox poll,
+ *   since the PC may be on any network. VB Desk's own requests to the phone's last address
+ *   ([mayTalk]) make the first contact, and [reached] records that network as home.
  * - At home, every [PROBE_MS]: a pinned TLS handshake with the phone's last address. A refused
  *   connection costs nothing.
  * - After [SWEEP_AFTER_MS] of failures, a **sweep** of the PC's own /24 on the phone's port: at
@@ -61,12 +65,26 @@ class Finder(
     /** "Away from home" when the PC isn't on the recorded home network (nothing is sent then). */
     val away: Boolean get() = state == State.AWAY
 
-    /** True when the PC is where VB Desk may talk to [phone] now (checked before any background request). */
+    /**
+     * True when the PC is on [phone]'s recorded home network (checked before any background
+     * request). False while no home is recorded: the background never talks before VB Desk itself
+     * has reached the phone.
+     */
     fun atHome(phone: PairedPhone): Boolean {
-        val rec = home.get(phone.fp) ?: return true // nothing recorded yet (first run): the last address only
+        val rec = home.get(phone.fp) ?: return false
         val cur = network.current() ?: return false
         return cur.sameNetworkAs(rec)
     }
+
+    /** True when a home network is recorded for [phone]. */
+    fun recorded(phone: PairedPhone): Boolean = home.get(phone.fp) != null
+
+    /**
+     * True when VB Desk's own requests (the window's polls, the owner's edits) may go to [phone]:
+     * at home, or, before any home is recorded, to the phone's last address only (that first
+     * contact is what records home). Never on another network once one is recorded.
+     */
+    fun mayTalk(phone: PairedPhone): Boolean = !recorded(phone) || atHome(phone)
 
     /** [phoneFp] was forgotten: its home network goes, and the search starts over. */
     @Synchronized fun forget(phoneFp: String) {
@@ -89,8 +107,14 @@ class Finder(
     @Synchronized fun tick(phone: PairedPhone): Result {
         val t = now()
         val cur = network.current()
-        val rec = home.get(phone.fp)
-        if (rec != null && (cur == null || !cur.sameNetworkAs(rec))) {
+        // Nothing recorded yet: the PC may be anywhere (a cafe, a hotel), so nothing is sent.
+        val rec = home.get(phone.fp) ?: run {
+            state = State.UNKNOWN
+            failingSince = 0
+            nextProbeAt = 0
+            return Result(State.UNKNOWN)
+        }
+        if (cur == null || !cur.sameNetworkAs(rec)) {
             state = State.AWAY
             failingSince = 0
             nextProbeAt = 0
@@ -100,14 +124,14 @@ class Finder(
         if (t < nextProbeAt) return Result(state)
         nextProbeAt = t + PROBE_MS
         if (allowed(phone.host) && probe(phone.host, phone.port)) {
-            cur?.let { home.set(phone.fp, it) }
+            home.set(phone.fp, cur)
             failingSince = 0
             state = State.FOUND
             return Result(State.FOUND, phone.host, phone.port, moved = false, probed = true)
         }
         if (failingSince == 0L) failingSince = t
         state = State.LOST
-        if (cur == null || t - failingSince < SWEEP_AFTER_MS || t < nextSweepAt) return Result(State.LOST, probed = true)
+        if (t - failingSince < SWEEP_AFTER_MS || t < nextSweepAt) return Result(State.LOST, probed = true)
         nextSweepAt = t + SWEEP_AFTER_MS
         state = State.SEARCHING
         val hit = sweep(sweepTargets(cur, phone.port).filter { it.first != phone.host || it.second != phone.port })

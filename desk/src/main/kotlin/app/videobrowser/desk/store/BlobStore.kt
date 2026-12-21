@@ -351,11 +351,17 @@ class BlobLink(
         if (rel == null || total == null) return error(reqId, "missing")
         if (start < 0 || end < start || end - start + 1 > TransferMath.CHUNK_REQ || start >= total) return error(reqId, "missing")
         val len = minOf(end, total - 1) - start + 1
+        // Every stream handed to the upload is closed here, whatever happened: the JDK closes one
+        // only when it has read it to the end, so a phone that answers or hangs up early would
+        // leave the file open (and on Windows, an open file can't be deleted or packed again).
+        val opened = java.util.concurrent.CopyOnWriteArrayList<java.io.InputStream>()
         return try {
-            client.upload("/v1/put/$reqId", len, { store.open(rel, start, end) }, listOf("X-VB-Total" to "$total")).status
+            client.upload("/v1/put/$reqId", len, { store.open(rel, start, end).also { opened += it } }, listOf("X-VB-Total" to "$total")).status
         } catch (x: IOException) {
             // A body that couldn't be read: the phone gets told, when it still listens.
             runCatching { error(reqId, "io") }.getOrDefault(0)
+        } finally {
+            for (s in opened) runCatching { s.close() }
         }
     }
 

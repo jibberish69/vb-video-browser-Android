@@ -105,6 +105,64 @@ class OpsQueueTest {
         assertTrue(3000L in video.marks)
     }
 
+    @Test fun `two changes to one clip in one batch are made again in order after a 409`() = client().use { c ->
+        val clip = model.clip(video, 20_000, 26_000).also { model.publish(phone) }
+        val seen = lib(c).byMid.getValue(mid).clip(clip.id)!!
+        // Two keys inside the quiet window: each change starts from what the one before it left.
+        val first = seen.copy(end = 26_400)
+        val q = queue(c)
+        q.addAll(listOf(Ops.clipSet(mid, clip.id, seen, first)!!, Ops.clipSet(mid, clip.id, first, first.copy(end = 26_800))!!))
+        model.phoneEdit(model.pub) { clip.start = 19_000 }
+        model.publish(phone)
+        assertEquals(OpsQueue.Sent.CONFLICT_REBASED, q.pump(force = true))
+        assertEquals(OpsQueue.Sent.ACKED, q.pump(force = true))
+        assertEquals(19_000L, clip.start)
+        assertEquals(26_800L, clip.end)
+        assertEquals(0, q.waiting)
+        assertEquals(2, model.bodies.size)
+    }
+
+    @Test fun `a change then a delete of one clip are made again in order after a 409`() = client().use { c ->
+        val clip = model.clip(video, 20_000, 26_000).also { model.publish(phone) }
+        val seen = lib(c).byMid.getValue(mid).clip(clip.id)!!
+        val q = queue(c)
+        q.addAll(listOf(Ops.clipSet(mid, clip.id, seen, seen.copy(rating = 3))!!, Ops.clipDelete(mid, clip.id, seen.copy(rating = 3))))
+        model.phoneEdit(model.pub) { clip.end = 27_000 }
+        model.publish(phone)
+        assertEquals(OpsQueue.Sent.CONFLICT_REBASED, q.pump(force = true))
+        assertEquals(OpsQueue.Sent.ACKED, q.pump(force = true))
+        assertTrue(video.clips.isEmpty())
+        assertEquals(0, q.waiting)
+    }
+
+    @Test fun `a change the phone keeps refusing is dropped, and repeated 409s wait`() = client().use { c ->
+        val clip = model.clip(video, 20_000, 26_000).also { model.publish(phone) }
+        val seen = lib(c).byMid.getValue(mid).clip(clip.id)!!
+        var sends = 0
+        val q = queue(c, send = { b, _ ->
+            sends++
+            val ids = ids(String(b, Charsets.UTF_8)).joinToString(",") { "\"$it\"" }
+            PhoneClient.Answer(409, emptyMap(), """{"error":{"code":"conflict","message":"x"},"conflicts":[$ids]}""".toByteArray())
+        })
+        val notices = ArrayList<String>()
+        q.onNotice = { notices += it }
+        q.add(Ops.clipSet(mid, clip.id, seen, seen.copy(rating = 2))!!)
+        clock += 1_000
+        assertTrue(q.due())
+        assertEquals(OpsQueue.Sent.CONFLICT_REBASED, q.pump())
+        // The first 409 goes again at once; the next one waits.
+        assertTrue(q.due())
+        assertEquals(OpsQueue.Sent.CONFLICT_REBASED, q.pump())
+        assertFalse(q.due())
+        assertTrue(q.waitMs(60_000) > 0)
+        var rounds = 2
+        while (q.waiting > 0 && rounds < 10) { clock += 60_000; q.pump(); rounds++ }
+        assertEquals(0, q.waiting)
+        assertEquals(1 + OpsQueue.MAX_REBASES, sends)
+        assertEquals(listOf("1 change couldn't be made: it kept changing on the phone"), notices)
+        assertEquals(0, model.applied)
+    }
+
     @Test fun `an op on a clip deleted on the phone is dropped, and says so`() = client().use { c ->
         val clip = model.clip(video, 1000, 2000).also { model.publish(phone) }
         val seen = lib(c).byMid.getValue(mid).clip(clip.id)!!
@@ -275,6 +333,19 @@ class OpsQueueTest {
         q.add(Ops.markAdd(mid, 1))
         assertEquals(OpsQueue.Sent.WIPED, q.pump(force = true))
         assertEquals(0, q.waiting)
+    }
+
+    @Test fun `a private 404 to a batch sent before a wipe keeps what was queued since`() = client().use { c ->
+        lateinit var q: OpsQueue
+        val later = Ops.markAdd("pT0wq2vX8sY1nC4dE5fG6h", 20)
+        q = queue(c, DeskLibrary.PRIVATE, send = { _, _ ->
+            // The scope ends while the batch is out, and the area is opened again with a new edit.
+            q.wipe(); q.add(later)
+            PhoneClient.Answer(404, emptyMap(), """{"error":{"code":"not_found","message":"x"}}""".toByteArray())
+        })
+        q.add(Ops.markAdd("pT0wq2vX8sY1nC4dE5fG6h", 10))
+        assertEquals(OpsQueue.Sent.WIPED, q.pump(force = true))
+        assertEquals(1, q.waiting)
     }
 
     @Test fun `the private queue never touches the disk`() {

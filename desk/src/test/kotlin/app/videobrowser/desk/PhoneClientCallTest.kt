@@ -129,6 +129,44 @@ class PhoneClientCallTest {
         }
     }
 
+    @Test fun `an answer whose body goes quiet is cut after the stall limit`() {
+        phone.paired += me.fingerprintHex
+        phone.stallPaths += "/v1/quiet"
+        PhoneClient(me, phone.phone(), anyAddress, stallMs = 400).use { c ->
+            for (lane in PhoneClient.Lane.values()) {
+                val t0 = System.nanoTime()
+                try { c.call("GET", "/v1/quiet", lane = lane); fail() } catch (_: IOException) {}
+                val took = (System.nanoTime() - t0) / 1_000_000
+                assertTrue("$lane took $took ms", took < 3_000)
+            }
+            val t0 = System.nanoTime()
+            try { c.upload("/v1/quiet", 3, { ByteArrayInputStream(byteArrayOf(1, 2, 3)) }); fail() } catch (_: IOException) {}
+            assertTrue((System.nanoTime() - t0) / 1_000_000 < 3_000)
+        }
+    }
+
+    @Test fun `a shut gate sends nothing, and every answer is heard`() {
+        phone.paired += me.fingerprintHex
+        var open = false
+        val heard = java.util.concurrent.atomic.AtomicInteger()
+        PhoneClient(me, phone.phone(), anyAddress, gate = { open }, onAnswer = { heard.incrementAndGet() }).use { c ->
+            try { c.call("GET", "/v1/hello"); fail() } catch (_: PhoneClient.Away) {}
+            try { c.call("GET", "/v1/events", lane = PhoneClient.Lane.WAIT); fail() } catch (_: PhoneClient.Away) {}
+            try { c.hello(); fail() } catch (_: PhoneClient.Away) {}
+            try { c.upload("/v1/put/x", 1, { ByteArrayInputStream(byteArrayOf(1)) }); fail() } catch (_: PhoneClient.Away) {}
+            try { c.changes("", "", false); fail() } catch (_: PhoneClient.Away) {}
+            assertTrue(!c.lock("user"))
+            assertEquals(PhoneClient.Unlock.NoAnswer, c.unlock("1234".toCharArray()))
+            assertTrue(phone.requests.isEmpty())
+            assertEquals(0, heard.get())
+            assertEquals("Away from home: VB Desk talks to the phone only on your home network.", phoneTrouble(PhoneClient.Away()))
+            open = true
+            c.hello()
+            assertEquals(1, phone.requests.size)
+            assertEquals(1, heard.get())
+        }
+    }
+
     @Test fun `a closed client sends nothing`() {
         val c = client()
         c.close()
