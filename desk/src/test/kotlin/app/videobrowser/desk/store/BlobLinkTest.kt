@@ -40,6 +40,8 @@ class BlobLinkTest {
     private val refuse = AtomicInteger(0)
     /** How many more `/stored` reports get a 503 (the phone busy, the report never confirmed). */
     private val busy = AtomicInteger(0)
+    /** The phone recorded only this much as sent: a resume past it is a 416 (its record was lost, or the file changed). */
+    @Volatile private var resumableUpTo = Long.MAX_VALUE
     /** Cut the next `/sealed` body after this many bytes (the window closed mid-file). */
     @Volatile private var cutAfter = -1
     private val storedBodies = CopyOnWriteArrayList<String>()
@@ -53,7 +55,7 @@ class BlobLinkTest {
                 c.path == "/v1/sealed/$segId" -> {
                     val range = c.header("Range")
                     val from = range?.removePrefix("bytes=")?.removeSuffix("-")?.toLongOrNull() ?: 0
-                    if (range != null && from % TransferMath.SLICE != 0L) StubPhone.Reply(416, headers = listOf("Content-Range" to "bytes */${bytes.size}"))
+                    if (range != null && (from % TransferMath.SLICE != 0L || from > resumableUpTo)) StubPhone.Reply(416, headers = listOf("Content-Range" to "bytes */${bytes.size}"))
                     else {
                         val all = bytes.copyOfRange(from.toInt(), bytes.size)
                         val cut = cutAfter.also { cutAfter = -1 }
@@ -138,6 +140,45 @@ class BlobLinkTest {
         assertTrue(r is BlobLink.Pulled.Verified)
         assertEquals("bytes=2097152-", phone.calls.last { it.path.startsWith("/v1/sealed/") }.header("Range"))
         assertArrayEquals(bytes, Files.readAllBytes(store.path("backup/seg/$segId.seg")))
+    }
+
+    @Test fun `a resume the phone refuses with 416 drops the part and pulls from 0`() = client().use { c ->
+        val rel = "backup/seg/$segId.seg"
+        cutAfter = 2 * 1024 * 1024 + 4000
+        val l = link(c)
+        runCatching { l.pull("/v1/sealed/$segId?store=backup", rel, bytes.size.toLong(), "backup", segId) }
+        assertEquals(2L * 1024 * 1024, store.partSize(rel))
+        // What was there no longer matches: the .part holds bytes the phone won't vouch for.
+        Files.write(store.path(rel).resolveSibling("$segId.seg${BlobStore.PART}"), ByteArray(2 * 1024 * 1024) { 7 })
+        // The phone lost its record of what it sent: it can't resume from 2 MiB.
+        resumableUpTo = 0
+        val gets = phone.calls.count { it.path.startsWith("/v1/sealed/") }
+        val r = l.pull("/v1/sealed/$segId?store=backup", rel, bytes.size.toLong(), "backup", segId)
+        assertTrue("$r", r is BlobLink.Pulled.Verified)
+        val asked = phone.calls.filter { it.path.startsWith("/v1/sealed/") }.drop(gets)
+        assertEquals(listOf("bytes=2097152-", null), asked.map { it.header("Range") })
+        assertArrayEquals(bytes, Files.readAllBytes(store.path(rel)))
+        assertEquals(0L, store.partSize(rel))
+        assertEquals("one report, for the whole file pulled again", wholeHash(bytes), J.parse(storedBodies.single())!!.str("sha256"))
+    }
+
+    @Test fun `a 416 from 0 is a plain failure, and the restart isn't counted as a pull`() = client().use { c ->
+        val rel = "backup/seg/$segId.seg"
+        cutAfter = 1024 * 1024 + 10
+        val l = link(c)
+        runCatching { l.pull("/v1/sealed/$segId?store=backup", rel, bytes.size.toLong(), "backup", segId) }
+        assertEquals(1L * 1024 * 1024, store.partSize(rel))
+        resumableUpTo = 0
+        // Refused twice, then right: three pulls after the restart, all of them from 0.
+        refuse.set(2)
+        val gets = phone.calls.count { it.path.startsWith("/v1/sealed/") }
+        assertTrue(l.pull("/v1/sealed/$segId?store=backup", rel, bytes.size.toLong(), "backup", segId) is BlobLink.Pulled.Verified)
+        assertEquals(listOf("bytes=1048576-", null, null, null), phone.calls.filter { it.path.startsWith("/v1/sealed/") }.drop(gets).map { it.header("Range") })
+        // An id whose every range is refused, and that 416s even from 0, fails without looping.
+        val other = "ffffffffffffffffffffffffffffffff"
+        phone.extra.add(0) { call -> if (call.path == "/v1/sealed/$other") StubPhone.Reply(416, headers = listOf("Content-Range" to "bytes */0")) else null }
+        val r = l.pull("/v1/sealed/$other", "backup/seg/$other.seg", 10, "backup", other)
+        assertTrue(r is BlobLink.Pulled.Failed && r.status == 416)
     }
 
     @Test fun `a 409 deletes the copy and pulls again, at most 3 times`() = client().use { c ->

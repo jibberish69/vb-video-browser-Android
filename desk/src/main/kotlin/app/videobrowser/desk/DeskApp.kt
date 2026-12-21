@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import app.videobrowser.desk.background.Background
 import app.videobrowser.desk.secure.CaptureGuard
 import app.videobrowser.desk.secure.SessionWatch
 import app.videobrowser.player.desk.DeskMath
@@ -17,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.nio.file.Path
 
 /**
@@ -30,6 +32,10 @@ import java.nio.file.Path
  * The private area is [priv] (memory only, docs/DESK.md §8.13). Windows locking, a user switch,
  * sleep and sign-out lock it through [session]; so do quitting, forgetting the phone and a new
  * address.
+ *
+ * Changes made here go to the phone through [ops], the public ops queue (ROADMAP-5 §1.2), kept
+ * sealed on disk ([PendingOps]) so a crash or a quit loses nothing, and wiped when the phone is
+ * forgotten. [background] (ROADMAP-5 §1.7) follows the phone VB Desk talks to.
  */
 class DeskApp(
     private val home: Path = DeskFiles.home(),
@@ -63,7 +69,8 @@ class DeskApp(
     var tab by mutableStateOf(Tab.VIDEOS)
     var playing by mutableStateOf<DeskVideo?>(null)
 
-    var client: PhoneClient? = null; private set
+    /** Read by the ops queue's own thread too. */
+    @Volatile var client: PhoneClient? = null; private set
     var thumbs: Thumbs? = null; private set
     private var links: LoopbackProxy? = null
     private var poll: Job? = null
@@ -72,6 +79,31 @@ class DeskApp(
     private val tiles = LinkedHashSet<VlcTile>()
     /** What the phone's hello said it serves. */
     var features by mutableStateOf<List<String>>(emptyList()); private set
+
+    /**
+     * 📤 The public ops queue of the phone open now (ROADMAP-5 §1.2): every change made here goes
+     * through it. Read from disk when the phone opens (null until then, and with no phone). It
+     * stays the same across a new address or a new client for the same phone, and sends through
+     * whichever client is in use for that phone.
+     */
+    @Volatile var ops: OpsQueue? = null; private set
+    /** Which phone [ops] is for. */
+    private var opsFp: String? = null
+    private var opsJob: Job? = null
+    private var opsLoad: Job? = null
+    /** How many changes wait for the phone ("⏳ 3 changes waiting for the phone"); 0: all saved there. */
+    var opsWaiting by mutableStateOf(0); private set
+    /** What the queue last had to say ("1 change couldn't be made on the phone"); the screen clears it. */
+    var opsNotice by mutableStateOf<String?>(null)
+
+    /** 🌙 VB Desk in the background ([Background], ROADMAP-5 §1.7), given by the application before [start]. */
+    @Volatile var background: Background? = null; private set
+
+    /** Holds [bg] and has it follow the phone open now (and every one opened or forgotten later). */
+    fun useBackground(bg: Background) {
+        background = bg
+        bg.attach(client, phone)
+    }
 
     /** 🔒 The private area. */
     val priv = PrivateArea(
@@ -107,15 +139,20 @@ class DeskApp(
     /** 🗝 Makes a new key: every phone must pair again. Refused (nothing deleted) while sealing doesn't work. */
     fun newKey() = scope.launch {
         close("user")
+        val q = dropOps(null)
         val r = withContext(io) {
             runCatching {
                 (sealer as? Sealer.Unavailable)?.let { throw Sealer.Broken(it.reason) }
                 DesktopIdentity.forget(home)
                 phones.forgetAll()
+                // Every phone must pair again: no change kept for any of them goes anywhere.
+                runCatching { q?.wipe() }
+                PendingOps(home, "", sealer).delete()
             }
         }
         r.onFailure { identityTrouble = identityMessage(it); storeBroken = it is Sealer.Broken; return@launch }
         phone = null
+        background?.attach(null, null)
         identity = null
         identityTrouble = null
         start()
@@ -146,7 +183,15 @@ class DeskApp(
         val p = phone ?: return@launch
         close("user")
         phone = null
-        val r = withContext(io) { runCatching { phones.forget(p.fp) } }
+        // Its home network and mailbox progress go too.
+        background?.attach(null, null)
+        val q = dropOps(p.fp)
+        val r = withContext(io) {
+            // What was queued for it goes, from memory and from disk.
+            runCatching { q?.wipe() }
+            runCatching { PendingOps(home, p.fp, sealer).delete() }
+            runCatching { phones.forget(p.fp) }
+        }
         r.onFailure { trouble = "This PC couldn't forget the phone (${it::class.simpleName}). Try again." }
     }
 
@@ -162,6 +207,61 @@ class DeskApp(
         client = c
         thumbs = Thumbs(c)
         poll = scope.launch { while (isActive) { refresh(); delay(POLL_MS) } }
+        background?.attach(c, p)
+        openOps(p)
+    }
+
+    /* ---------- 📤 the public ops queue ---------- */
+
+    /** [p]'s queue sends again (the one already here, or read from disk first). */
+    private fun openOps(p: PairedPhone) {
+        val same = ops?.takeIf { opsFp == p.fp }
+        if (same != null) { opsJob = same.launchIn(scope, io); return }
+        dropOps(null)
+        opsLoad = scope.launch {
+            // Reading and unsealing the saved queue is file work.
+            val q = withContext(io) { runCatching { opsFor(p) }.getOrNull() } ?: return@launch
+            // Forgotten, or another phone opened, meanwhile: not used.
+            if (phone?.fp != p.fp || client == null || ops != null) return@launch
+            ops = q
+            opsFp = p.fp
+            opsWaiting = q.waiting
+            opsJob = q.launchIn(scope, io)
+        }
+    }
+
+    /**
+     * Stops the queue (of [fp] only, or whichever with null) and lets it go; it's given back so the
+     * caller can wipe it. What it saved on disk stays unless the caller deletes it.
+     */
+    private fun dropOps(fp: String?): OpsQueue? {
+        if (fp != null && opsFp != fp) return null
+        opsLoad?.cancel(); opsLoad = null
+        opsJob?.cancel(); opsJob = null
+        val q = ops
+        ops = null
+        opsFp = null
+        opsWaiting = 0
+        opsNotice = null
+        return q
+    }
+
+    /** A queue for [p], read from its saved file; it sends through [client] only while that is [p]'s. */
+    private fun opsFor(p: PairedPhone): OpsQueue {
+        fun mine(): PhoneClient = client?.takeIf { it.phone.fp == p.fp && !it.isClosed } ?: throw IOException("Not talking to this phone")
+        val q = OpsQueue(
+            DeskLibrary.PUBLIC,
+            send = { body, timeout -> mine().call("POST", "/v1/ops", body, timeoutMs = timeout) },
+            fetch = { (mine().library(null) as? PhoneClient.LibraryAnswer.Changed)?.library },
+            disk = PendingOps(home, p.fp, sealer),
+        )
+        // Told on the sending thread: the screens' state is changed on the window's.
+        q.onChange = { scope.launch { if (ops === q) opsWaiting = q.waiting } }
+        q.onNotice = { text -> scope.launch { if (ops === q) opsNotice = text } }
+        q.onStale = { scope.launch { if (ops === q) refreshNow() } }
+        // The phone's library moved on with the batch: read it (an unchanged one costs a 304).
+        q.onResults = { scope.launch { if (ops === q && q.rev != library.rev) refreshNow() } }
+        return q
     }
 
     /**
@@ -216,6 +316,9 @@ class DeskApp(
     fun close(reason: String = "quit") {
         client?.let { priv.dropClient(it, reason) }
         poll?.cancel(); poll = null
+        // The queue stops sending; what it holds stays (in memory and on disk) for the next open.
+        opsLoad?.cancel(); opsLoad = null
+        opsJob?.cancel(); opsJob = null
         manual?.cancel(); manual = null
         loading = false
         playing = null

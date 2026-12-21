@@ -268,7 +268,9 @@ class BlobLink(
      * then reports it with `POST /v1/stored` for [storeName] and [fileId]. A 409 deletes it and
      * pulls again, at most [MAX_PULLS] times in all. I/O failures throw (the next window resumes).
      * A file already in place at its full size (stored before, its report never answered) is read
-     * back and reported again, not pulled again.
+     * back and reported again, not pulled again. A resume the phone refuses (`416`: it didn't
+     * record that much as sent, or the file is another one now) deletes the `.part` and pulls
+     * from byte 0 at once (docs/DESK.md §8.18); that restart isn't counted as a pull.
      */
     fun pull(path: String, rel: String, size: Long, storeName: String, fileId: String): Pulled {
         if (store.size(rel) == size) {
@@ -279,19 +281,25 @@ class BlobLink(
                 else -> return Pulled.Failed(0)
             }
         }
-        repeat(MAX_PULLS) {
+        var pulls = 0
+        while (pulls < MAX_PULLS) {
             val from = store.partSize(rel).coerceAtMost(size).let { it - it % TransferMath.SLICE }
             val w = try { store.writer(rel, size, from) } catch (e: BlobStore.Full) {
                 stored(storeName, fileId, null, full = true); return Pulled.Full
             }
             try {
                 if (w.written < size) {
-                    client.stream(path, range = if (from > 0) "bytes=$from-" else null).use { s ->
+                    val refused = client.stream(path, range = if (from > 0) "bytes=$from-" else null).use { s ->
+                        // Not resumable from there: what the .part holds is dropped, and the pull starts again from 0.
+                        if (s.status == 416 && from > 0) { w.abort(); return@use true }
                         if (s.status != 200 && s.status != 206) { w.close(); return Pulled.Failed(s.status) }
                         if (s.status == 200 && from > 0) throw IOException("The phone didn't resume")
                         w.copy(s.body)
+                        false
                     }
+                    if (refused) continue
                 }
+                pulls++
                 if (w.written != size) { w.close(); throw IOException("Short pull") }
                 val st = w.commit()
                 when (stored(storeName, fileId, st, full = false)) {
