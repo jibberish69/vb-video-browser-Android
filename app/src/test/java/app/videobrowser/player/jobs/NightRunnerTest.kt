@@ -10,6 +10,7 @@ import android.os.PersistableBundle
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.catalog.AutoScan
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
 import app.videobrowser.player.desk.DeskPairing
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -248,6 +249,17 @@ class NightRunnerTest {
         return k.newInstance(*args.toTypedArray()) as JobParameters
     }
 
+    @Test fun aColdStartedJobHasTheStoreLoadedBeforeItRuns() {
+        Store.resetForTest()
+        assertFalse(Store.loaded)
+        val job = Robolectric.setupService(NightJob::class.java)
+        val seen = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        job.runner = { _, _, _ -> seen.put(Store.loaded); false }
+        assertTrue(job.onStartJob(params(NightRunner.HOME)))
+        assertEquals(true, seen.poll(5, java.util.concurrent.TimeUnit.SECONDS))
+        Store.resetForTest()
+    }
+
     @Test fun theJobStopsWhenAndroidSaysSoAndComesBack() {
         val job = Robolectric.setupService(NightJob::class.java)
         val inRun = java.util.concurrent.CountDownLatch(1)
@@ -281,6 +293,65 @@ class NightRunnerTest {
     /* ---------- the home Wi-Fi and the store PC ---------- */
 
     private fun ip(s: String) = InetAddress.getByName(s)
+
+    /* ---------- the network watched for a window's own server ---------- */
+
+    private fun lp(at: InetAddress): android.net.LinkProperties {
+        val lp = android.net.LinkProperties()
+        val la = android.net.LinkAddress::class.java.getConstructor(InetAddress::class.java, Int::class.javaPrimitiveType).newInstance(at, 24)
+        android.net.LinkProperties::class.java.getMethod("addLinkAddress", android.net.LinkAddress::class.java).invoke(lp, la)
+        return lp
+    }
+
+    private val cm get() = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+
+    @Test fun theWatchSeesTheHotspotTurnedOn() {
+        val at = InetAddress.getByName("192.168.1.20")
+        val lost = AtomicInteger()
+        val w = StoreWindow.watch(ctx, at, { lost.incrementAndGet() }, carried = { true })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("on the home Wi-Fi: nothing yet", 0, lost.get())
+        @Suppress("DEPRECATION")
+        ctx.sendStickyBroadcast(android.content.Intent("android.net.wifi.WIFI_AP_STATE_CHANGED").putExtra("wifi_state", 13))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, lost.get())
+        w.close()
+        assertEquals("the callback is gone", 0, shadowOf(cm).networkCallbacks.size)
+        // Already a hotspot when it starts: lost at once.
+        val again = AtomicInteger()
+        StoreWindow.watch(ctx, at, { again.incrementAndGet() }, carried = { true }).close()
+        assertEquals(1, again.get())
+    }
+
+    @Test fun theWatchSeesItsWifiGo() {
+        val at = InetAddress.getByName("192.168.1.20")
+        val lost = AtomicInteger()
+        val w = StoreWindow.watch(ctx, at, { lost.incrementAndGet() }, carried = { true })
+        val cb = shadowOf(cm).networkCallbacks.single()
+        val home = org.robolectric.shadows.ShadowNetwork.newInstance(5)
+        val other = org.robolectric.shadows.ShadowNetwork.newInstance(6)
+        cb.onLinkPropertiesChanged(home, lp(at))
+        cb.onLinkPropertiesChanged(other, lp(InetAddress.getByName("10.0.0.5")))
+        cb.onLost(other)
+        assertEquals("another Wi-Fi going is nothing", 0, lost.get())
+        cb.onLost(home)
+        assertEquals(1, lost.get())
+        cb.onLost(home)
+        assertEquals("once", 1, lost.get())
+        w.close()
+        // Its address changed on the same network: gone too.
+        val moved = AtomicInteger()
+        StoreWindow.watch(ctx, at, { moved.incrementAndGet() }, carried = { true }).use {
+            val cb2 = shadowOf(cm).networkCallbacks.single()
+            cb2.onLinkPropertiesChanged(home, lp(at))
+            cb2.onLinkPropertiesChanged(home, lp(InetAddress.getByName("192.168.1.21")))
+            assertEquals(1, moved.get())
+        }
+        // Gone before it started watching: lost at once.
+        val late = AtomicInteger()
+        StoreWindow.watch(ctx, at, { late.incrementAndGet() }, carried = { false }).close()
+        assertEquals(1, late.get())
+    }
 
     @Test fun homeWifiIsTheDeskServersOwnRules() {
         val lan = listOf(ip("192.168.1.20") to 24)

@@ -5,6 +5,7 @@ import android.app.job.JobService
 import android.os.Handler
 import android.os.Looper
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Store
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -23,6 +24,8 @@ class NightJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         if (!Prefs.ready) Prefs.init(this)
+        // A cold start (VBApp starts Prefs only): the tasks and the window's server read the Store.
+        Store.init(this)
         val id = params.jobId
         if (id != NightRunner.QUIET && id != NightRunner.HOME) return false
         val stop = AtomicBoolean(false)

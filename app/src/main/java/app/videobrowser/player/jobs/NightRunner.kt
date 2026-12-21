@@ -108,6 +108,9 @@ object NightRunner {
 
     /* ---------- one run ---------- */
 
+    /** Has [window]'s server stopped with its network ([StoreWindow.Window.lost])? */
+    internal fun lost(window: AutoCloseable?): Boolean = (window as? StoreWindow.Window)?.lost == true
+
     /** Tasks running now, by id: a task never runs twice at once (a night job and a transfer the owner started). */
     private val running = HashSet<String>()
 
@@ -146,14 +149,18 @@ object NightRunner {
                 if (stop()) { more = true; break }
                 val left = budgetMs - (mono() - start)
                 if (left <= 0) { more = true; break }
-                if (Need.STORE_PC in t.needs) {
+                val store = Need.STORE_PC in t.needs
+                if (store) {
                     if (!windowTried) { windowTried = true; window = runCatching { windows.open() }.getOrNull() }
                     if (window == null) { NightState.record(c, t.id, now(), NightState.Result.NO_WINDOW); continue }
+                    // Its server stopped with the Wi-Fi (or the phone shares its connection): later, on the home Wi-Fi.
+                    if (lost(window)) { more = true; continue }
                 }
                 if (!claim(t.id)) { more = true; continue }
                 val sliceEnd = mono() + maxOf(MIN_SLICE_MS, left / (ready.size - i)).coerceAtMost(left)
+                val w = window
                 val result = try {
-                    val left2 = t.run(c) { stop() || mono() >= sliceEnd }
+                    val left2 = t.run(c) { stop() || mono() >= sliceEnd || (store && lost(w)) }
                     if (left2) NightState.Result.MORE else NightState.Result.DONE
                 } catch (_: Exception) {
                     NightState.Result.FAILED

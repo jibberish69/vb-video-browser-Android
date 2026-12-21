@@ -1,10 +1,19 @@
 package app.videobrowser.player
 
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkAddress
+import android.net.LinkProperties
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.PinKind
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.desk.DeskCall
+import app.videobrowser.player.desk.DeskConfirm
 import app.videobrowser.player.desk.DeskIdentity
 import app.videobrowser.player.desk.DeskMath
 import app.videobrowser.player.desk.DeskPairing
@@ -12,6 +21,13 @@ import app.videobrowser.player.desk.DeskRoute
 import app.videobrowser.player.desk.DeskScopes
 import app.videobrowser.player.desk.DeskServer
 import app.videobrowser.player.desk.DeskServerHolder
+import app.videobrowser.player.desk.DeskService
+import app.videobrowser.player.jobs.Need
+import app.videobrowser.player.jobs.NightRunner
+import app.videobrowser.player.jobs.NightState
+import app.videobrowser.player.jobs.NightTask
+import app.videobrowser.player.jobs.StoreWindow
+import app.videobrowser.player.jobs.UserTransferJob
 import app.videobrowser.player.desk.DeskSnapshot
 import app.videobrowser.player.desk.ScopeState
 import app.videobrowser.player.net.HttpCore
@@ -27,7 +43,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowPowerManager
 import org.robolectric.annotation.Config
 import java.io.BufferedInputStream
 import java.io.InputStream
@@ -35,6 +55,10 @@ import java.net.InetAddress
 import java.net.Socket
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -294,6 +318,255 @@ class DeskStoreOnlyTest {
         assertEquals(emptySet<DeskServerHolder.User>(), holder.users())
         assertEquals(null, holder.current())
         taken.close()
+    }
+
+    /* ---------- counted holds, and the network watched without Desktop access ---------- */
+
+    private val lo: InetAddress get() = InetAddress.getByName("127.0.0.1")
+    private val ctx: Context get() = ApplicationProvider.getApplicationContext()
+
+    /** A watch for tests: each one started, its address, whether it's stopped, and its lost call. */
+    private class Watch(val at: InetAddress, val lost: () -> Unit) { @Volatile var closed = false }
+    private val watches = CopyOnWriteArrayList<Watch>()
+    @Volatile private var lostAtOnce = false
+    private val watch: (InetAddress, Int, () -> Unit) -> AutoCloseable? = { at, _, lost ->
+        val w = Watch(at, lost).also { watches += it }
+        if (lostAtOnce) lost()
+        AutoCloseable { w.closed = true }
+    }
+    private fun live() = watches.filter { !it.closed }
+
+    private fun open(holder: DeskServerHolder, user: DeskServerHolder.User = DeskServerHolder.User.WINDOW, locks: Boolean = false) =
+        StoreWindow.open(ctx, user, holder, home = { StoreWindow.Home(lo, 24) }, port = 0, locks = locks)
+
+    @Test fun twoWindowsOfOneKindAreTwoHolds() {
+        setUp(DeskServer.Mode.FULL).stop()
+        val holder = DeskServerHolder(scopes) { sc -> server(DeskServer.Mode.FULL, sc) }
+        val a = open(holder, DeskServerHolder.User.TRANSFER)!!
+        val b = open(holder, DeskServerHolder.User.TRANSFER)!!
+        val s = holder.current()!!
+        assertEquals(2, holder.count(DeskServerHolder.User.TRANSFER))
+        a.close()
+        assertTrue("the second transfer still has it", s.running)
+        assertSame(s, b.server)
+        a.close()
+        assertTrue("closing twice is one release", s.running)
+        b.close()
+        assertFalse("the last hold out stops it", s.running)
+        assertEquals(emptySet<DeskServerHolder.User>(), holder.users())
+        // Desktop access is one, however often it asks.
+        holder.acquire(DeskServerHolder.User.SERVICE, lo, 24, 0)
+        val d = holder.acquire(DeskServerHolder.User.SERVICE, lo, 24, 0)
+        assertEquals(1, holder.count(DeskServerHolder.User.SERVICE))
+        holder.release(DeskServerHolder.User.SERVICE)
+        assertFalse(d.running)
+    }
+
+    @Test fun withoutDesktopAccessTheHolderWatchesTheNetworkAndStopsWhenItGoes() {
+        setUp(DeskServer.Mode.FULL).stop()
+        val holder = DeskServerHolder(scopes, watch) { sc -> server(DeskServer.Mode.FULL, sc) }
+        val w = open(holder)!!
+        val s = holder.current()!!
+        assertEquals("the window's own server is watched", 1, live().size)
+        assertEquals(lo, live().single().at)
+        // Desktop access takes it: it watches the Wi-Fi itself.
+        holder.acquire(DeskServerHolder.User.SERVICE, lo, 24, 0)
+        assertEquals(0, live().size)
+        val before = watches.last()
+        // Access off (or its Wi-Fi went): the holder watches again.
+        holder.release(DeskServerHolder.User.SERVICE)
+        assertEquals(DeskServer.Mode.STORE_ONLY, s.mode)
+        assertEquals(1, live().size)
+        // An old watch's call does nothing.
+        before.lost()
+        assertTrue(s.running)
+        assertFalse(w.lost)
+        // The Wi-Fi goes, or the phone turns into a hotspot: the server stops at once.
+        live().single().lost()
+        assertFalse(s.running)
+        assertEquals(null, holder.current())
+        assertTrue(w.lost)
+        assertEquals(null, w.server)
+        assertEquals(0, live().size)
+        w.close()
+        assertEquals(emptySet<DeskServerHolder.User>(), holder.users())
+    }
+
+    @Test fun aWindowWhoseNetworkIsGoneAsItOpensHoldsNothing() {
+        setUp(DeskServer.Mode.FULL).stop()
+        lostAtOnce = true
+        val holder = DeskServerHolder(scopes, watch) { sc -> server(DeskServer.Mode.FULL, sc) }
+        assertEquals(null, open(holder))
+        assertEquals(null, holder.current())
+        assertEquals(emptySet<DeskServerHolder.User>(), holder.users())
+        assertEquals(0, live().size)
+    }
+
+    @Test fun sharingTurnedOnDuringAWindowStopsTheServerAndTheWork() {
+        setUp(DeskServer.Mode.FULL).stop()
+        val holder = DeskServerHolder(scopes, watch) { sc -> server(DeskServer.Mode.FULL, sc) }
+        var seen: Boolean? = null
+        var server: DeskServer? = null
+        val task = object : NightTask {
+            override val id = "backup"
+            override val needs = setOf(Need.CHARGING, Need.HOME_WIFI, Need.STORE_PC)
+            override fun due(c: Context, now: Long) = true
+            override fun run(c: Context, stop: () -> Boolean): Boolean {
+                server = holder.current()
+                assertFalse(stop())
+                live().single().lost()
+                seen = stop()
+                return true
+            }
+        }
+        NightState.clear(ctx)
+        val more = NightRunner.run(ctx, NightRunner.HOME, { false }, listOf(task), { true }, { open(holder) })
+        assertEquals("the task was told to stop", true, seen)
+        assertFalse(server!!.running)
+        assertTrue("to be done later, on the home Wi-Fi", more)
+        assertEquals(emptySet<DeskServerHolder.User>(), holder.users())
+
+        // A transfer the owner started stops the same way.
+        seen = null
+        UserTransferJob.tasks = { listOf(task) }
+        UserTransferJob.windows = { open(holder, DeskServerHolder.User.TRANSFER) }
+        try {
+            assertFalse(UserTransferJob.work(ctx, "backup") { false })
+            assertEquals(true, seen)
+            assertEquals(NightState.Result.MORE, NightState.result(ctx, "backup"))
+        } finally {
+            UserTransferJob.tasks = { app.videobrowser.player.jobs.NightTasks.all }
+            UserTransferJob.windows = { c -> StoreWindow.open(c, DeskServerHolder.User.TRANSFER) }
+        }
+    }
+
+    @Test fun aTransfersWakeLockLastsAsLongAsItsWindowAndANightWindowsTimesOut() {
+        setUp(DeskServer.Mode.FULL).stop()
+        val holder = DeskServerHolder(scopes) { sc -> server(DeskServer.Mode.FULL, sc) }
+        val t = open(holder, DeskServerHolder.User.TRANSFER, locks = true)!!
+        val wake = ShadowPowerManager.getLatestWakeLock()!!
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofHours(3))
+        assertTrue("held 3 hours into a transfer", wake.isHeld)
+        t.close()
+        assertFalse(wake.isHeld)
+        val w = open(holder, DeskServerHolder.User.WINDOW, locks = true)!!
+        val night = ShadowPowerManager.getLatestWakeLock()!!
+        assertTrue(night.isHeld)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(11))
+        assertFalse("a night window's runs out", night.isHeld)
+        w.close()
+    }
+
+    /* ---------- DeskService takes over the window's server ---------- */
+
+    private fun until(what: String, ok: () -> Boolean) {
+        val end = System.currentTimeMillis() + 5000
+        while (!ok()) {
+            if (System.currentTimeMillis() > end) throw AssertionError("timed out: $what")
+            shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    /** The service's Wi-Fi callback, told the Wi-Fi has [at] (/24). */
+    private fun wifiHas(at: InetAddress) {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        val cb = shadowOf(cm).networkCallbacks.single()
+        val lp = LinkProperties()
+        val la = LinkAddress::class.java.getConstructor(InetAddress::class.java, Int::class.javaPrimitiveType).newInstance(at, 24)
+        LinkProperties::class.java.getMethod("addLinkAddress", LinkAddress::class.java).invoke(lp, la)
+        cb.onLinkPropertiesChanged(ShadowNetwork.newInstance(77), lp)
+    }
+
+    private fun service(holder: DeskServerHolder) {
+        DeskServerHolder.installForTest(holder)
+        DeskService.bindable = { it.isLoopbackAddress }
+    }
+
+    @Test fun desktopAccessTurnedOnDuringAWindowTakesOverItsServerAndGivesItBack() {
+        setUp(DeskServer.Mode.FULL).stop()
+        val holder = DeskServerHolder(scopes) { sc -> server(DeskServer.Mode.FULL, sc) }
+        service(holder)
+        try {
+            val w = open(holder)!!
+            val s = holder.current()!!
+            val port = s.port
+            assertEquals(DeskServer.Mode.STORE_ONLY, s.mode)
+            val ctl = Robolectric.buildService(DeskService::class.java).create().startCommand(0, 1)
+            wifiHas(lo)
+            until("the service holds it") { holder.holds(DeskServerHolder.User.SERVICE) && DeskService.address != null }
+            assertSame("the window's very server", s, holder.current())
+            assertTrue(s.running)
+            assertEquals(port, s.port)
+            assertEquals(DeskServer.Mode.FULL, s.mode)
+            assertSame("with Desktop access's confirmer", DeskConfirm.current, s.confirmer)
+            assertNotSame(DeskServer.Confirmer.None, s.confirmer)
+            // A private area open meanwhile.
+            val dev = pairing.byFingerprint(otherPc.fingerprintHex)!!
+            assertTrue(scopes.confirm(scopes.begin(dev.fp, dev.id, PinKind.REAL)!!.token))
+            assertEquals(listOf(dev.fp), scopes.open())
+            // Desktop access off: the window keeps the server, store-only, with every scope ended.
+            ctl.destroy()
+            until("the service let go") { !holder.holds(DeskServerHolder.User.SERVICE) }
+            assertSame(s, holder.current())
+            assertTrue(s.running)
+            assertEquals(port, s.port)
+            assertEquals(DeskServer.Mode.STORE_ONLY, s.mode)
+            assertSame(DeskServer.Confirmer.None, s.confirmer)
+            assertEquals(emptyList<String>(), scopes.open())
+            w.close()
+            assertFalse(s.running)
+        } finally { DeskService.bindable = DeskMath::bindable }
+    }
+
+    @Test fun desktopAccessStoppedDuringATransferLeavesTheTransferRunningToItsEnd() {
+        setUp(DeskServer.Mode.FULL).stop()
+        val holder = DeskServerHolder(scopes) { sc -> server(DeskServer.Mode.FULL, sc) }
+        service(holder)
+        val gate = CountDownLatch(1)
+        val inside = CountDownLatch(1)
+        val task = object : NightTask {
+            override val id = "backup"
+            override val needs = setOf(Need.CHARGING, Need.HOME_WIFI, Need.STORE_PC)
+            override fun due(c: Context, now: Long) = false
+            override fun run(c: Context, stop: () -> Boolean): Boolean { inside.countDown(); gate.await(5, TimeUnit.SECONDS); return false }
+        }
+        UserTransferJob.tasks = { listOf(task) }
+        UserTransferJob.windows = { open(holder, DeskServerHolder.User.TRANSFER) }
+        try {
+            val transfer = Intent(ctx, DeskService::class.java).setAction(DeskService.ACTION_TRANSFER).putExtra(DeskService.EXTRA_TASK, "backup")
+            val ctl = Robolectric.buildService(DeskService::class.java, transfer).create().startCommand(0, 1)
+            val svc = ctl.get()
+            assertTrue(inside.await(5, TimeUnit.SECONDS))
+            val s = holder.current()!!
+            // Desktop access turned on during the transfer: the same server, full.
+            svc.onStartCommand(Intent(ctx, DeskService::class.java), 0, 2)
+            wifiHas(lo)
+            until("the service holds it") { holder.holds(DeskServerHolder.User.SERVICE) }
+            assertSame(s, holder.current())
+            assertEquals(DeskServer.Mode.FULL, s.mode)
+            // Stop pressed: access ends, the transfer goes on with its own notification.
+            svc.onStartCommand(Intent(ctx, DeskService::class.java).setAction(DeskService.ACTION_STOP), 0, 3)
+            until("the service let go") { !holder.holds(DeskServerHolder.User.SERVICE) }
+            assertFalse(DeskService.running)
+            assertTrue(DeskService.transferring)
+            assertFalse("still running", shadowOf(svc).isStoppedBySelf)
+            val note = shadowOf(ctx.getSystemService(NotificationManager::class.java)).allNotifications.last()
+            assertEquals("VB Player is working with your PC", note.extras.getString("android.title"))
+            assertSame(s, holder.current())
+            assertEquals(DeskServer.Mode.STORE_ONLY, s.mode)
+            // The transfer ends: so does the service, and the server with the last hold.
+            gate.countDown()
+            until("the transfer ended") { !DeskService.transferring }
+            assertTrue(shadowOf(svc).isStoppedBySelf)
+            assertFalse(s.running)
+            ctl.destroy()
+        } finally {
+            gate.countDown()
+            DeskService.bindable = DeskMath::bindable
+            UserTransferJob.tasks = { app.videobrowser.player.jobs.NightTasks.all }
+            UserTransferJob.windows = { c -> StoreWindow.open(c, DeskServerHolder.User.TRANSFER) }
+        }
     }
 
     /* ---------- §1.9: background work never keeps a scope open ---------- */

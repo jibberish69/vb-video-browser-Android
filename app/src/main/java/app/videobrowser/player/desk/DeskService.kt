@@ -72,6 +72,9 @@ class DeskService : Service() {
         /** True while a transfer runs in the service (desktop access may be off meanwhile). */
         @Volatile var transferring = false; private set
 
+        /** Tests only: which Wi-Fi addresses it may listen on (docs/DESK.md §4.2's rule, or a test's loopback). */
+        @Volatile internal var bindable: (java.net.InetAddress) -> Boolean = DeskMath::bindable
+
         fun start(context: Context) = ContextCompat.startForegroundService(context, Intent(context, DeskService::class.java))
 
         /** Desktop access off. A transfer running in the service goes on to its end. */
@@ -253,7 +256,7 @@ class DeskService : Service() {
 
     /** The Wi-Fi's own private IPv4 address and its subnet (never loopback, cellular or a public address). */
     private fun addressOf(lp: LinkProperties): LinkAddress? =
-        lp.linkAddresses.firstOrNull { it.address is Inet4Address && DeskMath.bindable(it.address) }
+        lp.linkAddresses.firstOrNull { it.address is Inet4Address && bindable(it.address) }
 
     /** On the worker thread: stays on the network served on while it has an address, else moves to another Wi-Fi one. */
     private fun pick() {
