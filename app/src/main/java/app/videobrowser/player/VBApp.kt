@@ -19,6 +19,10 @@ class VBApp : Application() {
         app.videobrowser.player.pcvault.PcRemoteCut.discardInterruptedImports(this)
         // 📱 Side by side on a wide screen: the library on the left, the player on the right.
         app.videobrowser.player.data.Prefs.init(this)
+        // 🔒 What was worked out from a video while it was public follows it into the private area (ROADMAP-5 §0.5).
+        runCatching { app.videobrowser.player.data.PrivacyShift.start(this) }
+        // 🌙 The night jobs scheduled while a night task is listed, cancelled otherwise (ROADMAP-5 §1.6).
+        runCatching { app.videobrowser.player.jobs.NightRunner.apply(this) }
         // 🔎 Looking through new videos while charging: scheduled or not, as the setting says (also after a restore).
         runCatching { app.videobrowser.player.catalog.AutoScan.apply(this) }
         app.videobrowser.player.ui.SideBySide.apply(this)
@@ -35,6 +39,8 @@ class VBApp : Application() {
             // 🔎 What was found in it, and its 👍 / 👎, follow it under its new name.
             runCatching { app.videobrowser.player.catalog.Catalog.relocate(this, from.key, to.key) }
             runCatching { app.videobrowser.player.catalog.Taste.relocate(from, to) }
+            // 🔒 Moved into (or within) the private area: what was kept for it follows it there.
+            runCatching { app.videobrowser.player.data.PrivacyShift.relocated(from.key, to.key) }
         }
         // 🗑 A private video deleted: its 👍 / 👎 go with it, so they never count as an ordinary video's.
         app.videobrowser.player.data.Store.forgetHook = { keys -> app.videobrowser.player.catalog.Taste.forgotten(keys) }

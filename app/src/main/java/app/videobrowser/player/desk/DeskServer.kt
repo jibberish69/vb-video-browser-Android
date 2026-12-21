@@ -200,7 +200,7 @@ class DeskServer(
     private var cachedAt = 0L
     private val changes = AtomicInteger()
     private val onChange: () -> Unit = { changes.incrementAndGet(); wake() }
-    private val onForget: (String) -> Unit = { fp -> scopes.end(fp, EndReason.UNPAIRED); dropDevice(fp) }
+    private val onForget: (String) -> Unit = { fp -> scopes.end(fp, EndReason.UNPAIRED); dropDevice(fp); forgetGone() }
 
     /** A device's private answer, for the scope epoch it was made in (by fingerprint). Memory only. */
     private class PrivEncoded(val epoch: Long, val changes: Int, val at: Long, val snap: DeskSnapshot.Snapshot)
@@ -238,6 +238,10 @@ class DeskServer(
         synchronized(conns) { server = s; stopped = false }
         library.addListener(onChange)
         pairing.forgetListeners += onForget
+        // A device forgotten while no server ran: what the routes still kept for it goes now.
+        forgetGone()
+        // A made batch's answer carries the area's new rev, from this server's own build (DeskOps).
+        synchronized(DeskOps) { DeskOps.revs = revs }
         scopes.listeners += onScopeEnd
         scopes.changeListeners += onScopeChange
         sweeper = deadlines.scheduleWithFixedDelay({ runCatching { scopes.sweep() } }, 15, 15, TimeUnit.SECONDS)
@@ -254,6 +258,8 @@ class DeskServer(
         val open = synchronized(conns) { stopped = true; server = null; ArrayList(conns) }
         library.removeListener(onChange)
         pairing.forgetListeners -= onForget
+        // Only this server's: another one started since keeps its own.
+        synchronized(DeskOps) { if (DeskOps.revs === revs) DeskOps.revs = null }
         scopes.listeners -= onScopeEnd
         scopes.changeListeners -= onScopeChange
         open.forEach { close(it) }
@@ -337,6 +343,30 @@ class DeskServer(
 
     /** Tests only: runs in [close] between taking the connection out and marking its parked call dead. */
     @Volatile internal var closing: ((Socket) -> Unit)? = null
+
+    /**
+     * The library rev a device would be sent for an area now, from the same build `/v1/library`
+     * answers from: the public one, or (only while the device's scope is REAL or DECOY, and the
+     * viewer is that scope's) the private one. Null when it can't be had: the answer leaves `rev` out.
+     */
+    private val revs = DeskOps.Revs { device, viewer ->
+        if (!viewer.private) build(device)?.rev
+        else openScope(device)?.takeIf { (it.state == ScopeState.DECOY) == viewer.decoy }?.let { sc -> privateBuild(device, sc)?.rev }
+    }
+
+    /**
+     * Every device the routes keep something for in memory ([DeskPerDevice]: queued events, sealed
+     * offers and challenges) that is no longer paired: what they kept for it goes. The forget
+     * listener only has the fingerprint, and the device is gone from [pairing] by then, so the
+     * ids are worked out the other way round: what's kept for an id no paired device has.
+     */
+    private fun forgetGone() {
+        val paired = runCatching { pairing.devices().mapTo(HashSet()) { it.id } }.getOrNull() ?: return
+        for (r in routes) {
+            val held = r as? DeskPerDevice ?: continue
+            runCatching { held.deviceIds().filter { it !in paired }.forEach { id -> runCatching { held.forgotten(id) } } }
+        }
+    }
 
     /** A PC forgotten: its connections close and its TLS sessions end at once. */
     private fun dropDevice(fp: String) {
@@ -924,6 +954,8 @@ class DeskServer(
             // docs/ROADMAP-5.md §2: the routes of the registry.
             "conflict" to "Changed on the phone", "op_failed" to "Not applied", "no_vault_key" to "No vault key",
             "not_store" to "Not the store PC", "phone_full" to "Not enough space",
+            // A batch of /v1/ops whose setter threw after some ops were made (DeskOps).
+            "internal" to "Not all made",
         )
 
         /** The path percent-decoded, or null when it's not one we'd answer (".", "..", "//", a trailing slash, bad escapes). */

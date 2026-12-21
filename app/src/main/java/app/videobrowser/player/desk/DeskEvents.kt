@@ -37,7 +37,7 @@ class DeskEvents(
     private val wall: () -> Long = System::currentTimeMillis,
     random: SecureRandom = SecureRandom(),
     private val polls: LongPolls = LongPolls(),
-) : DeskRoute {
+) : DeskRoute, DeskPerDevice {
     enum class Kind { PUBLIC, PRIVATE, SEALED }
 
     override val feature = "events"
@@ -142,6 +142,11 @@ class DeskEvents(
     /** The device was forgotten: its queue goes. */
     fun forget(deviceId: String) = synchronized(this) { queues.remove(deviceId); Unit }
 
+    /** Every device with a queue now (the server drops the ones no longer paired). */
+    override fun deviceIds(): Set<String> = synchronized(this) { queues.keys.toSet() }
+
+    override fun forgotten(deviceId: String) = forget(deviceId)
+
     /** Is [deviceId] online: a wait of its open now, or one in the last [ONLINE_MS]? */
     fun online(deviceId: String): Boolean {
         if (polls.isWaiting(deviceId)) return true
@@ -236,4 +241,17 @@ class DeskEvents(
         /** The phone's one mailbox, for the registry (docs/ROADMAP-5.md §1.1). */
         val shared: DeskEvents by lazy { DeskEvents() }
     }
+}
+
+/**
+ * A route that keeps something in memory for each paired device (queued events, offered files,
+ * open challenges). When a device is forgotten the server can no longer name it by id (the
+ * pairing has gone, and its forget listener has only the fingerprint), so it asks each such route
+ * which ids it keeps something for, and has every one no paired device has [forgotten].
+ */
+interface DeskPerDevice {
+    /** The device ids this route keeps something for now. */
+    fun deviceIds(): Set<String>
+    /** [deviceId] is no longer paired: whatever was kept for it goes. Doing it twice is harmless. */
+    fun forgotten(deviceId: String)
 }

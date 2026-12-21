@@ -120,6 +120,15 @@ class DeskSealed(
         Unit
     }
 
+    /** Every device with an offer or an open challenge now. */
+    fun deviceIds(): Set<String> = synchronized(this) { offers.values.mapTo(HashSet()) { it.deviceId } + challenges.values.map { it.deviceId } }
+
+    /** What the server asks each of the three routes ([DeskPerDevice]): all of them are this one's. */
+    private val perDevice = object : DeskPerDevice {
+        override fun deviceIds(): Set<String> = this@DeskSealed.deviceIds()
+        override fun forgotten(deviceId: String) = withdrawAll(deviceId)
+    }
+
     /** Where [id] stands for [deviceId], or null when it isn't offered. */
     fun state(deviceId: String, store: String, id: String): State? = synchronized(this) { offers[key(deviceId, store, id)]?.state }
 
@@ -177,7 +186,7 @@ class DeskSealed(
     /* ---------- the routes ---------- */
 
     /** `GET /v1/sealed/{id}?store=…`. */
-    val sealed: DeskRoute = object : DeskRoute {
+    val sealed: DeskRoute = object : DeskRoute, DeskPerDevice by perDevice {
         override val feature = FEATURE
         override val bodyCap = 0L
         override val storeOnly = true
@@ -226,7 +235,7 @@ class DeskSealed(
     }
 
     /** `POST /v1/stored`. */
-    val stored: DeskRoute = object : DeskRoute {
+    val stored: DeskRoute = object : DeskRoute, DeskPerDevice by perDevice {
         override val feature = FEATURE
         override val bodyCap = DeskCall.SMALL_BODY
         override val storeOnly = true
@@ -260,7 +269,7 @@ class DeskSealed(
     }
 
     /** `POST /v1/verify/{reqId}`. */
-    val verify: DeskRoute = object : DeskRoute {
+    val verify: DeskRoute = object : DeskRoute, DeskPerDevice by perDevice {
         override val feature = FEATURE
         override val bodyCap = DeskCall.SMALL_BODY
         override val storeOnly = true
