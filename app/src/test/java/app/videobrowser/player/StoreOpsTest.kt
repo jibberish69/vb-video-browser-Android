@@ -140,14 +140,14 @@ class StoreOpsTest {
         failed(o, 2, "not_found")
         assertTrue(Store.clips(a.key).isEmpty())
         assertTrue(Store.marks(a.key).isEmpty())
-        failed(Store.applyOps(pub, listOf(StoreOps.MarkAdd(id(), a, 3000), StoreOps.ClipAdd(id(), a, 1000, 2000), StoreOps.MarkAdd(id(), a, 70_000))), 2, "invalid")
+        failed(Store.applyOps(pub, listOf(StoreOps.MarkAdd(id(), a, 3000), StoreOps.ClipAdd(id(), a, 1000, 2000), StoreOps.ClipAdd(id(), a, 1000, 1100))), 2, "invalid")
         assertTrue(Store.marks(a.key).isEmpty())
     }
 
     @Test fun badValuesAreInvalid() {
         val bad = listOf(
             StoreOps.ClipAdd(id(), a, 5000, 5000), StoreOps.ClipAdd(id(), a, 5000, 4000), StoreOps.ClipAdd(id(), a, -1, 4000),
-            StoreOps.ClipAdd(id(), a, 0, 63_000),
+            StoreOps.ClipAdd(id(), a, 0, StoreOps.MIN_CLIP_MS - 1), StoreOps.RemovalAdd(id(), a, -1, 4000),
             StoreOps.ClipAdd(id(), a, 0, 1000, tags = List(9) { "t$it" }), StoreOps.ClipAdd(id(), a, 0, 1000, name = "x".repeat(201)),
             StoreOps.ClipAdd(id(), a, 0, 1000, repeat = 0), StoreOps.ClipAdd(id(), a, 0, 1000, rating = 6),
             StoreOps.ClipAdd(id(), a, 0, 1000, zoom = Zoom(2f, 1.5f, 0.5f)),
@@ -156,8 +156,75 @@ class StoreOpsTest {
             StoreOps.Unreadable(id()),
         )
         for (op in bad) failed(Store.applyOps(pub, listOf(op)), 0, "invalid")
-        // At the very end, with the Store's slack for a length listed a little short: fine.
-        applied(Store.applyOps(pub, listOf(StoreOps.ClipAdd(id(), a, 59_000, 61_000), StoreOps.ClipAdd(id(), a, 0, 1000, tags = List(8) { "t$it" }, name = "x".repeat(200)))))
+        // The shortest clip, and the most of everything: fine.
+        applied(Store.applyOps(pub, listOf(StoreOps.ClipAdd(id(), a, 0, StoreOps.MIN_CLIP_MS), StoreOps.ClipAdd(id(), a, 0, 1000, tags = List(8) { "t$it" }, name = "x".repeat(200)))))
+    }
+
+    @Test fun aLengthThePhoneHasShortNeverRefusesAClipOrAMark() {
+        // a is listed as 60 s; the player can play past a header length (4.21.1: never a reason to refuse).
+        val r = applied(Store.applyOps(pub, listOf(
+            StoreOps.ClipAdd(id(), a, 59_000, 63_000), StoreOps.MarkAdd(id(), a, 90_000), StoreOps.RemovalAdd(id(), a, 61_000, 75_000),
+        )))
+        val c = Store.clips(a.key).single()
+        assertEquals(r.results[0].clipId, c.id)
+        assertEquals(63_000L, c.end)
+        assertEquals(listOf(90_000L), Store.marks(a.key))
+        assertEquals(listOf(61_000L..75_000L), Store.removals(a.key))
+        applied(Store.applyOps(pub, listOf(StoreOps.ClipSet(id(), a, c.id, exp(c), ClipFields(end = 120_000)))))
+        assertEquals(120_000L, Store.clips(a.key).single().end)
+        // Still in order and long enough.
+        failed(Store.applyOps(pub, listOf(StoreOps.ClipSet(id(), a, c.id, ClipFields(start = 59_000, end = 120_000), ClipFields(start = 120_000)))), 0, "invalid")
+    }
+
+    @Test fun aSetterThatThrowsPartWayIsBrokenAndSaysWhatWasMade() {
+        try {
+            StoreOps.beforeChange = { i -> if (i == 1) throw IllegalStateException("disk") }
+            val o = Store.applyOps(pub, listOf(StoreOps.MarkAdd(id(), a, 1000), StoreOps.MarkAdd(id(), a, 5000), StoreOps.MarkAdd(id(), a, 9000)))
+            assertTrue("broken, not $o", o is StoreOps.Outcome.Broken)
+            assertEquals(1, (o as StoreOps.Outcome.Broken).made.size)
+            assertEquals("the first was made: the Store has no undo", listOf(1000L), Store.marks(a.key))
+        } finally { StoreOps.beforeChange = null }
+    }
+
+    @Test fun clipSetChecksOnlyWhatItSetsNotWhatThePhoneSavedBefore() {
+        // The phone's own clip tools have no tag cap, and saved data is loaded as it is.
+        val many = Store.addClip(a, Clip("", 1000, 5000, tags = List(9) { "t$it" }))
+        val odd = Store.addClip(a, Clip("", 10_000, 15_000, repeat = 0, rating = 9, name = "n".repeat(250)))
+        applied(Store.applyOps(pub, listOf(
+            StoreOps.ClipSet(id(), a, many.id, exp(many), ClipFields(end = 5100)),
+            StoreOps.ClipSet(id(), a, many.id, ClipFields(start = 1000, end = 5100, on = true), ClipFields(on = false)),
+            StoreOps.ClipSet(id(), a, odd.id, ClipFields(start = 10_000, end = 15_000, on = true), ClipFields(on = false)),
+            StoreOps.ClipSet(id(), a, odd.id, ClipFields(start = 10_000, end = 15_000), ClipFields(start = 10_100)),
+        )))
+        val now = Store.clips(a.key)
+        assertEquals(5100L, now.first { it.id == many.id }.end)
+        assertFalse(now.first { it.id == many.id }.on)
+        assertEquals("the old tags stay as they were", 9, now.first { it.id == many.id }.tags.size)
+        assertEquals(10_100L, now.first { it.id == odd.id }.start)
+        assertEquals(0, now.first { it.id == odd.id }.repeat)
+        // What the op itself sets is still checked.
+        val m = now.first { it.id == many.id }
+        val e = ClipFields(start = m.start, end = m.end, repeat = m.repeat, rating = m.rating, name = m.name, tags = m.tags, hasZoom = true, zoom = null)
+        for (bad in listOf(
+            ClipFields(repeat = 0), ClipFields(repeat = 101), ClipFields(rating = 6), ClipFields(rating = -1),
+            ClipFields(name = "x".repeat(201)), ClipFields(tags = List(9) { "u$it" }), ClipFields(tags = listOf("y".repeat(201))),
+            ClipFields(hasZoom = true, zoom = Zoom(25f, 0.5f, 0.5f)), ClipFields(end = m.start + 100), ClipFields(start = 6000),
+        )) failed(Store.applyOps(pub, listOf(StoreOps.ClipSet(id(), a, m.id, e, bad))), 0, "invalid")
+        // Setting the tags to eight is fine.
+        applied(Store.applyOps(pub, listOf(StoreOps.ClipSet(id(), a, m.id, e, ClipFields(tags = List(8) { "u$it" })))))
+        assertEquals(8, Store.clips(a.key).first { it.id == m.id }.tags.size)
+    }
+
+    @Test fun storedTagsNotInClipTagsFormStillMatchWhatWasRead() {
+        // Older data, a restore or an import: tags with capitals or a leading #.
+        val c = Store.addClip(a, Clip("", 1000, 5000, tags = listOf("Beach", "#Sun")))
+        val read = Store.clips(a.key).single().tags
+        assertEquals(listOf("Beach", "#Sun"), read)
+        applied(Store.applyOps(pub, listOf(StoreOps.ClipSet(id(), a, c.id, ClipFields(start = 1000, end = 5000, tags = read), ClipFields(tags = listOf("Beach", "Sea"))))))
+        assertEquals("only the new value is put in clipTags form", listOf("beach", "sea"), Store.clips(a.key).single().tags)
+        // A real change is still a conflict.
+        val conflict = Store.applyOps(pub, listOf(StoreOps.ClipSet("x", a, c.id, ClipFields(start = 1000, end = 5000, tags = listOf("beach")), ClipFields(tags = listOf("x")))))
+        assertTrue(conflict is StoreOps.Outcome.Conflict)
     }
 
     @Test fun aChangedTargetGivesAConflictListingOnlyItsOp() {
@@ -302,6 +369,7 @@ class StoreOpsTest {
         is StoreOps.Outcome.Failed -> "failed ${o.index} ${o.code}"
         is StoreOps.Outcome.Conflict -> "conflict ${o.ids}"
         is StoreOps.Outcome.Applied -> "applied ${o.results.size}"
+        is StoreOps.Outcome.Broken -> "broken ${o.made.size}"
     }
 
     @Test fun aReaderOnAnotherThreadNeverSeesHalfOfA500OpBatch() {
@@ -309,7 +377,7 @@ class StoreOpsTest {
         val seen = CopyOnWriteArrayList<Pair<Int, Int>>()
         val reader = Thread { while (!stop.get()) seen += Store.batch { Store.clips(a.key).size to Store.marks(a.key).size } }
         reader.start()
-        val ops = List(500) { i -> if (i % 2 == 0) StoreOps.ClipAdd(id(), a, i * 100L, i * 100L + 50) else StoreOps.MarkAdd(id(), a, i * 1100L % 59_000) }
+        val ops = List(500) { i -> if (i % 2 == 0) StoreOps.ClipAdd(id(), a, i * 100L, i * 100L + StoreOps.MIN_CLIP_MS) else StoreOps.MarkAdd(id(), a, i * 1100L % 59_000) }
         applied(Store.applyOps(pub, ops))
         Thread.sleep(20)
         stop.set(true); reader.join(5000)

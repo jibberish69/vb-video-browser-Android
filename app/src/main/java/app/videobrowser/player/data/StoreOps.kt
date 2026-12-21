@@ -1,5 +1,6 @@
 package app.videobrowser.player.data
 
+import app.videobrowser.player.player.ClipPlan
 import app.videobrowser.player.player.MarkMath
 import java.util.Locale
 
@@ -77,11 +78,19 @@ object StoreOps {
         class Failed(val index: Int, val code: String) : Outcome()
         /** These ops' targets changed since the device read them: nothing was made. */
         class Conflict(val ids: List<String>) : Outcome()
+        /**
+         * Every op passed, but one of the Store's setters threw while they were made: the first
+         * [made] ops were made (their results), the rest weren't. The Store has no undo, so a
+         * device must not send these ops again as new ones.
+         */
+        class Broken(val made: List<Result>) : Outcome()
     }
 
     const val NOT_FOUND = "not_found"
     const val INVALID = "invalid"
 
+    /** A clip is at least this long (what the phone's own clip tools save). */
+    const val MIN_CLIP_MS = ClipPlan.MIN_CLIP_MS
     /** At most this many tags on a clip or video. */
     const val MAX_TAGS = 8
     /** A name (clip or playlist) or a tag is at most this many characters. */
@@ -92,6 +101,9 @@ object StoreOps {
     const val MAX_RATING = 5
     /** The most a saved zoom enlarges. */
     const val MAX_ZOOM = 20f
+
+    /** Tests only: told each change's index just before it is made (to make one throw, or take long). */
+    @Volatile internal var beforeChange: ((Int) -> Unit)? = null
 
     /** Tags as the Store keeps a clip's: trimmed, lower case, without a leading #, each once. */
     fun clipTags(tags: List<String>): List<String> =
@@ -141,28 +153,36 @@ private class OpsPlan(val v: Store.Viewer) {
             try { check(op) } catch (f: Fail) { return StoreOps.Outcome.Failed(i, f.code) }
         }
         if (conflicts.isNotEmpty()) return StoreOps.Outcome.Conflict(conflicts.distinct())
-        return StoreOps.Outcome.Applied(changes.map { it() })
+        val made = ArrayList<StoreOps.Result>(changes.size)
+        for ((i, change) in changes.withIndex()) {
+            try {
+                StoreOps.beforeChange?.invoke(i)
+                made += change()
+            } catch (_: Exception) {
+                return StoreOps.Outcome.Broken(made)
+            }
+        }
+        return StoreOps.Outcome.Applied(made)
     }
 
     private fun video(ref: VideoRef?): VideoRef = ref?.takeIf { inArea(v, it, index) } ?: notFound()
 
-    /** How long [ref] is known to be, with the Store's slack for a length listed a little short; 0: unknown. */
-    private fun length(ref: VideoRef): Long {
-        val known = maxOf(ref.durationMs, Store.knownLength(ref))
-        return if (known <= 0) 0 else known + Store.LENGTH_SLACK_MS
+    /*
+     * A time is never refused for being past the length VB Player has for its video: a gallery,
+     * vault or hidden-file length (a file header) can be short of what the player plays, and a
+     * length the phone has short is never a reason to refuse a clip (4.21.1, [Store.mendLengths]).
+     */
+
+    /** A part to remove: from [first] to [last], in order. */
+    private fun span(first: Long, last: Long) { if (first < 0 || last <= first) invalid() }
+
+    /** A clip's A and B: in order, and at least [StoreOps.MIN_CLIP_MS] apart. */
+    private fun clipSpan(start: Long, end: Long) {
+        span(start, end)
+        if (end - start < StoreOps.MIN_CLIP_MS) invalid()
     }
 
-    private fun span(ref: VideoRef, start: Long, end: Long) {
-        if (start < 0 || end <= start) invalid()
-        val len = length(ref)
-        if (len > 0 && end > len) invalid()
-    }
-
-    private fun at(ref: VideoRef, ms: Long) {
-        if (ms < 0) invalid()
-        val len = length(ref)
-        if (len > 0 && ms > len) invalid()
-    }
+    private fun at(ms: Long) { if (ms < 0) invalid() }
 
     private fun name(n: String) { if (n.length > StoreOps.MAX_NAME) invalid() }
 
@@ -170,14 +190,30 @@ private class OpsPlan(val v: Store.Viewer) {
         if (t.size > StoreOps.MAX_TAGS || t.any { it.length > StoreOps.MAX_NAME }) invalid()
     }
 
-    private fun clip(ref: VideoRef, c: Clip) {
-        span(ref, c.start, c.end)
-        if (c.repeat !in 1..StoreOps.MAX_REPEAT || c.rating !in 0..StoreOps.MAX_RATING) invalid()
-        name(c.name)
-        tags(c.tags)
-        c.zoom?.let { z ->
-            if (!(z.s >= 1f && z.s <= StoreOps.MAX_ZOOM) || !(z.x in 0f..1f) || !(z.y in 0f..1f)) invalid()
-        }
+    private fun repeat(r: Int) { if (r !in 1..StoreOps.MAX_REPEAT) invalid() }
+    private fun rating(r: Int) { if (r !in 0..StoreOps.MAX_RATING) invalid() }
+    private fun zoom(z: Zoom?) {
+        if (z != null && (!(z.s >= 1f && z.s <= StoreOps.MAX_ZOOM) || !(z.x in 0f..1f) || !(z.y in 0f..1f))) invalid()
+    }
+
+    /** A new clip, whole. */
+    private fun clip(c: Clip) {
+        clipSpan(c.start, c.end)
+        repeat(c.repeat); rating(c.rating); name(c.name); tags(c.tags); zoom(c.zoom)
+    }
+
+    /**
+     * What `clip.set` sets ([s]; [next] is the clip with it set), and only that: the clip's other
+     * fields stay as the phone saved them (its own clip tools put no cap on a clip's tags, say),
+     * and are never a reason to refuse it.
+     */
+    private fun clipSet(s: StoreOps.ClipFields, next: Clip) {
+        if (s.start != null || s.end != null) clipSpan(next.start, next.end)
+        s.repeat?.let { repeat(it) }
+        s.rating?.let { rating(it) }
+        if (s.name != null) name(next.name)
+        if (s.tags != null) tags(next.tags)
+        if (s.hasZoom) zoom(s.zoom)
     }
 
     private fun clipsOf(ref: VideoRef) = clips.getOrPut(ref.key) { Store.clips(ref.key).toMutableList() }
@@ -193,9 +229,16 @@ private class OpsPlan(val v: Store.Viewer) {
         }
         return c.start == e.start && c.end == e.end &&
             (e.repeat == null || e.repeat == c.repeat) && (e.rating == null || e.rating == c.rating) &&
-            (e.name == null || e.name == c.name) && (e.tags == null || StoreOps.clipTags(e.tags) == c.tags) &&
+            (e.name == null || e.name == c.name) && (e.tags == null || sameTags(e.tags, c.tags)) &&
             (!e.hasZoom || sameZoom(e.zoom, c.zoom)) && (e.on == null || e.on == c.on)
     }
+
+    /**
+     * The tags a device read and the ones saved: the same as sent, or the same once both are in
+     * the Store's form (saved ones from older data, a restore or an import may not be in it).
+     */
+    private fun sameTags(read: List<String>, saved: List<String>): Boolean =
+        read == saved || StoreOps.clipTags(read) == StoreOps.clipTags(saved)
 
     private fun sameZoom(a: Zoom?, b: Zoom?): Boolean {
         val x = a?.takeIf { it.isZoomed }
@@ -224,7 +267,7 @@ private class OpsPlan(val v: Store.Viewer) {
                     id = "", start = op.start, end = op.end, repeat = op.repeat, rating = op.rating,
                     zoom = op.zoom, on = op.on, name = op.name.trim(), tags = StoreOps.clipTags(op.tags),
                 )
-                clip(ref, c)
+                clip(c)
                 clipsOf(ref) += c
                 changes += { StoreOps.Result(op.id, clipId = Store.addClip(ref, c).id) }
             }
@@ -243,7 +286,7 @@ private class OpsPlan(val v: Store.Viewer) {
                     tags = s.tags?.let { StoreOps.clipTags(it) } ?: cur.tags,
                     zoom = if (s.hasZoom) s.zoom?.takeIf { it.isZoomed } else cur.zoom, on = s.on ?: cur.on,
                 )
-                clip(ref, next)
+                clipSet(s, next)
                 if (!ok) conflicts += op.id
                 list[i] = next
                 changes += { Store.updateClip(ref.key, next); StoreOps.Result(op.id) }
@@ -259,7 +302,7 @@ private class OpsPlan(val v: Store.Viewer) {
             }
             is StoreOps.MarkAdd -> {
                 val ref = video(op.video)
-                at(ref, op.atMs)
+                at(op.atMs)
                 val m = marks.getOrPut(ref.key) { Store.marks(ref.key).toMutableList() }
                 val now = MarkMath.add(m, op.atMs)
                 if (now == null) {
@@ -282,7 +325,7 @@ private class OpsPlan(val v: Store.Viewer) {
                 val (video, first, last) = if (op is StoreOps.RemovalAdd) Triple(op.video, op.first, op.last)
                     else (op as StoreOps.RemovalDelete).let { Triple(it.video, it.first, it.last) }
                 val ref = video(video)
-                span(ref, first, last)
+                span(first, last)
                 val r = removals.getOrPut(ref.key) { Store.removals(ref.key).toMutableList() }
                 val range = first..last
                 val there = r.contains(range)

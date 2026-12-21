@@ -1,8 +1,11 @@
 package app.videobrowser.player
 
+import app.videobrowser.player.data.PinKind
 import app.videobrowser.player.desk.DeskMath
 import app.videobrowser.player.desk.DeskOpIds
 import app.videobrowser.player.desk.DeskOps
+import app.videobrowser.player.desk.DeskScopes
+import app.videobrowser.player.desk.EndReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,6 +57,40 @@ class DeskOpIdsTest {
         assertTrue(ids.known(priv.copy(epoch = 7), listOf("o")) is DeskOpIds.Known.None)
         ids.dropDevice("fp1")
         assertTrue(ids.keys().all { it.fp == "fp2" })
+    }
+
+    @Test fun aScopeEndingBetweenTheLookAndThePutKeepsNothing() {
+        val scopes = DeskScopes({ now })
+        scopes.endedListeners += { fp, ended, _ -> ids.dropEpoch(fp, ended) }
+        val p = scopes.begin("fp1", "dev1", PinKind.REAL)!!
+        assertTrue(scopes.confirm(p.token))
+        val epoch = scopes.epochOf("fp1", "dev1")!!
+        val key = priv.copy(epoch = epoch)
+        var looks = 0
+        // Open when looked at, then the owner locks the phone at once: its end listener runs before the put.
+        val kept = ids.putWhileOpen(key, listOf("p" to "P"), null) {
+            val open = scopes.isOpen("fp1", epoch)
+            if (++looks == 1) scopes.end("fp1", EndReason.PHONE_LOCK)
+            open
+        }
+        assertFalse(kept)
+        assertTrue("nothing kept under a dead epoch", ids.keys().isEmpty())
+        // Not open at all: nothing is put. Open throughout: kept.
+        assertFalse(ids.putWhileOpen(key, listOf("q" to "Q"), null) { false })
+        assertTrue(ids.keys().isEmpty())
+        assertTrue(ids.putWhileOpen(key, listOf("r" to "R"), null) { true })
+        assertTrue(ids.known(key, listOf("r")) is DeskOpIds.Known.All)
+    }
+
+    @Test fun aScopesEndDropsOnlyThatEpoch() {
+        ids.put(priv, listOf("p" to "P"), null)
+        ids.put(priv.copy(epoch = 43), listOf("n" to "N"), null)
+        ids.put(pub, listOf("a" to "A"), null)
+        ids.put(priv.copy(fp = "fp2"), listOf("q" to "Q"), null)
+        ids.dropEpoch("fp1", 42)
+        assertEquals(setOf(priv.copy(epoch = 43), pub, priv.copy(fp = "fp2")), ids.keys())
+        ids.drop(pub)
+        assertEquals(setOf(priv.copy(epoch = 43), priv.copy(fp = "fp2")), ids.keys())
     }
 
     @Test fun answersAreKeptForADayAndTwoThousandAtMost() {

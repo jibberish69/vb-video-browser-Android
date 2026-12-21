@@ -6,9 +6,10 @@ package app.videobrowser.player.desk
  *
  * Kept in memory only, apart for each **device, area and scope epoch** ([Key]): the last [max] op
  * ids of each for [ttlMs], with their results. A private area's entries go the moment its scope
- * ends ([dropPrivate], from a `DeskScopes` listener); a batch sent again under a new scope is then
- * new, and is answered as that scope answers it. Only batches that were made are kept: one that
- * failed changed nothing, so sending it again just checks it again.
+ * ends ([dropEpoch], from a `DeskScopes` listener, and [putWhileOpen] never keeps them past it);
+ * a batch sent again under a new scope is then new, and is answered as that scope answers it. Only
+ * batches that were made are kept: one that failed changed nothing, so sending it again just
+ * checks it again.
  *
  * Plain Kotlin with its own [clock], so tests drive it. Op ids and results are never logged.
  */
@@ -61,6 +62,29 @@ class DeskOpIds(
         val m = byKey.getOrPut(key) { LinkedHashMap() }
         for ((id, r) in results) { m.remove(id); m[id] = Entry(r, rev, now, b) }
         prune(key, m)
+    }
+
+    /**
+     * Keeps one made batch's answers under a private [key] only while its scope is open ([open]
+     * says): looked at before and again after the put, since the scope can end in between and its
+     * end listener ([dropEpoch]) may then have run before the put. True when they were kept.
+     */
+    fun putWhileOpen(key: Key, results: List<Pair<String, String>>, rev: String?, open: () -> Boolean): Boolean {
+        if (!open()) return false
+        put(key, results, rev)
+        if (open()) return true
+        drop(key)
+        return false
+    }
+
+    /** Everything kept under [key] goes. */
+    @Synchronized
+    fun drop(key: Key) { byKey.remove(key) }
+
+    /** The private entries of the device [fp]'s scope of [epoch] go (that scope ended). */
+    @Synchronized
+    fun dropEpoch(fp: String, epoch: Long) {
+        byKey.keys.removeAll { it.fp == fp && it.private && it.epoch == epoch }
     }
 
     /** Every private entry of the device [fp] goes (its scope ended), except those of [keepEpoch] when it's still open. */

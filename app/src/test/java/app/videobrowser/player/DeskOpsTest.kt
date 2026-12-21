@@ -8,6 +8,7 @@ import app.videobrowser.player.data.PinKind
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.StoreOps
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.desk.DeskIdentity
 import app.videobrowser.player.desk.DeskMath
@@ -26,6 +27,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -392,6 +394,139 @@ class DeskOpsTest {
         // Nor was it kept as answered: sent again it's made.
         env.hold = false
         k.close()
+    }
+
+    @Test fun aPrivateBatchWaitingForTheMainThreadWhenTheScopeEndsMakesNothing() {
+        val k = conn()
+        val unknown = k.request("GET", "/v1/nothing").bytes
+        open(PinKind.REAL)
+        env.hold = true
+        val body = batch("private", op("clip.add", "mid" to mid(hid), "start" to 0, "end" to 2000), op("mark.add", "mid" to mid(hid), "atMs" to 500))
+        val f = pool.submit(Callable { k.request("POST", "/v1/ops", json, body) })
+        val until = System.currentTimeMillis() + 10_000
+        while (env.held.isEmpty()) { Thread.sleep(1); check(System.currentTimeMillis() < until) { "never posted" } }
+        // The owner locks the phone while the batch waits for the main thread.
+        lock()
+        env.held.forEach { it.run() }
+        env.hold = false
+        val r = f.get()
+        assertEquals("the no-scope answer", unknown, r.bytes)
+        assertTrue("nothing made", Store.clips(hid.key).isEmpty() && Store.marks(hid.key).isEmpty())
+        assertTrue("nothing kept", route.ids.keys().none { it.private })
+        k.close()
+    }
+
+    @Test fun aScopeEndingDropsOnlyThatScopesAnswers() {
+        val k = conn()
+        open(PinKind.REAL)
+        assertEquals(200, post(k, batch("private", op("mark.add", "mid" to mid(hid), "atMs" to 1000))).code)
+        val d = device()
+        val epoch = scopes.scope(d.fp, d.id)!!.epoch
+        assertEquals(setOf(epoch), route.ids.keys().filter { it.private }.map { it.epoch }.toSet())
+        // An entry of another (still open) epoch of the same device stays when this one ends.
+        val keep = DeskOpIds.Key(d.fp, d.id, DeskOpIds.PRIVATE, epoch + 1)
+        route.ids.put(keep, listOf(opId() to "{}"), null)
+        lock()
+        assertEquals(listOf(keep), route.ids.keys().filter { it.private })
+        k.close()
+    }
+
+    @Test fun aBatchAnsweredBusyWhileItWasBeingMadeIsReplayedNotMadeAgain() {
+        servers.forEach { it.stop() }
+        val slow = DeskOps(env, mainWaitMs = 1_500, runningWaitMs = 100)
+        route = slow
+        server = start(slow)
+        val k = conn()
+        val body = batch("public", op("clip.add", "mid" to mid(a), "start" to 0, "end" to 1000), op("clip.add", "mid" to mid(a), "start" to 2000, "end" to 3000))
+        env.hold = true
+        fun nextHeld(): Runnable {
+            val until = System.currentTimeMillis() + 10_000
+            while (env.held.isEmpty()) { Thread.sleep(1); check(System.currentTimeMillis() < until) { "never posted" } }
+            return env.held.removeAt(0)
+        }
+        // The first copy is answered busy while it's still being made; the device sends it again (§1.2: the same op ids) meanwhile.
+        val first = pool.submit(Callable { k.request("POST", "/v1/ops", json, body) })
+        val second = pool.submit(Callable { first.get().also { assertEquals(503, it.code) }; k.request("POST", "/v1/ops", json, body) })
+        try {
+            // The main thread takes it in time, but making it takes longer than the desk thread waits.
+            StoreOps.beforeChange = { i -> if (i == 0) Thread.sleep(2_500) }
+            nextHeld().run()
+        } finally { StoreOps.beforeChange = null }
+        assertEquals("it was made", 2, Store.clips(a.key).size)
+        // The second copy reaches the main thread after the first was made: it's answered from what that one made.
+        nextHeld().run()
+        env.hold = false
+        val again = second.get()
+        assertEquals(String(again.body), 200, again.code)
+        assertEquals("never made twice", 2, Store.clips(a.key).size)
+        val made = Store.clips(a.key).map { it.id }.toSet()
+        val results = again.json.getJSONArray("results")
+        assertEquals(made, List(2) { results.getJSONObject(it).getString("clipId") }.toSet())
+        // And sent once more later: the same answer.
+        assertEquals(again.bytes, post(k, body).bytes)
+        assertEquals(2, Store.clips(a.key).size)
+        k.close()
+    }
+
+    @Test fun aSetterThatThrowsAfterSomeWereMadeIsNotBusyAndIsNeverMadeTwice() {
+        val k = conn()
+        val body = batch("public", op("clip.add", "mid" to mid(a), "start" to 0, "end" to 1000), op("clip.add", "mid" to mid(a), "start" to 2000, "end" to 3000))
+        val r = try {
+            StoreOps.beforeChange = { i -> if (i == 1) throw IllegalStateException("disk") }
+            post(k, body)
+        } finally { StoreOps.beforeChange = null }
+        assertEquals(500, r.code)
+        assertEquals("internal", r.json.getJSONObject("error").getString("code"))
+        assertEquals(1, Store.clips(a.key).size)
+        // Sent again (as a device does after a 5xx): some of its ids are known, so 400 and the device reads the library again.
+        val again = post(k, body)
+        assertEquals(400, again.code)
+        assertEquals("the first op is never made twice", 1, Store.clips(a.key).size)
+        // One that throws before anything is made keeps nothing: sent again, it's made.
+        val other = batch("public", op("mark.add", "mid" to mid(a), "atMs" to 4000))
+        try {
+            StoreOps.beforeChange = { throw IllegalStateException("disk") }
+            assertEquals(500, post(k, other).code)
+        } finally { StoreOps.beforeChange = null }
+        assertTrue(Store.marks(a.key).isEmpty())
+        assertEquals(200, post(k, other).code)
+        assertEquals(listOf(4000L), Store.marks(a.key))
+        k.close()
+    }
+
+    @Test fun aPlaylistsVideosAreLookedUpOnlyInTheBatchsOwnArea() {
+        val mine = Store.newPlaylist("Mine", listOf(hid), private = true)
+        val ours = Store.newPlaylist("Ours", listOf(a, c), private = false)
+        var looks = 0
+        val visible: (VideoRef) -> Boolean = { looks++; true }
+        val decoy = Store.Viewer(true, true)
+        val real = Store.Viewer(true, false)
+        val pub = Store.Viewer(false, false)
+        // Under DECOY a real private playlist's id looks up nothing: the time says nothing of its size.
+        assertEquals(emptySet<String>(), DeskOps.seen(mine, decoy, visible))
+        assertEquals(emptySet<String>(), DeskOps.seen(ours, decoy, visible))
+        // Nor does a batch of the other area.
+        assertEquals(emptySet<String>(), DeskOps.seen(mine, pub, visible))
+        assertEquals(emptySet<String>(), DeskOps.seen(ours, real, visible))
+        assertEquals(emptySet<String>(), DeskOps.seen(null, real, visible))
+        assertEquals(0, looks)
+        assertEquals(setOf(hid.key), DeskOps.seen(mine, real, visible))
+        assertEquals(setOf(a.key, c.key), DeskOps.seen(ours, pub, visible))
+        assertEquals(3, looks)
+        assertEquals("one the device can't see stays out", setOf(c.key), DeskOps.seen(ours, pub) { it.key == c.key })
+    }
+
+    @Test fun theRevComesFromTheDeskServersOwnBuild() {
+        conn().close()
+        val d = device()
+        DeskOps.revs = null
+        assertNull("without it the answer leaves rev out", DeskOps.Phone.rev(d, Store.Viewer(false, false)))
+        try {
+            DeskOps.revs = DeskOps.Revs { dev, v -> "R-${v.private}-${v.decoy}-${dev.id}" }
+            assertEquals("R-true-true-${d.id}", DeskOps.Phone.rev(d, Store.Viewer(true, true)))
+            DeskOps.revs = DeskOps.Revs { _, _ -> throw IllegalStateException("no build") }
+            assertNull(DeskOps.Phone.rev(d, Store.Viewer(false, false)))
+        } finally { DeskOps.revs = null }
     }
 
     @Test fun listenersHearOfABatchOnceOnTheMainThread() {
