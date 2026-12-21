@@ -910,7 +910,12 @@ changeable in VB Desk):
 - **What the PC's disk shows:** the dates of sets; one sealed records file per set in a fixed size
   bucket, whether private backups are on or off; once private backups are on, 256 MiB segments, so
   the **rounded total** of private video and when it grows. Not how many private videos, not their
-  sizes. Whether that remaining total is acceptable is a question for the owner (§16, Q1).
+  sizes. **Owner's decision (§16, Q1): fixed filler.** From the day backups are first set up, the
+  store PC always holds at least 20 GiB of segments (80 × 256 MiB, `PackMath.FILLER_SEGMENTS`),
+  whether or not a private area is used: filler segments are padding (§1.5.2) under a random
+  `segId`, indistinguishable from real ones, and are replaced by real segments as private video is
+  added, so the disk shows a constant 20 GiB until private video passes that; only above 20 GiB
+  does the rounded total grow. Filler is never re-packed or verified more often than real segments.
 - Backups never need the PIN and never open a scope. They never read `Privacy.unlocked` or
   `Privacy.decoy`.
 - **Decoy parity on the phone:** the Settings status line, the notification, Back up now and every
@@ -2455,7 +2460,7 @@ behind `FrameSource` (§5.2) and nothing here uses NSD.
 | **Frame-exact stepping on VB Desk** | libVLC 3 steps forward by one frame but not back; its `setTime` has no precise mode; a back-seek over the loopback proxy re-buffers a 4K stream from its key frame, seconds per press; 4× shuttle of a 100 Mbps file is more than the phone's Wi-Fi gives. | A ring of recent decoded frames makes back-steps instant within it, and I/O use the shown frame's time (§4.7); beyond the ring, a seek; L capped at 2× for heavy files. The phone's own tools can refine a clip. |
 | **Playing a video kept only on the PC** | It needs the PC on, VB Desk running and the phone's server up. | Said on the badge; `DeskService` started for playback; "Bring back to the phone" before travelling. |
 | **Access timing of private videos kept on the PC** | The store PC sees when sealed data is read and roughly how fast, even with no scope. | Whole-file sequential fetches whatever the seeks, and cover fetches of other segments (§13.3); never shown or logged by VB Desk. What remains is that sealed data is being read. |
-| **What a PC's disk shows** | Even with segments and padded records, someone at the PC can see the **rounded total** of private video (in 256 MiB steps) and when it grows, and that private backups or private offload are on at all, even if they only know the decoy PIN. | Counts and sizes per video are hidden (§1.5.2, §3.5); VB Desk shows nothing sealed in its UI; BitLocker recommended. **The owner decides whether the remaining total is acceptable** (§16, Q1). |
+| **What a PC's disk shows** | Even with segments and padded records, someone at the PC can see the **rounded total** of private video (in 256 MiB steps) and when it grows, and that private backups or private offload are on at all, even if they only know the decoy PIN. | Counts and sizes per video are hidden (§1.5.2, §3.5); VB Desk shows nothing sealed in its UI; BitLocker recommended. **Owner's decision (§16, Q1): a fixed 20 GiB of filler segments from the day backups are set up** (§3.5), so the total shows nothing below 20 GiB. |
 | **Cloud-synced folders on the PC** | A store folder inside OneDrive, Dropbox, Google Drive or iCloud would send sealed private files off the LAN; a folder can start syncing later. | Refused at pick time and at every start and window, best effort (§1.7, §3.4). A sync tool VB Desk doesn't know can't be detected: the setup text says to pick a plain local folder. |
 | **The phone's address changes** | DHCP gives the phone a new address; VB Desk only knew the old one. | The home-network sweep of the /24 with the pinned TLS check (§1.7); a DHCP reservation is suggested. Larger home networks fall back to the last address. |
 | **A gallery file made to attack ffmpeg** | A "video" that is really a playlist could make ffmpeg read local files or fetch URLs; a local proxy could see private plaintext. | Forced input formats, a format whitelist, no `file` protocol, a cleaned environment (§1.8). ffmpeg itself parsing a hostile MP4 is still ffmpeg's attack surface; the pinned build is updated through VB Desk updates. |
@@ -2500,6 +2505,7 @@ behind `FrameSource` (§5.2) and nothing here uses NSD.
   that acceptable? If not, the options are: always keep a fixed amount of filler segments (for
   example 20 GiB) from the day backups are first set up, whether or not a private area is used, at
   that cost in disk space; or keep private backups and private offload off.
+  **Answered (2026-12-21): fixed 20 GiB filler** (§3.5).
 - **Q2.** The store PC sees when sealed data is read (§13.3). Is that acceptable for private videos
   kept only on the PC, or should private videos never be offloaded?
 
