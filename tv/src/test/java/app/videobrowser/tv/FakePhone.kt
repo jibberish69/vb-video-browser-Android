@@ -151,7 +151,7 @@ class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
 class M3Phone(
     /** The private library a REAL scope reads. */
     @Volatile var privateLib: String = PRIVATE_LIB,
-    val publicLib: String = PUBLIC_LIB,
+    @Volatile var publicLib: String = PUBLIC_LIB,
 ) : AutoCloseable {
     enum class Tap { ALLOW, DENY, NONE }
 
@@ -165,6 +165,8 @@ class M3Phone(
     @Volatile var idleMs = 60_000L
     /** What `/v1/hello` offers. */
     @Volatile var features = listOf("library", "media", "thumb", "changes", "private")
+    /** Asked before every route: an answer that replaces the usual one (a 503 while busy), or null for the usual one. */
+    @Volatile var first: ((FakePhone.Request) -> FakePhone.Response?)? = null
     /** Routes this stand-in doesn't know: an answer, or null for its own 404. */
     @Volatile var more: ((FakePhone.Request) -> FakePhone.Response?)? = null
     /** How many requests the phone counted as use, and how many it didn't because they were marked background. */
@@ -218,7 +220,7 @@ class M3Phone(
 
     private fun notFound() = FakePhone.Response(404, """{"error":{"code":"not_found","message":"Not found"}}""")
 
-    private fun answer(r: FakePhone.Request): FakePhone.Response = when {
+    private fun answer(r: FakePhone.Request): FakePhone.Response = first?.invoke(r) ?: when {
         r.path == "/v1/hello" -> FakePhone.Response(200,
             """{"api":1,"app":"VB Player","phone":{"name":"VB-TEST","fp":"${DeskMath.hex(fake.fp)}"},"paired":true,"features":[${features.joinToString(",") { "\"$it\"" }}]}""")
         r.path == "/v1/library?area=public" -> FakePhone.Response(200, publicLib)

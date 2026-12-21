@@ -24,8 +24,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * as those of an item that just arrived) go as background requests, which the phone doesn't count
  * as use either (docs/ROADMAP-5.md §1.9), so neither side's scope outlives the owner.
  *
- * 📺 [onScreen] says whether a VB TV screen is on the TV's screen, and [addScreenListener] hears
- * when that changes: for work that runs only while VB TV is in front (the phone's remote).
+ * 📺 [onScreen] says whether a VB TV screen is started (what the private area's lock follows), and
+ * [addScreenListener] hears when that changes. [inFront] says whether one is resumed, and
+ * [addFrontListener] hears when that changes: for work that runs only while VB TV is in front and
+ * nothing covers it, such as the phone's remote (docs/ROADMAP-5.md §12.7).
  */
 object TvSession {
     @Volatile var link: PhoneLink? = null
@@ -52,6 +54,12 @@ object TvSession {
     private val screenListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
     /** What [screenListeners] were last told (main thread only). */
     private var told = false
+    /** How many VB TV screens are resumed (main thread only); 0 means none is in front. */
+    private var resumed = 0
+    private val frontListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    /** What [frontListeners] were last told (main thread only). */
+    private var toldFront = false
+    private val leftFront = Runnable { if (resumed == 0) tellFront(false) }
     private val idleCheck = Runnable { checkIdle() }
 
     /** The link to the paired phone, made once; null when the TV isn't paired yet. */
@@ -210,9 +218,15 @@ object TvSession {
     }
 
     /**
-     * True while a VB TV screen is started, which is what "on the screen" means here. A move inside
-     * VB TV starts the next screen before the last one stops, so it never reads false meanwhile;
-     * a turn of the screen (a configuration change) doesn't either. Main thread.
+     * True while a VB TV screen is started, which is what "on the screen" means for the private
+     * area's lock. A move inside VB TV starts the next screen before the last one stops, so it
+     * never reads false meanwhile. A turn of the screen (a configuration change) does read false
+     * for a moment, between the old screen's onStop and the new one's onStart, but the listeners
+     * aren't told. Main thread.
+     *
+     * Started is not resumed: a screen under a see-through overlay (the TV's system panel, the
+     * Assistant) is paused but still started, so this stays true there. Work that must run only
+     * while VB TV is in front uses [inFront].
      */
     val onScreen: Boolean get() = started > 0
 
@@ -233,12 +247,60 @@ object TvSession {
         screenListeners.forEach { runCatching { it(now) } }
     }
 
+    /** A VB TV screen resumed (main thread): from SecureActivity.onResume. */
+    internal fun screenResumed() {
+        resumed++
+        main.removeCallbacks(leftFront)
+        tellFront(true)
+    }
+
+    /** A VB TV screen paused (main thread): from SecureActivity.onPause. */
+    internal fun screenPaused() {
+        resumed = (resumed - 1).coerceAtLeast(0)
+        if (resumed == 0) {
+            main.removeCallbacks(leftFront)
+            main.postDelayed(leftFront, FRONT_GRACE_MS)
+        }
+    }
+
+    /**
+     * True while a VB TV screen is resumed: in front, with nothing over it. It reads false at once
+     * when the last one pauses (a see-through overlay such as the TV's system panel or the
+     * Assistant, Home, another app, the screen saver, the TV off), and also for a moment during a
+     * move inside VB TV or a turn of the screen, between one screen's onPause and the next one's
+     * onResume. A poll that must run only while an activity is resumed checks this before each
+     * request. Main thread.
+     */
+    val inFront: Boolean get() = resumed > 0
+
+    /**
+     * [l] hears `true` when a VB TV screen resumes with none resumed before, and `false` once none
+     * has been resumed for [FRONT_GRACE_MS], so a move inside VB TV or a turn of the screen doesn't
+     * stop and start the work it drives. On the main thread. It is told `true` at once when VB TV
+     * is in front already.
+     */
+    fun addFrontListener(l: (Boolean) -> Unit) {
+        if (frontListeners.addIfAbsent(l) && toldFront) main.post { if (toldFront && l in frontListeners) l(true) }
+    }
+
+    fun removeFrontListener(l: (Boolean) -> Unit) { frontListeners.remove(l) }
+
+    private fun tellFront(now: Boolean) {
+        if (now == toldFront) return
+        toldFront = now
+        frontListeners.forEach { runCatching { it(now) } }
+    }
+
     /** For tests: no screen counted, none registered, no listener. */
     internal fun resetScreens() {
         started = 0
         told = false
+        resumed = 0
+        toldFront = false
+        main.removeCallbacks(leftFront)
         screens.clear()
         screenListeners.clear()
+        frontListeners.clear()
     }
 
     private fun checkIdle() {
@@ -279,20 +341,25 @@ object TvSession {
                 val ch = area.link.changes(since, privateSince, open = true)
                 if (!area.open) return
                 if (ch.locked) { lockPrivate(PrivateArea.STOPPED, tellPhone = false); return }
+                // Each rev moves on only once its read worked: a failed one (a 503 while the phone
+                // is busy) is asked for again on the next loop, instead of waiting for more news.
+                var publicFailed = false
                 if (ch.rev != since) {
-                    since = ch.rev
-                    runCatching { refresh() }
+                    if (runCatching { refresh() }.isSuccess) since = ch.rev else publicFailed = true
                 }
                 if (ch.privateRev != privateSince) {
-                    privateSince = ch.privateRev
-                    // The phone's news, not the owner's doing: a background read.
+                    // The phone's news, not the owner's doing: a background read. A PhoneError goes
+                    // to the catch below, which waits and asks again.
                     refreshPrivate(background = true)
+                    privateSince = ch.privateRev
                     if (area.open) main.post { screens.forEach { s -> runCatching { s.privateChanged() } } }
                 }
+                // The next /changes answers at once while the public rev differs: don't spin on it.
+                if (publicFailed) Thread.sleep(busyMs)
             } catch (e: PhoneLink.PhoneError) {
                 if (!area.open) return
                 if (e.status == 404 || e.status == 401) { lockPrivate(PrivateArea.STOPPED, tellPhone = false); return }
-                runCatching { Thread.sleep(BUSY_MS) }
+                runCatching { Thread.sleep(busyMs) }
             } catch (e: IOException) {
                 // The phone can't be reached: nothing private stays on the TV meanwhile.
                 if (area.open) lockPrivate(PrivateArea.STOPPED)
@@ -308,7 +375,10 @@ object TvSession {
     }
 
     private const val IDLE_TICK_MS = 1000L
-    private const val BUSY_MS = 5000L
+    /** How long to wait after the phone was too busy to answer a read. Tests shorten it. */
+    @Volatile internal var busyMs = 5000L
+    /** How long after the last VB TV screen pauses the front listeners hear `false`. */
+    internal const val FRONT_GRACE_MS = 1000L
     /** How often the private library is read on a phone that doesn't offer `changes`. Tests shorten it. */
     @Volatile internal var pollMs = 30_000L
 }

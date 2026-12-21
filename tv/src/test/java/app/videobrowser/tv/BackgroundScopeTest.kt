@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
  * 🌙 Background work never keeps a private scope open (docs/ROADMAP-5.md §1.9): the private
  * requests the owner didn't ask for carry `X-VB-Bg: 1`, the phone doesn't count them as use, and
  * the TV's own idle timer counts only keys and watched playback. Also the pieces later lanes build
- * on: [PhoneLink.request] and [TvSession.onScreen].
+ * on: [PhoneLink.request], [TvSession.onScreen] and [TvSession.inFront]. A read the phone was too
+ * busy for is asked for again, not dropped until more news.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
@@ -316,6 +317,99 @@ class BackgroundScopeTest {
         assertFalse(TvSession.onScreen)
         assertEquals(listOf(true, false), heard)
         ctl.destroy()
+    }
+
+    @Test fun inFrontFollowsResumedScreensNotStartedOnes() {
+        val heard = mutableListOf<Boolean>()
+        val l: (Boolean) -> Unit = { heard += it }
+        TvSession.addFrontListener(l)
+        assertFalse(TvSession.inFront)
+        TvSession.screenStarted()
+        TvSession.screenResumed()
+        assertTrue(TvSession.inFront)
+        assertEquals(listOf(true), heard)
+
+        // A see-through overlay (the TV's system panel, the Assistant): paused, still started.
+        TvSession.screenPaused()
+        assertTrue("still started", TvSession.onScreen)
+        assertFalse("not in front", TvSession.inFront)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TvSession.FRONT_GRACE_MS))
+        assertEquals(listOf(true, false), heard)
+        TvSession.screenResumed()
+        assertEquals(listOf(true, false, true), heard)
+
+        // A move inside VB TV: this screen pauses, the next resumes, then this one stops.
+        TvSession.screenPaused()
+        idle()
+        TvSession.screenStarted()
+        TvSession.screenResumed()
+        TvSession.screenStopped(false)
+        // A turn of the screen: paused, stopped, started and resumed again.
+        TvSession.screenPaused()
+        TvSession.screenStopped(true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TvSession.FRONT_GRACE_MS / 2))
+        TvSession.screenStarted()
+        TvSession.screenResumed()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TvSession.FRONT_GRACE_MS * 2))
+        assertEquals("neither stops the work", listOf(true, false, true), heard)
+
+        // A listener added while VB TV is in front hears so at once.
+        val late = mutableListOf<Boolean>()
+        TvSession.addFrontListener { late += it }
+        idle()
+        assertEquals(listOf(true), late)
+        TvSession.removeFrontListener(l)
+        TvSession.screenPaused()
+        TvSession.screenStopped(false)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(TvSession.FRONT_GRACE_MS))
+        assertFalse(TvSession.inFront)
+        assertEquals(listOf(true, false, true), heard)
+        assertEquals(listOf(true, false), late)
+    }
+
+    /** The phone answers 503 (busy, Retry-After 5) to the first read that [what] matches. */
+    private fun busyOnce(p: M3Phone, what: (FakePhone.Request) -> Boolean): java.util.concurrent.atomic.AtomicBoolean {
+        val done = java.util.concurrent.atomic.AtomicBoolean()
+        p.first = { r ->
+            if (what(r) && done.compareAndSet(false, true))
+                FakePhone.Response(503, """{"error":{"code":"busy","message":"Busy"}}""".toByteArray(), mapOf("Content-Type" to "application/json", "Retry-After" to "5"))
+            else null
+        }
+        return done
+    }
+
+    @Test fun aPrivateReadThePhoneWasTooBusyForIsAskedAgain(): Unit = M3Phone().use { p ->
+        val was = TvSession.busyMs
+        TvSession.busyMs = 50
+        try {
+            val area = open(p, phoneIdleMs = 600_000, tvIdleMs = 600_000)
+            waitFor("the first private library") { area.library?.rev == "privR1" }
+            val busy = busyOnce(p) { it.path == "/v1/library?area=private" }
+            p.privateLib = M3Phone.PRIVATE_LIB.replace("privR1", "privR2")
+            waitFor("the busy answer") { busy.get() }
+            waitFor("the new private library, on a later loop", 5_000) { area.library?.rev == "privR2" }
+            assertTrue(area.open)
+        } finally {
+            TvSession.busyMs = was
+        }
+    }
+
+    @Test fun aPublicReadThePhoneWasTooBusyForIsAskedAgain(): Unit = M3Phone().use { p ->
+        val was = TvSession.busyMs
+        TvSession.busyMs = 50
+        try {
+            val busy = busyOnce(p) { it.path == "/v1/library?area=public" }
+            val area = open(p, phoneIdleMs = 600_000, tvIdleMs = 600_000)
+            waitFor("the busy answer") { busy.get() }
+            waitFor("the public library, on a later loop", 5_000) { TvSession.library?.rev == "pubR1" }
+            p.publicLib = M3Phone.PUBLIC_LIB.replace("pubR1", "pubR2")
+            busy.set(false)
+            waitFor("the second busy answer") { busy.get() }
+            waitFor("the new public library, on a later loop", 5_000) { TvSession.library?.rev == "pubR2" }
+            assertTrue(area.open)
+        } finally {
+            TvSession.busyMs = was
+        }
     }
 
     @Test fun backgroundReadsAreNotTheOwnersUse(): Unit = M3Phone().use { p ->
