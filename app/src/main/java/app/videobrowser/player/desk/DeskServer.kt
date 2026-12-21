@@ -359,14 +359,21 @@ class DeskServer(
      * offers and challenges) that is no longer paired: what they kept for it goes. The forget
      * listener only has the fingerprint, and the device is gone from [pairing] by then, so the
      * ids are worked out the other way round: what's kept for an id no paired device has.
+     *
+     * What's kept is read before who's paired: a device pairing (on a connection thread) meanwhile
+     * and getting a first event or offer is then either in the paired list or not yet among
+     * what's kept, never taken for a forgotten one.
      */
     private fun forgetGone() {
+        val held = routes.mapNotNull { it as? DeskPerDevice }
+            .associateWith { r -> runCatching { r.deviceIds().toSet() }.getOrDefault(emptySet()) }
+        forgetBetween?.invoke()
         val paired = runCatching { pairing.devices().mapTo(HashSet()) { it.id } }.getOrNull() ?: return
-        for (r in routes) {
-            val held = r as? DeskPerDevice ?: continue
-            runCatching { held.deviceIds().filter { it !in paired }.forEach { id -> runCatching { held.forgotten(id) } } }
-        }
+        for ((r, ids) in held) ids.filter { it !in paired }.forEach { id -> runCatching { r.forgotten(id) } }
     }
+
+    /** Tests only: runs in [forgetGone] between its two reads. */
+    @Volatile internal var forgetBetween: (() -> Unit)? = null
 
     /** A PC forgotten: its connections close and its TLS sessions end at once. */
     private fun dropDevice(fp: String) {

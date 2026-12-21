@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 /**
  * 📤 DeskApp holds the public ops queue (ROADMAP-5 §1.2): made when the phone opens, sent as
  * batches come due, kept sealed on disk across a quit, the same queue across a new client for
- * the same phone, and wiped (memory and disk) when the phone is forgotten. It also holds the
+ * the same phone, and wiped (memory and disk) when the phone is forgotten or a new key is made. It also holds the
  * [Background] and has it follow the phone (forgetting the phone forgets its home network).
  */
 class DeskAppOpsTest {
@@ -151,5 +151,42 @@ class DeskAppOpsTest {
         waitFor("forgotten") { a.phone == null }
         assertFalse("its home network went with it", finder.recorded(p))
         assertNull(bg.mailbox)
+    }
+
+    @Test fun `a new key wipes the queue, in memory and on disk, and the background lets the phone go`() {
+        val homeNet = NetworkId("aa:bb:cc:dd:ee:01", "192.168.1.0/24", "192.168.1.10", 24)
+        val home = HomeNetwork(tmp.newFolder().toPath(), Sealer.Plain)
+        val finder = Finder({ _, _ -> false }, { homeNet }, home, allowed = { true })
+        val bg = Background(finder, autoPoll = false)
+        val a = started()
+        a.useBackground(bg)
+        val p = pairNow(a)
+        waitFor("queue") { a.ops != null && a.client != null }
+        bg.reached(p)
+        bg.tick()
+        assertNotNull(bg.mailbox)
+        model.busy = true
+        val q = onMain { a.ops }!!
+        q.add(Ops.markAdd(mid, 5500))
+        waitFor("on disk") { Files.exists(pending) }
+        val oldId = onMain { a.identity }!!
+        a.newKey()
+        waitFor("a new key") { a.identity != null && a.identity !== oldId }
+        assertNull(onMain { a.ops })
+        assertNull(onMain { a.phone })
+        assertEquals(0, q.waiting)
+        assertEquals(0, onMain { a.opsWaiting })
+        assertFalse("file gone", Files.exists(pending))
+        assertNull("the background has no phone", bg.mailbox)
+        assertFalse("its home network went with it", finder.recorded(p))
+        // The same phone paired again under the new key: nothing queued for the old pairing goes to it.
+        model.busy = false
+        val applied = model.applied
+        pairNow(a)
+        waitFor("queue again") { a.ops != null }
+        assertEquals(0, onMain { a.ops }!!.waiting)
+        Thread.sleep(400)
+        assertEquals(applied, model.applied)
+        assertFalse(5500L in model.pub.videos[mid]!!.marks)
     }
 }
