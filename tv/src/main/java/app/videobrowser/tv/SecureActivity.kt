@@ -26,6 +26,16 @@ abstract class SecureActivity : Activity() {
         TvSession.screenStarted()
     }
 
+    override fun onResume() {
+        super.onResume()
+        TvSession.screenResumed()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        TvSession.screenPaused()
+    }
+
     override fun onStop() {
         super.onStop()
         TvSession.screenStopped(isChangingConfigurations)

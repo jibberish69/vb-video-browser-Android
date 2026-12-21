@@ -245,18 +245,29 @@ TBSCertificate ::= SEQUENCE {
 - **Foreground service:** `DeskService` runs while the server is on. Its notification says
   "VB Player is open to your PCs on Wi-Fi" and has a Stop button. WifiLock and the partial wake
   lock are held only while a paired PC has a connection open.
+- **The store window (ROADMAP-5 §1.6.3):** a night job or a transfer the owner started may run
+  the same server in `Mode.STORE_ONLY` (§8.7) while Desktop access is off, through one
+  `DeskServerHolder`, so there is only ever one server and one port. While Desktop access is off,
+  a store window's or transfer's own server stops at once when its Wi-Fi is lost or the phone
+  becomes a hotspot or tethered.
 
 ### 4.3 HTTP framing
 
 - The request line plus headers can be at most 16 KiB, with at most 100 header lines and at most
   8 KiB per line, as in Bridge. Over that: close the connection.
 - Methods are GET, HEAD and POST only. Anything else gets 405.
-- The only request bodies in v1 are those of `POST /v1/pair`, `POST /v1/unlock` and
-  `POST /v1/lock` (M3; `/lock`'s may be empty). Any other request that comes with a body
-  (`Content-Length` other than 0, or `Transfer-Encoding`) is answered and the connection closed.
-  - `Content-Length` is required (411 without it), and `Transfer-Encoding` gets 400.
-  - At most 4 KiB (413 over that).
-  - `Content-Type: application/json`.
+- The server's own routes with a body are `POST /v1/pair`, `POST /v1/unlock` and
+  `POST /v1/lock` (M3; `/lock`'s may be empty): at most 4 KiB, `Content-Type: application/json`.
+- The routes after M3 (§8.15 on, `desk/DeskRoutes.kt`) each declare a `bodyCap`; a route takes a
+  body only if it is over 0. For every request (ROADMAP-5 §1.1):
+  - `Transfer-Encoding` gets 400, and a body on GET or HEAD gets 400.
+  - Any other method needs `Content-Length` (411 without it, 400 when it isn't a number).
+  - Over the route's cap: 413 and the connection closed, unless the route answers otherwise from
+    the headers alone (no body byte is read first).
+  - A body the route leaves unread closes the connection after its answer, so it is never taken
+    for the next request.
+  - A route with a cap over 4 KiB reads its body as a stream, never into one array (`/ops` 256 KiB,
+    `/put` 8 MiB; ROADMAP-5 says why). `DeskCall.readBody` is for bodies of 4 KiB at most.
 - Every response has `Content-Length`. Responses are never chunked in v1.
 - The path is matched exactly after percent-decoding, and case-sensitive. A trailing slash, `//`,
   `.` or `..` makes it 404.
@@ -463,6 +474,15 @@ counts. The M3 ones are `wrong_pin` "Wrong PIN", `not_confirmed` "Not confirmed"
 | 204 | *(no body)* | `POST /v1/lock`, always (M3) |
 | 429 | `rate_limited` | With `Retry-After: <seconds>` |
 | 503 | `busy` | The store is not loaded yet, or a cap was reached. With `Retry-After` |
+| 409 | `conflict` | "Changed on the phone": `/ops` when an op's `expect` no longer holds; `/stored` hash mismatch; `/put` reader gone (§8.15 to §8.18) |
+| 422 | `op_failed` | "Not applied": an `/ops` op check failed (§8.15) |
+| 409 | `no_vault_key` | "No vault key": `/filekey` under REAL or DECOY when the phone has no `K` (§9) |
+| 409 | `not_store` | "Not the store PC": a `backup/*` or `offload/*` route from a paired PC that isn't the store PC |
+| 507 | `phone_full` | "Not enough space": a restore or bring-back that wouldn't fit on the phone |
+| 500 | `internal` | "Not all made": an `/ops` batch where a setter failed after some ops were made (§8.15) |
+
+Every `code` has exactly one message (`DeskServer.MESSAGES`, through `DeskCall.error`); `internal`
+is still built by `DeskOps` itself and belongs in that table.
 
 ### 8.3 `GET /v1/hello`
 
@@ -485,6 +505,13 @@ Not paired: only `{"api":1,"phone":{"name":…,"fp":…},"paired":false,"feature
 a scope is open, or how many videos there are. An M3 phone sends
 `"features":["library","media","thumb","changes","private"]` to every paired device, whatever its
 PIN state.
+
+After M3, `features` is that list plus each registered route's feature (`DeskRoutes.all`), once
+each, in registry order, the same for every paired device whatever its PIN state, scope or role.
+With ROADMAP-5 wave 1 it is
+`["library","media","thumb","changes","private","ops","events","put","sealed"]`. A client MUST
+check for a feature before using its routes, and say "Update VB Player on your phone" when it is
+missing.
 
 ### 8.4 `GET /v1/library?area=public`
 
@@ -656,8 +683,12 @@ can read the kind of a PENDING scope.
 | `confirm(token): Boolean` | PENDING → REAL or DECOY, as classified. False when the token is unknown or its 60 s window has passed. |
 | `deny(token)` | PENDING → NONE. |
 | `touch(fp)` | `lastUsed = now`, only when REAL or DECOY. |
+| `touch(fp, background)` | `touch(fp)` unless `background` (a request with `X-VB-Bg: 1`, below). |
 | `end(fp, why)` / `endAll(why)` | → NONE. |
-| `listeners: (fp, epoch, why) -> Unit` | Told on every end. The server cuts streams and wakes `/changes` waiters. |
+| `listeners: (fp, epoch, why) -> Unit` | Told on every end. The server cuts streams and wakes `/changes` waiters. Its `epoch` is the new one. |
+| `endedListeners: (fp, endedEpoch, why) -> Unit` | Told on every end with the epoch that **ended**, so routes drop only what was bound to it. |
+| `epochOf(fp, deviceId)`, `isOpen(fp, epoch)`, `isReal(fp, epoch)` | The current epoch; whether that epoch is still open (REAL or DECOY), or REAL. |
+| `ScopeBound<K, V>` | Data kept per epoch: dropped when its epoch ends, and never stored for an epoch already closed. |
 
 **Expiry**, checked on every `state` call and by a sweep every 15 s on the server's scheduler:
 
@@ -669,9 +700,27 @@ can read the kind of a PENDING scope.
   the device is.
 - **PENDING:** 60 s after `begin` (`DeskMath.CONFIRM_MS = 60_000`), → NONE as if denied.
 
-**What counts as use** (`touch`): a `200` or `304` for `library?area=private`, and each private
-`/media` or `/thumb` served. While a private stream runs, `touch` is called at most every 10 s.
-`/changes`, `/hello`, public routes and `/lock` never touch.
+**What counts as use** (`touch`): a `200` or `304` for `library?area=private`, each private
+`/media` or `/thumb` served, and a private `/ops` batch (§8.15). While a private stream runs,
+`touch` is called at most every 10 s. `/changes`, `/events`, `/hello`, public routes and `/lock`
+never touch.
+
+**Background requests never touch** (ROADMAP-5 §1.9). A request with the header `X-VB-Bg: 1`
+(exactly `1`, `DeskScopes.BG_HEADER`) is work the owner isn't watching: private indexing, a
+private render, a filmstrip read ahead, a library read again because `/changes` said so. It is
+served as usual but never counts as use, so background work can't keep a scope open; the scope
+still ends at `idleMs` unless the owner is really using the device. Clients send it on every such
+request and never on the owner's own (VB Desk's `PrivateClient` with `background = true`, VB TV's
+`refreshPrivate(background = true)`, §8.13).
+
+**The store window** (`DeskServer.Mode.STORE_ONLY`, ROADMAP-5 §1.6.3): a server the phone runs for
+a night job or a transfer while Desktop access is off serves only `hello` and the routes marked
+`storeOnly` (`events`, `put`, `sealed`, `stored`, `verify`, and later `backup/*` and `offload/*`),
+and only to the store PC. Every other device gets exactly the answers of an unpaired stranger
+(unpaired `hello`, `401 not_paired`, the same rate limits); the store PC gets `404 not_found` for
+everything else. Switching to it ends every scope, drops every other connection and clears the
+caches. Desktop access turned on during a window takes over the same server and socket in
+`Mode.FULL`.
 
 **End reasons** (`why`, internal only; the device just sees `locked:true`): `IDLE`, `CAP`,
 `CLIENT` (`POST /v1/lock`), `PHONE_LOCK`, `SCREEN_OFF`, `PIN_CHANGED`, `UNPAIRED`, `STOPPED`,
@@ -1188,6 +1237,16 @@ The existing functions keep their signatures and **delegate**:
     memory, as the PIN pad does, so no text input session starts and nothing typed reaches an IME
     (whose dictionary learns words on disk), text suggestions or the clipboard.
   - VB Desk pairs with `"kind":"pc"` (§8.12.5).
+  - Requests nobody watches (private indexing, a private render, a filmstrip read ahead) go
+    through `PrivateClient` with `background = true` and carry `X-VB-Bg: 1`. The PC's own idle
+    timer counts only the owner's input and private playback on a window that isn't minimized,
+    never background requests, so background work never keeps the scope open (ROADMAP-5 §1.9).
+  - Tools that need a URL for private media (ffmpeg) get it from the scope's own opaque
+    `LoopbackProxy` (`PrivateArea.links()`): `http://127.0.0.1:<port>/<token>/~<random id>`, never
+    a mid, read with `X-VB-Bg: 1`, closed by the wipe. The private player still never uses a link.
+  - Whatever later features keep about private videos lives in a `PrivateMirror` slot and is
+    wiped with it. The Lock button and Ctrl+L (the owner's lock) give slots with queued work up to
+    2 s to send it first; no other lock does.
 - **`CaptureGuard`:**
   - `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE = 0x11)`, through a small JNA interface
     on `user32`, on every top-level window, **before** the first private frame or name is drawn.
@@ -1230,7 +1289,11 @@ The existing functions keep their signatures and **delegate**:
 - **Idle in step with the phone:** keys and private playback reset the TV's timer, but the phone
   counts only private library, `/thumb` and `/media` requests. When the TV is in use but the phone
   hasn't been asked for anything for half of `idleMs` (every picture was in memory), the TV sends
-  a `library?area=private` with `If-None-Match` (a 304), as the PC does.
+  a `library?area=private` with `If-None-Match` (a 304), as the PC does. Private requests the
+  owner didn't ask for (the private library read again after `/changes` reports a new
+  `privateRev`, the older-phone 30 s poll, the check after a 404 on a private `/media` or
+  `/thumb`) carry `X-VB-Bg: 1`, so the phone never counts them as use. The keepalive 304 does not
+  carry it.
 - **Private pictures** are blanked on lock wherever they are: the private `Thumbs` keeps every
   picture its LRU lets go of until it is blanked, at the wipe or once more than 24 MB of them pile
   up and no tile shows it. A picture decoded while the lock runs is blanked, never cached.
@@ -1366,15 +1429,183 @@ The existing functions keep their signatures and **delegate**:
   playback and lock leave `filesDir`, `cacheDir`, `noBackupFilesDir` and the databases as they were.
 - `FakePhone` gains the M3 routes (`M3Phone`).
 
+### 8.15 `POST /v1/ops` (M4, feature `ops`)
+
+Two-way metadata: VB Desk changes clips, marks, removals, favourites, tags and playlists on the
+phone. The full design, with its reasons, is ROADMAP-5 §1.2; this is the contract as built
+(`desk/DeskOps.kt`, `data/StoreOps.kt`, `desk/DeskOpIds.kt`). Body cap: 256 KiB, read as a stream
+(a keyboard session sends many small batches; a playlist of 2,000 entries fits).
+
+```
+POST /v1/ops
+{"v":1,"area":"public",
+ "ops":[{"id":"q3Jk0x8mW1u2Yt5bVv7cAa","op":"clip.add","mid":"…","start":1000,"end":5000},
+        {"id":"Vb81…","op":"clip.set","mid":"…","clipId":"a1b2c3d4","expect":{"start":20000,"end":26000},"end":26400}]}
+```
+
+- `v` is 1. `area` is `public` or `private`. `id` is a client-made op id: 16 random bytes,
+  `b64u`, 22 characters. 1 to 500 ops per batch.
+- Ops: `clip.add`, `clip.set`, `clip.delete`, `mark.add`, `mark.delete`, `removal.add`,
+  `removal.delete`, `video.set`, `playlist.add`, `playlist.set`, `playlist.delete` (fields as in
+  ROADMAP-5 §1.2). `edit.save` is reserved (M5).
+- **No global `baseRev`.** `clip.set` and `clip.delete` carry `expect` (the clip's `start` and
+  `end` plus each field the op sets, as last read); `playlist.set` and `playlist.delete` carry
+  `expect: {"updated": <ms>}`. The other ops are deltas. `clip.set` checks only the fields it
+  sets.
+- `playlist.set`'s `mids` is the full new list of the videos the device can see; videos it can't
+  see (in a hidden folder, say) stay.
+
+**What the phone does**, in this order:
+
+1. Not paired: 401. Body rules (§4.3). A bad batch (bad JSON, duplicate keys, `v` other than 1, an
+   empty `ops`, a bad or repeated op id): `400 bad_request`. Store not loaded: `503 busy`.
+2. `area=private` and the scope is not REAL or DECOY: `404 not_found`, byte-identical to an unknown
+   route.
+3. **Replay:** entries per (device, area, scope epoch), the last 2,000 op ids for 24 h, kept only
+   for batches that were made; a private scope's entries go when it ends. Every id known: `200`
+   with the stored answer. Some known: `400 bad_request`.
+4. The batch runs on the main thread inside `Store.batch`; the desk thread waits at most 2 s, then
+   `503 busy` and nothing is made. A private batch whose scope ends while it waits makes nothing
+   and gets the unknown-route 404.
+5. **Checks**, against the Store as the earlier ops of the batch leave it: a mid not in the
+   device's map for the area, or a playlist not in the area: per-op `not_found`. A bad value (an
+   unknown op name, a field of the wrong type, end ≤ start, a clip shorter than 0.2 s, more than 8
+   tags, a name over 200 characters): per-op `invalid`. A time past the video's known length is
+   never refused. Any failure: nothing is made,
+   `422 {"error":{"code":"op_failed","message":"Not applied"},"failed":<index>,"opCode":"not_found"|"invalid"}`.
+6. **Expects:** any target changed (or a clip gone, for `clip.set` and `clip.delete`): nothing is
+   made, `409 {"error":{"code":"conflict","message":"Changed on the phone"},"conflicts":[<op ids>]}`.
+7. Made: `200 {"rev":"…","results":[{"id":…,"clipId":…},…]}`; `rev` (the area's new library rev)
+   is left out when the phone can't give it cheaply, and the client then revalidates the library.
+   A setter that failed after some ops were made: `500 {"error":{"code":"internal","message":"Not all made"}}`,
+   what was made is kept, and the same batch sent again is a 400 (some ids known), so the client
+   drops it and reads the library again.
+
+Under DECOY every op that names something fails as in an empty REAL area, so DECOY and REAL-empty
+give the same bytes. A private batch counts as use unless it carries `X-VB-Bg: 1` (§8.7). Op ids,
+results and values are never logged.
+
+**Client (VB Desk, `OpsQueue`):** batches after 250 ms of quiet or at 20 ops. 409: read the area
+again and rebase only the conflicting ops in order (new op ids, new `expect`), at most 3 times per
+op, then drop it with "1 change couldn't be made: …". 400, 413, 422: drop the batch. A private
+404: wipe. I/O errors, 401, 429, 5xx: resend the same ids with backoff from 1 s to 30 s. Public
+ops waiting are kept in `pending-ops.json` (sealed with DPAPI as `pending-ops.json.dpapi`; nothing
+is written when the sealer is unavailable); private ones are memory only.
+
+### 8.16 `GET /v1/events?run=<run>&after=<seq>` (feature `events`)
+
+The mailbox (ROADMAP-5 §1.3, `desk/DeskEvents.kt`): the phone stays the only server, and a device
+keeps one long poll open to hear what the phone wants of it.
+
+```
+200 {"run":"k2V9xQe1aYc","events":[{"seq":42,"type":"fetch","at":1765800000100,"body":{…}}],"next":42}
+```
+
+- `run`: 8 random bytes, `b64u`, per mailbox. A client that sends another `run` (or none) gets
+  every queued event and the current `run`, and starts its `after` again. `seq` is per device.
+- `after`: the last `seq` the client handled; those events are dropped. Anything but digits: 400.
+  `next` is the last `seq` returned, else `after` (0 after a new `run`).
+- Answers at once when there is something after `after`, else waits at most 25 s and answers
+  `"events":[]`. One wait per device: a second releases the first with an empty answer.
+- At most 256 events per device; over that the oldest non-sticky one goes (and a new one is
+  refused when all are sticky). Lifetimes are per type (`fetch` and `verify` 60 s, default
+  120 s); an event with a key replaces the earlier one of that key.
+- **Public** events name only public things. **Private** ones are queued only while the device's
+  scope is REAL and all go the moment it ends, so NONE, PENDING and DECOY see what REAL-empty
+  sees. **Sealed** ones need no scope and carry only `reqId`, `fileId`, `start`, `end`, `store`,
+  `nonce` and `ranges`, never a mid or a name; a client MUST NOT show or log them.
+- A device is online while its wait is open, or for 30 s after. Reading the mailbox never touches
+  a scope. Served in `STORE_ONLY` too.
+- **Client (VB Desk, `Mailbox`):** a background request (`X-VB-Bg: 1`, 40 s timeout, its own
+  connection); events are handed over in `seq` order to the owner of each type. A 404 means an
+  older phone: poll again every 300 s. Failures back off from 2 s to 60 s.
+
+### 8.17 `POST /v1/put/{reqId}` (feature `put`)
+
+Bytes from the PC to the phone (ROADMAP-5 §1.4, `desk/DeskUpload.kt`): the phone queues a `fetch`
+event (`{"reqId","fileId","start","end","store"}`, `end` inclusive, at most 8 MiB asked at once)
+and the PC answers by posting the bytes.
+
+```
+POST /v1/put/cX8…
+Content-Length: 8388608
+X-VB-Total: 734003200
+```
+
+- `reqId`: 16 random bytes, `b64u`, for that device only, once, for 60 s until the first body
+  byte. Checked from the headers alone: unknown, expired, used or another device's is
+  `404 not_found` and the connection is closed unread.
+- The body is exactly `end - start + 1` bytes, or fewer only when the file ends sooner, then
+  ending exactly at `X-VB-Total`. Longer: 413; any other length: 400; closed either way.
+- The body is streamed to the phone's waiting reader (TCP backpressure). All taken: `204`. The
+  reader gave up or is gone, or none was waiting: `409 conflict`.
+- A PC that can't send posts `Content-Length: 0` with `X-VB-Error: missing` or `io`: `204`, and
+  that fetch fails.
+- A private fetch lives only while its REAL scope does: when it ends the event goes, the reader is
+  let go and the `reqId` gets 404.
+- Body cap: 8 MiB, read as a stream. Served in `STORE_ONLY` too.
+
+### 8.18 `GET /v1/sealed/{id}`, `POST /v1/stored`, `POST /v1/verify/{reqId}` (feature `sealed`)
+
+Sending whole files to the store PC and checking its copy (ROADMAP-5 §1.5, `desk/DeskSealed.kt`,
+`transfer/`). All three are served in `STORE_ONLY` too.
+
+- **`GET | HEAD /v1/sealed/{id}?store=backup|offload`:** a 256 MiB segment or a sealed records
+  file, built on the fly from `VaultCrypto` chunks and padding. A bad or missing `store`: 400. An
+  id the phone didn't hand to **this** device in a plan: `404 not_found`. `Range` only as
+  `bytes=<n·1 MiB>-`, no further than the slices the phone recorded as sent, else `416` (the PC
+  then pulls from 0). A segment whose own record on the phone is damaged: 404, and the phone marks
+  it `changed` (it gets a new id). A source that changes mid-stream ends the stream early with
+  the bytes already sent and closes the connection; it is marked `changed`.
+- **`POST /v1/stored`** (body cap 4 KiB): `{"store","fileId","size","sha256"}`, where `sha256` is
+  the whole-file `listHash` the PC computed after reading the file back from its disk. Compared
+  with what was sent in constant time: `200 {"ok":true}`, else `409 conflict` (the PC deletes it
+  and pulls again, at most 3 times, then the file fails `failed`). `{"error":"pc_full"}` or
+  `{"error":"failed"}` instead of a hash: `204`.
+- **`POST /v1/verify/{reqId}`** (body cap 4 KiB): the PC's answer to a sealed `verify` event
+  `{"reqId","fileId","store","nonce","ranges":[[a,b],…]}`:
+  `{"sha256":"<listHash, read again>","ranges":["<SHA-256(nonce||bytes) hex>",…]}`. The `reqId`
+  is checked before the body: unknown, used, expired or another device's is 404, closed. A
+  malformed body: 400, and the `reqId` is used up. A wrong hash: `409 conflict` (reason
+  `challenge`). All right: `204`, verified. For an offloaded file the phone has no plaintext, so it
+  pulls the challenged slices back through `fetch`/`put` and checks them against the slice hashes
+  it recorded when it sent them; a PC that doesn't answer that pull fails `unreachable` (ask again
+  later), never `mismatch`.
+- A file counts as stored and checked only when `/stored` matched, the challenge passed, and it
+  isn't marked `changed`.
+- One `fileId` always seals one plaintext (ROADMAP-5 §1.5.1): the phone records each 1 MiB
+  plaintext chunk's hash, the meta hash and each sent slice's hash in an append-only log under
+  `noBackupFilesDir`, named and sealed with keys taken from `Dk`; any later seal that finds a
+  different chunk stops before sending it and the file gets a new `fileId`.
+- **PC side (`store/BlobStore.kt`, `BlobLink`):** writes go to `.part`, then `force(true)`, an
+  atomic rename and a read-back hash; resume is on the 1 MiB grid, and a 416 starts the pull again
+  from 0. The store folder is locked by `.vbdesk-lock`, refused inside OneDrive, Dropbox, Google
+  Drive or iCloud folders, and needs 2 GiB free plus what is left of the file.
+
+### 8.19 VB Desk in the background
+
+ROADMAP-5 §1.7 (`desk/.../background/`). Background requests carry `X-VB-Bg: 1` (§8.7).
+
+- VB Desk sends nothing away from home. Home is the gateway's MAC plus the IPv4 subnet, kept only
+  as `home-network.json(.dpapi)`; with no home recorded, the background sends nothing either.
+  Hidden in the tray, every request follows that rule; with the window shown, the phone's answer
+  records the network as home.
+- The finder probes the phone's last address every 60 s; after 10 minutes of failures it sweeps the
+  home /24 (private addresses only, 16 at a time, 1 s timeouts), accepting only the paired
+  fingerprint in the TLS handshake. VB Desk never listens on a socket.
+- "Keep running in the tray" and "Start with Windows" (both off by default) are kept in
+  `background.json`. Start with Windows writes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `VB Desk` =
+  `"<exe>" --background`; `--background` starts hidden in the tray.
+
 ## 9. Routes kept for later milestones
 
 None of these exist in M1 to M3. Such a phone answers each with 404 `not_found` (the paths are not
-routed), and `features` does not list them. Each one keeps every rule of §8, and private writes
+routed), and `features` does not list them. `/v1/ops` (M4) is now built (§8.15), as are the
+mailbox, `put` and `sealed` routes of ROADMAP-5 wave 1 (§8.16 to §8.18). Each one keeps every rule of §8, and private writes
 are allowed only in a REAL scope (§8.7).
 
-- **`POST /v1/ops`** (M4): a batch `{"baseRev":…,"ops":[…]}` for clips, marks, removals and
-  playlists, applied through Store APIs. `409 conflict` when `baseRev` is stale. Edits arrive
-  through `trySaveEdit` (M5), and `SaveEditResult.Rejected` reasons come back.
+- **`POST /v1/ops`** (M4): built; see §8.15. It has no global `baseRev`: each op carries its own
+  `expect`. Edits through `trySaveEdit` (`edit.save`, M5) stay reserved.
 - **`/v1/jobs`** (M6): renders on the phone, through an adapter over `Exports.start`,
   `startFile`, `startGrid` and `addListener`. A private job is cancelled when its scope ends.
   Public results can be downloaded as MP4, and private ones only as sealed `.vbv`.
@@ -1475,6 +1706,6 @@ are allowed only in a REAL scope (§8.7).
   - VB TV: the PIN pad, lock on stop, leave and screen off, and the private screens under
     `FLAG_SECURE`.
   - The §8.14 tests, including DECOY parity and the phone's own behaviour being unchanged.
-- **M4 to M8:** writes through `/ops` with baseRev, phone renders through `/jobs`, PC renders with
+- **M4 to M8:** writes through `/ops` with an `expect` per op (built, §8.15), phone renders through `/jobs`, PC renders with
   sealed `.vbv` through `/filekey`, and `/catalog`. Each keeps every rule above, and private
   writes are allowed only in a REAL scope.

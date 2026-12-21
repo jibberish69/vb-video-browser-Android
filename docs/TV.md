@@ -141,6 +141,12 @@ count toward the same wait as wrong PINs typed on the phone.
   forgetting the TV, or turning Use on a PC off;
 - the TV can't reach the phone any more.
 
+Only what you do counts as use. When the TV reads the private library again by itself (after the
+phone says it changed, the older phones' 30 s check, or a check after a picture or video went
+missing), it marks the request as background work (`X-VB-Bg: 1`, docs/DESK.md §8.7), so the
+phone's lock timer never counts it. The 304 the TV sends to keep the phone in step while you are
+using it is not marked.
+
 On a lock the private players stop and are released, the private screens close, the pictures'
 pixels are blanked, the library is dropped, and the TV tells the phone (unless the phone started
 it). You are back on the public Home.

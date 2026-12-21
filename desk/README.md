@@ -129,3 +129,13 @@ Windows 10 or 11 PC before it is merged.
 
 | Check | Lane |
 |---|---|
+| The tray icon and its menu ("Open VB Desk", "Quit VB Desk"); closing with "Keep running in the tray" on hides to the tray, off quits | 1D |
+| "Start with Windows" on and off: the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `VB Desk`, a moved exe path rewritten, and a start with `--background` staying hidden | 1D |
+| No Windows Firewall prompt (VB Desk opens no listening socket) | 1D |
+| `GetBestRoute` and `GetIpNetTable` through JNA give the right gateway MAC | 1D |
+| After a DHCP address change, the /24 sweep finds the phone and VB Desk moves to it | 1D |
+| Nothing is sent on another network (away from home) | 1D |
+| DPAPI sealing of the identity, `pending-ops.json.dpapi` and `home-network.json.dpapi` | 1D |
+| A store folder under OneDrive is refused | 1D |
+| Windows lock, sleep and session switch end the private scope; `SetWindowDisplayAffinity` blocks screenshots of private screens | 1E |
+| Private playback in a minimized window stops counting as use; Ctrl+L locks the private area | 1E, Z1 |

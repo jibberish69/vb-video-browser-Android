@@ -1,8 +1,12 @@
 package app.videobrowser.player
 
 import app.videobrowser.player.desk.DeskCall
+import app.videobrowser.player.desk.DeskEvents
+import app.videobrowser.player.desk.DeskOps
 import app.videobrowser.player.desk.DeskRoute
 import app.videobrowser.player.desk.DeskRoutes
+import app.videobrowser.player.desk.DeskSealed
+import app.videobrowser.player.desk.DeskUpload
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -67,13 +71,39 @@ class DeskRoutesTest {
         }
     }
 
-    @Test fun theRegistryStartsEmptyAndHelloSaysWhatItAlwaysSaid() {
-        assertTrue("wave 0 adds no route", DeskRoutes.all.isEmpty())
+    @Test fun theRegistryHoldsWaveOnesRoutesAndHelloSaysTheirFeatures() {
+        // Wave 1 (docs/ROADMAP-5.md §14.4): 1A's ops, 1B's events, put and the three sealed routes.
+        assertEquals(listOf(DeskOps.route, DeskEvents.shared, DeskUpload.shared,
+            DeskSealed.shared.sealed, DeskSealed.shared.stored, DeskSealed.shared.verify), DeskRoutes.all)
+        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed"),
+            DeskRoutes.features(DeskRoutes.all))
         val r = rig(null)
         val c = r.conn()
         val hello = c.request("GET", "/v1/hello").json
-        assertEquals(listOf("library", "media", "thumb", "changes", "private"), hello.getJSONArray("features").let { a -> List(a.length()) { a.getString(it) } })
+        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed"),
+            hello.getJSONArray("features").let { a -> List(a.length()) { a.getString(it) } })
         c.close()
+        // A server with no routes still says what M3 always said.
+        val bare = rig(emptyList()).conn()
+        assertEquals(listOf("library", "media", "thumb", "changes", "private"),
+            bare.request("GET", "/v1/hello").json.getJSONArray("features").let { a -> List(a.length()) { a.getString(it) } })
+        bare.close()
+    }
+
+    @Test fun theRegisteredRoutesMatchTheirOwnPathsOnly() {
+        fun owner(m: String, p: String) = DeskRoutes.all.filter { it.matches(m, p) }
+        assertEquals(listOf(DeskOps.route), owner("POST", "/v1/ops"))
+        assertEquals(listOf<DeskRoute>(DeskEvents.shared), owner("GET", "/v1/events"))
+        assertEquals(listOf<DeskRoute>(DeskUpload.shared), owner("POST", "/v1/put/AAAAAAAAAAAAAAAAAAAAAA"))
+        assertEquals(listOf(DeskSealed.shared.stored), owner("POST", "/v1/stored"))
+        assertEquals(listOf(DeskSealed.shared.verify), owner("POST", "/v1/verify/AAAAAAAAAAAAAAAAAAAAAA"))
+        assertEquals(listOf(DeskSealed.shared.sealed), owner("GET", "/v1/sealed/AAAAAAAAAAAAAAAAAAAAAA"))
+        // No two routes claim one request, and none claims the server's own paths.
+        for (p in listOf("/v1/hello", "/v1/pair", "/v1/unlock", "/v1/lock", "/v1/library", "/v1/changes", "/v1/media/x", "/v1/thumb/x"))
+            for (m in listOf("GET", "POST", "HEAD")) assertTrue("$m $p", owner(m, p).isEmpty())
+        // The store window serves the mailbox and the sealed transfers, never ops.
+        assertFalse(DeskOps.route.storeOnly)
+        assertTrue(DeskEvents.shared.storeOnly)
     }
 
     @Test fun featuresFollowTheRegistryOnceEachInItsOrder() {
@@ -210,7 +240,7 @@ class DeskRoutesTest {
     }
 
     @Test fun whatNoRouteMatchesIsAnsweredByteForByteAsBefore() {
-        val before = rig(null)
+        val before = rig(emptyList())
         val after = rig(listOf(Probe("events"), Probe("put", "/v1/put/x", bodyCap = 1000)))
         val requests = listOf(
             Triple("GET", "/v1/nothing", null), Triple("GET", "/v1/events", null), Triple("HEAD", "/v1/nothing", null),

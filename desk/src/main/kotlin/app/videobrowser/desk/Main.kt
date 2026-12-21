@@ -29,6 +29,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -176,19 +182,26 @@ private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp)
     val ui = chrome.ui
     val shown = chrome.shown
     val onClose = chrome.onClose
+    val ws = rememberWindowState(width = 1280.dp, height = 820.dp)
     Window(
         // Quitting: every player is stopped and released, and libVLC let go, before the JVM goes
         // (the private area is wiped and the phone told first). To the tray: only hidden.
         onCloseRequest = onClose,
         visible = shown,
         title = WINDOW_TITLE,
-        state = rememberWindowState(width = 1280.dp, height = 820.dp),
-        // Any key counts as use for the private area's idle timer (never read otherwise).
-        onPreviewKeyEvent = { app.priv.touch(); false },
+        state = ws,
+        // Ctrl+L is the owner's lock while the private area is open (ROADMAP-5 §4.5); any other
+        // key counts as use for its idle timer (never read otherwise).
+        onPreviewKeyEvent = { e ->
+            if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.L && app.priv.lockKey()) true
+            else { app.priv.touch(); false }
+        },
     ) {
         // The window to keep out of screen captures while the private area shows.
         val w = window
         LaunchedEffect(w) { app.priv.guard.windows = { listOfNotNull(runCatching { com.sun.jna.Native.getWindowID(w) }.getOrNull()) } }
+        // Private playback counts as use only while the owner can see the window (ROADMAP-5 §1.9).
+        LaunchedEffect(ws) { snapshotFlow { ws.isMinimized }.collect { app.priv.watching = !it } }
         MaterialTheme(colorScheme = darkColorScheme()) {
             Surface(
                 Modifier.fillMaxSize().pointerInput(Unit) {

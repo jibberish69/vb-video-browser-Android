@@ -44,7 +44,16 @@ interface DeskRoute {
 
 /** Every route of the registry, in the order their features go in `hello` (§1.1). One line per route file. */
 object DeskRoutes {
-    val all: List<DeskRoute> = listOf()
+    val all: List<DeskRoute> by lazy {
+        listOf(
+            DeskOps.route,
+            DeskEvents.shared,
+            DeskUpload.shared,
+            DeskSealed.shared.sealed,
+            DeskSealed.shared.stored,
+            DeskSealed.shared.verify,
+        )
+    }
 
     /** The features of `hello` for a paired device: the M3 list, then each route's own, once each, in registry order. */
     fun features(routes: List<DeskRoute>): List<String> = (M3_FEATURES + routes.map { it.feature }).distinct()

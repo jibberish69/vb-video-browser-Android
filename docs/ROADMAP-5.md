@@ -253,8 +253,9 @@ and is not part of this roadmap.
    `503 busy` and nothing is applied (the posted work checks a cancelled flag first).
 5. **Check every op** against the current Store, with the device's mid map for the area. A mid
    not in the map (or now private for a public batch, or `inBin`): per-op `not_found`. A bad value
-   (end ≤ start, out of the video's length, more than 8 tags, a name over 200 characters):
-   per-op `invalid`. If any op fails, **nothing is applied**:
+   (end ≤ start, a clip shorter than 0.2 s, more than 8 tags, a name over 200 characters):
+   per-op `invalid`. A time past the video's known length is never refused (the phone's known
+   length can be short, 4.21.1). `clip.set` checks only the fields it sets. If any op fails, **nothing is applied**:
    `422` with `{"error":{"code":"op_failed","message":"Not applied"},"failed":3,"opCode":"not_found"}`
    (index of the first failing op).
 6. **Check every `expect`.** If any target no longer matches, **nothing is applied**:
@@ -274,6 +275,11 @@ and is not part of this roadmap.
 
 `rev` is the area's new library rev, for the client's cache. `/changes` waiters of other devices
 wake as usual.
+
+As built (lane 1A): a setter that fails after some ops were made answers
+`500 {"error":{"code":"internal","message":"Not all made"}}` and keeps what was made, so the same
+batch sent again is a 400 (some ids known) and the client reads the library again. A private batch
+whose scope ends while it waits for the main thread makes nothing and gets the unknown-route 404.
 
 **Store, on the phone.** Writes from a device go through new `Viewer` forms
 (`Store.applyOps(v: Viewer, ops)` in a new `data/StoreOps.kt` that calls Store's own setters inside
@@ -491,6 +497,9 @@ each is (§3.5), sealed private videos are not stored one file per video. They a
   (`bytes=<n·1 MiB>-`), otherwise `416`; that is all a resume needs. `404 not_found` for any id the
   phone did not hand to **this** device in a plan (items 1 and 11). Sealed ids are only ever handed
   out in a plan the phone made, so the route gives nothing to a device that only guesses.
+  As built (lane 1B): a resume past the slices the phone recorded as sent is also `416` (the PC
+  then pulls from 0), and a segment whose record on the phone is damaged is `404` with the failure
+  `changed`, so the item lane gives it a new id.
 - While it streams, the phone records each 1 MiB slice's hash (§1.5.1) and computes `sentSha`
   with `listHash`.
 
@@ -510,7 +519,9 @@ each is (§3.5), sealed private videos are not stored one file per video. They a
    file by reading those bytes; for sealed data by sealing just the chunks those ranges cover again
    (deterministic, §0.2) or recomputing the padding. For an offloaded file the phone has no source,
    so it checks against the slice hashes it recorded at send time. All equal: verified. Answer
-   `204`. Unknown `reqId`: 404 as in §1.4.
+   `204`. Unknown `reqId`: 404 as in §1.4. The failure reasons are `mismatch` (a wrong hash),
+   `unreachable` (an offloaded file's slices couldn't be pulled back: ask again later, never a bad
+   copy), `changed`, `pc_full` and `failed`.
 4. A file is **verified** only after steps 2 and 3. Items 1 and 11 say what each needs on top.
 
 **PC side:** `desk/src/main/kotlin/app/videobrowser/desk/store/BlobStore.kt`: `.part`, force,
@@ -589,6 +600,8 @@ batch) can be many GB and must not stop when the owner leaves the screen:
   `setEstimatedNetworkBytes`, permission `RUN_USER_INITIATED_JOBS`), scheduled from the tap while
   the app is visible, with its notification set through `setNotification` in `onStartJob`. The job
   runs the desk server in `Mode.STORE_ONLY` as the window does (§1.6.3). New `UserTransferJob.kt`.
+  Each task has its own job id (45113 to 45128, one per place in the task list); a second tap
+  while that transfer runs returns `RUNNING` and starts nothing.
 - **Android 13 and older:** `DeskService` (already a `connectedDevice` foreground service), started
   from the tap in the foreground, for the length of the transfer.
 - **Playing a video kept only on the PC** needs the phone's server up for `put`: the player starts
@@ -2307,7 +2320,7 @@ items 7, 8 and 11 carry most of the uncertainty (§15).
 Z lanes: about 56 to 92 working days, so **about 11 to 18 weeks with enough lanes in parallel**,
 plus Windows device testing where a desk lane lands late. Everything else fits beside it. If lane 1B
 runs late, F5 can be split off into its own lane (it owns `DeskSealed.kt`, `PackMath.kt`,
-`ChunkHashes.kt` and `Verifier.kt`), which takes about a week off the path.
+`ChunkHashes.kt`, `SealedSource.kt` and `Verifier.kt`), which takes about a week off the path.
 
 ### 14.2 How lanes stay apart
 
@@ -2349,7 +2362,7 @@ runs late, F5 can be split off into its own lane (it owns `DeskSealed.kt`, `Pack
 | Lane | Builds | Owns |
 |---|---|---|
 | **1A** phone | F2 `/v1/ops` | `P/data/Store.kt` (wave owner: `Store.batch`, `addClip(ref, clip: Clip)`), `P/data/StoreOps.kt`, `P/desk/DeskOps.kt`, `P/desk/DeskOpIds.kt` (replay entries by device, area and scope epoch) |
-| **1B** phone | F3, F4, F5 (phone half) | `P/desk/DeskEvents.kt`, `P/desk/DeskUpload.kt`, `P/desk/DeskSealed.kt` (`/sealed`, `/stored`, `/verify`), `P/transfer/core/TransferMath.kt`, `P/transfer/core/PackMath.kt`, `P/transfer/ChunkHashes.kt`, `P/transfer/Verifier.kt` |
+| **1B** phone | F3, F4, F5 (phone half) | `P/desk/DeskEvents.kt`, `P/desk/DeskUpload.kt`, `P/desk/DeskSealed.kt` (`/sealed`, `/stored`, `/verify`), `P/transfer/core/TransferMath.kt`, `P/transfer/core/PackMath.kt`, `P/transfer/ChunkHashes.kt`, `P/transfer/SealedSource.kt`, `P/transfer/Verifier.kt` |
 | **1C** phone | F6, the store window, §1.9's phone side | `P/jobs/NightTask.kt`, `NightRunner.kt`, `NightJob.kt`, `NightState.kt`, `StoreWindow.kt`, `UserTransferJob.kt`, `NightTasks.kt` (made here, empty; later waves' entries go through Z), `P/desk/DeskServer.kt` (`Mode.STORE_ONLY`, the `X-VB-Bg` touch skip), `P/desk/DeskScopes.kt` (scope epochs), `P/desk/DeskService.kt` and `P/desk/DeskServerHolder.kt` (one server, handed over) |
 | **1D** desk | F2–F5 client half, F7 | `D/PhoneClient.kt` (its first commit adds a generic `call(method, path, body)` that 1E builds on), `D/OpsQueue.kt`, `D/DeskLibrary.kt`, `D/background/Mailbox.kt`, `Tray.kt`, `Finder.kt` (home-network sweep), `NetworkId.kt`, `Autostart.kt`, `D/store/BlobStore.kt`, `D/store/SyncFolders.kt`, `D/Main.kt`, `desk/build.gradle.kts` (wave owner: `shared` gains `transfer/core/TransferMath.kt`, `transfer/core/PackMath.kt` and `pcvault/VaultCrypto.kt`; no new library), `desk/src/test/.../StubPhone.kt` |
 | **1E** desk | M3 client on VB Desk | `D/secure/PrivateMirror.kt`, `PinPad.kt`, `SessionWatch.kt` (its idle timer ignores background fetches), `CaptureGuard.kt`, `D/PrivateClient.kt`, `D/PrivateScreens.kt`, `D/LoopbackProxy.kt` (wave owner: private playback, `X-VB-Bg` on background requests) |
