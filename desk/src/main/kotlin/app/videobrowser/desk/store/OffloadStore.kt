@@ -6,19 +6,24 @@ import app.videobrowser.desk.J.bool
 import app.videobrowser.desk.J.int
 import app.videobrowser.desk.J.long
 import app.videobrowser.desk.J.str
+import app.videobrowser.desk.J.strings
 import app.videobrowser.player.desk.DeskMath
 import app.videobrowser.player.transfer.core.TransferMath
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.io.Closeable
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.channels.ClosedByInterruptException
 import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.OpenOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
 /**
@@ -30,7 +35,15 @@ import java.security.MessageDigest
  * *Seam:* private videos (sealed `"kind":"segment"` items) would be parsed here. The owner hasn't
  * agreed to keep those on the PC, so nothing takes them.
  */
-class OffloadPlan(val items: List<Item>, val refused: List<String>) {
+class OffloadPlan(
+    val items: List<Item>,
+    val refused: List<String>,
+    /** Every video the phone relies on this PC having (rule S4); null when it doesn't say: then nothing new is taken. */
+    val expect: Set<String>? = emptySet(),
+    /** Deletions, and videos given up, that the phone has heard were done: no longer listed. */
+    val ackDeleted: Set<String> = emptySet(),
+    val ackForgotten: Set<String> = emptySet(),
+) {
     /** One public video: [sha256] is the phone's own whole-file hash ([TransferMath.listHash]), made before the plan. */
     data class Item(val fileId: String, val mid: String, val size: Long, val sha256: String)
 
@@ -51,7 +64,8 @@ class OffloadPlan(val items: List<Item>, val refused: List<String>) {
                 if (!ok || items.containsKey(i.fileId)) refused += i.fileId else items[i.fileId] = i
             }
             items.keys.removeAll(refused)
-            return OffloadPlan(items.values.toList(), refused.toList())
+            fun ids(k: String) = o.strings(k).filterTo(LinkedHashSet(), TransferMath::validId)
+            return OffloadPlan(items.values.toList(), refused.toList(), if ("expect" in o) ids("expect") else null, ids("ackDeleted"), ids("ackForgotten"))
         }
     }
 }
@@ -70,17 +84,17 @@ data class Kept(
     val place: Place = Place.HERE,
     /** The `offload` folder it was last seen in. */
     val dir: String = "",
-    /** The phone asked for its deletion, which wasn't finished. */
+    /** The phone asked for its deletion, which wasn't finished: only ever set while its file is being deleted. */
     val deleting: Boolean = false,
-    /** The owner said the drive it was on is gone for good. */
-    val lost: Boolean = false,
+    /** It was given up, and turned up again. */
+    val found: Boolean = false,
 ) {
     enum class Content { OK, UNCHECKED, DAMAGED }
     enum class Place {
         HERE,
-        /** Its folder is here, without it. */
+        /** Its folder is here, with its record and without the video. Only this means it can't be found. */
         MISSING,
-        /** Its folder isn't here at all: a drive that's unplugged, or a folder that was moved. */
+        /** Its folder isn't here: a drive that's unplugged, a folder that was moved, or an older copy of it that never had this video. */
         AWAY,
     }
 
@@ -95,7 +109,7 @@ data class Kept(
 
     internal fun json() = J.obj(
         "id" to id, "name" to name, "size" to size, "sha256" to sha256, "stored" to stored, "checked" to checked, "content" to content.name,
-        "place" to place.name, "dir" to dir, "deleting" to deleting, "lost" to lost,
+        "place" to place.name, "dir" to dir, "deleting" to deleting, "found" to found,
     )
 
     companion object {
@@ -106,7 +120,7 @@ data class Kept(
                 id, o.str("name"), o.long("size"), o.str("sha256"), o.long("stored"), o.long("checked"),
                 Content.entries.firstOrNull { it.name == o.str("content") } ?: Content.UNCHECKED,
                 Place.entries.firstOrNull { it.name == o.str("place") } ?: Place.HERE,
-                o.str("dir"), o.bool("deleting"), o.bool("lost"),
+                o.str("dir"), o.bool("deleting"), o.bool("found"),
             )
         }
     }
@@ -117,30 +131,72 @@ data class Kept(
  * away from the videos): what remembers that there *were* videos when their drive is unplugged or
  * their folder gone, when each was last checked, and a second record of each one's hash. The first
  * is beside the videos ([OffloadStore]); either can be lost.
+ *
+ * It also holds what was [deleted] as asked and what was given up ([forgotten]) until the phone has heard
+ * of it, and a small note of every video given up ([notes]), so one that turns up again is known.
  */
-class OffloadBook(private val file: Path) {
+class OffloadBook(val file: Path) {
+    /** The lists that go with the videos', changed in the same [edit]. */
+    class Lists(val deleted: MutableSet<String>, val forgotten: MutableSet<String>, val notes: MutableMap<String, Note>) {
+        internal fun copy() = Lists(LinkedHashSet(deleted), LinkedHashSet(forgotten), LinkedHashMap(notes))
+        internal fun same(o: Lists) = deleted == o.deleted && forgotten == o.forgotten && notes == o.notes
+    }
+
+    /** A video that was given up: [dir] is where it was last seen, "" when that isn't known. */
+    data class Note(val sha256: String, val size: Long, val dir: String, val at: Long)
+
     private var entries: Map<String, Kept> = emptyMap()
+    private var lists = Lists(LinkedHashSet(), LinkedHashSet(), LinkedHashMap())
+
+    /**
+     * The file is there and can't be read, or makes no sense: it may name videos nothing else knows of. It
+     * is never written over then ([edit] only changes what is in memory), and nothing new may be taken.
+     */
+    @Volatile var broken = false; private set
 
     init { reload() }
 
-    /** Reads it again: another VB Desk may have had the folder since. One that can't be read counts as none (the videos' own records make it again). */
+    /** Reads it again: another VB Desk may have had the folder since. No file means none; one that can't be read is [broken]. */
     @Synchronized fun reload() {
-        val o = runCatching { J.parse(Files.readString(file)) }.getOrNull()?.takeIf { it.int("v") == 1 }
-        entries = o?.arr("videos").orEmpty().mapNotNull { (it as? JsonObject)?.let(Kept::parse) }.associateBy { it.id }
+        val m = LinkedHashMap<String, Kept>()
+        val l = Lists(LinkedHashSet(), LinkedHashSet(), LinkedHashMap())
+        val now = try {
+            val o = J.parse(Files.readString(file))?.takeIf { it.int("v") == 1 && it["videos"] is JsonArray }
+            if (o != null) {
+                for (e in o.arr("videos")) (e as? JsonObject)?.let(Kept::parse)?.let { m[it.id] = it }
+                l.deleted += o.strings("deleted"); l.forgotten += o.strings("forgotten")
+                for (e in o.arr("notes")) (e as? JsonObject)?.let { l.notes[it.str("id")] = Note(it.str("sha256"), it.long("size"), it.str("dir"), it.long("at")) }
+            }
+            // One line that can't be read is enough: writing the rest would lose it.
+            o == null || m.size != o.arr("videos").size
+        } catch (_: NoSuchFileException) { false } catch (_: IOException) { true }
+        // Still unreadable: what the folder has shown meanwhile holds.
+        if (now && broken) return
+        broken = now
+        entries = m
+        lists = l
     }
 
     @Synchronized fun all(): List<Kept> = entries.values.toList()
     @Synchronized fun get(id: String): Kept? = entries[id]
+    @Synchronized fun deleted(): Set<String> = lists.deleted.toSet()
+    @Synchronized fun forgotten(): Set<String> = lists.forgotten.toSet()
+    @Synchronized fun notes(): Map<String, Note> = lists.notes.toMap()
 
     /** Changes it; on disk when this returns. When it can't be written the change still holds in memory, and [must] throws. */
-    @Synchronized fun edit(must: Boolean = false, f: (MutableMap<String, Kept>) -> Unit) {
+    @Synchronized fun edit(must: Boolean = false, f: Lists.(MutableMap<String, Kept>) -> Unit) {
         val m = LinkedHashMap(entries)
-        f(m)
-        if (m == entries && !(must && unsaved)) return
+        val l = lists.copy()
+        l.f(m)
+        if (m == entries && l.same(lists) && !(must && (unsaved || broken))) return
         entries = m
+        lists = l
         unsaved = true
+        if (broken) { if (must) throw IOException("VB Desk's list of the videos can't be read"); return }
         try {
-            BackupStore.writeDurable(file, J.obj("v" to 1, "videos" to m.values.map { it.json() }).toString().toByteArray(Charsets.UTF_8))
+            val notes = l.notes.map { (id, n) -> J.obj("id" to id, "sha256" to n.sha256, "size" to n.size, "dir" to n.dir, "at" to n.at) }
+            val o = J.obj("v" to 1, "videos" to m.values.map { it.json() }, "deleted" to l.deleted.toList(), "forgotten" to l.forgotten.toList(), "notes" to notes)
+            BackupStore.writeDurable(file, o.toString().toByteArray(Charsets.UTF_8))
             OffloadDisk.settle(file)
             unsaved = false
         } catch (e: IOException) { if (must) throw e }
@@ -242,7 +298,7 @@ internal object OffloadDisk {
  * the same as the hash the phone gave beforehand, renamed over nothing, and in both records.
  *
  * **Nothing stored is ever deleted, overwritten or pruned, but by [delete]**: the phone's request for
- * that one id. A file that turns out bad, or that is in the way, is renamed ([setAside]). A video with
+ * that one id with that one hash, while the video is here. [forget] deletes no video. A file that turns out bad, or that is in the way, is renamed ([setAside]). A video with
  * no record is taken in again ([scan]). Files VB Desk doesn't know are left alone.
  *
  * One at a time per folder: [blob] holds the folder's lock. Safe to call from several threads; whole
@@ -254,14 +310,17 @@ class OffloadStore(
     private val now: () -> Long = System::currentTimeMillis,
     /** Called between a file's rename and its records (the tests cut the power there). */
     private val afterRename: () -> Unit = {},
-    /** Called on a file about to be read back (the tests flip a byte there). */
+    /** Called on a file about to be read back or looked at for the plan (the tests flip a byte there, or let it fail). */
     private val beforeReadBack: (Path) -> Unit = {},
 ) {
     private val dir: Path get() = blob.root.resolve(DIR)
     private val here: String get() = dir.toAbsolutePath().normalize().toString()
     /** Files looked at for a missing video, and not it: name, size and time. */
     private val notThese = HashSet<String>()
-    @Volatile private var dropped: Set<String> = emptySet()
+    /** Ids whose deletion was asked since VB Desk started: never taken again (rule D5), a pull on its way included. */
+    @Volatile private var retired: Set<String> = emptySet()
+    /** The video [part] was last asked for. */
+    @Volatile private var coming: OffloadPlan.Item? = null
 
     init { book.reload(); scan() }
 
@@ -272,9 +331,12 @@ class OffloadStore(
     /** The store path of the video [id], for the phone to play or bring back; null when it isn't here. */
     fun locate(id: String): String? {
         if (!TransferMath.validId(id)) return null
-        val name = book.get(id)?.name?.takeIf { Files.isRegularFile(dir.resolve(it)) } ?: names().firstOrNull { idOf(it) == id } ?: return null
+        val name = book.get(id)?.name?.takeIf { Files.isRegularFile(dir.resolve(it)) } ?: return find(blob.root, id)
         return "$DIR/$name"
     }
+
+    /** VB Desk's own list can't be read ([OffloadBook.broken]): nothing new is taken, and nothing deleted. */
+    val broken: Boolean get() = book.broken
 
     /** Some are in another folder or on a drive that isn't here: nothing new is taken, or there would be two halves. */
     fun away(): Boolean = book.all().any { it.place == Kept.Place.AWAY }
@@ -286,7 +348,7 @@ class OffloadStore(
         /** It is here, just read whole again, and both records are on disk: say so. */
         HERE,
         FETCH,
-        /** Another video has that id, and is fine. Neither gives way: the phone must use a new id. */
+        /** Another video has that id, and is fine, or it was deleted. Neither gives way: the phone must use a new id. */
         TAKEN,
         STOPPED,
     }
@@ -294,27 +356,52 @@ class OffloadStore(
     /** Looks at what is here of [item]. A bad file of that id stays until a good one is whole ([Incoming.finish]). */
     fun ask(item: OffloadPlan.Item, go: () -> Boolean = { true }): Asked {
         scan()
+        if (item.fileId in retired || item.fileId in book.deleted()) return Asked.TAKEN
         val name = locate(item.fileId)?.substringAfterLast('/') ?: return Asked.FETCH
         val file = dir.resolve(name)
-        val e = book.get(item.fileId)
-        val st = OffloadDisk.hash(file, go) ?: return Asked.STOPPED
-        if (st.size == item.size && TransferMath.sameHex(st.sha256, item.sha256)) {
-            record(Kept(item.fileId, name, item.size, item.sha256, e?.stored ?: now(), now(), Kept.Content.OK, Kept.Place.HERE, here))
-            return Asked.HERE
+        val before = stamp(file)
+        val st = try { read(file, go) ?: return Asked.STOPPED } catch (x: OffloadDisk.NotOpened) { throw x } catch (x: ClosedByInterruptException) { return Asked.STOPPED } catch (x: IOException) {
+            // It can't be read, twice: it is damaged, and the phone still has it. Gone altogether, it's looked at again.
+            synchronized(this) { scan(); if (Files.isRegularFile(file)) book.edit { m -> m[item.fileId]?.let { m[it.id] = it.copy(content = Kept.Content.DAMAGED, checked = now()) } } }
+            return Asked.FETCH
         }
-        if (e != null && e.sha256.isNotEmpty() && st.size == e.size && TransferMath.sameHex(st.sha256, e.sha256)) return Asked.TAKEN
-        return Asked.FETCH
+        synchronized(this) {
+            // Reading it took a while: it may have gone, or be another file now.
+            scan()
+            val e = book.get(item.fileId) ?: return Asked.FETCH
+            if (e.place != Kept.Place.HERE) return Asked.FETCH
+            if (e.name != name || stamp(file) != before) return Asked.STOPPED
+            if (st.size == item.size && TransferMath.sameHex(st.sha256, item.sha256)) {
+                record(e.copy(size = item.size, sha256 = item.sha256, checked = now(), content = Kept.Content.OK))
+                return Asked.HERE
+            }
+            return if (e.sha256.isNotEmpty() && st.size == e.size && TransferMath.sameHex(st.sha256, e.sha256)) Asked.TAKEN else Asked.FETCH
+        }
     }
 
-    /** Starts (or goes on with) taking in [item]. [BlobStore.Full] when it wouldn't leave [BlobStore.MIN_FREE]. */
+    /** [file]'s hash; what fails to be read is tried twice. */
+    private fun read(file: Path, go: () -> Boolean): BlobStore.Stored? {
+        fun once(): BlobStore.Stored? { beforeReadBack(file); return OffloadDisk.hash(file, go) }
+        return try { once() } catch (x: OffloadDisk.NotOpened) { throw x } catch (x: ClosedByInterruptException) { throw x } catch (x: IOException) { once() }
+    }
+
+    private fun stamp(f: Path): String? = runCatching { Files.readAttributes(f, BasicFileAttributes::class.java).let { "${it.size()} ${it.lastModifiedTime()} ${it.fileKey()}" } }.getOrNull()
+
+    /** Starts (or goes on with) taking in [item]. [BlobStore.Full] when it wouldn't leave [BlobStore.MIN_FREE]. Never makes the phone's folder: one that has gone was moved or unplugged. */
     fun part(item: OffloadPlan.Item): Incoming {
-        Files.createDirectories(dir)
-        dropped = dropped - item.fileId
-        val p = dir.resolve(item.fileId + PART)
+        if (!Files.isDirectory(blob.root)) throw IOException("The folder isn't here now")
+        try { Files.createDirectory(dir) } catch (e: FileAlreadyExistsException) { if (!Files.isDirectory(dir)) throw e }
+        coming = item
+        val p = partOf(item.fileId)
         val from = if (Files.isRegularFile(p)) minOf(Files.size(p), item.size).let { it - it % TransferMath.SLICE } else 0L
         if (blob.free() < BlobStore.MIN_FREE + item.size - from) throw BlobStore.Full()
         return Incoming(item, p, from)
     }
+
+    private fun partOf(id: String): Path = dir.resolve(id + PART)
+
+    /** Drops what came of [item] so far: the drive has trouble with it. */
+    fun giveUpPart(item: OffloadPlan.Item) { runCatching { Files.deleteIfExists(partOf(item.fileId)) } }
 
     /** One video being written. Closed without [finish], its `.part` stays, to go on from. */
     inner class Incoming internal constructor(val item: OffloadPlan.Item, private val part: Path, from: Long) : Closeable {
@@ -333,18 +420,27 @@ class OffloadStore(
 
         /**
          * Everything between the last byte and saying "stored". False when what the drive gives back
-         * isn't what the phone said it would be: the `.part` is gone, to be fetched from the start.
-         * Null when [go] said to stop. Throws when anything couldn't be written: then nothing may be said.
+         * isn't what the phone said it would be, or it can't be read back: the `.part` is gone, to be fetched from the start.
+         * Null, with the `.part` kept, when [go] said to stop, or when other videos turn out to be away: nothing new may be put beside them.
+         * Throws when anything couldn't be written: then nothing may be said.
          */
         fun finish(go: () -> Boolean = { true }): Boolean? {
             if (written != item.size) throw IOException("Short file")
             try { ch.force(true) } catch (e: IOException) { throw DiskTrouble(e) }
             ch.close()
-            beforeReadBack(part)
-            val back = OffloadDisk.hash(part, go) ?: return null
+            val back = try {
+                beforeReadBack(part)
+                OffloadDisk.hash(part, go) ?: return null
+            } catch (e: OffloadDisk.NotOpened) { throw e } catch (e: ClosedByInterruptException) { return null } catch (e: IOException) {
+                if (!Files.isRegularFile(part)) throw e
+                Files.deleteIfExists(part)
+                return false
+            }
             if (back.size != item.size || !TransferMath.sameHex(back.sha256, item.sha256)) { Files.deleteIfExists(part); return false }
             synchronized(this@OffloadStore) {
-                if (item.fileId in dropped) { Files.deleteIfExists(part); return null }
+                if (item.fileId in retired) { Files.deleteIfExists(part); return null }
+                scan()
+                if (away() || book.broken || !go() || !Files.isRegularFile(part)) return null
                 val name = item.fileId + kind(part)
                 // The bad one it was fetched for ([ask]) is kept beside it; a rename never goes over a file.
                 names().filter { idOf(it) == item.fileId }.forEach(::setAside)
@@ -374,41 +470,48 @@ class OffloadStore(
     /* ---------- what is here ---------- */
 
     /**
-     * Compares the records with the folder: what isn't here is said to be missing (or away, with its
-     * folder), what came back is here again, a file with no record gets one (its hash is read by [check]), and
+     * Compares the records with the folder: a video that isn't here is said to be missing only if the folder
+     * has its own record of it; a folder without that is another one, or an older copy, and the video is
+     * away. What came back is here again, a file with no record gets one (its hash is read by [check]), and
      * a record lost on one side is made again from the other. Reads no videos. Throws when the folder
      * can't be listed: that isn't "everything is missing".
      */
     @Synchronized fun scan() {
+        if (book.broken) book.reload()
         val there = Files.isDirectory(dir)
         val byId = (if (there) names() else emptyList()).filter { idOf(it) != null }.groupBy { idOf(it)!! }
         val cardIds = if (there) cardIds() else emptySet()
         val sizes = byId.values.flatten().associateWith { n -> runCatching { Files.size(dir.resolve(n)) }.getOrDefault(-1L) }
+        // Of videos that were deleted or given up, a record can be left (the power went in between).
+        val done = book.deleted() + book.notes().keys
         book.edit { m ->
-            for (id in cardIds) if (id !in m) readCard(id)?.let { m[id] = it.copy(dir = here) }
+            for (id in cardIds) if (id !in m && (id in byId || id !in done)) readCard(id)?.let { m[id] = it.copy(dir = here) }
             for ((id, ns) in byId) if (id !in m) {
                 m[id] = Kept(id, ns.first(), sizes.getValue(ns.first()).coerceAtLeast(0), "", runCatching { Files.getLastModifiedTime(dir.resolve(ns.first())).toMillis() }.getOrDefault(now()), dir = here)
             }
-            // The whole folder was moved (some of what was in it is here): what it lacked is missing here.
-            val same = m.values.filter { it.id in byId }.mapTo(HashSet()) { it.dir } + here
             for (e in m.values.toList()) {
                 val ns = byId[e.id]
                 if (ns == null) {
-                    val gone = there && e.dir in same
-                    if (e.deleting && gone) { m -= e.id; continue }
-                    m[e.id] = if (gone) e.copy(place = Kept.Place.MISSING, dir = here) else e.copy(place = if (e.lost) Kept.Place.MISSING else Kept.Place.AWAY)
+                    // Its deletion was all but done.
+                    if (e.deleting && there && e.dir == here) { m -= e.id; deleted += e.id; continue }
+                    m[e.id] = if (e.id in cardIds) e.copy(place = Kept.Place.MISSING, dir = here) else e.copy(place = Kept.Place.AWAY)
                     continue
                 }
                 val name = if (e.name in ns) e.name else ns.first()
                 val size = sizes.getValue(name)
-                var x = e.copy(name = name, place = Kept.Place.HERE, dir = here, lost = false)
+                var x = e.copy(name = name, place = Kept.Place.HERE, dir = here, deleting = false)
                 if (size >= 0 && e.sha256.isEmpty()) x = x.copy(size = size)
                 else if (size >= 0 && size != e.size) x = x.copy(content = Kept.Content.DAMAGED)
                 // It was gone and is back: read again before it counts as good.
                 if (e.place == Kept.Place.MISSING && x.content == Kept.Content.OK) x = x.copy(content = Kept.Content.UNCHECKED, checked = 0)
+                // It is here, whatever was said before.
+                deleted -= e.id; forgotten -= e.id
+                if (notes.remove(e.id) != null) x = x.copy(found = true)
                 m[e.id] = x
             }
         }
+        val gone = book.deleted() + book.notes().keys
+        if (there) for (id in cardIds) if (id !in byId && id in gone && book.get(id) == null) runCatching { Files.deleteIfExists(card(id)) }
         for (e in book.all()) if (e.place == Kept.Place.HERE && e.sha256.isNotEmpty() && e.id !in cardIds) runCatching { writeCard(e) }
         if (there) { readme(); reap() }
     }
@@ -440,7 +543,7 @@ class OffloadStore(
         val file = dir.resolve(e.name)
         var st: BlobStore.Stored? = null
         for (last in listOf(false, true)) {
-            try { st = OffloadDisk.hash(file, go) ?: return; break } catch (x: OffloadDisk.NotOpened) { skip += id; scan(); return } catch (x: java.nio.channels.ClosedByInterruptException) { return } catch (x: IOException) {
+            try { st = OffloadDisk.hash(file, go) ?: return; break } catch (x: OffloadDisk.NotOpened) { skip += id; scan(); return } catch (x: ClosedByInterruptException) { return } catch (x: IOException) {
                 // The drive was pulled out: nothing is known about the video.
                 if (!Files.isRegularFile(file)) { scan(); return }
             }
@@ -459,8 +562,10 @@ class OffloadStore(
         synchronized(this) {
             val was = book.get(id)
             if (was == null || was.name != e.name || was.sha256 != e.sha256) return
+            // It went meanwhile: what was read says nothing about now.
+            if (!Files.isRegularFile(file)) { scan(); return }
             val k = was.copy(sha256 = sha, size = if (good) got!!.size else was.size, checked = now(), content = if (good) Kept.Content.OK else Kept.Content.DAMAGED)
-            if (Files.isRegularFile(file) && good && card != sha) runCatching { writeCard(k) }
+            if (good && card != sha) runCatching { writeCard(k) }
             book.edit { it[id] = k }
         }
     }
@@ -485,6 +590,7 @@ class OffloadStore(
             val e = wanted.firstOrNull { it.size == st.size && TransferMath.sameHex(it.sha256, st.sha256) }
             if (e == null) { notThese += mark; continue }
             synchronized(this) {
+                if (!Files.isRegularFile(f)) return true
                 if (Files.exists(dir.resolve(e.name))) setAside(e.name)
                 Files.move(f, dir.resolve(e.name))
                 OffloadDisk.settle(dir.resolve(e.name))
@@ -498,24 +604,73 @@ class OffloadStore(
     /* ---------- the phone is done with one ---------- */
 
     /**
-     * The phone asked for exactly this video to go: the only way anything stored leaves. False when
-     * it couldn't be done now (its drive isn't here, or a program has it open): it stays listed, so the phone asks again.
+     * The phone asked for exactly this video to go ([id], whose hash is [sha]): the only way anything stored
+     * leaves, and only while it is here. True once it went; it is in [OffloadBook.deleted] then. One that is missing or away, or
+     * is another video than the phone means, is left as it is, and **nothing is kept of the request**: should
+     * it turn up later, only a new request deletes it.
      */
-    @Synchronized fun delete(id: String): Boolean {
-        if (!TransferMath.validId(id)) return false
-        dropped = dropped + id
-        val e = book.get(id)
-        val there = Files.isDirectory(dir)
-        if (e != null && !e.lost && (!there || e.place == Kept.Place.AWAY)) return false
-        // Written down first, so a crash in the middle never leaves a video "missing" that was asked to go.
-        if (e != null) book.edit { it[id] = e.copy(deleting = true) }
-        if (there) try {
-            for (n in names()) if (idOf(n) == id || n == id + PART || ASIDE.matchEntire(n)?.groupValues?.get(1) == id) OffloadDisk.patiently { Files.deleteIfExists(dir.resolve(n)) }
-            Files.deleteIfExists(card(id))
-        } catch (x: IOException) { return false }
-        book.edit { it -= id }
-        if (there) readme()
+    fun delete(id: String, sha: String, go: () -> Boolean = { true }): Boolean {
+        if (!TransferMath.validId(id) || !SHA.matches(sha) || book.broken) return false
+        scan()
+        val e = book.get(id) ?: return dropPart(id, sha)
+        if (e.place != Kept.Place.HERE) return false
+        val file = dir.resolve(e.name)
+        val before = stamp(file)
+        val card = readCard(id)?.sha256 ?: e.sha256
+        // The records don't know its hash, or don't agree: the video itself says.
+        val same = if (e.sha256.isEmpty() || card != e.sha256) (try { read(file, go) } catch (_: IOException) { null } ?: return false).sha256 else e.sha256
+        if (!TransferMath.sameHex(same, sha)) return false
+        synchronized(this) {
+            scan()
+            val now = book.get(id) ?: return false
+            if (now.place != Kept.Place.HERE || now.name != e.name || now.sha256 != e.sha256 || stamp(file) != before) return false
+            try {
+                // Written down first, so a crash in the middle never leaves a video "missing" that was asked to go.
+                book.edit(must = true) { it[id] = now.copy(deleting = true) }
+                retired = retired + id
+                for (n in names()) if (n == id + PART || ASIDE.matchEntire(n)?.groupValues?.get(1) == id) OffloadDisk.patiently { Files.deleteIfExists(dir.resolve(n)) }
+                Files.deleteIfExists(card(id))
+                for (n in names()) if (idOf(n) == id) OffloadDisk.patiently { Files.deleteIfExists(dir.resolve(n)) }
+            } catch (x: IOException) {
+                // A program has it open: it is still here, and the phone asks again.
+                runCatching { scan() }
+                return book.get(id) == null
+            }
+            book.edit { it -= id; deleted += id }
+            readme()
+            return true
+        }
+    }
+
+    /** Nothing whole of [id] is here, only what came so far (the phone changed its mind), or it was deleted already: the phone hears that it's gone. */
+    @Synchronized private fun dropPart(id: String, sha: String): Boolean {
+        // Given up: it may well be on the drive that isn't here.
+        if (id in book.notes()) return false
+        val c = coming?.takeIf { it.fileId == id }
+        if (c != null && !TransferMath.sameHex(c.sha256, sha)) return false
+        if (c == null && id !in retired && id !in book.deleted() && !Files.exists(partOf(id))) return false
+        retired = retired + id
+        try { Files.deleteIfExists(partOf(id)); book.edit(must = true) { deleted += id } } catch (_: IOException) { return false }
         return true
+    }
+
+    /**
+     * The owner gave the video [id] up on the phone. **Deletes no video**: its record becomes a note
+     * ([OffloadBook.notes]), so nothing waits for it any more. False, and nothing changes, when it is here
+     * after all (also under another name), when it couldn't be looked for, or when the phone means another one.
+     */
+    fun forget(id: String, sha: String, go: () -> Boolean = { true }): Boolean {
+        if (!TransferMath.validId(id) || !SHA.matches(sha) || book.broken) return false
+        scan()
+        if (book.get(id)?.place == Kept.Place.MISSING && !findRenamed(go)) return false
+        synchronized(this) {
+            scan()
+            if (!forget(book, id, sha, now())) return false
+            // The note is written: its record beside the videos would only make it "missing" again.
+            runCatching { Files.deleteIfExists(card(id)) }
+            readme()
+            return true
+        }
     }
 
     /* ---------- on disk ---------- */
@@ -552,6 +707,7 @@ class OffloadStore(
         TransferMath.hex(MessageDigest.getInstance("SHA-256").digest("$id|$name|$size|$sha|$stored".toByteArray(Charsets.UTF_8)))
 
     private fun writeCard(k: Kept) {
+        if (!Files.isDirectory(dir)) throw IOException("The folder isn't here now")
         val o = J.obj("v" to 1, "id" to k.id, "name" to k.name, "size" to k.size, "sha256" to k.sha256, "stored" to k.stored, "check" to sum(k.id, k.name, k.size, k.sha256, k.stored))
         BackupStore.writeDurable(card(k.id), o.toString().toByteArray(Charsets.UTF_8))
         OffloadDisk.settle(card(k.id))
@@ -576,6 +732,7 @@ class OffloadStore(
 
     companion object {
         const val DIR = BackupStore.OFFLOAD
+        private val SHA = Regex("^[0-9a-f]{64}$")
         private const val CARDS = "index"
         private const val PART = ".part"
         /** A good video is read again after 30 days, a bad one after a day. */
@@ -584,7 +741,8 @@ class OffloadStore(
         private const val REAP_MS = 7L * 86_400_000
         private const val EXT = "mp4|mov|mkv|webm|avi|ts|3gp"
         private val NAME = Regex("^([0-9a-f]{32})\\.(?:$EXT)$")
-        private val ASIDE = Regex("^([0-9a-f]{32})\\.(?:damaged|other)-\\d+\\.(?:$EXT)$")
+        /** Bad copies of a video. An `.other-n` one is another video that had the same name (two phones' folders became one): never deleted. */
+        private val ASIDE = Regex("^([0-9a-f]{32})\\.damaged-\\d+\\.(?:$EXT)$")
         private val PARTIAL = Regex("^[0-9a-f]{32}\\.part$")
         const val README = "READ ME - these are the only copies.txt"
         const val README_TEXT = "The videos in this folder were moved here from your phone to free up space.\r\n" +
@@ -612,9 +770,27 @@ class OffloadStore(
             }
         }
 
-        /** How many stored videos are in the phone folder [phoneDir]. */
-        fun count(phoneDir: Path): Int = runCatching {
-            Files.list(phoneDir.resolve(DIR)).use { s -> s.filter { idOf(it.fileName.toString()) != null }.count().toInt() }
-        }.getOrDefault(0)
+        /** The ids of the stored videos in the phone folder [phoneDir], which needn't be open; none when it can't be read. */
+        fun ids(phoneDir: Path): Set<String> = runCatching {
+            Files.list(phoneDir.resolve(DIR)).use { s -> s.map { it.fileName.toString() }.toList() }.mapNotNullTo(HashSet(), ::idOf)
+        }.getOrDefault(emptySet())
+
+        /** The store path of the video [id] in the phone folder [phoneDir], which needn't be open. */
+        fun find(phoneDir: Path, id: String): String? = runCatching {
+            Files.list(phoneDir.resolve(DIR)).use { s -> s.map { it.fileName.toString() }.toList() }.filter { idOf(it) == id }.minOrNull()?.let { "$DIR/$it" }
+        }.getOrNull()
+
+        /** [id]'s record in [book] becomes a note, on disk when this is true. Not for a video that is here (unless its whole folder is [away]), or another one than [sha]. */
+        internal fun forget(book: OffloadBook, id: String, sha: String, now: Long, away: Boolean = false): Boolean {
+            val e = book.get(id)
+            if (e != null && (e.place == Kept.Place.HERE && !away || e.sha256.isNotEmpty() && !TransferMath.sameHex(e.sha256, sha))) return false
+            return runCatching {
+                book.edit(must = true) { m ->
+                    m -= id
+                    notes[id] = notes[id] ?: OffloadBook.Note(sha, e?.size ?: 0, e?.dir.orEmpty(), now)
+                    forgotten += id
+                }
+            }.isSuccess
+        }
     }
 }

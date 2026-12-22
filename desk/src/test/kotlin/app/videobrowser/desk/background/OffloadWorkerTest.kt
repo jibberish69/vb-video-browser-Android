@@ -3,7 +3,9 @@ package app.videobrowser.desk.background
 import app.videobrowser.desk.DesktopIdentity
 import app.videobrowser.desk.J
 import app.videobrowser.desk.J.arr
+import app.videobrowser.desk.J.long
 import app.videobrowser.desk.J.str
+import app.videobrowser.desk.J.strings
 import app.videobrowser.desk.PairedPhone
 import app.videobrowser.desk.PhoneClient
 import app.videobrowser.desk.Sealer
@@ -47,6 +49,10 @@ class OffloadWorkerTest {
 
     private inner class Phone(val stub: StubPhone = StubPhone()) {
         val plan = CopyOnWriteArrayList<String>()
+        /** The rest of the plan; [expect] null leaves it out. */
+        @Volatile var expect: List<String>? = emptyList()
+        @Volatile var ackDeleted: List<String> = emptyList()
+        @Volatile var ackForgotten: List<String> = emptyList()
         val public = CopyOnWriteArrayList<Video>()
         val stored = CopyOnWriteArrayList<JsonObject>()
         val inventories = CopyOnWriteArrayList<JsonObject>()
@@ -72,7 +78,7 @@ class OffloadWorkerTest {
         private fun serve(c: StubPhone.Call): StubPhone.Reply? {
             seen += c
             return when {
-                c.path == "/v1/offload/plan" -> StubPhone.Reply.json(200, """{"items":[${plan.joinToString(",")}]}""")
+                c.path == "/v1/offload/plan" -> StubPhone.Reply.json(200, J.obj("ackDeleted" to ackDeleted, "ackForgotten" to ackForgotten).toString().dropLast(1) + expect?.let { ""","expect":[${it.joinToString(",") { "\"$it\"" }}]""" }.orEmpty() + ""","items":[${plan.joinToString(",")}]}""")
                 window && (c.path == "/v1/library" || c.path.startsWith("/v1/media/")) -> StubPhone.Reply.error(404, "not_found")
                 c.path == "/v1/library" -> StubPhone.Reply.json(200, """{"area":"public","rev":"r","videos":[${public.joinToString(",") { """{"mid":"${it.mid}","name":"x","size":${it.bytes.size}}""" }}]}""")
                 c.path == "/v1/stored" -> { onStored(); stored += J.parse(c.text)!!; if (storedStatus == 200) StubPhone.Reply.json(200, """{"ok":true}""") else StubPhone.Reply.error(storedStatus, "conflict") }
@@ -104,17 +110,22 @@ class OffloadWorkerTest {
             """{"fileId":"${v.id}","kind":"$kind",${area?.let { "\"area\":\"$it\"," }.orEmpty()}"mid":"${v.mid}","size":${v.bytes.size},"sha256":"${v.sha}"}"""
 
         fun states(): Map<String, String> = inventories.last().arr("files").map { it as JsonObject }.associate { it.str("fileId") to it.str("state") }
+        fun ids(list: String): List<String> = inventories.last().strings(list)
         fun media() = seen.filter { it.path.startsWith("/v1/offload/file/") || it.path.startsWith("/v1/media/") }
     }
 
-    private inner class Desk(val p: Phone, val client: PhoneClient = p.client) {
+    private inner class Desk(val p: Phone, val client: PhoneClient = p.client, val blob: (Path) -> BlobStore = { BlobStore.open(it, freeSpace = { free }) }) {
         var phone: PairedPhone? = p.stub.phone()
         val b = BackupWorker(
             home, { client }, { phone }, { Sealer.Plain }, sync, StoreSettings(home, base), { clock }, { clock += it },
-            { BlobStore.open(it, freeSpace = { free }) }, 64L * 1024, 2, rename = { a, c -> Files.move(a, c, StandardCopyOption.ATOMIC_MOVE) }, quietly = { it() },
+            blob, 64L * 1024, 2, rename = { a, c -> Files.move(a, c, StandardCopyOption.ATOMIC_MOVE) }, quietly = { it() },
         ).also { closing += it }
-        val w = OffloadWorker(home, { client }, { phone }, b, sync, { clock }, { clock += it }, quietly = { it() }).also { closing += it }
+        val w = OffloadWorker(home, { client }, { phone }, b, sync, { clock }, { clock += it }, quietly = { it() }, openStore = { s, k -> OffloadStore(s, k, { clock }, beforeReadBack = { reading(it) }) }).also { closing += it }
         val off: Path get() = base.resolve(p.stub.phone().fp.take(16)).resolve("offload")
+        /** What a file that is read back or looked at goes through first. */
+        var reading: (Path) -> Unit = {}
+        fun delete(v: Video, sha: String = v.sha) = w.deleted(ask(v.id, sha))
+        fun forget(v: Video, sha: String = v.sha) = w.forgotten(ask(v.id, sha))
         fun file(v: Video) = off.resolve("${v.id}.mp4")
         fun close() { w.close(); b.close() }
     }
@@ -238,8 +249,8 @@ class OffloadWorkerTest {
         val other = Phone(); val e = Desk(other)
         assertNull(e.w.locate(v.id))
         val no = fetch(e, v, 0, 100, 3)
-        assertEquals("missing", no.header("X-VB-Error")); assertEquals(0, no.body.size)
-        e.w.deleted(v.id); e.w.window()
+        assertEquals("away", no.header("X-VB-Error")); assertEquals(0, no.body.size)
+        e.delete(v); e.w.window()
         assertEquals(emptyMap<String, String>(), other.states())
         assertEquals(1, e.w.view.value.others)
         assertArrayEquals(v.bytes, Files.readAllBytes(d.file(v)))
@@ -247,11 +258,18 @@ class OffloadWorkerTest {
 
     @Test fun `it goes when the phone asks for just that, and the phone sees that it went`() {
         val p = Phone(); val d = Desk(p); val a = p.offer(3000); val b = p.offer(3000); d.w.window()
-        d.w.deleted(a.id)
+        d.delete(a)
         assertFalse(Files.exists(d.file(a)))
         assertEquals(mapOf(b.id to "ok"), p.states())
-        d.w.deleted(""); d.w.deleted("offload")
-        assertEquals(mapOf(b.id to "ok"), p.states())
+        assertEquals(listOf(a.id), p.ids("deleted"))
+        d.w.deleted(ask("", "")); d.w.deleted(J.obj()); d.delete(b, a.sha); d.delete(b, "")
+        assertEquals("another video is meant, or none", mapOf(b.id to "ok"), p.states())
+        assertArrayEquals(b.bytes, Files.readAllBytes(d.file(b)))
+        // Listed until the phone has heard, also after a restart.
+        d.close(); val e = Desk(p); p.plan.clear(); e.w.window()
+        assertEquals(listOf(a.id), p.ids("deleted"))
+        p.ackDeleted = listOf(a.id); e.w.window()
+        assertEquals(emptyList<String>(), p.ids("deleted"))
     }
 
     @Test fun `damage and loss are found by the rounds, and told at once`() {
@@ -276,11 +294,11 @@ class OffloadWorkerTest {
         assertEquals("false", p.inventories.last()["folder"].toString())
         assertEquals(1, p.media().size)
         assertFalse("no second folder is begun", Files.exists(base))
-        e.w.deleted(a.id)
+        e.delete(a)
         assertEquals("not taken for deleted", mapOf(a.id to "away"), p.states())
         Files.move(drive, base)
         e.w.lookAgain()
-        assertEquals("ok", e.w.view.value.videos.single { it.id == a.id }.state)
+        assertEquals("nor kept for later", "ok", e.w.view.value.videos.single { it.id == a.id }.state)
         assertEquals(2, p.media().size)
     }
 
@@ -288,22 +306,24 @@ class OffloadWorkerTest {
         val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window(); d.close(); p.plan.clear()
         val drive = dir.resolve("drive"); Files.move(base, drive)
         val e = Desk(p); e.w.window(); e.w.giveUp()
-        assertEquals(mapOf(a.id to "missing"), p.states())
+        assertEquals("the phone doesn't count on it", emptyMap<String, String>(), p.states())
         val b = p.offer(3000); e.w.window()
         assertArrayEquals(b.bytes, Files.readAllBytes(e.file(b)))
         Files.move(drive.resolve(e.off.parent.fileName).resolve("offload/${a.id}.mp4"), e.file(a))
         e.w.lookAgain(); e.w.tick()
         assertEquals("ok", e.w.view.value.videos.single { it.id == a.id }.state)
-        // Or the phone lets go of a lost one.
-        Files.delete(e.file(a)); e.w.deleted(a.id)
-        assertEquals(mapOf(b.id to "ok"), p.states())
+        assertTrue(e.w.view.value.videos.single { it.id == a.id }.found)
+        // The phone counts on it again.
+        p.expect = listOf(a.id); e.w.window()
+        assertFalse(e.w.view.value.videos.single { it.id == a.id }.found)
     }
 
     @Test fun `while another VB Desk has the folder nothing is said to be gone`() {
         val p = Phone(); val d = Desk(p); p.offer(3000); d.w.window()
-        val sent = p.inventories.size
         val second = Desk(p); second.w.window()
-        assertEquals(sent, p.inventories.size)
+        assertEquals(setOf("away"), p.states().values.toSet())
+        assertEquals("false", p.inventories.last()["folder"].toString())
+        second.forget(p.public.single()); assertEquals("it isn't this one's to change", emptyList<String>(), p.ids("forgotten"))
         assertTrue(second.w.view.value.folderTrouble.isNotEmpty())
         assertEquals("ok", second.w.view.value.videos.single().state)
     }
@@ -335,15 +355,154 @@ class OffloadWorkerTest {
         assertEquals("ok", d.w.also { it.refresh(); it.lookAgain() }.view.value.videos.single().state)
     }
 
+    private fun ask(id: String, sha: String) = J.obj("store" to "offload", "fileId" to id, "sha256" to sha)
+
+    @Test fun `every list says which run and number it is, and has all the phone relies on`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window()
+        val lost = "ab".repeat(16)
+        p.expect = listOf(a.id, lost); p.offer(3000); d.w.window(); d.w.window()
+        assertEquals(mapOf(a.id to "ok", lost to "unknown"), p.states())
+        assertEquals("nothing new while one is unknown", 1, p.media().size)
+        assertEquals(1, d.w.view.value.unknown)
+        assertEquals(1, p.inventories.map { it.str("epoch") }.toSet().size)
+        val seqs = p.inventories.map { it.long("seq") }
+        assertEquals(seqs.sorted().distinct(), seqs)
+        val f = p.inventories.last().arr("files").first() as JsonObject
+        assertEquals(setOf("fileId", "size", "state", "checkedAt", "sha256"), f.keys)
+        assertEquals(3000L, f.long("size"))
+        d.close(); Desk(p).w.window()
+        assertEquals(2, p.inventories.map { it.str("epoch") }.toSet().size)
+        // The one on offer now is no reason to wait.
+        val e = Phone(); val g = Desk(e); val v = e.offer(3000); e.expect = listOf(v.id); g.w.window()
+        assertEquals(1, e.media().size)
+        e.expect = null; e.offer(3000); g.w.window()
+        assertEquals("a plan that doesn't say", 1, e.media().size)
+    }
+
+    @Test fun `a new phone hears that its videos are in the old phone's folder`() {
+        val old = Phone(); val d = Desk(old); val v = old.offer(3000); d.w.window(); d.close()
+        val new = Phone(); val e = Desk(new); new.expect = listOf(v.id); new.offer(3000); e.w.window()
+        assertEquals(mapOf(v.id to "elsewhere"), new.states())
+        assertEquals(emptyList<StubPhone.Call>(), new.media())
+        assertEquals(1, e.w.view.value.elsewhere)
+        assertEquals("away", fetch(e, v, 0, 100, 3).header("X-VB-Error"))
+        // Given up on the phone: nothing goes, and new ones may come.
+        new.expect = emptyList(); e.forget(v); e.w.window()
+        assertEquals(listOf(v.id), new.ids("forgotten")); assertEquals(emptyList<String>(), new.ids("deleted"))
+        assertEquals(1, new.media().size)
+        assertArrayEquals(v.bytes, Files.readAllBytes(d.file(v)))
+        new.ackForgotten = listOf(v.id); e.w.window()
+        assertEquals(emptyList<String>(), new.ids("forgotten"))
+    }
+
+    @Test fun `with VB Desk's own list unreadable nothing is taken and the phone hears unknown`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window(); d.close()
+        val list = Files.list(home).use { s -> s.filter { it.fileName.toString().startsWith("offload-") }.toList() }.single()
+        Files.writeString(list, "{")
+        p.plan.clear(); p.offer(3000); val lost = "ab".repeat(16); p.expect = listOf(a.id, lost)
+        val e = Desk(p); e.w.window()
+        assertEquals("unknown", p.states()[lost]); assertTrue(p.states()[a.id] in setOf("ok", "unchecked"))
+        assertEquals(1, p.media().size)
+        assertEquals("{", Files.readString(list))
+        assertTrue(e.w.view.value.brokenList.isNotEmpty())
+    }
+
+    @Test fun `a drive pulled out while VB Desk runs is told at the next look, and its folder opened anew when it's back`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window(); p.plan.clear()
+        val first = d.b.open()
+        val drive = dir.resolve("drive"); Files.move(base, drive)
+        d.w.tick()
+        assertEquals(mapOf(a.id to "away"), p.states())
+        val o = p.inventories.last(); assertEquals("false", o["folder"].toString()); assertFalse("freeBytes" in o)
+        assertEquals("away", fetch(d, a, 0, 100, 4).header("X-VB-Error"))
+        p.offer(3000); d.w.window()
+        assertFalse("not made again", Files.exists(base)); assertEquals(1, p.media().size)
+        // Backups don't tell the phone that there are none.
+        val before = p.seen.count { it.path == "/v1/backup/inventory" }
+        d.b.connected(); assertEquals(before, p.seen.count { it.path == "/v1/backup/inventory" })
+        Files.move(drive, base); d.w.tick()
+        assertEquals("ok", p.states()[a.id])
+        assertTrue(first !== d.b.open())
+        d.w.window(); assertEquals(2, p.media().size)
+    }
+
+    @Test fun `a folder renamed between two videos isn't begun anew`() {
+        val p = Phone(); val d = Desk(p); p.offer(3000); val b = p.offer(3000)
+        var n = 0; p.onStored = { if (n++ == 0) Files.move(base, dir.resolve("renamed")) }
+        d.w.window()
+        assertFalse(Files.exists(base))
+        assertEquals(1, p.media().size); assertEquals("away", p.states().values.singleOrNull() ?: "away")
+        assertTrue(p.stored.none { it.str("fileId") == b.id })
+    }
+
+    @Test fun `a fetch that fails says what is known`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); val b = p.offer(3000); d.w.window()
+        Files.delete(d.file(a))
+        assertEquals("missing", fetch(d, a, 0, 100, 5).header("X-VB-Error"))
+        assertEquals("past the end of a cut off file isn't missing", "io", fetch(d, b, 9000, 9100, 6).header("X-VB-Error"))
+        d.close(); base.toFile().deleteRecursively()
+        assertEquals("away", fetch(Desk(p), b, 0, 100, 7).header("X-VB-Error"))
+    }
+
+    @Test fun `a folder that can't be opened still plays, and its videos aren't lost`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window(); d.close()
+        val e = Desk(p, blob = { throw java.nio.file.AccessDeniedException("read only") })
+        e.w.window()
+        assertEquals(mapOf(a.id to "away"), p.states())
+        assertArrayEquals(a.bytes, fetch(e, a, 0, 8_000_000, 8).body)
+        e.delete(a); e.forget(a)
+        assertEquals(emptyList<String>(), p.ids("deleted") + p.ids("forgotten"))
+        assertArrayEquals(a.bytes, Files.readAllBytes(e.file(a)))
+    }
+
+    @Test fun `one file that can't be read doesn't stop the others`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window()
+        val b = p.offer(3000); val c = p.offer(3000)
+        d.reading = { f -> if (a.id in "$f" || b.id in "$f") throw java.io.IOException("bad sector") }
+        d.w.window()
+        assertArrayEquals(c.bytes, Files.readAllBytes(d.file(c)))
+        assertEquals("failed", p.stored.last { it.str("fileId") == b.id }.str("error"))
+        d.reading = {}; d.w.window()
+        assertEquals(setOf("ok"), p.states().values.toSet())
+    }
+
+    @Test fun `one video whose record can't be written isn't stored, and the next one comes`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); val b = p.offer(3000)
+        val card = d.off.resolve("index/${a.id}.json"); Files.createDirectories(card.resolve("x"))
+        d.w.window()
+        assertEquals(listOf(b.id), p.stored.map { it.str("fileId") })
+        assertEquals(OffloadWorker.Trouble.DISK, d.w.view.value.trouble)
+        card.toFile().deleteRecursively(); d.w.window()
+        assertEquals(setOf(a.id, b.id), p.states().filterValues { it == "ok" }.keys)
+        assertEquals(OffloadWorker.Trouble.NONE, d.w.view.value.trouble)
+    }
+
+    @Test fun `a video given up with its drive stops nothing, and is found again`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window(); d.close(); p.plan.clear()
+        val drive = dir.resolve("drive"); Files.move(base, drive)
+        p.expect = listOf(a.id); val e = Desk(p); e.w.window()
+        p.expect = emptyList(); e.forget(a)
+        assertEquals(listOf(a.id), p.ids("forgotten")); assertEquals(emptyMap<String, String>(), p.states())
+        p.offer(3000); e.w.window(); assertEquals(2, p.media().size); e.close()
+        base.toFile().deleteRecursively(); Files.move(drive, base)
+        val f = Desk(p); f.w.window()
+        assertEquals("ok", p.states()[a.id]?.replace("unchecked", "ok"))
+        assertEquals("not given up after all", emptyList<String>(), p.ids("forgotten"))
+        assertTrue(f.w.view.value.videos.single { it.id == a.id }.found)
+    }
+
     @Test fun `the mailbox drives it`() {
         val p = Phone(); val d = Desk(p); val v = p.offer(3000)
         val ev = p.stub.serveEvents(StubPhone.StubEvents(waitMs = 300))
         ev.queue(me.fingerprintHex, "offload.due", "{}")
+        ev.queue(me.fingerprintHex, "store.forget", ask("ab".repeat(16), "cd".repeat(32)).toString())
+        ev.queue(me.fingerprintHex, "store.forget", """{"store":"render","fileId":"${"ac".repeat(16)}","sha256":"${"cd".repeat(32)}"}""")
         val finder = Finder({ _, _ -> true }, object : NetworkId.Platform { override fun current() = NetworkId("aa:bb:cc:dd:ee:01", "192.168.1.0/24", "192.168.1.10", 24) }, HomeNetwork(home, Sealer.Plain))
         val bg = Background(finder, autoPoll = false)
         d.w.register(bg); bg.attach(p.client, p.stub.phone()); bg.reached(p.stub.phone()); bg.tick()
         assertTrue(bg.mailbox!!.step()); assertTrue(bg.mailbox!!.progress.settle())
         assertTrue(Files.exists(d.file(v)))
+        assertEquals(listOf("ab".repeat(16)), p.ids("forgotten"))
         bg.stop()
     }
 }

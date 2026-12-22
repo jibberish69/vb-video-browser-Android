@@ -17,11 +17,14 @@ import app.videobrowser.desk.store.OffloadPlan
 import app.videobrowser.desk.store.OffloadStore
 import app.videobrowser.desk.store.StoreSettings
 import app.videobrowser.desk.store.SyncFolders
+import app.videobrowser.player.desk.DeskMath
+import app.videobrowser.player.transfer.core.TransferMath
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
+import java.security.SecureRandom
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,11 +34,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * kept only here, says so once they are safe ([OffloadStore]), plays and gives them back, deletes
  * one when the phone asks, and looks after them.
  *
- * - `offload.due` and every time the phone is reached ([connected]): the list of what is here goes to
- *   the phone, then its plan is read and what is in it fetched, one video at a time.
+ * - `offload.due` and every time the phone is reached ([connected]): its plan is read, the list of what is
+ *   here goes to it, and what is in the plan is fetched, one video at a time. Nothing new comes while a
+ *   video the phone relies on, or VB Desk knows of, may be somewhere else ([waits]).
  * - `fetch` and `verify` with `"store":"offload"` are answered by [BackupWorker], from the file
  *   [locate] names. Only the phone paired now is asked for and answered, from its own folder.
- * - `store.delete` with `"store":"offload"` comes to [deleted] (lane Z3: `backups.onDelete("offload", ...)`).
+ * - `store.delete` with `"store":"offload"` comes to [deleted] (lane Z3), `store.forget` to [forgotten].
  * - [tick]: is everything still there (every 10 minutes), and still the same (each video read
  *   whole every 30 days). What changes is said on the screen and to the phone.
  *
@@ -74,6 +78,11 @@ class OffloadWorker(
         val folderTrouble: String = "",
         /** Videos of other phones that were paired, in their own folders. */
         val others: Int = 0,
+        /** Videos the phone relies on that are in such a folder, and ones that are nowhere VB Desk knows. No more come until they are found. */
+        val elsewhere: Int = 0,
+        val unknown: Int = 0,
+        /** VB Desk's own list, when it can't be read. */
+        val brokenList: String = "",
         val paired: Boolean = false,
     )
 
@@ -86,17 +95,26 @@ class OffloadWorker(
     private val busy = AtomicBoolean()
     /** Asked for again while a window ran. */
     private val again = AtomicBoolean()
-    /** What the phone last heard, without the dates: only a change is told by itself. */
+    /** What the phone last heard, without the dates: only a change is told by itself. Null until it is asked in this run. */
     @Volatile private var told: List<String>? = null
+    /** The phone, and the videos it relies on this PC having (`expect` in its last plan). */
+    @Volatile private var asked: Pair<String, Set<String>> = "" to emptySet()
+    /** This run of VB Desk, and the number of the last list sent. Lists are made and sent one at a time under [sending]. */
+    private val epoch = DeskMath.b64u(ByteArray(16).also(SecureRandom()::nextBytes))
+    private var seq = 0L
+    private val sending = Any()
     @Volatile private var closed = false
     private val wake = Object()
     private var woken = false
     private var thread: Thread? = null
 
-    init { backups.serve(OFFLOAD, ::locate) }
+    init { backups.serve(OFFLOAD, ::locate); backups.explain(OFFLOAD, ::why) }
 
-    /** Takes the event type this owns. */
-    fun register(bg: Background) { bg.own("offload.due") { window() } }
+    /** Takes the event types this owns. */
+    fun register(bg: Background) {
+        bg.own("offload.due") { window() }
+        bg.own("store.forget") { if (it.body.str("store") == OFFLOAD) forgotten(it.body) }
+    }
 
     /* ---------- the folder ---------- */
 
@@ -108,24 +126,60 @@ class OffloadWorker(
         openStore(s.blob, book(s.blob.root.fileName.toString())).also { opened = s to it }
     }
 
-    /** Where the video [id] of the phone paired now is, for `fetch` and `verify`. */
-    internal fun locate(id: String): String? = backups.open()?.let { videos(it).locate(id) }
+    /** Where the video [id] of the phone paired now is, for `fetch` and `verify`; also in a folder that can only be read. */
+    internal fun locate(id: String): String? {
+        val p = phone() ?: return null
+        return runCatching { backups.live()?.let { videos(it).locate(id) } ?: OffloadStore.find(folder(p), id) }.getOrNull()
+    }
+
+    /** What a `fetch` that failed says: "missing" only when the folder is open and has lost the video. */
+    internal fun why(id: String): String {
+        val p = phone() ?: return "away"
+        val k = known(p, scan = true)
+        return when (k.lines.firstOrNull { it.id == id }?.state) { "missing" -> "missing"; "ok", "unchecked", "damaged" -> "io"; else -> "away" }
+    }
 
     /** [f] with the videos' folder; null when it isn't here or can't be used now. */
     private fun <T> using(make: Boolean = false, f: (OffloadStore, () -> Boolean) -> T): T? =
         backups.using(make) { s, go -> f(videos(s)) { !closed && go() } }
 
-    /** What VB Desk knows of the phone's videos, also while their drive isn't here. */
-    private fun known(): List<Kept> {
-        val p = phone() ?: return emptyList()
+    private fun folder(p: PairedPhone): Path = backups.folder(p.fp)
+
+    /** One video as the phone hears of it; [kept] is null for one VB Desk has no record of. */
+    private class Line(val id: String, val state: String, val kept: Kept?)
+
+    /** [open]: the folder is here and can be used. [free] is null when it can't be told. */
+    private class Known(val open: Boolean, val free: Long?, val lines: List<Line>)
+
+    /** Everything VB Desk knows of the videos now, and what the phone relies on besides. With [scan] the folder is compared first. */
+    private fun known(p: PairedPhone, scan: Boolean): Known {
+        var free: Long? = null
+        val open = runCatching { using { s, _ -> if (scan) s.scan(); free = runCatching { s.blob.free() }.getOrNull(); true } }.getOrNull() == true
         val b = book(StoreSettings.phoneName(p.fp))
-        if (backups.open() == null && !Files.isDirectory(folder(p))) {
-            b.edit { m -> for (e in m.values.toList()) if (e.place == Kept.Place.HERE) m[e.id] = e.copy(place = Kept.Place.AWAY) }
-        }
-        return b.all()
+        val kept = b.all()
+        val more = asked.takeIf { it.first == p.fp }?.second.orEmpty() - kept.map { it.id }.toSet() - b.deleted()
+        val others = if (open && more.isEmpty() && kept.all { it.place == Kept.Place.HERE }) emptySet() else others(p).flatMapTo(HashSet(), OffloadStore::ids)
+        return Known(open, free, kept.map { k ->
+            val here = open && k.place == Kept.Place.HERE
+            Line(k.id, if (here) k.state else if (k.id in others) "elsewhere" else if (open) k.state else "away", k)
+        } + more.map { Line(it, if (it in others) "elsewhere" else if (open) "unknown" else "away", null) })
     }
 
-    private fun folder(p: PairedPhone): Path = backups.folder(p.fp)
+    /** The folders of other phones that were paired. */
+    private fun others(p: PairedPhone): List<Path> = runCatching {
+        val mine = folder(p)
+        Files.list(mine.parent).use { s -> s.filter { it != mine && StoreSettings.NAME.matches(it.fileName.toString()) }.toList() }
+    }.getOrDefault(emptyList())
+
+    /**
+     * Nothing new is taken now: a video may be on a drive or in a folder that isn't here, and new ones would
+     * make two halves of the collection; or VB Desk's own list can't be read. [planned] are the videos the
+     * phone offers now: one of those that isn't here yet is no reason.
+     */
+    private fun waits(p: PairedPhone, planned: Set<String>): Boolean =
+        book(StoreSettings.phoneName(p.fp)).broken || known(p, scan = false).lines.any {
+            it.state == "elsewhere" || (it.state == "away" || it.state == "unknown") && !(it.kept == null && it.id in planned)
+        }
 
     /* ---------- a window ---------- */
 
@@ -147,23 +201,50 @@ class OffloadWorker(
         val p = phone() ?: return
         if (J.parse(c.call("GET", "/v1/hello", background = true).text)?.strings("features")?.contains("offload") != true) return
         look()
-        announce(c, always = true)
         val a = c.call("GET", "/v1/offload/plan", background = true, maxAnswer = MAX_PLAN)
-        if (a.status != 200) return
-        val plan = OffloadPlan.parse(J.parse(a.text) ?: return)
+        val plan = if (a.status == 200) J.parse(a.text)?.let(OffloadPlan::parse) else null
+        if (plan != null) heard(p, plan)
+        announce(c, always = true)
+        if (plan == null) return
         for (id in plan.refused) error(c, id)
         if (plan.items.isEmpty()) return
         val public = try { public(c) } catch (e: Unclear) { return }
-        if (known().any { it.place == Kept.Place.AWAY }) return
+        val planned = plan.items.mapTo(HashSet()) { it.fileId }
+        var failed = 0
+        disk = false
         for ((i, item) in plan.items.withIndex()) {
             flow.update { it.copy(coming = plan.items.size - i) }
-            if (closed || phone()?.fp != p.fp) return
+            // Looked at for each: a drive can go at any time.
+            if (closed || phone()?.fp != p.fp || plan.expect == null || waits(p, planned)) return
             // Not in the list of public videos the phone gives this PC, or not that file: not taken.
             if (public != null && public[item.mid] != item.size) { error(c, item.fileId); continue }
-            if (!item(c, p, item)) return
+            when (item(c, p, item, planned)) {
+                Next.GO_ON -> failed = 0
+                // One bad file doesn't stop the others; a bad drive does.
+                Next.FAILED -> if (++failed >= MAX_FAILING) return
+                Next.STOP -> return
+            }
             refresh()
+            // The phone deletes nothing before a list says so.
+            announce(c, always = false)
         }
     }
+
+    /** What else the plan says: what the phone relies on, and what it has heard of. */
+    private fun heard(p: PairedPhone, plan: OffloadPlan) {
+        val expect = plan.expect.orEmpty()
+        asked = p.fp to expect
+        book(StoreSettings.phoneName(p.fp)).edit { m ->
+            deleted -= plan.ackDeleted
+            forgotten -= plan.ackForgotten
+            for (e in m.values.toList()) if (e.found && e.id in expect) m[e.id] = e.copy(found = false)
+        }
+    }
+
+    private enum class Next { GO_ON, FAILED, STOP }
+
+    /** Something couldn't be read or written in this window: it stays on the screen till its end. */
+    private var disk = false
 
     /** The phone has a list of its public videos, and it couldn't be had now. */
     private class Unclear : Exception()
@@ -182,30 +263,32 @@ class OffloadWorker(
 
     private enum class Came { SAFE, TAKEN, WRONG, NOT_SERVED, FULL, STOPPED }
 
-    /** One video, all the way. False ends the window. */
-    private fun item(c: PhoneClient, p: PairedPhone, item: OffloadPlan.Item): Boolean {
+    /** One video, all the way. */
+    private fun item(c: PhoneClient, p: PairedPhone, item: OffloadPlan.Item, planned: Set<String>): Next {
         val came = try {
-            using(make = true) { s, go ->
+            // The folder is made only for the first video: one that was there before was moved or unplugged.
+            using(make = book(StoreSettings.phoneName(p.fp)).all().isEmpty()) { s, go ->
                 val on = { go() && phone()?.fp == p.fp }
                 // Checked for each: a folder can become a synced one at any time.
                 if (!sync.allowed(s.blob.root)) { trouble(Trouble.SYNCED); Came.STOPPED } else {
                     if (flow.value.trouble == Trouble.SYNCED) trouble(Trouble.NONE)
-                    take(c, s, item, on)
+                    take(c, s, item, on) { waits(p, planned) }
                 }
-            } ?: return false
+            } ?: return Next.STOP
         } catch (e: PhoneGone) { throw e.why } catch (e: IOException) {
             // Anything but the network: the video isn't said to be here.
             trouble(Trouble.DISK)
-            return false
+            disk = true
+            return Next.FAILED
         }
         when (came) {
-            Came.SAFE -> { trouble(Trouble.NONE); stored(c, item.fileId, "size" to item.size, "sha256" to item.sha256) }
+            Came.SAFE -> { if (!disk) trouble(Trouble.NONE); stored(c, item.fileId, "size" to item.size, "sha256" to item.sha256) }
             Came.TAKEN, Came.WRONG -> error(c, item.fileId)
             Came.FULL -> { trouble(Trouble.FULL); stored(c, item.fileId, "error" to "pc_full") }
             Came.NOT_SERVED -> {}
-            Came.STOPPED -> return false
+            Came.STOPPED -> return Next.STOP
         }
-        return true
+        return Next.GO_ON
     }
 
     /** The network's failure, told apart from the disk's. */
@@ -213,8 +296,11 @@ class OffloadWorker(
 
     private fun <T> net(f: () -> T): T = try { f() } catch (e: IOException) { throw PhoneGone(e) }
 
-    private fun take(c: PhoneClient, s: OffloadStore, item: OffloadPlan.Item, go: () -> Boolean): Came {
-        when (s.ask(item, go)) {
+    private fun take(c: PhoneClient, s: OffloadStore, item: OffloadPlan.Item, go: () -> Boolean, waits: () -> Boolean): Came {
+        val asked = s.ask(item, go)
+        // Looked at again: reading a whole file takes a while.
+        if (waits()) return Came.STOPPED
+        when (asked) {
             OffloadStore.Asked.HERE -> return Came.SAFE
             OffloadStore.Asked.TAKEN -> return Came.TAKEN
             OffloadStore.Asked.STOPPED -> return Came.STOPPED
@@ -228,6 +314,8 @@ class OffloadWorker(
             val part = try { s.part(item) } catch (_: BlobStore.Full) { return Came.FULL }
             val end = try { part.use { w -> pull(c, w, item, go) } } catch (e: OffloadStore.DiskTrouble) {
                 if (s.blob.free() < BlobStore.MIN_FREE) return Came.FULL
+                // A bad spot on the drive: not gone on with from there.
+                s.giveUpPart(item)
                 throw e
             } catch (e: PhoneGone) {
                 if (closed || e.why is PhoneClient.Away || ++lost >= TRIES) throw e
@@ -272,31 +360,63 @@ class OffloadWorker(
     /* ---------- the phone hears what is here ---------- */
 
     /**
-     * `POST /v1/offload/inventory`. Every video VB Desk knows of is in it, the missing ones too: with
-     * `"folder":true`, one that isn't in it was deleted as asked, or VB Desk never had it. Nothing goes while the
-     * folder is here but can't be used (another VB Desk has it): then nothing is known.
+     * `POST /v1/offload/inventory`: every video VB Desk knows of or the phone relies on, with what is known of it, and
+     * what was deleted or given up since the phone last said it heard. It goes too when the folder isn't here or can't be
+     * used: then everything in it is away. Made and sent under one lock, so a later list never carries an earlier state.
      */
-    private fun announce(c: PhoneClient, always: Boolean): Boolean {
+    private fun announce(c: PhoneClient, always: Boolean): Boolean = synchronized(sending) {
         val p = phone() ?: return false
-        val s = backups.open()
-        if (s == null && Files.isDirectory(folder(p))) return false
-        val all = known()
-        val now = all.map { "${it.id} ${it.state} ${it.sha256}" }.sorted()
+        val k = known(p, scan = true)
+        val b = book(StoreSettings.phoneName(p.fp))
+        val deleted = b.deleted()
+        val given = b.forgotten()
+        val now = k.lines.map { "${it.id} ${it.state} ${it.kept?.sha256}" }.sorted() + "${k.open}" + deleted.sorted() + "" + given.sorted()
         if (!always && now == told) return true
-        val files = all.map {
-            JsonObject(J.obj("fileId" to it.id, "size" to it.size, "state" to it.state, "checkedAt" to it.checked) + if (it.sha256.isEmpty()) emptyMap() else J.obj("sha256" to it.sha256))
+        val files = k.lines.map { l ->
+            JsonObject(J.obj("fileId" to l.id, "state" to l.state) +
+                (l.kept?.let { J.obj("size" to it.size, "checkedAt" to it.checked) } ?: emptyMap()) +
+                (l.kept?.sha256?.ifEmpty { null }?.let { J.obj("sha256" to it) } ?: emptyMap()))
         }
-        val o = JsonObject(J.obj("folder" to (s != null), "files" to files) + if (s == null) emptyMap() else J.obj("freeBytes" to s.blob.free()))
+        val o = JsonObject(J.obj("epoch" to epoch, "seq" to ++seq, "folder" to k.open, "files" to files, "deleted" to deleted.toList(), "forgotten" to given.toList()) +
+            (k.free?.let { J.obj("freeBytes" to it) } ?: emptyMap()))
+        // Not taken in: told again at the next look, whatever changed.
+        told = emptyList()
         val ok = c.call("POST", "/v1/offload/inventory", o.toString().toByteArray(Charsets.UTF_8), background = true).status == 204
         if (ok) told = now
         return ok
     }
 
-    /** `store.delete`: the phone is done with exactly this video. It hears from the list that it went. */
-    fun deleted(id: String) {
-        val done = runCatching { using { s, _ -> s.scan(); s.delete(id) } }.getOrNull()
-        // One the owner gave up with its drive has only its line here left.
-        if (done == null) phone()?.let { p -> book(StoreSettings.phoneName(p.fp)).edit { m -> if (m[id]?.lost == true) m -= id } }
+    /**
+     * `store.delete`: the phone is done with exactly this video (its id and its hash). It hears from the list that it went.
+     * One that isn't here now is left as it is, and nothing is kept of the request (rules D2 to D4).
+     */
+    fun deleted(body: JsonObject) {
+        runCatching { using { s, go -> s.delete(body.str("fileId"), body.str("sha256").lowercase(), go) } }
+        tell()
+    }
+
+    /**
+     * `store.forget`: the owner gave this video up on the phone. No file is deleted: VB Desk keeps a note
+     * and waits for it no longer. One that is here after all is just listed (rules D3, S2, S3).
+     */
+    fun forgotten(body: JsonObject) {
+        val p = phone() ?: return
+        val id = body.str("fileId")
+        val sha = body.str("sha256").lowercase()
+        val done = try { using { s, go -> s.forget(id, sha, go) } ?: forgetAway(p, id, sha) } catch (_: IOException) { false }
+        if (done) asked = asked.first to asked.second - id
+        tell()
+    }
+
+    /** The folder isn't here, or can't be used; while another VB Desk has it, its list isn't ours to change. */
+    private fun forgetAway(p: PairedPhone, id: String, sha: String): Boolean {
+        if (!TransferMath.validId(id) || !Regex("[0-9a-f]{64}").matches(sha)) return false
+        if (Files.isDirectory(folder(p)) && (backups.view.value.trouble == BackupWorker.Trouble.LOCKED || OffloadStore.find(folder(p), id) != null)) return false
+        val b = book(StoreSettings.phoneName(p.fp))
+        return !b.broken && OffloadStore.forget(b, id, sha, now(), away = true)
+    }
+
+    private fun tell() {
         refresh()
         runCatching { client()?.let { announce(it, always = true) } }
     }
@@ -304,7 +424,7 @@ class OffloadWorker(
     /* ---------- 🔍 looking after them ---------- */
 
     /** Compares the list with the folder. False when the folder can't be used now. */
-    private fun look(): Boolean = try { (using { s, _ -> s.scan(); true } ?: false).also { known() } } catch (e: IOException) { trouble(Trouble.DISK); false }
+    private fun look(): Boolean = try { using { s, _ -> s.scan(); true } ?: false } catch (e: IOException) { trouble(Trouble.DISK); false }
 
     /** Once around: what is here, then at most one video read whole. True when more are due. */
     internal fun tick(): Boolean {
@@ -328,6 +448,7 @@ class OffloadWorker(
     /** VB Desk started, or talks to another phone now (or none). Keeps looking from then on. */
     fun start() {
         told = null
+        asked = "" to emptySet()
         synchronized(wake) {
             woken = true; wake.notifyAll()
             if (thread == null && !closed) thread = Thread({
@@ -349,13 +470,19 @@ class OffloadWorker(
     fun refresh() {
         val p = phone()
         if (p == null) { flow.value = View(); return }
-        val videos = runCatching { known() }.getOrDefault(emptyList())
         val dir = folder(p)
-        val others = runCatching {
-            Files.list(dir.parent).use { s -> s.filter { it != dir && StoreSettings.NAME.matches(it.fileName.toString()) }.toList() }.sumOf(OffloadStore::count)
-        }.getOrDefault(0)
-        val why = if (backups.open() == null && Files.isDirectory(dir)) backups.view.value.trouble.text else ""
-        flow.update { it.copy(videos = videos.sortedByDescending { v -> v.stored }, folder = dir.resolve(OffloadStore.DIR).toString(), others = others, folderTrouble = why, paired = true) }
+        val k = known(p, scan = false)
+        val gone = !k.open && !Files.isDirectory(dir)
+        val videos = k.lines.mapNotNull { it.kept }.map { if (gone) it.copy(place = Kept.Place.AWAY) else it }
+        val why = if (!k.open && !gone) backups.view.value.trouble.text else ""
+        val b = book(StoreSettings.phoneName(p.fp))
+        flow.update {
+            it.copy(
+                videos = videos.sortedByDescending { v -> v.stored }, folder = dir.resolve(OffloadStore.DIR).toString(), others = others(p).sumOf { d -> OffloadStore.ids(d).size },
+                elsewhere = k.lines.count { l -> l.state == "elsewhere" }, unknown = k.lines.count { l -> l.state == "unknown" || l.kept == null && l.state == "away" },
+                brokenList = if (b.broken) b.file.toString() else "", folderTrouble = why, paired = true,
+            )
+        }
     }
 
     /** 🔍 The owner wants every video read now. */
@@ -365,17 +492,21 @@ class OffloadWorker(
     fun lookAgain() = quietly { look(); refresh(); connected() }
 
     /**
-     * The owner said twice that the drive (or folder) that isn't here is gone for good: those videos
-     * count as missing, the phone says so, and others may come. Should it turn up after all, they are here again.
+     * The owner said twice that the drive (or folder) that isn't here is gone for good: VB Desk keeps a note of
+     * those videos and waits for them no longer. Those the phone still relies on it hears are unknown, and it
+     * is asked there too ([forgotten]). Should the drive turn up after all, they are here again.
      */
     fun giveUp() = quietly {
-        phone()?.let { p -> book(StoreSettings.phoneName(p.fp)).edit { m -> for (e in m.values.toList()) if (e.place == Kept.Place.AWAY) m[e.id] = e.copy(lost = true, place = Kept.Place.MISSING) } }
-        refresh()
-        runCatching { client()?.let { announce(it, always = true) } }
+        phone()?.let { p ->
+            look(); refresh()
+            val away = flow.value.videos.filter { it.place == Kept.Place.AWAY }
+            book(StoreSettings.phoneName(p.fp)).edit { m -> for (e in away) { m -= e.id; notes[e.id] = OffloadBook.Note(e.sha256, e.size, e.dir, now()) } }
+        }
+        tell()
     }
 
     /** The file of the stored video [id], for Explorer or a player on this PC; null when it isn't here. */
-    fun file(id: String): Path? = backups.open()?.let { s -> videos(s).locate(id)?.let(s.blob::path) }
+    fun file(id: String): Path? = phone()?.let { p -> locate(id)?.let { folder(p).resolve(it) } }
 
     private fun trouble(t: Trouble) { flow.update { it.copy(trouble = t) } }
 
@@ -390,6 +521,7 @@ class OffloadWorker(
         const val FILE = "/v1/offload/file/"
         const val LOOK_MS = 10 * 60_000L
         private const val TRIES = 3
+        private const val MAX_FAILING = 3
         private const val MAX_PLAN = 4 shl 20
         private const val MAX_LIBRARY = 64 shl 20
     }

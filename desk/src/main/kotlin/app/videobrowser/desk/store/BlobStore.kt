@@ -42,8 +42,9 @@ import java.nio.file.StandardOpenOption
  */
 class BlobStore private constructor(
     val root: Path,
-    private val lockChannel: FileChannel,
-    private val lock: FileLock,
+    /** Null for a [reader]. */
+    private val lockChannel: FileChannel?,
+    private val lock: FileLock?,
     private val freeSpace: (Path) -> Long,
     /** Called between the rename and the read-back (the tests flip a byte there). */
     internal val beforeReadBack: (Path) -> Unit,
@@ -194,7 +195,15 @@ class BlobStore private constructor(
 
     private fun part(rel: String): Path = path(rel).let { it.resolveSibling(it.fileName.toString() + PART) }
 
-    override fun close() { runCatching { lock.release() }; runCatching { lockChannel.close() } }
+    private val key: Any? = if (lockChannel == null) null else keyOf(root)
+
+    /**
+     * False when the folder went from under this store (its drive was pulled out, or it was moved), also when
+     * one is in its place again: the lock is dead then, and the folder must be opened anew.
+     */
+    fun alive(): Boolean = lockChannel != null && Files.isRegularFile(root.resolve(LOCK)) && keyOf(root) == key && runCatching { lockChannel!!.size() }.isSuccess
+
+    override fun close() { runCatching { lock?.release() }; runCatching { lockChannel?.close() } }
 
     companion object {
         /** Kept free on the PC's disk beyond each file (§1.5). */
@@ -220,6 +229,15 @@ class BlobStore private constructor(
             if (lock == null) { ch.close(); throw Locked() }
             return BlobStore(root, ch, lock, freeSpace, beforeReadBack)
         }
+
+        /**
+         * [root] for reading only, without its lock: when it can't be opened (a drive that takes no writes, another VB
+         * Desk that has it), its files can still be played. Files only ever appear in it whole, by a rename.
+         */
+        fun reader(root: Path): BlobStore = BlobStore(root, null, null, { Files.getFileStore(it).usableSpace }, {})
+
+        /** Which file [root]'s lock is (null on Windows, where an open lock keeps the folder from being renamed). */
+        private fun keyOf(root: Path): Any? = runCatching { Files.readAttributes(root.resolve(LOCK), java.nio.file.attribute.BasicFileAttributes::class.java).fileKey() }.getOrNull()
 
         private fun readInto(ch: FileChannel, from: Long, len: Long, sink: (ByteArray, Int, Int) -> Unit) {
             val buf = ByteBuffer.allocate(1 shl 20)
@@ -347,17 +365,17 @@ class BlobLink(
     /**
      * A `fetch` event: the bytes `start..end` of the file, to `POST /v1/put/{reqId}` with
      * `X-VB-Total`; never more than [TransferMath.CHUNK_REQ]. A missing file or a disk error
-     * posts nothing but `X-VB-Error`.
+     * posts nothing but `X-VB-Error`; [lacking] says which, for a file or range that can't be had.
      */
-    fun fetch(e: Mailbox.Event): Int {
+    fun fetch(e: Mailbox.Event, lacking: () -> String = { "missing" }): Int {
         val b = e.body
         val reqId = b.str("reqId").takeIf(::validReqId) ?: return 0
         val start = b.long("start", -1)
         val end = b.long("end", -1)
         val rel = locate(b.str("store"), b.str("fileId"))
         val total = rel?.let { runCatching { store.size(it) }.getOrNull() }
-        if (rel == null || total == null) return error(reqId, "missing")
-        if (start < 0 || end < start || end - start + 1 > TransferMath.CHUNK_REQ || start >= total) return error(reqId, "missing")
+        if (rel == null || total == null) return error(reqId, lacking())
+        if (start < 0 || end < start || end - start + 1 > TransferMath.CHUNK_REQ || start >= total) return error(reqId, lacking())
         val len = minOf(end, total - 1) - start + 1
         // Every stream handed to the upload is closed here, whatever happened: the JDK closes one
         // only when it has read it to the end, so a phone that answers or hangs up early would

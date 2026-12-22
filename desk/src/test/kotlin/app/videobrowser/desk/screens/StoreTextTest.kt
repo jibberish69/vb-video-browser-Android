@@ -16,6 +16,8 @@ class StoreTextTest {
 
     private val all = OffloadWorker.View(videos = listOf(kept(1), kept(2, Kept.Place.MISSING), kept(3, Kept.Place.AWAY), kept(4, content = Kept.Content.DAMAGED), kept(5, content = Kept.Content.UNCHECKED)))
 
+    private val more = OffloadWorker.View(videos = listOf(kept(1).copy(found = true)), elsewhere = 1, unknown = 2, brokenList = "C:\\x.json")
+
     @Test fun `how much there is, and only what is here`() {
         assertNull(StoreText.total(OffloadWorker.View()))
         assertTrue(StoreText.total(all)!!.startsWith("3 videos ("))
@@ -27,10 +29,12 @@ class StoreTextTest {
         val t = StoreText.troubles(all)
         assertEquals(3, t.size)
         assertTrue(t[0].contains("E:\\VB Desk Store\\offload"))
+        assertEquals(4, StoreText.troubles(more).size)
+        assertTrue(StoreText.troubles(more).first().startsWith("1 video you had given up is here again"))
     }
 
     @Test fun `no text mentions the private area, and none has an em dash`() {
-        val texts = StoreText.troubles(all) + OffloadWorker.Trouble.entries.flatMap { StoreText.troubles(OffloadWorker.View(trouble = it)) } + all.videos.map { StoreText.line(it) } +
+        val texts = StoreText.troubles(all) + StoreText.troubles(more) + OffloadWorker.Trouble.entries.flatMap { StoreText.troubles(OffloadWorker.View(trouble = it)) } + all.videos.map { StoreText.line(it) } +
             listOf(StoreText.ONLY, StoreText.FILES, StoreText.DELETE, StoreText.EMPTY, StoreText.GONE_1, StoreText.GONE_2, StoreText.others(1), StoreText.others(2), OffloadStore.README_TEXT, OffloadStore.README, StoreText.name(kept(1), emptyMap()))
         for (t in texts) assertFalse(t, t.contains("private", ignoreCase = true) || t.contains('\u2014'))
     }

@@ -145,6 +145,7 @@ class BackupWorker(
         try {
             openAt(dir).also {
                 opened = dir.toString() to it
+                gone = null
                 // What kept it from opening is over; what that attempt had wanted to do is done now.
                 if (flow.value.trouble in OPENING) { trouble(Trouble.NONE); if (!busy.get()) topUp() }
             }
@@ -155,12 +156,38 @@ class BackupWorker(
     fun folder(fp: String): Path = settings.phoneDir(fp)
 
     /**
-     * [f] with the phone's folder ([open]), for work of another item that reads or writes there for long:
+     * [open], for another item's work, which asks more: when the folder's drive was pulled out, or the folder
+     * moved away, while it was open, it is closed, and opened anew once it is there. A backup at
+     * work with it isn't disturbed: null until it is done.
+     */
+    fun live(make: Boolean = false): BackupStore? = synchronized(lock) {
+        val o = opened
+        if (o != null && !o.second.blob.alive()) {
+            if (busy.get()) return null
+            shut()
+            gone = o.first
+        }
+        open(make)
+    }
+
+    /** The folder [live] found gone and closed; until it is open again backups say nothing about what is in it. */
+    private var gone: String? = null
+
+    /** Why a file of another item's can't be had (`X-VB-Error`), by store. */
+    private val reasons = ConcurrentHashMap<String, (String) -> String>()
+
+    /** [why] says what is known of a file of [store] that a `fetch` didn't get; "missing" for the others. */
+    fun explain(store: String, why: (String) -> String) { reasons[store] = why }
+
+    private fun reason(e: Mailbox.Event): String = reasons[e.body.str("store")]?.invoke(e.body.str("fileId")) ?: "missing"
+
+    /**
+     * [f] with the phone's folder ([live]), for work of another item that reads or writes there for long:
      * the folder isn't moved while it runs, so it stops soon once its second argument says false (the
      * owner wants the folder moved, the phone changed, or VB Desk quits). Null when it can't be used.
      */
     fun <T> using(make: Boolean = false, f: (BackupStore, () -> Boolean) -> T): T? {
-        val s = synchronized(lock) { open(make)?.also { reading.incrementAndGet() } } ?: return null
+        val s = synchronized(lock) { live(make)?.also { reading.incrementAndGet() } } ?: return null
         try { return f(s) { !closed && opened?.second === s } } finally { reading.decrementAndGet() }
     }
 
@@ -363,7 +390,10 @@ class BackupWorker(
      * lets it read another phone's, those with `adopted`. The last status.
      */
     private fun inventory(c: PhoneClient): Int {
-        var status = post(c, open(), null)
+        val own = open()
+        // Its drive was pulled out: that doesn't mean there are no backups.
+        if (own == null && phone()?.let { settings.phoneDir(it.fp).toString() == gone } == true) throw IOException("The folder isn't here now")
+        var status = post(c, own, null)
         val p = phone() ?: return status
         val a = adopter().active(p.fp) ?: return status
         adopted()?.let { status = post(c, it, a) }
@@ -406,11 +436,12 @@ class BackupWorker(
     /** The store that has the file an event names, and its path there. */
     private fun find(e: Mailbox.Event): Pair<BlobStore, String>? {
         val id = e.body.str("fileId")
-        val own = open()
         if (e.body.str("store") != BACKUP) {
             val rel = locators[e.body.str("store")]?.invoke(id) ?: return null
-            return own?.let { it.blob to rel }
+            // A folder that can't be opened (it takes no writes) can still be read.
+            return (live()?.blob ?: phone()?.let { BlobStore.reader(folder(it.fp)) })?.let { it to rel }
         }
+        val own = open()
         own?.locate(id)?.let { return own.blob to it }
         val o = adopted() ?: return null
         return o.locate(id)?.let { o.blob to it }
@@ -424,14 +455,14 @@ class BackupWorker(
 
     internal fun fetch(e: Mailbox.Event) {
         val c = client() ?: return
-        val done = reading(e) { f -> f?.let { it to BlobLink(c, it.first) { _, _ -> it.second }.fetch(e) } }
+        val done = reading(e) { f -> f?.let { it to BlobLink(c, it.first) { _, _ -> it.second }.fetch(e) { reason(e) } } }
         if (done != null) {
             val (file, status) = done
             if (status in 200..299) sent(e, file.first, file.second)
             return
         }
         val reqId = e.body.str("reqId").takeIf(BlobLink::validReqId) ?: return
-        c.call("POST", "/v1/put/$reqId", ByteArray(0), headers = listOf("X-VB-Error" to "missing"), contentType = "application/octet-stream", background = true)
+        c.call("POST", "/v1/put/$reqId", ByteArray(0), headers = listOf("X-VB-Error" to reason(e)), contentType = "application/octet-stream", background = true)
     }
 
     /** The phone took this range: once that is all of the adopted folder's plain records, it's written down. */

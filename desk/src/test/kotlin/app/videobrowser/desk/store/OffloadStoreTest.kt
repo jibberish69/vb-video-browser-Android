@@ -52,6 +52,7 @@ class OffloadStoreTest {
         return i
     }
 
+    private fun book() = OffloadBook.of(home, "0123456789abcdef")
     private val off: Path get() = root.resolve("offload")
     private fun at(i: OffloadPlan.Item, ext: String = "mp4") = off.resolve("${i.fileId}.$ext")
     private fun OffloadStore.one(i: OffloadPlan.Item) = all().single { it.id == i.fileId }
@@ -197,7 +198,7 @@ class OffloadStoreTest {
     @Test fun `either record is made again from the other`() {
         val i = open().let { it.keep(video()) }
         val book = home.resolve("offload-0123456789abcdef.json"); val card = off.resolve("index/${i.fileId}.json")
-        Files.write(book, ByteArray(500)) // a power cut can leave zeros
+        Files.delete(book)
         assertEquals(i.sha256, open().one(i).sha256)
         Files.delete(card)
         assertEquals("ok", open().also { it.checks() }.one(i).state)
@@ -288,7 +289,7 @@ class OffloadStoreTest {
         val t = open()
         assertEquals("away", t.one(i).state)
         assertTrue(t.away())
-        assertFalse("can't be done now, so it stays listed", t.delete(i.fileId))
+        assertFalse("can't be done now, so it stays listed", t.delete(i.fileId, i.sha256))
         assertEquals("away", open().one(i).state)
         blob!!.close(); root.toFile().deleteRecursively(); Files.move(drive, root)
         assertEquals("ok", open().one(i).state)
@@ -308,25 +309,197 @@ class OffloadStoreTest {
     @Test fun `delete takes exactly the one that was asked for, and all there is of it`() {
         val s = open(); val b = video(); val i = s.keep(b); val j = s.keep(video())
         flip(at(i)); s.keep(b, i)
-        assertFalse(s.delete("not an id")); assertFalse(s.delete("../../x"))
-        assertTrue(s.delete(id(99)))
+        assertFalse(s.delete("not an id", i.sha256)); assertFalse(s.delete("../../x", i.sha256))
+        assertFalse("nothing is known of it, so it isn't said to be gone", s.delete(id(99), i.sha256))
+        assertFalse("another video is meant", s.delete(i.fileId, j.sha256)); assertFalse(s.delete(i.fileId, ""))
         assertEquals(2, s.all().size)
-        assertTrue(s.delete(i.fileId))
+        assertArrayEquals(b, Files.readAllBytes(at(i)))
+        assertTrue(s.delete(i.fileId, i.sha256))
         assertEquals(emptyList<String>(), off.toFile().walk().map { it.name }.filter { i.fileId in it }.toList())
-        assertFalse(Files.readString(home.resolve("offload-0123456789abcdef.json")).contains(i.fileId))
+        assertEquals("until the phone has heard", setOf(i.fileId), book().deleted())
+        assertEquals("the id is used up", Asked.TAKEN, s.ask(i))
+        assertEquals(Asked.TAKEN, open().ask(i))
+        assertTrue("asked again, said again", s.delete(i.fileId, i.sha256))
         assertEquals("ok", s.one(j).state)
-        assertTrue(s.delete(j.fileId))
+        assertTrue(s.delete(j.fileId, j.sha256))
         // Nothing of ours is left that would keep the folder from being moved to another disk.
         assertEquals(0, off.toFile().walk().filter { it.isFile }.count())
     }
 
     @Test fun `one asked to go while it comes never lands`() {
         val s = open(); val b = video(); val i = item(b)
-        s.part(i).use { it.write(b, 0, b.size); s.delete(i.fileId); Files.write(off.resolve("${i.fileId}.part"), b); assertNull(it.finish()) }
+        s.part(i).use { it.write(b, 0, b.size); assertFalse(s.delete(i.fileId, "0".repeat(64))); assertTrue(s.delete(i.fileId, i.sha256)); Files.write(off.resolve("${i.fileId}.part"), b); assertNull(it.finish()) }
         assertNull(s.locate(i.fileId))
     }
 
+    @Test fun `a request to delete one that isn't here is forgotten, and doesn't wait for it to come back`() {
+        val s = open(); val b = video(); val i = s.keep(b); s.keep(video())
+        val bin = base.resolve("bin"); Files.move(at(i), bin)
+        assertFalse(s.delete(i.fileId, i.sha256))
+        assertEquals("missing", s.one(i).state)
+        // Back from the Recycle Bin, also after a restart.
+        Files.move(bin, at(i)); s.scan(); open().scan()
+        assertArrayEquals(b, Files.readAllBytes(at(i)))
+        val drive = base.resolve("drive"); blob!!.close(); Files.move(root, drive)
+        assertFalse(open().delete(i.fileId, i.sha256))
+        blob!!.close(); root.toFile().deleteRecursively(); Files.move(drive, root)
+        val t = open(); t.checks()
+        assertEquals("ok", t.one(i).state)
+        assertTrue("asked now, it goes", t.delete(i.fileId, i.sha256))
+    }
+
+    @Test fun `one with no record is read before it is deleted`() {
+        val first = open(); val b = video(); val i = first.keep(b); val j = first.keep(video())
+        home.toFile().deleteRecursively(); off.resolve("index").toFile().deleteRecursively()
+        val s = open()
+        assertFalse(s.delete(i.fileId, j.sha256))
+        assertArrayEquals(b, Files.readAllBytes(at(i)))
+        assertTrue(s.delete(i.fileId, i.sha256))
+    }
+
+    @Test fun `a deletion that a program in the way stopped leaves no trace of the request`() {
+        val s = open(); val i = s.keep(video())
+        // Its record can't go: a folder with something in it is in its place.
+        val card = off.resolve("index/${i.fileId}.json"); Files.delete(card); Files.createDirectories(card.resolve("x"))
+        assertFalse(s.delete(i.fileId, i.sha256))
+        assertTrue(Files.exists(at(i)))
+        assertFalse(s.one(i).deleting)
+        assertEquals(emptySet<String>(), book().deleted())
+    }
+
+    @Test fun `a crash in the middle of a deletion ends it, and it isn't missing`() {
+        val i = open().keep(video())
+        book().edit { m -> m[i.fileId] = m.getValue(i.fileId).copy(deleting = true) }
+        Files.delete(at(i))
+        val s = open()
+        assertEquals(emptyList<Kept>(), s.all())
+        assertEquals(setOf(i.fileId), book().deleted())
+        assertFalse(Files.exists(off.resolve("index/${i.fileId}.json")))
+        book().edit { deleted -= i.fileId }
+        assertEquals("not even after the phone has heard", emptyList<Kept>(), open().all())
+    }
+
+    /* ---------- the owner gives one up ---------- */
+
+    @Test fun `giving up a missing video leaves a note, and one that is here is only listed`() {
+        val s = open(); val b = video(); val i = s.keep(b); val j = s.keep(video())
+        assertFalse(s.forget(j.fileId, j.sha256))
+        assertEquals("ok", s.one(j).state)
+        Files.move(at(j), off.resolve("Beach.mp4"))
+        assertFalse("under another name", s.forget(j.fileId, j.sha256))
+        assertTrue(Files.exists(at(j)))
+        val bin = base.resolve("bin"); Files.move(at(i), bin)
+        assertFalse("another video is meant", s.forget(i.fileId, j.sha256))
+        assertTrue(s.forget(i.fileId, i.sha256))
+        assertEquals(listOf(j.fileId), open().all().map { it.id })
+        assertEquals(setOf(i.fileId), book().forgotten()); assertEquals(emptySet<String>(), book().deleted())
+        // The phone has heard; then the file turns up.
+        book().edit { forgotten -= i.fileId }
+        val t = open(); assertEquals(1, t.all().size)
+        Files.move(bin, at(i)); t.scan()
+        assertTrue(t.one(i).found)
+        t.checks()
+        assertEquals("ok", t.one(i).state); assertEquals(i.sha256, t.one(i).sha256)
+        assertArrayEquals(b, Files.readAllBytes(at(i)))
+    }
+
+    @Test fun `a video given up with its drive is there again when the drive is`() {
+        val s = open(); val b = video(); val i = s.keep(b)
+        val drive = base.resolve("drive"); blob!!.close(); Files.move(root, drive)
+        val t = open()
+        assertTrue(t.away()); assertTrue(t.forget(i.fileId, i.sha256)); assertFalse(t.away())
+        assertFalse("not said to be deleted: it isn't", t.delete(i.fileId, i.sha256))
+        t.keep(video())
+        blob!!.close(); root.toFile().deleteRecursively(); Files.move(drive, root)
+        val u = open(); u.checks()
+        assertEquals("ok", u.one(i).state); assertTrue(u.one(i).found)
+        assertEquals(emptySet<String>(), book().forgotten())
+        assertArrayEquals(b, Files.readAllBytes(at(i)))
+    }
+
+    @Test fun `one given up right after it came isn't said to be deleted`() {
+        val s = open(); val i = s.keep(video())
+        Files.move(root, base.resolve("drive")); s.scan()
+        assertTrue(s.forget(i.fileId, i.sha256))
+        assertFalse(s.delete(i.fileId, i.sha256))
+        assertEquals(emptySet<String>(), book().deleted())
+    }
+
+    /* ---------- not enough is known ---------- */
+
+    @Test fun `a list that can't be read is left alone, and nothing is taken or deleted`() {
+        val i = open().keep(video())
+        val f = home.resolve("offload-0123456789abcdef.json"); val good = Files.readString(f)
+        for (bad in listOf("\u0000".repeat(500), good.dropLast(9), good.replace("\"name\"", "\"nome\""), good.replace("\"v\":1", "\"v\":7"))) {
+            Files.writeString(f, bad)
+            val s = open()
+            assertTrue(s.broken)
+            s.checkAll(); s.checks(); s.scan()
+            assertEquals("still known from the folder", "ok", s.one(i).state)
+            assertFalse(s.delete(i.fileId, i.sha256)); assertFalse(s.forget(id(99), i.sha256))
+            val b = video(); val j = item(b)
+            s.part(j).use { it.write(b, 0, b.size); assertNull(it.finish()) }
+            assertEquals(bad, Files.readString(f))
+            Files.writeString(f, good); s.scan()
+            assertFalse(s.broken)
+        }
+        Files.delete(f)
+        assertFalse("no list at all is a first start", open().broken)
+    }
+
+    @Test fun `in an older copy of the folder, newer videos aren't missing`() {
+        val s = open(); val i = s.keep(video()); blob!!.close()
+        val copy = base.resolve("copy"); root.toFile().copyRecursively(copy.toFile())
+        val j = open().keep(video()); blob!!.close()
+        val newer = base.resolve("newer"); Files.move(root, newer); Files.move(copy, root)
+        val t = open()
+        assertEquals("ok", t.one(i).state)
+        assertEquals("away", t.one(j).state)
+        val b = video(); t.part(item(b)).use { it.write(b, 0, b.size); assertNull("no second half is begun", it.finish()) }
+    }
+
+    @Test fun `a folder that goes while a video comes isn't made again`() {
+        val s = open(); s.keep(video()); val b = video(); val i = item(b)
+        val w = s.part(i); w.write(b, 0, b.size)
+        val gone = base.resolve("gone"); Files.move(root, gone)
+        assertTrue(runCatching { w.finish() }.getOrNull() != true); w.close()
+        assertThrows(IOException::class.java) { s.part(i) }
+        s.scan()
+        assertFalse(Files.exists(root))
+        assertFalse(blob!!.alive())
+        Files.move(gone, root)
+        assertTrue(blob!!.alive())
+    }
+
+    @Test fun `a file that goes while it is read isn't said to be here`() {
+        val s = open(); val b = video(); val i = s.keep(b)
+        // It goes between the read and the record.
+        var n = 0
+        assertEquals(Asked.FETCH, s.ask(i) { if (n++ == 2) Files.delete(at(i)); true })
+        assertEquals("missing", s.one(i).state)
+    }
+
+    @Test fun `a file that can't be read is damaged, and a pull that can't be read back is started again`() {
+        val s = open(); val b = video(); val i = s.keep(b)
+        beforeReadBack = { throw IOException("bad sector") }
+        assertEquals(Asked.FETCH, s.ask(i))
+        assertEquals("damaged", s.one(i).state)
+        val c = video(); val j = item(c)
+        s.part(j).use { it.write(c, 0, c.size); assertEquals(false, it.finish()) }
+        assertFalse(Files.exists(off.resolve("${j.fileId}.part")))
+        beforeReadBack = {}
+        assertEquals("the cable's fault", Asked.HERE, s.ask(i))
+        assertEquals("ok", s.one(i).state)
+    }
+
     /* ---------- the plan ---------- */
+
+    @Test fun `what the phone relies on is read from the plan, and a plan without it is noticed`() {
+        val p = OffloadPlan.parse(J.obj("expect" to listOf(id(1), "x"), "ackDeleted" to listOf(id(2)), "ackForgotten" to listOf(id(3))))
+        assertEquals(listOf(setOf(id(1)), setOf(id(2)), setOf(id(3))), listOf(p.expect, p.ackDeleted, p.ackForgotten))
+        assertNull(OffloadPlan.parse(J.obj()).expect)
+    }
+
 
     @Test fun `only what says it is public is taken from a plan`() {
         val b = item(video(100)); val good = J.obj("fileId" to b.fileId, "kind" to "plain", "area" to "public", "mid" to b.mid, "size" to b.size, "sha256" to b.sha256)

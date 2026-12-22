@@ -41,7 +41,7 @@ object StoreText {
     const val DELETE = "To delete a video, or bring it back, use VB Player on your phone. VB Desk never deletes one by itself."
     const val EMPTY = "No videos are kept here. On your phone: Settings, Free up space, and pick the videos to keep only on this PC."
     const val GONE_1 = "Look for the drive or the folder first. As long as it exists, the videos are safe on it, and VB Desk finds them when it's back."
-    const val GONE_2 = "These are the only copies. Your phone will show these videos as lost."
+    const val GONE_2 = "These are the only copies. VB Desk stops waiting for them. Give them up on your phone too: until then no more videos are moved here."
 
     fun videos(n: Int): String = if (n == 1) "1 video" else "$n videos"
     private fun are(n: Int): String = if (n == 1) "is" else "are"
@@ -65,6 +65,14 @@ object StoreText {
         if (missing > 0) out += "${videos(missing)} ${are(missing)} missing from the folder. If you moved or deleted files there, put them back, also from the Recycle Bin."
         val bad = v.videos.count { it.state == "damaged" }
         if (bad > 0) out += "${videos(bad)} ${are(bad)} damaged. The drive may be failing: bring the other videos back to your phone or copy the folder to another drive soon."
+        val found = v.videos.count { it.found && it.place == Kept.Place.HERE }
+        if (found > 0) out += "${videos(found)} you had given up ${are(found)} here again. VB Desk keeps ${if (found == 1) "it" else "them"}."
+        if (v.elsewhere > 0) out += "${videos(v.elsewhere)} your phone keeps on this PC ${are(v.elsewhere)} in the folder of a phone you paired before. " +
+            "In Backups, restore that phone's backups and move them to this phone. No more videos are moved here until then."
+        if (v.unknown > 0) out += "Your phone counts on ${videos(v.unknown)} that VB Desk can't find. If they are on another drive or in another folder, choose it in Backups, Change folder. " +
+            "No more videos are moved here until they are found, or you give them up on your phone."
+        if (v.brokenList.isNotEmpty()) out += "VB Desk's own list of these videos can't be read: ${v.brokenList}. The videos stay as they are, and no more are moved here. " +
+            "If this doesn't go away, move that file somewhere else, and tap Look again: VB Desk makes a new list from the folder."
         if (v.folderTrouble.isNotEmpty()) out += v.folderTrouble
         if (v.trouble != OffloadWorker.Trouble.NONE) out += v.trouble.text
         return out
@@ -103,9 +111,9 @@ fun StoreScreen(worker: OffloadWorker, names: Map<String, String>) {
         if (v.videos.isEmpty()) Text(StoreText.EMPTY, style = MaterialTheme.typography.bodyLarge)
         else Text("⚠ ${StoreText.ONLY}", style = MaterialTheme.typography.bodyLarge)
         for (t in StoreText.troubles(v)) Text("⚠ $t", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyLarge)
-        if (away) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (away || v.unknown > 0 || v.brokenList.isNotEmpty() || v.folderTrouble.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = worker::lookAgain) { Text("🔍 Look again") }
-            TextButton(onClick = { asking = 1 }) { Text("That drive is gone for good") }
+            if (away) TextButton(onClick = { asking = 1 }) { Text("That drive is gone for good") }
         }
         if (v.coming > 0) Text("Moving videos here now: ${v.coming} to go. Each stays on your phone until its copy here is checked.")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
