@@ -496,8 +496,15 @@ class BackupStore(
         if (!Files.isDirectory(src)) return
         Files.walk(src).use { all ->
             for (f in all.filter(Files::isRegularFile).toList()) {
-                val to = dst.resolve(src.relativize(f).toString())
-                if (Files.exists(to)) continue
+                var to = dst.resolve(src.relativize(f).toString())
+                if (Files.exists(to)) {
+                    // [from] is deleted afterwards: a video that isn't the very same one comes along
+                    // under another name (records and notes don't matter, a video has its own).
+                    if (f.parent != src || Files.mismatch(f, to) == -1L || Regex(".*\\.(txt|part)").matches(f.fileName.toString())) continue
+                    var n = 1
+                    val name = f.fileName.toString()
+                    while (Files.exists(to)) to = to.resolveSibling("${name.substringBeforeLast('.')}.other-${n++}.${name.substringAfterLast('.')}")
+                }
                 Files.createDirectories(to.parent)
                 Files.move(f, to, StandardCopyOption.ATOMIC_MOVE)
             }

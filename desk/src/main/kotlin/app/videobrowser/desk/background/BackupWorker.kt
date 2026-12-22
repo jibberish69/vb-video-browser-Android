@@ -151,6 +151,19 @@ class BackupWorker(
         } catch (e: Exception) { trouble(why(e)); null }
     }
 
+    /** Where the folder of the phone [fp] is, or would be. */
+    fun folder(fp: String): Path = settings.phoneDir(fp)
+
+    /**
+     * [f] with the phone's folder ([open]), for work of another item that reads or writes there for long:
+     * the folder isn't moved while it runs, so it stops soon once its second argument says false (the
+     * owner wants the folder moved, the phone changed, or VB Desk quits). Null when it can't be used.
+     */
+    fun <T> using(make: Boolean = false, f: (BackupStore, () -> Boolean) -> T): T? {
+        val s = synchronized(lock) { open(make)?.also { reading.incrementAndGet() } } ?: return null
+        try { return f(s) { !closed && opened?.second === s } } finally { reading.decrementAndGet() }
+    }
+
     /** The synced-folder check (§1.7), at every start and window: false pauses everything that writes. */
     private fun allowed(): Boolean {
         val ok = sync.allowed(settings.base)
