@@ -5,6 +5,7 @@ import android.net.Uri
 import app.videobrowser.player.data.DecoyMemory
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.StoredRepo
 import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.desk.DeskEvents
@@ -201,9 +202,10 @@ object BackupRestore {
         return if (bad == 0) Outcome(true, words) else Outcome(false, "$words, $bad couldn't be restored: their copy on the PC is damaged")
     }
 
-    /** Not on the phone (as its record says where it is), or not all of it. */
+    /** Not on the phone (as its record says where it is), or not all of it; for one kept only on the PC, that its copy there isn't known. */
     private fun missing(c: Context, v: SealedRecords.Video): Boolean {
         val ref = Store.get(v.key)?.ref ?: return true
+        if (ref.isStored) return ref.storedId?.let { StoredRepo.index.holds(it) } != true
         return Sources.measure(c, ref)?.first != v.sent.size
     }
 

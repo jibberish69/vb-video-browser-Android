@@ -239,7 +239,8 @@ class BackupHub(
             val videos = mine.mapNotNull { v ->
                 val h = DerivedKey.name(c, v.ref.key)
                 val sent = there[h]
-                if (sent == null || synchronized(ix) { ix.files[h]?.id } != sent.id) whole = false
+                // One kept only on the PC can't be sent: it is there already. A copy the backup has stays listed.
+                if (!v.ref.isStored && (sent == null || synchronized(ix) { ix.files[h]?.id } != sent.id)) whole = false
                 sent?.let { SealedRecords.Video(v.ref.key, it) }
             }
             Read(Store.backupText(withPrivate = false), if (withPrivate) Store.privateBackupText() else null, videos, BackupPrivacyStep.knownNow(c), whole)
@@ -381,7 +382,7 @@ class BackupHub(
         ix.save(c)
     }
 
-    /** Every private video on the phone by its hash; null for one that can't be read now. */
+    /** Every private video by its hash; null for one that can't be read now, or whose file is only on the PC: what the backup has of it stays. */
     private fun look(): Map<String, Seen?> {
         val out = LinkedHashMap<String, Seen?>()
         for (r in Store.all(Store.Viewer(private = true, decoy = false))) {
@@ -458,7 +459,9 @@ class BackupHub(
         }
         val chain = ix.chain(BackupPlan::newSetId)
         ix.save(c)
-        val total = seen.entries.sumOf { (h, s) -> synchronized(ix) { ix.files[h]?.sealed } ?: s?.size ?: 0L }
+        // Half of a video that is kept only on the PC now is never finished, so it isn't waited for.
+        val never = Store.all(Store.Viewer(private = true, decoy = false)).filter { it.ref.isStored }.mapNotNullTo(HashSet()) { DerivedKey.name(c, it.ref.key) }
+        val total = seen.entries.sumOf { (h, s) -> synchronized(ix) { if (h in never && !ix.copied(h)) 0L else ix.files[h]?.sealed } ?: s?.size ?: 0L }
         state(d) { it.total = total; it.sent = minOf(ix.sentBytes(), total) }
         return chain
     }

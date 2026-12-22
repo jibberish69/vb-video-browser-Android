@@ -274,6 +274,8 @@ class BackupRoutesTest {
         }
         assertEquals(BackupHub.End.DONE, night())
         assertTrue("the guard the app sets up is on", refused)
+        // Seen in the instant before its backup was checked, a new key pauses the private part: the next one goes on.
+        assertEquals(BackupHub.End.DONE, night(public = false))
         val name = VaultKey.generationOf(other)
         assertTrue(r.index.files.values.all { it.gen == name })
         val f = r.index.committed!!.files.values.single()

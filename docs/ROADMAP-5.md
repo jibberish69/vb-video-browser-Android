@@ -1080,6 +1080,11 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
     left out when there is nothing it would add. The decoy area goes through the same steps for an
     area with nothing in it, never reads the real one, and doesn't wait for a real chain on its way.
     Its failures show in the decoy session only, as the real area's show only there.
+15. **A private video kept only on the PC (§13.5) can't be sent, and isn't waited for:** "Last private
+    backup" goes by the videos on the phone. A copy the backup already has of one stays in it and is
+    still listed. As that video can't be read, its segment stays as it is, unmasked too if 4.22.0 sent
+    it, until the video is back on the phone or deleted. A restore counts it as already here while
+    `StoredRepo.index` holds its file id, and otherwise fetches it from the backup into the vault.
 
 **What the PC can still learn:** the times of backups and of traffic, and how much is sent; the
 rounded total once it passes 20 GiB (someone in the owner's signed-in Windows session can work it

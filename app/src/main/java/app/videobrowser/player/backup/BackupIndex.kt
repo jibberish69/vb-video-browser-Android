@@ -104,6 +104,10 @@ class BackupIndex {
     /** The committed copy of video [h], when it is of the file it is sealed as now. */
     private fun copy(h: String): Sent? = committed?.files?.get(h)?.takeIf { it.id == files[h]?.id }
 
+    /** The committed chain has video [h] as it is sealed now. */
+    @Synchronized
+    fun copied(h: String): Boolean = copy(h) != null
+
     /** What was sealed as video [h] can't be any more: it's sent again whole, under another id. Its committed copy stays until then. */
     @Synchronized
     fun drop(h: String) {
