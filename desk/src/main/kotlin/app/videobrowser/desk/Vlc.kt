@@ -6,6 +6,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import app.videobrowser.desk.clip.FrameClock
+import app.videobrowser.desk.clip.FrameRing
+import app.videobrowser.desk.clip.Transport
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image
@@ -102,6 +105,16 @@ object Vlc {
         ":start-time=${secs(startMs)}", ":stop-time=${secs(endMs)}", ":input-repeat=${(plays - 1).coerceAtLeast(0)}", ":no-audio",
     )
 
+    private const val START = ":start-time="
+
+    /** Where [options] start the media, in ms (0 when they don't say). */
+    internal fun startMs(options: Array<out String>): Long =
+        options.lastOrNull { it.startsWith(START) }?.removePrefix(START)?.toDoubleOrNull()?.let { Math.round(it * 1000) } ?: 0
+
+    /** [options], starting at [ms] instead. */
+    internal fun startingAt(options: Array<out String>, ms: Long): Array<String> =
+        (options.filterNot { it.startsWith(START) } + (START + secs(ms))).toTypedArray()
+
     internal fun secs(ms: Long) = String.format(java.util.Locale.ROOT, "%.3f", ms / 1000.0)
 
     /** The picture size for a [srcW]×[srcH] video drawn at most [maxW] wide (even sizes, as libVLC likes). */
@@ -132,9 +145,26 @@ object Vlc {
  * The picture shown two frames back is erased too (its pixels set to zero; the garbage
  * collector frees it). [wipe], once libVLC has let the player go, zeroes the staging bytes and
  * erases every picture still held, so a private video's last frames don't stay in memory.
+ *
+ * With a [ring] (the big player, ROADMAP-5 §4.7) every decoded frame is also kept a while with its
+ * time from [FrameClock]: [back] and [forward] show the frame before or after at once, and
+ * [shownMs] is the time of the frame on screen. The wall's tiles keep none.
  */
-class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
+class FrameSink(
+    private val maxW: Int,
+    private val ring: FrameRing? = null,
+    private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
+) : BufferFormatCallback, RenderCallback {
     var frame by mutableStateOf<ImageBitmap?>(null); private set
+    /** The time of the frame on screen, in ms of the video (with a [ring] only). */
+    var shownMs by mutableStateOf(0L); private set
+    /** Guarded by this sink's monitor, as the [ring] is. */
+    private val clock = FrameClock()
+    /** Called (on libVLC's thread) for each new frame kept in the [ring]. */
+    @Volatile internal var onTaken: (() -> Unit)? = null
+    // The window's thread only: which kept frame is on screen, and whether the owner stepped back to it.
+    private var shownSeq = 0L
+    var steppedBack = false; private set
     @Volatile private var info: ImageInfo? = null
     @Volatile var stopped = false
     private var bytes = ByteArray(0)
@@ -147,7 +177,11 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
 
     override fun getBufferFormat(sourceWidth: Int, sourceHeight: Int): BufferFormat {
         val (w, h) = Vlc.fit(sourceWidth, sourceHeight, maxW)
-        info = ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+        synchronized(this) {
+            // A picture of another shape: the frames kept can't be drawn as it.
+            if (info?.let { it.width != w || it.height != h } == true) ring?.cut()
+            info = ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+        }
         return RV32BufferFormat(w, h)
     }
 
@@ -158,7 +192,7 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
      * here, and on the window's thread every picture still held is erased and let go.
      */
     internal fun wipe() {
-        synchronized(this) { bytes.fill(0) }
+        synchronized(this) { bytes.fill(0); ring?.wipe() }
         javax.swing.SwingUtilities.invokeLater { clearPictures() }
     }
 
@@ -185,6 +219,7 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
         val n = i.width * i.height * 4
         b.rewind()
         if (b.remaining() < n) return
+        if (ring != null) return keep(ring, b, n)
         // The window hasn't taken the last picture yet: skip this one.
         if (!pending.compareAndSet(false, true)) return
         val img = synchronized(this) {
@@ -194,15 +229,85 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
         }
         javax.swing.SwingUtilities.invokeLater {
             pending.set(false)
-            if (stopped) { scrub(img); return@invokeLater }
-            before?.let(::scrub)
-            before = shown
-            shown = img
-            frameBefore?.let(::erase)
-            frameBefore = frame
-            frame = img.toComposeImageBitmap()
+            show(img)
         }
     }
+
+    /** [img] on the window (its thread). */
+    private fun show(img: Image) {
+        if (stopped) { scrub(img); return }
+        before?.let(::scrub)
+        before = shown
+        shown = img
+        frameBefore?.let(::erase)
+        frameBefore = frame
+        frame = img.toComposeImageBitmap()
+    }
+
+    /* ---------- 🎞 the frames kept ---------- */
+
+    /** [take] with a ring: the frame is kept with its time, and the window shows the newest one. */
+    private fun keep(ring: FrameRing, b: ByteBuffer, n: Int) {
+        synchronized(this) {
+            if (stopped) return
+            if (bytes.size != n) { bytes.fill(0); bytes = ring.array(n) }
+            b.get(bytes, 0, n)
+            val shot = clock.frame(mono()) { ring.same(bytes) } ?: return
+            if (shot.cut) ring.cut()
+            ring.add(shot.ms, bytes)
+            bytes = ring.array(n)
+        }
+        onTaken?.invoke()
+        // Frames that come faster than the window draws are kept but not each shown.
+        if (pending.compareAndSet(false, true)) javax.swing.SwingUtilities.invokeLater {
+            pending.set(false)
+            if (!steppedBack) showKept { it.last }
+        }
+    }
+
+    /** Shows the kept frame [pick] chooses (the window's thread). False when there's none. */
+    private fun showKept(pick: (FrameRing) -> FrameRing.Frame?): Boolean {
+        if (stopped) return false
+        var ms = 0L
+        val img = synchronized(this) {
+            val f = ring?.let(pick) ?: return false
+            val i = info ?: return false
+            if (f.seq == shownSeq && frame != null) { shownMs = f.ms; return true }
+            shownSeq = f.seq
+            ms = f.ms
+            Image.makeRaster(i, f.bytes, i.width * 4)
+        }
+        show(img)
+        shownMs = ms
+        return true
+    }
+
+    /** One frame back from the one on screen, from the frames kept. False when it isn't among them. */
+    fun back(): Boolean = showKept { it.before(shownSeq) }.also { if (it) steppedBack = true }
+
+    /** After [back]: one frame on, from the frames kept. False when the newest is on screen. */
+    fun forward(): Boolean {
+        if (!steppedBack) return false
+        if (!showKept { it.after(shownSeq) }) { steppedBack = false; return false }
+        if (synchronized(this) { ring?.last?.seq == shownSeq }) steppedBack = false
+        return true
+    }
+
+    /** The player goes to [ms]: what's kept doesn't lead up to it, and that's the time shown from now on. */
+    internal fun seeking(ms: Long) {
+        synchronized(this) { ring?.cut(); clock.seek(ms, mono()) }
+        steppedBack = false
+        shownMs = ms
+    }
+
+    internal fun stepping() = synchronized(this) { clock.step(mono()) }
+    internal fun playing(on: Boolean) = synchronized(this) { clock.playing(on, mono()) }
+    internal fun rate(r: Float) = synchronized(this) { clock.rate(r, mono()) }
+    internal fun vlcTime(ms: Long) = synchronized(this) { if (ring != null && clock.time(ms, mono())) ring.cut() }
+    internal fun vlcLength(ms: Long) = synchronized(this) { clock.lengthMs = ms }
+    var frameMs: Double
+        get() = synchronized(this) { clock.frameMs }
+        internal set(v) = synchronized(this) { clock.frameMs = v }
 
     /** For the tests: the staging bytes and the images held now. */
     internal fun stagingBytes(): ByteArray = synchronized(this) { bytes }
@@ -224,8 +329,8 @@ class FrameSink(private val maxW: Int) : BufferFormatCallback, RenderCallback {
  * 📺 One libVLC player drawing into a [FrameSink]: the single player, or one tile of the wall.
  * [close] stops it, cuts its media and lets libVLC go (once; later calls do nothing).
  */
-class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
-    val sink = FrameSink(maxW)
+class VlcTile(factory: MediaPlayerFactory, maxW: Int, keepFrames: Boolean = false) : Closeable, Transport {
+    val sink = FrameSink(maxW, if (keepFrames) FrameRing() else null)
     val player: EmbeddedMediaPlayer = factory.mediaPlayers().newEmbeddedMediaPlayer()
     private var media: PhoneMedia? = null
     /** Holds libVLC calls that change the media in order; [close] never takes it. */
@@ -241,6 +346,17 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
     var isPlaying by mutableStateOf(false); private set
     var failed by mutableStateOf(false); private set
 
+    /** Meant to be playing (what was asked last; libVLC's own [isPlaying] follows a moment later). */
+    override var going by mutableStateOf(false); private set
+    /** The media played to its end: libVLC takes no seek then, it has to be opened again. */
+    override var ended by mutableStateOf(false); private set
+    /** Opens the media again from a time (what [play] was last given). The player's thread. */
+    @Volatile private var again: ((Long) -> Unit)? = null
+    /** [going], for libVLC's threads. */
+    @Volatile private var wanted = false
+    /** Opened again only to look at this time: pause there as soon as a frame is here (-1: no). */
+    @Volatile private var holdAt = -1L
+
     /**
      * Called (on libVLC's thread, through [submit]) when a media ends, and also, after a pause
      * that grows with each failure in a row, when it fails: a wall tile moves on either way.
@@ -250,13 +366,20 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
     init {
         player.videoSurface().set(factory.videoSurfaces().newVideoSurface(sink, sink, true))
         player.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
-            override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) = ui { timeMs = newTime }
-            override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) = ui { lengthMs = newLength }
-            override fun playing(mediaPlayer: MediaPlayer) { failures = 0; ui { isPlaying = true; failed = false } }
-            override fun paused(mediaPlayer: MediaPlayer) = ui { isPlaying = false }
-            override fun stopped(mediaPlayer: MediaPlayer) = ui { isPlaying = false }
+            override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) = run { sink.vlcTime(newTime); ui { timeMs = newTime } }
+            override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) = run { sink.vlcLength(newLength); ui { lengthMs = newLength } }
+            override fun playing(mediaPlayer: MediaPlayer) {
+                failures = 0
+                // Asked to pause meanwhile: the frames still coming are the last ones.
+                if (!keepFrames || wanted) sink.playing(true)
+                if (keepFrames) mediaPlayer.submit { readFrameRate() }
+                ui { isPlaying = true; failed = false }
+            }
+            override fun paused(mediaPlayer: MediaPlayer) { sink.playing(false); ui { isPlaying = false } }
+            override fun stopped(mediaPlayer: MediaPlayer) { sink.playing(false); ui { isPlaying = false } }
             override fun error(mediaPlayer: MediaPlayer) {
-                ui { isPlaying = false; failed = true }
+                sink.playing(false)
+                ui { isPlaying = false; failed = true; wants(false) }
                 if (onFinished == null) return
                 failures++
                 Vlc.timer.schedule({
@@ -264,11 +387,26 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
                 }, Vlc.retryDelayMs(failures), java.util.concurrent.TimeUnit.MILLISECONDS)
             }
             override fun finished(mediaPlayer: MediaPlayer) {
-                ui { isPlaying = false }
+                sink.playing(false)
+                ui { isPlaying = false; wants(false); ended = true }
                 // Never call the player from its own event thread.
                 onFinished?.let { f -> mediaPlayer.submit { if (!closed) f() } }
             }
         })
+        if (keepFrames) sink.onTaken = {
+            val at = holdAt
+            // A few frames have run on by the time it's paused: back to the one asked for.
+            if (at >= 0) { holdAt = -1; ui { if (!going) { hold(); seek(at) } } }
+        }
+    }
+
+    /** One frame's length, from the video track (the player's thread, never libVLC's event thread). */
+    private fun readFrameRate() {
+        if (closed) return
+        runCatching {
+            val v = player.media().info()?.videoTracks()?.firstOrNull() ?: return
+            if (v.frameRate() > 0 && v.frameRateBase() > 0) sink.frameMs = 1000.0 * v.frameRateBase() / v.frameRate()
+        }
     }
 
     private fun ui(f: () -> Unit) = javax.swing.SwingUtilities.invokeLater { if (!closed) f() }
@@ -284,6 +422,11 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
      * swap the fields, never across a libVLC call, so [close] never waits for libVLC.
      */
     fun play(upstream: LoopbackProxy.Upstream, proxy: LoopbackProxy?, mid: String, size: Long, vararg options: String) {
+        val start = Vlc.startMs(options)
+        again = { at -> play(upstream, proxy, mid, size, *Vlc.startingAt(options, at)) }
+        val hold = holdAt >= 0
+        wanted = !hold
+        ui { sink.seeking(start); going = !hold; ended = false }
         playing.lock()
         try {
             val links = Vlc.useLinks && proxy != null
@@ -305,8 +448,77 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
         } finally { playing.unlock() }
     }
 
-    fun togglePause() { if (!closed) player.controls().pause() }
-    fun seek(ms: Long) { if (!closed) player.controls().setTime(ms.coerceAtLeast(0)) }
+    fun togglePause() { if (going) hold() else resume() }
+
+    /* ---------- ⌨ what the keyboard drives (the window's thread) ---------- */
+
+    override val shownMs: Long get() = sink.shownMs
+    override val frameMs: Double get() = sink.frameMs
+
+    override fun resume() {
+        if (closed) return
+        holdAt = -1
+        // From the frame on screen: libVLC itself is ahead of one stepped back to.
+        val at = shownMs
+        val back = sink.steppedBack
+        if (ended) return reopen(if (back) at else 0, hold = false)
+        if (back) seek(at)
+        wants(true)
+        player.controls().setPause(false)
+    }
+
+    override fun hold() {
+        if (closed) return
+        wants(false)
+        // From now on: a frame that still comes is one frame on, not a jump in time.
+        sink.playing(false)
+        if (!ended) player.controls().setPause(true)
+    }
+
+    private fun wants(on: Boolean) { going = on; wanted = on }
+
+    override fun seek(ms: Long) {
+        if (closed) return
+        val at = ms.coerceAtLeast(0)
+        if (ended) return reopen(at, hold = true)
+        if (holdAt >= 0) holdAt = at
+        sink.seeking(at)
+        // Half a frame early: libVLC shows the first frame from there on, so this one, not the next.
+        player.controls().setTime((at - Math.round(sink.frameMs / 2)).coerceAtLeast(0))
+    }
+
+    override fun step() {
+        if (closed) return
+        if (going) hold()
+        if (sink.forward() || ended) return
+        sink.stepping()
+        player.controls().nextFrame()
+    }
+
+    override fun back() {
+        if (closed) return
+        if (going) hold()
+        if (sink.back()) return
+        val at = shownMs
+        if (at > 0) seek((at - Math.round(sink.frameMs)).coerceAtLeast(0))
+    }
+
+    override fun rate(r: Float) {
+        if (closed) return
+        sink.rate(r)
+        player.controls().setRate(r)
+    }
+
+    /** After the end: the media again, from [ms] ([hold]: only to show the frame there). */
+    private fun reopen(ms: Long, hold: Boolean) {
+        val f = again ?: return
+        ended = false
+        wants(!hold)
+        holdAt = if (hold) ms else -1
+        sink.seeking(ms)
+        player.submit { if (!closed) f(ms) }
+    }
+
     fun mute(on: Boolean) { if (!closed) player.audio().setMute(on) }
 
     override fun close() {
@@ -316,6 +528,8 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int) : Closeable {
         }
         sink.stopped = true
         onFinished = null
+        again = null
+        sink.onTaken = null
         val m: PhoneMedia?
         val p: PhoneMedia?
         synchronized(this) {

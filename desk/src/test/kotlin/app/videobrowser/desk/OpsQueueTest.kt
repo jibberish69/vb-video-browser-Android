@@ -173,9 +173,9 @@ class OpsQueueTest {
         q.onNotice = { notices += it }
         q.add(Ops.clipSet(mid, clip.id, seen, seen.copy(rating = 5))!!)
         q.pump(force = true)
-        // The phone says not_found (422) before any expect is looked at: the batch is dropped.
+        // The phone says 409: its target isn't there any more, so there's nothing to make again.
         assertEquals(0, q.waiting)
-        assertEquals(1, notices.size)
+        assertEquals(listOf("1 change couldn't be made: the clip was deleted on the phone"), notices)
         assertEquals(0, model.applied)
     }
 

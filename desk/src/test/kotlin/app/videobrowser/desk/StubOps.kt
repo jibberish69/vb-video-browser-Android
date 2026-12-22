@@ -114,18 +114,18 @@ class StubOps {
         return when (kind) {
             "clip.add" -> clipValues(v, op.long("start"), op.long("end"), op)
             "clip.set", "clip.delete" -> {
-                val c = v.clips.firstOrNull { it.id == op.str("clipId") } ?: return "not_found"
+                val c = v.clips.firstOrNull { it.id == op.str("clipId") } ?: return null // a clip that's gone is a conflict, as on the phone
                 if (kind == "clip.set") clipValues(v, if ("start" in op) op.long("start") else c.start, if ("end" in op) op.long("end") else c.end, op) else null
             }
-            "mark.add", "mark.delete" -> if (op.long("atMs", -1) !in 0..v.durationMs) "invalid" else null
-            "removal.add", "removal.delete" -> if (op.long("first") < 0 || op.long("last") < op.long("first") || op.long("last") > v.durationMs) "invalid" else null
+            "mark.add", "mark.delete" -> if (op.long("atMs", -1) < 0) "invalid" else null
+            "removal.add", "removal.delete" -> if (op.long("first") < 0 || op.long("last") < op.long("first")) "invalid" else null
             "video.set" -> if (op.strings("tags").size > 8) "invalid" else null
             else -> "invalid"
         }
     }
 
     private fun clipValues(v: Video, start: Long, end: Long, op: JsonObject): String? = when {
-        end <= start || start < 0 || end > v.durationMs -> "invalid"
+        end - start < 200 || start < 0 -> "invalid" // past the known length is fine (4.21.1)
         op.strings("tags").size > 8 || op.str("name").length > 200 -> "invalid"
         else -> null
     }
