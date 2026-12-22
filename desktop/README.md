@@ -39,9 +39,12 @@ Run these from the same directory with the virtual environment's Python. Omittin
 .\.venv\Scripts\python.exe vb_vault.py --backup phone.vbkey serve --listen 192.168.1.20
 .\.venv\Scripts\python.exe vb_vault.py --backup phone.vbkey register "D:\Videos\Example.mp4"
 .\.venv\Scripts\python.exe vb_vault.py --backup phone.vbkey import .\incoming\example.vbv
+.\.venv\Scripts\python.exe vb_vault.py --backup phone.vbkey import-backup "$env:LOCALAPPDATA\VB Desk\Store\<phone folder>"
 .\.venv\Scripts\python.exe vb_vault.py --backup phone.vbkey jobs
 .\.venv\Scripts\python.exe vb_vault.py --backup phone.vbkey cut --source "D:\Videos\Example.mp4" --start-ms 1100 --end-ms 4400 --master master.mp4 --android-copy phone.vbv
 ```
+
+`import-backup` takes the private videos out of the newest phone backup VB Desk keeps, or out of the one named with `--set`, checks each in full and adds it to the vault. The backup itself is only read.
 
 The Wi-Fi service exposes only vault operations and registered source IDs. By default the CLI binds to loopback. Specify the PC's private interface to accept phone requests. The desktop GUI uses the existing HTTP protocol over a trusted LAN. The CLI can serve HTTPS with `--cert` and `--tls-key` when Android trusts the configured certificate. See the [wire protocol](../docs/PC-VAULT.md) for what the network can observe.
 

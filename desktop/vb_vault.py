@@ -9,6 +9,7 @@ import socket
 import ssl
 import tempfile
 
+from pcvault_backup import import_backup
 from pcvault_crypto import fingerprint, open_container, restore_key_file, restore_words
 from pcvault_jobs import CutJobs
 from pcvault_render import render_cut
@@ -68,6 +69,9 @@ def parser():
     register.add_argument("source", type=Path)
     item = commands.add_parser("import", help="verify Android .vbv folder exports")
     item.add_argument("files", nargs="+", type=Path)
+    backup = commands.add_parser("import-backup", help="import the private videos of a VB Desk phone backup")
+    backup.add_argument("folder", type=Path, help="the phone's folder in VB Desk's store (the one that holds 'backup')")
+    backup.add_argument("--set", help="the ID of an older backup (otherwise the newest)")
     commands.add_parser("list", help="list verified vault asset IDs")
     commands.add_parser("jobs", help="list completed job IDs and PC master asset IDs")
     info = commands.add_parser("info", help="verify an asset and show its encrypted name and duration")
@@ -114,6 +118,9 @@ def main(argv=None):
     elif args.action == "import":
         for source in args.files:
             print(store.import_file(source))
+    elif args.action == "import-backup":
+        for asset in import_backup(store, args.folder, args.set):
+            print(asset)
     elif args.action == "list":
         for asset in store.ids():
             print(asset)
