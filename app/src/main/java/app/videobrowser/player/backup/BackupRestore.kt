@@ -3,15 +3,18 @@ package app.videobrowser.player.backup
 import android.content.Context
 import android.net.Uri
 import app.videobrowser.player.data.DecoyMemory
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.desk.DeskEvents
 import app.videobrowser.player.desk.DeskPairing
 import app.videobrowser.player.edits.VideoFiles
+import app.videobrowser.player.pcvault.DecoyKeyBox
 import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.pcvault.VaultKey
 import app.videobrowser.player.transfer.core.TransferMath
+import app.videobrowser.player.ui.PrivateBackupDialog
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -58,9 +61,34 @@ object BackupRestore {
     /** 🎭 How a decoy session's restore went: gone when it locks. */
     val DECOY = DecoyMemory.Slot("backupRestore", { Outcome(true, "") })
 
+    /**
+     * 🎭 What a backup made while a decoy session is open holds, as far as that session can tell: were
+     * its area a real one with nothing in it, the records would be sealed with its key ([gen]) and
+     * list an empty private area ([included]).
+     */
+    internal class Made(val gen: String, val included: Boolean)
+    private val MADE = DecoyMemory.Slot("backupMade", { emptyMap<String, Made>() })
+
+    /** [Made] for a backup begun now; null outside a decoy session, or in one without a key. */
+    internal fun decoyNow(): Made? {
+        if (!Privacy.decoy) return null
+        val gen = decoyGen() ?: return null
+        return Made(gen, DecoyMemory.get(PrivateBackupDialog.DECOY).included && DecoyKeyBox.backedUp())
+    }
+    private fun decoyGen(): String? = DecoyKeyBox.get()?.let { k -> try { VaultKey.generationOf(k) } finally { k.fill(0) } }
+
+    /** 🎭 The backup [setId], begun at [at] as [m] says, is on the PC. */
+    internal fun decoyMade(setId: String, m: Made, at: Long) {
+        DecoyMemory.update(MADE) { it + (setId to m) }
+        if (m.included) DecoyMemory.update(PrivateBackupDialog.DECOY) { it.copy(last = at) }
+    }
+
     fun forget(private: Boolean) { if (private) this.private = null else public = null }
 
     private fun say(a: BackupNow.Ask.Restore, o: Outcome) { when { a.decoy -> DecoyMemory.set(DECOY, o); a.private -> private = o; else -> public = o } }
+
+    /** [a] never ran: the transfer couldn't reach the PC. */
+    internal fun unreachable(a: BackupNow.Ask.Restore) = say(a, Outcome(false, UNREACHABLE))
 
     /** Android or the owner stopped [a] before its end. */
     internal fun stopped(a: BackupNow.Ask.Restore) = say(a, Outcome(false, "Stopped before the end. Restore again to go on."))
@@ -82,7 +110,7 @@ object BackupRestore {
                 val lists = listOfNotNull(hub.own, hub.other)
                 val list = lists.firstOrNull { l -> l.sets.any { it.setId == setId } } ?: throw Fail(DAMAGED)
                 val set = list.sets.first { it.setId == setId }
-                said(if (ask.decoy) decoyOf(pc, set) else if (private) privateOf(c, pc, set, halt) else publicOf(c, pc, set, newest = list.sets.first() === set))
+                said(if (ask.decoy) decoyOf(c, pc, set, theirs = list === hub.other) else if (private) privateOf(c, pc, set, halt) else publicOf(c, pc, set, newest = list.sets.first() === set))
                 BackupHub.End.DONE
             } catch (e: Fail) { said(Outcome(false, e.why)); e.end } catch (_: Stopped) { BackupHub.End.STOPPED } catch (_: Exception) { said(Outcome(false, DAMAGED)); BackupHub.End.FAILED } finally { progress = null }
         }
@@ -128,11 +156,22 @@ object BackupRestore {
 
     /* ---------- 🔒 the private part ---------- */
 
-    /** 🎭 As for a private area whose backups were only just turned on: the same fetch, and nothing in it. Nothing is opened. */
-    private fun decoyOf(pc: Pc, set: BackupHub.SetLine): Outcome {
+    /**
+     * 🎭 As [privateOf] for a real area with nothing in it and this session's key: the same fetch, and
+     * the same answer. A backup from before the session ([MADE] has none of it) was made without a key.
+     * [theirs]: another phone's, which this session's key doesn't open. Nothing is opened.
+     */
+    private fun decoyOf(c: Context, pc: Pc, set: BackupHub.SetLine, theirs: Boolean): Outcome {
         pc.whole(set.sealedId, BackupPlan.MAX_SEALED, DeskEvents.Kind.SEALED) ?: throw Fail(DAMAGED)
-        return Outcome(false, NOT_IN)
+        val m = DecoyMemory.get(MADE)[set.setId]
+        if (theirs || (m != null && m.gen != decoyGen())) throw Fail(NEEDS_KEY)
+        if (m == null || !m.included) return Outcome(false, NOT_IN)
+        if (ROOM > free(c)) throw Fail(NO_SPACE)
+        return Outcome(true, words(0, 0))
     }
+
+    private fun words(back: Int, here: Int) =
+        "Restored the private area: $back ${if (back == 1) "video" else "videos"} back" + (if (here > 0) ", $here already here" else "")
 
     private fun privateOf(c: Context, pc: Pc, set: BackupHub.SetLine, halt: () -> Boolean): Outcome {
         val sealed = pc.whole(set.sealedId, BackupPlan.MAX_SEALED, DeskEvents.Kind.SEALED) ?: throw Fail(DAMAGED)
@@ -154,8 +193,7 @@ object BackupRestore {
             progress = back + bad to todo.size
         }
         Store.flush()
-        val here = it.videos.size - todo.size
-        val words = "Restored the private area: $back ${if (back == 1) "video" else "videos"} back" + (if (here > 0) ", $here already here" else "")
+        val words = words(back, here = it.videos.size - todo.size)
         return if (bad == 0) Outcome(true, words) else Outcome(false, "$words, $bad couldn't be restored: their copy on the PC is damaged")
     }
 

@@ -8,6 +8,8 @@ import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.pcvault.VaultKey
 import app.videobrowser.player.transfer.ChunkHashes
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -54,16 +56,23 @@ object BackupKeys {
     fun dir(c: Context) = File(c.noBackupFilesDir, "backup")
 
     /** What [f] holds, or null: no such file, or it can't be unlocked any more. */
-    fun read(f: File): ByteArray? = if (!f.isFile) null else runCatching { wrap.unwrap(f.readBytes()) }.getOrNull()
+    fun read(f: File): ByteArray? = if (!f.isFile) null else runCatching { open(f) }.getOrNull()
+
+    /** What [f] holds. Throws whatever kept it from being read or unlocked. */
+    fun open(f: File): ByteArray = wrap.unwrap(f.readBytes())
 
     /** Writes [plain] to [f], locked, in one step and synced. Throws when it can't. */
     fun write(f: File, plain: ByteArray) = replace(f, wrap.wrap(plain))
 
-    private fun replace(f: File, bytes: ByteArray) {
+    private val replacing = Any()
+
+    /** One at a time, whoever writes; [f] is the old file or the new one, never neither. */
+    internal fun replace(f: File, bytes: ByteArray) = synchronized(replacing) {
         f.parentFile?.mkdirs()
         val tmp = File(f.path + ".tmp")
         tmp.outputStream().use { it.write(bytes); it.fd.sync() }
-        if (!tmp.renameTo(f)) { f.delete(); check(tmp.renameTo(f)) { "couldn't keep the file" } }
+        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        Unit
     }
 
     private fun bkFile(c: Context) = File(dir(c), "bk.bin")

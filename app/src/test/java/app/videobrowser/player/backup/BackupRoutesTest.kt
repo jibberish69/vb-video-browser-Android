@@ -6,6 +6,7 @@ import app.videobrowser.player.DeskRig
 import app.videobrowser.player.TransferPc
 import app.videobrowser.player.data.PinKind
 import app.videobrowser.player.desk.DeskServer
+import app.videobrowser.player.pcvault.VaultKey
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -199,5 +200,120 @@ class BackupRoutesTest {
         // Run again for the same ones (as at every start): nothing to do.
         BackupPrivacyStep.becamePrivate(ctx, setOf(v.key))
         assertFalse(PrivateState.read(ctx) { it.stale })
+    }
+
+    /** Every segment id the phone offered in some plan. */
+    private fun offered(pc: BackupPc) = pc.plans.mapNotNull { it.optJSONObject("chain") }.map { c -> c.getJSONArray("segments").let { s -> List(s.length()) { s.getJSONObject(it).getString("segId") } } }
+
+    @Test fun turnedOffDuringTheFirstBatchNoMoreOfThePrivateAreaGoes() {
+        repeat(4) { BackupRig.video(ctx, "v$it.mp4", 7 * 1024 * 1024) }
+        BackupRig.include(ctx)
+        val pc = honest()
+        assertEquals(BackupHub.End.DONE, night(chain = false))
+        // One batch is on the PC, and the second under way when the owner turns it off.
+        pc.before = { _, _ -> if (pc.chains.size == 1) BackupStatus.setIncluded(ctx, false); true }
+        assertEquals(BackupHub.End.DONE, night(public = false))
+        val chains = offered(pc)
+        assertEquals("two batches, then the empty chain", 3, chains.size)
+        assertTrue(chains.last().isEmpty())
+        assertTrue(pc.chains.last().second.isEmpty())
+        assertTrue(r.index.files.isEmpty())
+        assertFalse("carried out", PrivateState.read(ctx) { it.pending })
+    }
+
+    @Test fun anotherStorePcPickedMeanwhileEndsTheSessionAndWritesNothingOfTheOldOne() {
+        repeat(2) { BackupRig.video(ctx, "v$it.mp4", 6 * 1024 * 1024) }
+        BackupRig.include(ctx)
+        val pc = honest()
+        assertEquals(BackupHub.End.DONE, night(chain = false))
+        pc.before = { n, _ -> if (n == 2) { r.store = null; BackupIndex.forget(ctx); PrivateState.forget(ctx) }; true }
+        assertEquals(BackupHub.End.STOPPED, night(public = false))
+        assertTrue(pc.chains.isEmpty())
+        assertEquals(0L, PrivateState.read(ctx) { it.total })
+        // Whatever it had recorded is only there to be deleted.
+        BackupIndex.resetForTest()
+        val i = BackupIndex.get(ctx, "other")
+        assertTrue(i.files.isEmpty() && i.segs.isEmpty() && i.sets.isEmpty() && i.trash.isNotEmpty())
+        assertTrue(BackupIndex.keyDependents.generations(ctx).isEmpty())
+    }
+
+    @Test fun aKeyReplacedMeanwhileIsTheOneTheRestIsSealedAndRecordedWith() {
+        BackupRig.video(ctx, "a.mp4", 1000)
+        BackupRig.include(ctx)
+        val pc = honest()
+        val other = ByteArray(32) { 77 }
+        // Nothing needs the first key yet but the segment being sent, and nothing guards it in this test.
+        pc.before = { n, _ -> if (n == 1) { check(VaultKey.set(ctx, other)); VaultKey.recordVerified(ctx) }; true }
+        assertEquals(BackupHub.End.DONE, night())
+        val name = VaultKey.generationOf(other)
+        assertTrue(r.index.files.values.all { it.gen == name })
+        val f = r.index.committed!!.files.values.single()
+        val out = java.io.ByteArrayOutputStream()
+        app.videobrowser.player.pcvault.VaultCrypto.open(other, java.io.ByteArrayInputStream(pc.file(f)), out)
+        assertEquals(1000, out.size())
+    }
+
+    @Test fun aPcThatCantOpenItsFolderHasntLostItsBackups() {
+        BackupRig.video(ctx, "a.mp4", 1000); BackupRig.include(ctx)
+        val pc = honest()
+        assertEquals(BackupHub.End.DONE, night())
+        r.wall += BackupStatus.NIGHT_MS
+        assertEquals(BackupHub.End.DONE, night())
+        // Off again: only the newest kept set still needs the key.
+        BackupStatus.setIncluded(ctx, false)
+        assertEquals(BackupHub.End.DONE, night(public = false))
+        val needs = BackupIndex.keyDependents.generations(ctx); val dates = BackupStatus.dates(ctx)
+        assertEquals(1, needs.size); assertEquals(2, dates.size)
+        fun tell(o: JSONObject) = assertEquals(204, pc.post("/v1/backup/inventory", o).code)
+        tell(JSONObject().put("sets", JSONArray()))
+        assertEquals(needs, BackupIndex.keyDependents.generations(ctx))
+        assertEquals(dates, BackupStatus.dates(ctx))
+        // Nor is a new public backup made for it.
+        PrivateState.edit(ctx) { it.pending = true }
+        assertEquals(BackupHub.End.DONE, night(public = false))
+        assertEquals(2, pc.sets.size)
+        // Looked, and there are none: that is another thing.
+        tell(JSONObject().put("sets", JSONArray()).put("freeBytes", 5))
+        assertTrue(BackupIndex.keyDependents.generations(ctx).isEmpty())
+        assertTrue(BackupStatus.dates(ctx).isEmpty())
+    }
+
+    @Test fun anIndexThatCantBeUnlockedNowFailsTheSessionAndIsStillThereTheNextTime() {
+        BackupRig.video(ctx, "a.mp4", 1000); BackupRig.include(ctx)
+        val pc = honest()
+        assertEquals(BackupHub.End.DONE, night())
+        val segs = r.index.segs.keys.toSet(); val was = BackupKeys.wrap
+        BackupIndex.resetForTest()
+        BackupKeys.wrap = object : VaultKey.Wrap {
+            override fun wrap(plain: ByteArray) = was.wrap(plain)
+            override fun unwrap(wrapped: ByteArray): ByteArray = throw java.security.ProviderException("busy")
+        }
+        assertEquals(BackupHub.End.FAILED, r.hub.backUp(true, true, urgent = false, stop = never))
+        assertEquals(204, pc.post("/v1/backup/inventory", pc.list()).code)
+        assertTrue("the key stays", runCatching { BackupIndex.keyDependents.generations(ctx) }.isFailure)
+        BackupKeys.wrap = was
+        r.wall += BackupStatus.NIGHT_MS
+        assertEquals(BackupHub.End.DONE, night())
+        assertEquals("nothing was sent again", segs, r.index.segs.keys)
+        assertEquals(1, pc.chains.size)
+    }
+
+    @Test fun anIndexLostForGoodStartsOverAndTheKeyStaysUntilTheOldBackupsAreGone() {
+        BackupRig.video(ctx, "a.mp4", 1000); BackupRig.include(ctx)
+        val pc = honest()
+        BackupStatus.setKeep(ctx, 3)
+        assertEquals(BackupHub.End.DONE, night())
+        BackupIndex.resetForTest()
+        BackupIndex.file(ctx).writeBytes("nonsense".toByteArray())
+        // Turned off as well: the PC is told that nothing private is kept.
+        BackupStatus.setIncluded(ctx, false)
+        repeat(3) { n ->
+            if (n > 0) assertTrue("$n", runCatching { BackupIndex.keyDependents.generations(ctx) }.isFailure)
+            r.wall += BackupStatus.NIGHT_MS
+            assertEquals(BackupHub.End.DONE, night())
+            if (n == 2) { pc.sets.removeAt(3); pc.inventory() }
+        }
+        assertTrue(pc.chains.last().second.isEmpty())
+        assertTrue(BackupIndex.keyDependents.generations(ctx).isEmpty())
     }
 }

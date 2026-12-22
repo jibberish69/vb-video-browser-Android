@@ -13,12 +13,15 @@ import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.desk.DeskIdentity
 import app.videobrowser.player.desk.DeskMath
 import app.videobrowser.player.desk.DeskPairing
+import app.videobrowser.player.desk.DeskServerHolder
 import app.videobrowser.player.jobs.NightRunner
+import app.videobrowser.player.jobs.NightTasks
 import app.videobrowser.player.jobs.StoreWindow
 import app.videobrowser.player.jobs.UserTransferJob
 import app.videobrowser.player.pcvault.DecoyKeyBox
 import app.videobrowser.player.pcvault.PcVaultActivity
 import app.videobrowser.player.pcvault.VaultKey
+import app.videobrowser.player.transfer.ChunkHashes
 import app.videobrowser.player.ui.BackupActivity
 import app.videobrowser.player.ui.PrivateBackupDialog
 import app.videobrowser.player.util.findNamed
@@ -259,5 +262,133 @@ class BackupParityTest {
             assertEquals(r.wall, PrivateState.read(app) { it.last })
             assertFalse(BackupNow.run(app) { false })
         } finally { pc.stop(); r.stop() }
+    }
+
+    /* ---------- 🎭 the private area's restore ---------- */
+
+    @Test fun aRestoreInADecoySessionSaysWhatAnEmptyAreaSays() {
+        val r = BackupRig(app, tmp.newFolder())
+        val pc = BackupPc(r).start()
+        fun does(a: BackupNow.Ask) { assertTrue(BackupNow.ask(app, a)); while (BackupNow.run(app) { false }) {}; pc.settle(); r.wall += 3_600_000 }
+        /** The steps anyone with a PIN can take, and everything the entry says after each. */
+        fun story(real: Boolean): List<String> {
+            val out = ArrayList<String>()
+            fun say(step: String) { out += "$step: ${entry().first.map { it.replace(Regex("\\w{3} \\d+ \\w{3}, \\d\\d:\\d\\d"), "<date>") }}" }
+            fun restore(set: BackupPc.Set, step: String) {
+                does(BackupNow.Ask.Restore(set.setId, private = true, decoy = !real)); say(step)
+            }
+            fun key(b: Byte) {
+                if (real) { assertTrue(VaultKey.set(app, ByteArray(32) { b })); VaultKey.recordVerified(app) }
+                else { assertTrue(DecoyKeyBox.set(ByteArray(32) { b })); DecoyKeyBox.recordVerified() }
+            }
+            fun include(on: Boolean) { val d = PrivateBackupDialog.open(host)!!; idle(); (d.window!!.decorView.findNamed("pbackup:include") as androidx.appcompat.widget.SwitchCompat).isChecked = on; idle(); d.dismiss() }
+            val before = pc.sets[0]
+            key(5); restore(before, "one from before there was a key")
+            does(BackupNow.Ask.Public); restore(pc.sets[0], "one without the private area")
+            include(true); say("on")
+            does(if (real) BackupNow.Ask.Private else BackupNow.Ask.Decoy); say("backed up")
+            val mine = pc.sets[0]
+            restore(mine, "restored")
+            BackupRestore.free = { BackupRestore.ROOM - 1 }; restore(mine, "no space"); BackupRestore.free = { Long.MAX_VALUE }
+            does(BackupNow.Ask.Public); restore(pc.sets[0], "one from Settings")
+            include(false); does(BackupNow.Ask.Public); restore(pc.sets[0], "one after it was turned off")
+            key(6); restore(mine, "with another key")
+            key(5); restore(mine, "with the first key again")
+            return out
+        }
+        try {
+            BackupRestore.free = { Long.MAX_VALUE }
+            does(BackupNow.Ask.Public)
+            assertTrue(Privacy.open("2468"))
+            val real = story(real = true)
+            assertEquals(1, real.count { it.startsWith("restored: ") && it.contains("Restored the private area: 0 videos back") })
+            Privacy.lock(LockCause.MANUAL)
+            // The same phone, now with something in the real area, under the other PIN.
+            BackupStatus.setIncluded(app, false); app.getSharedPreferences("pcvault", 0).edit().clear().commit()
+            PrivateState.forget(app); pc.sets.clear(); BackupIndex.forget(app)
+            does(BackupNow.Ask.Public)
+            assertTrue(Privacy.open("1357"))
+            assertEquals(real.joinToString("\n"), story(real = false).joinToString("\n"))
+        } finally { pc.stop(); r.stop() }
+    }
+
+    /* ---------- a transfer that ends without doing it ---------- */
+
+    private fun later(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+
+    @Test fun whatNoTransferDoesIsSaidToHaveFailed() {
+        var alive = true
+        BackupNow.alive = { alive }
+        assertTrue(Privacy.open("2468"))
+        val asks = listOf(BackupNow.Ask.Public, BackupNow.Ask.Private, BackupNow.Ask.Restore("s", private = false))
+        asks.forEach { BackupNow.ask(app, it) }
+        // The transfer runs, but its window can't open.
+        UserTransferJob.tasks = { listOf(BackupNow) }; UserTransferJob.windows = { null }
+        try { assertFalse(UserTransferJob.work(app, BackupNow.id) { false }) } finally {
+            UserTransferJob.tasks = { NightTasks.all }
+            UserTransferJob.windows = { c -> StoreWindow.open(c, DeskServerHolder.User.TRANSFER) }
+        }
+        later(60_000); assertTrue("still waiting for Android", asks.all(BackupNow::busy))
+        alive = false
+        var told = 0; BackupNow.listeners += { told++ }
+        later(10_000)
+        assertTrue(asks.none(BackupNow::busy)); assertTrue(told > 0)
+        assertTrue(asks.all { BackupNow.ended(it) == BackupHub.End.UNREACHABLE })
+        assertEquals(BackupRestore.UNREACHABLE, BackupRestore.public!!.text)
+        assertEquals(BackupStatus.Failure.UNREACHABLE, BackupStatus.failure(app))
+        val a = Robolectric.buildActivity(BackupActivity::class.java).setup()
+        assertTrue(texts(a.get().window.decorView).contains("Nothing was backed up: your PC wasn't reachable."))
+        a.pause().stop().destroy()
+        // Asked again, it is watched again.
+        BackupNow.ask(app, BackupNow.Ask.Public); later(10_000)
+        assertFalse(BackupNow.busy(BackupNow.Ask.Public))
+    }
+
+    @Test fun whatAndroidStoppedGoesOnWhenItRunsTheTransferAgain() {
+        val r = BackupRig(app, tmp.newFolder())
+        val pc = BackupPc(r).start()
+        try {
+            var alive = true
+            BackupNow.alive = { alive }
+            BackupNow.ask(app, BackupNow.Ask.Public)
+            BackupNow.run(app) { true }
+            assertTrue("kept", BackupNow.busy(BackupNow.Ask.Public)); assertNull(BackupNow.ended(BackupNow.Ask.Public))
+            // Stopped and not back in the queue yet, for a moment.
+            alive = false; later(3_500); alive = true; later(30_000)
+            assertTrue(BackupNow.busy(BackupNow.Ask.Public))
+            assertFalse(BackupNow.run(app) { false }); pc.settle()
+            assertEquals(1, pc.sets.size); assertEquals(BackupHub.End.DONE, BackupNow.ended(BackupNow.Ask.Public))
+            // The owner's own stop: Android doesn't run it again.
+            BackupNow.ask(app, BackupNow.Ask.Restore(pc.sets[0].setId, private = false))
+            BackupNow.run(app) { true }
+            alive = false; later(10_000)
+            assertFalse(BackupNow.busyRestore(private = false))
+            assertTrue(BackupRestore.public!!.text, BackupRestore.public!!.text.startsWith("Stopped before the end"))
+        } finally { pc.stop(); r.stop() }
+    }
+
+    @Test fun theOldPcsHashRecordsGoWithIt() {
+        val chunks = ChunkHashes.dirIn(app.noBackupFilesDir)
+        val r = BackupRig(app, tmp.newFolder())
+        val pc = BackupPc(r).start()
+        try {
+            repeat(2) { BackupRig.video(app, "v$it.mp4", 3 * 1024 * 1024) }
+            BackupRig.include(app)
+            assertEquals(BackupHub.End.DONE, r.hub.backUp(true, true, false) { false }); pc.settle()
+        } finally { pc.stop(); r.stop() }
+        val old = chunks.listFiles()!!.map { it.name }.toSet()
+        assertTrue("two videos and their segments", old.size >= 4)
+        BackupStatus.setIncluded(app, false)
+        BackupIndex.forget(app); BackupIndex.resetForTest()
+        // The next session with the new PC, long after the last one with the old.
+        val b = BackupRig(app, tmp.newFolder())
+        val pcB = BackupPc(b).start()
+        try {
+            assertEquals(BackupHub.End.DONE, b.hub.backUp(true, true, false) { false }); pcB.settle()
+            val now = chunks.listFiles()!!.map { it.name }.toSet()
+            assertEquals("nothing of the old PC", emptySet<String>(), now intersect old)
+            assertEquals("only the new one's sealed records, until its next session", 1, now.size)
+            assertTrue(java.io.File(BackupKeys.dir(app), "meta").list().isNullOrEmpty())
+        } finally { pcB.stop(); b.stop() }
     }
 }

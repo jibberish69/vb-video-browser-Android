@@ -74,7 +74,7 @@ object PrivateBackupDialog {
         override fun giveUp() = BackupStatus.giveUpPrivate(c)
     }
 
-    /** 🎭 A decoy session's: on or off, and how its Back up now went. */
+    /** 🎭 A decoy session's: on or off, its last backup ([BackupRestore.decoyMade]), and how its Back up now went. */
     internal data class DecoyState(val included: Boolean = false, val last: Long = 0, val failure: String? = null)
     internal val DECOY = DecoyMemory.Slot("backupPrivate", { DecoyState() })
 
@@ -87,7 +87,7 @@ object PrivateBackupDialog {
             BackupNow.forgetEnd(BackupNow.Ask.Decoy)
             DecoyMemory.update(DECOY) {
                 when (end) {
-                    BackupHub.End.DONE -> it.copy(last = if (it.included) BackupStatus.lastGood(c) else it.last, failure = null)
+                    BackupHub.End.DONE -> it.copy(failure = null)
                     BackupHub.End.UNREACHABLE -> it.copy(failure = "unreachable")
                     else -> it
                 }

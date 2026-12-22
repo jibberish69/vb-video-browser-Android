@@ -1,8 +1,11 @@
 package app.videobrowser.player.backup
 
+import android.app.job.JobScheduler
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import app.videobrowser.player.desk.DeskService
 import app.videobrowser.player.jobs.Need
 import app.videobrowser.player.jobs.NightTask
 import app.videobrowser.player.jobs.UserTransferJob
@@ -40,6 +43,9 @@ object BackupTask : NightTask {
  * (docs/ROADMAP-5.md §1.6.2), as one transfer that goes on when the screen is left. One task for
  * all of them, so neither its id, its notification nor what the runner notes tells which it was.
  *
+ * What Android stops (the Wi-Fi went, say) stays asked: its own rerun of the transfer goes on with
+ * it. When no transfer is there any more to do what was asked ([watch]), it is said to have failed.
+ *
  * What was asked is in memory only. The public ones go first and stop a private one under way
  * (it goes on after), so how long Back up now takes never depends on the private area.
  */
@@ -69,6 +75,9 @@ object BackupNow : NightTask {
     }
 
     private val asked = LinkedHashSet<Ask>()
+    /** The transfer was stopped with something still asked, and hasn't run again since. */
+    private var halted = false
+    private var watching = false
     @Volatile private var now: Ask? = null
     /** Told on the main thread when something was asked, began or ended. */
     val listeners = CopyOnWriteArrayList<() -> Unit>()
@@ -94,10 +103,54 @@ object BackupNow : NightTask {
         synchronized(this) { asked += a; ends.remove(a) }
         val s = start(app)
         if (s == UserTransferJob.Companion.Started.NOT) { synchronized(this) { asked -= a }; tell(); return false }
+        watch(app)
         // The transfer running already may be on its last step and miss this one: looked at again.
         if (s == UserTransferJob.Companion.Started.RUNNING) main.postDelayed({ again(app, a) }, AGAIN_MS)
         tell()
         return true
+    }
+
+    /** Is the transfer running, or waiting for Android to run it (again)? For tests: swapped out. */
+    @Volatile internal var alive: (Context) -> Boolean = ::transferAlive
+
+    private fun transferAlive(c: Context): Boolean =
+        if (Build.VERSION.SDK_INT < 34) DeskService.transferring
+        else UserTransferJob.running(id) ||
+            UserTransferJob.jobId(id)?.let { c.getSystemService(JobScheduler::class.java)?.getPendingJob(it) } != null
+
+    /**
+     * Looks every [AGAIN_MS] while something is asked. A transfer that ended without doing it (the
+     * window couldn't open, or it was stopped for good) isn't coming back: two looks in a row, as
+     * Android takes a moment to put a stopped one back in its queue.
+     */
+    private fun watch(c: Context) {
+        synchronized(this) { if (watching) return; watching = true }
+        var gone = 0
+        fun look() {
+            if (synchronized(this) { (asked.isEmpty() && now == null).also { if (it) watching = false } }) return
+            gone = if (runCatching { alive(c) }.getOrDefault(true)) 0 else gone + 1
+            // One on its last step still has [now]: it ends that itself.
+            if (gone >= 2 && synchronized(this) { now == null }) { abandon(c); gone = 0 }
+            main.postDelayed(::look, AGAIN_MS)
+        }
+        main.postDelayed(::look, AGAIN_MS)
+    }
+
+    /** Nothing runs what is still asked. */
+    private fun abandon(c: Context) {
+        val (left, stopped) = synchronized(this) {
+            (asked.toList() to halted).also { (l, s) ->
+                asked.clear(); halted = false
+                l.forEach { ends[it] = if (s) BackupHub.End.STOPPED else BackupHub.End.UNREACHABLE }
+            }
+        }
+        for (a in left) when {
+            a is Ask.Restore -> if (stopped) BackupRestore.stopped(a) else BackupRestore.unreachable(a)
+            stopped -> {}
+            a == Ask.Public -> BackupStatus.bad(c, BackupStatus.Failure.UNREACHABLE)
+            a == Ask.Private -> PrivateState.edit(c) { it.failure = "unreachable" }
+        }
+        tell()
     }
 
     private fun again(c: Context, a: Ask) {
@@ -109,7 +162,7 @@ object BackupNow : NightTask {
         }
     }
 
-    @Synchronized private fun next(): Ask? = asked.minByOrNull(::rank)?.also { asked -= it; now = it }
+    @Synchronized private fun next(): Ask? = asked.minByOrNull(::rank)?.also { asked -= it; now = it; halted = false }
     @Synchronized private fun more(than: Ask): Boolean = asked.any { rank(it) < rank(than) }
 
     override fun run(c: Context, stop: () -> Boolean): Boolean {
@@ -126,11 +179,13 @@ object BackupNow : NightTask {
                 Ask.Decoy -> hub.backUp(public = true, chain = false, urgent = false, stop = halt)
             }
         } catch (_: Exception) { BackupHub.End.FAILED }
-        if (stop() && a is Ask.Restore) BackupRestore.stopped(a)
+        val stopped = stop()
         synchronized(this) {
             now = null
-            // Made to wait for a public one: it goes on right after.
-            if (end == BackupHub.End.STOPPED && !stop()) asked += a else ends[a] = end
+            // Made to wait for a public one: it goes on right after. Stopped with the whole transfer:
+            // when that runs again, or [watch] sees that it won't.
+            val later = if (stopped) end != BackupHub.End.DONE && end != BackupHub.End.PC_FULL else end == BackupHub.End.STOPPED
+            if (later) { asked += a; halted = stopped } else ends[a] = end
         }
         tell()
         return synchronized(this) { asked.isNotEmpty() }
@@ -144,5 +199,5 @@ object BackupNow : NightTask {
 
     private const val AGAIN_MS = 3_000L
 
-    @Synchronized internal fun resetForTest() { asked.clear(); now = null; ends.clear(); listeners.clear(); start = { UserTransferJob.start(it, id) } }
+    @Synchronized internal fun resetForTest() { asked.clear(); now = null; halted = false; watching = false; alive = ::transferAlive; ends.clear(); listeners.clear(); start = { UserTransferJob.start(it, id) } }
 }

@@ -86,7 +86,15 @@ class BackupActivity : VBActivity() {
             BackupNow.busy(BackupNow.Ask.Public) -> note("Backing up now…")
             BackupNow.busy(BackupNow.Ask.List) && waiting -> note("Asking your PC what it has…")
             BackupNow.busyRestore(private = false) -> note("Restoring…")
-            else -> BackupRestore.public?.let { note(it.text) }
+            else -> {
+                when (BackupNow.ended(BackupNow.Ask.Public)) {
+                    null, BackupHub.End.DONE -> {}
+                    BackupHub.End.UNREACHABLE -> note("Nothing was backed up: your PC wasn't reachable.")
+                    BackupHub.End.PC_FULL -> note("Nothing was backed up: your PC is out of space for backups.")
+                    else -> note("The backup didn't finish. Try again.")
+                }
+                BackupRestore.public?.let { note(it.text) }
+            }
         }
         if (pc != null) {
             button("💾 Back up now", "backup:now", primary = true) { start(BackupNow.Ask.Public) }

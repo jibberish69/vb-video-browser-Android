@@ -1,6 +1,7 @@
 package app.videobrowser.player.backup
 
 import android.content.Context
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import app.videobrowser.player.data.DerivedKey
 import app.videobrowser.player.pcvault.KeyDependents
 import app.videobrowser.player.transfer.core.PackMath
@@ -9,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import javax.crypto.AEADBadTagException
 
 /**
  * 💾 What of the private area is on the store PC (docs/ROADMAP-5.md §3.4), kept in
@@ -122,6 +124,24 @@ class BackupIndex {
         sets.keys.forEach { sets[it] = "" }
         committed = committed?.let { Committed(it.chain, emptyMap()) }
     }
+
+    /**
+     * No video in it can be found again (it was named with another `Dk`): every one is sent anew.
+     * What the kept backups on the PC need stays recorded, with the vault key it was sealed under.
+     */
+    @Synchronized
+    private fun unname() {
+        trash += files.values.map { it.id }
+        files.clear(); open = null
+        segs.values.forEach { it.live = false }
+        committed = committed?.let { Committed(it.chain, emptyMap()) }
+        prune()
+    }
+
+    /** Every file id and segment id in it, [trash] too: whatever may have a hash record or a meta on the phone. */
+    @Synchronized
+    fun ids(): Set<String> = files.values.mapTo(LinkedHashSet()) { it.id } + committed?.files?.values.orEmpty().map { it.id } +
+        segs.keys + chains.values.flatten() + trash
 
     /**
      * Brings this in line with the private area now: [present] is every private video still there,
@@ -269,8 +289,20 @@ class BackupIndex {
 
     private fun chainJson(c: Chain) = JSONObject().put("id", c.id).put("segs", JSONArray(c.segs.toList()))
 
-    @Synchronized
-    fun save(c: Context) {
+    /** The store PC was changed since this was got: what it says holds for nothing now, and is never written. */
+    class Dropped : IOException("the store PC was changed")
+
+    /** Is this still the phone's one index ([get])? */
+    fun current(): Boolean = synchronized(BackupIndex) { shared === this }
+
+    /** Keeps it: one save at a time, so what is on the disk is never older than what was saved last. Throws [Dropped] when it isn't [current]. */
+    fun save(c: Context) = synchronized(BackupIndex) {
+        if (shared !== this) throw Dropped()
+        write(c)
+    }
+
+    /** Hold the companion. */
+    private fun write(c: Context) {
         val dk = DerivedKey.id(c) ?: throw IOException("no key to name things with")
         BackupKeys.write(file(c), json(dk).toString().toByteArray(Charsets.UTF_8))
     }
@@ -306,32 +338,102 @@ class BackupIndex {
 
         private var shared: BackupIndex? = null
 
+        /** There when an index was lost: older private backups may be on the PC, and nothing says which key they need. */
+        private fun lost(c: Context) = File(BackupKeys.dir(c), "index.lost")
+        /** Since when (its time) the index can't be unlocked. */
+        private fun shut(c: Context) = File(BackupKeys.dir(c), "index.shut")
+        /** An index that can't be unlocked for this long is taken for lost. */
+        internal const val SHUT_MS = 3L * 24 * 60 * 60_000
+        private const val NO_CHAIN = "lost"
+
         /**
-         * The phone's one index, for the PC [fp]. Another PC than before, a file that can't be
-         * read any more, or another `Dk` (nothing in it could be found again): an empty one, and
-         * the next chain starts over.
+         * The phone's one index, for the PC [fp]. For another PC than before it is an empty one
+         * that still lists the old one's ids as [trash]. With another `Dk`, or a file that is lost
+         * for good, the next chain starts over. Throws when the file can't be unlocked just now:
+         * nothing may go on as if there were none.
          */
         @Synchronized
         fun get(c: Context, fp: String): BackupIndex {
             shared?.let { if (it.pc == fp) return it }
-            val dk = DerivedKey.id(c)
-            val read = runCatching { JSONObject(String(BackupKeys.read(file(c))!!, Charsets.UTF_8)).takeIf { it.getString("dk") == dk }?.let(::parse) }.getOrNull()
-            return (read?.takeIf { it.pc == fp } ?: BackupIndex().also { it.pc = fp }).also { shared = it }
+            val old = shared ?: load(c)
+            val i = if (old.pc == fp || old.pc.isEmpty()) old else BackupIndex().also { it.trash += old.ids() }
+            i.pc = fp
+            shared = i
+            return i
         }
 
-        /** [giveUp], now and on the disk, whichever PC it is about. */
+        /** The index on the disk, or an empty one with no [pc] when there is none. */
+        private fun load(c: Context): BackupIndex {
+            val f = file(c)
+            if (!f.isFile) return fresh(c)
+            val dk = DerivedKey.id(c) ?: throw IOException("no key to name things with")
+            val plain = try { unlock(f) } catch (e: Exception) {
+                if (!forGood(c, e)) throw IOException("the index can't be read now", e)
+                return startOver(c)
+            }
+            shut(c).delete()
+            val o = runCatching { JSONObject(String(plain, Charsets.UTF_8)).let { it.getString("dk") to parse(it) } }.getOrNull() ?: return startOver(c)
+            return o.second.also { if (o.first != dk) it.unname() }
+        }
+
+        /** Tried twice: the Keystore fails now and then. */
+        private fun unlock(f: File): ByteArray = runCatching { BackupKeys.open(f) }.getOrElse { BackupKeys.open(f) }
+
+        /** Will the file never open again? Its key is another one now, or it has failed for [SHUT_MS]. */
+        private fun forGood(c: Context, e: Exception): Boolean {
+            if (generateSequence<Throwable>(e) { it.cause }.take(8).any { it is AEADBadTagException || it is KeyPermanentlyInvalidatedException }) return true
+            val s = shut(c)
+            if (!s.exists()) { runCatching { s.parentFile?.mkdirs(); s.createNewFile() }; return false }
+            return System.currentTimeMillis() - s.lastModified() >= SHUT_MS
+        }
+
+        private fun startOver(c: Context): BackupIndex {
+            check(file(c).renameTo(lost(c))) { "couldn't set the index aside" }
+            shut(c).delete()
+            File(BackupKeys.dir(c), "meta").deleteRecursively()
+            return fresh(c)
+        }
+
+        /** After a lost one, the PC may still have a chain: any other, an empty one too, is news to it. */
+        private fun fresh(c: Context) = BackupIndex().also { if (lost(c).exists()) it.committed = Committed(Chain(NO_CHAIN, setOf(NO_CHAIN)), emptyMap()) }
+
+        /**
+         * The sets the PC keeps ([ids]), as it says: the others are gone ([kept]). Once only sets made
+         * since an index was lost are there, nothing needs a key that isn't known.
+         */
+        fun kept(c: Context, i: BackupIndex, ids: Set<String>) {
+            i.kept(ids)
+            synchronized(this) { if (shared === i && synchronized(i) { i.sets.keys.containsAll(ids) }) lost(c).delete() }
+        }
+
+        /** [giveUp], now and on the disk, whichever PC it is about, and whether or not it can be read. */
+        @Synchronized
         fun giveUp(c: Context) {
-            val fp = synchronized(this) { shared?.pc } ?: runCatching { JSONObject(String(BackupKeys.read(file(c))!!, Charsets.UTF_8)).getString("pc") }.getOrNull()
-            if (fp == null) { forget(c); return }
-            get(c, fp).run { giveUp(); save(c) }
+            val i = shared ?: runCatching { load(c) }.getOrElse { startOver(c) }
+            shared = i.also { it.giveUp() }
+            i.write(c)
+            lost(c).delete()
         }
 
-        /** The store PC changed: nothing recorded holds for the new one. */
+        /** The store PC changed: nothing recorded holds for the new one. Only the old ids stay, to delete their hash records by ([trash]). */
         @Synchronized
         fun forget(c: Context) {
+            val ids = (shared ?: runCatching { load(c) }.getOrNull())?.ids().orEmpty()
             shared = null
-            file(c).delete()
+            lost(c).delete(); shut(c).delete()
             File(BackupKeys.dir(c), "meta").deleteRecursively()
+            if (ids.isEmpty() || runCatching { BackupIndex().also { it.trash += ids }.write(c) }.isFailure) file(c).delete()
+        }
+
+        /** A session with [old] ended after the store PC was changed: what it recorded since goes the same way. */
+        @Synchronized
+        fun leave(c: Context, old: BackupIndex) {
+            if (shared === old) return
+            runCatching {
+                val i = shared ?: load(c)
+                synchronized(i) { i.trash += old.ids() - (i.ids() - i.trash) }
+                i.write(c)
+            }
         }
 
         /** 🔑 The private chains on the PC keep the vault key in place (§16, decision 2). Registered as the app starts. */
@@ -339,6 +441,7 @@ class BackupIndex {
             override val what = KeyDependents.What.BACKUPS
             override fun generations(context: Context): Set<String> {
                 val i = synchronized(BackupIndex) {
+                    if (lost(context).exists()) throw IOException("an earlier index is lost")
                     shared ?: run {
                         val f = file(context)
                         if (!f.isFile) return emptySet()

@@ -41,7 +41,8 @@ import java.util.concurrent.locks.ReentrantLock
  * One session at a time. **Back up now** and a restore don't wait for the private chain: it stops
  * at its next check, and goes on later, so how long they take says nothing about it.
  *
- * Nothing here reads whether the private area is open, or needs its PIN. The vault key is read for
+ * Nothing sent depends on whether the private area is open, or needs its PIN (a backup made while a
+ * decoy session is open is noted in that session's memory, for its restores). The vault key is read for
  * one session and zeroed when it ends; a stream still open then fails.
  */
 class BackupHub(
@@ -94,7 +95,8 @@ class BackupHub(
         } finally { if (urgent) this.urgent.decrementAndGet() }
         try {
             val d = pc() ?: return End.FAILED
-            val halt = { stop() || (!urgent && this.urgent.get() > 0) }
+            // Another store PC picked, or none: this one is no longer it.
+            val halt = { stop() || (!urgent && this.urgent.get() > 0) || !still(d) }
             val until = mono() + comeMs
             while (!events.online(d.id)) {
                 if (halt()) return End.STOPPED
@@ -104,6 +106,12 @@ class BackupHub(
             return work(d, halt)
         } finally { endedAt = mono(); turn.unlock() }
     }
+
+    /** Is [d] still the store PC? */
+    private fun still(d: DeskPairing.Device) = pc()?.id == d.id
+
+    /** Changes the private chain's state, unless it is another PC's by now. */
+    private fun state(d: DeskPairing.Device, f: (PrivateState) -> Unit) = PrivateState.edit(c) { if (still(d)) f(it) }
 
     /* ---------- 🔑 the key of a session ---------- */
 
@@ -131,18 +139,26 @@ class BackupHub(
     }
 
     private fun run(d: DeskPairing.Device, public: Boolean, chain: Boolean, halt: () -> Boolean): End {
-        val ix = BackupIndex.get(c, d.fp)
+        // It can't be unlocked just now: nothing is sent as if there were none.
+        val ix = index(d) ?: return failedPublic(public).also { if (!public) state(d) { it.failure = "failed" } }
+        return try { run(d, ix, public, chain) { halt() || !ix.current() } } finally { BackupIndex.leave(c, ix) }
+    }
+
+    /** The index for [d], or null when it can't be read now. */
+    private fun index(d: DeskPairing.Device): BackupIndex? = runCatching { BackupIndex.get(c, d.fp) }.getOrNull()
+
+    private fun run(d: DeskPairing.Device, ix: BackupIndex, public: Boolean, chain: Boolean, halt: () -> Boolean): End {
         val hashes = BackupKeys.hashes(c) ?: return failedPublic(public)
         tidy(ix, hashes)
         // The PC lost (or was told to delete) the newest set: a new one, whatever the hour.
-        val lost = !public && chain && ix.lastSet.let { l -> l == null || own?.let { o -> o.sets.none { it.setId == l.setId } } == true }
+        val lost = !public && chain && ix.lastSet.let { l -> l == null || own?.takeIf { it.there }?.let { o -> o.sets.none { it.setId == l.setId } } == true }
         if (public || lost) {
-            val end = try { publicPart(d, ix, hashes, halt) } catch (_: Exception) { failedPublic(true) }
+            val end = try { publicPart(d, ix, hashes, halt) } catch (_: Exception) { if (halt()) End.STOPPED else failedPublic(true) }
             if (end != End.DONE) { if (!chain || halt() || end == End.UNREACHABLE || ix.lastSet == null) return end }
         }
         if (!chain) return End.DONE
         return try { privatePart(d, ix, hashes, halt) } catch (_: Halted) { End.STOPPED } catch (_: Exception) {
-            PrivateState.edit(c) { it.failure = "failed" }; End.FAILED
+            if (halt()) End.STOPPED else { state(d) { it.failure = "failed" }; End.FAILED }
         }
     }
 
@@ -172,6 +188,7 @@ class BackupHub(
     private fun publicPart(d: DeskPairing.Device, ix: BackupIndex, hashes: ChunkHashes, halt: () -> Boolean): End {
         val now = wall()
         val include = BackupStatus.include(c)
+        val decoy = BackupRestore.decoyNow()
         val vault = VaultKey.get(c)
         val gen = vault?.let(VaultKey::generationOf)
         val withPrivate = include == BackupStatus.Include.ON && vault != null
@@ -207,7 +224,9 @@ class BackupHub(
                 ix.addSet(plan.lastSet(), keep())
                 ix.save(c)
                 BackupStatus.good(c, wall())
+                BackupNow.forgetEnd(BackupNow.Ask.Public)
                 PrivateState.edit(c) { s -> s.known = r.known; s.stale = (BackupPrivacyStep.knownNow(c) - r.known).isNotEmpty(); if (r.whole) s.last = now }
+                decoy?.let { BackupRestore.decoyMade(plan.setId, it, now) }
                 // The PC says again what it has, now with this one.
                 own = null
                 BackupStatus.notice(c, wall())
@@ -231,53 +250,76 @@ class BackupHub(
 
     private fun privatePart(d: DeskPairing.Device, ix: BackupIndex, hashes: ChunkHashes, halt: () -> Boolean): End {
         val last = ix.lastSet ?: return End.FAILED
-        val include = BackupStatus.include(c)
-        if (include == BackupStatus.Include.PAUSED) { PrivateState.edit(c) { it.pending = false }; return End.DONE }
-        val on = include == BackupStatus.Include.ON
-        val key = if (on) Held(VaultKey.get(c) ?: return End.DONE) else null
+        var key: Held? = null
+        /** Names [key]: what is laid out is recorded under the key it is sealed with, whichever is installed by then. */
+        var held: String? = null
         try {
             var again = 0
+            // Each turn from what the owner has chosen by now, and with the key there now.
             while (true) {
                 if (halt()) return End.STOPPED
-                val seen = if (on) look() else emptyMap()
-                val files = HashMap<String, SealedSource.SealedFile>()
-                val chain = nextChain(ix, hashes, seen, on, files, halt)
-                PrivateState.edit(c) { it.pending = chain != null }
-                if (chain == null) {
-                    PrivateState.edit(c) { it.failure = null }
-                    return if (on) roll(d, ix, hashes, seen, files, key!!, halt) else End.DONE
+                val include = BackupStatus.include(c)
+                val on = include == BackupStatus.Include.ON
+                if (!on || held != VaultKey.generation(c)) { key?.close(); key = null; held = null }
+                if (on && key == null) {
+                    val k = VaultKey.get(c) ?: return End.DONE
+                    held = VaultKey.generationOf(k); key = Held(k)
                 }
-                val can = ix.servable(seen.filterValues { it != null }.keys)
-                val fresh = ix.unverified()
-                val plan = BackupPlan(d.id, last.setId, last.created, keep(), null, last,
-                    BackupPlan.Chain(chain.id, chain.segs.map { BackupPlan.Segment(it, it !in fresh) }))
-                val items = chain.segs.map { s ->
-                    Item(offer(ix, hashes, s, s in can, files, key) { st ->
-                        plan.touched = mono()
-                        if (st.stored && st.verified) { ix.verified(s, wall()); runCatching { ix.save(c) }; progress(ix) }
-                    }, reuse = s !in fresh)
-                }
-                onChain = {
-                    ix.commit(chain.id) { f -> plainHash(hashes, f) }.also { ok ->
-                        if (ok) { ix.save(c); PrivateState.edit(c) { it.failure = null; it.sentAt = wall() }; progress(ix) }
+                val gen = held
+                val turned = { BackupStatus.include(c) != include || (on && VaultKey.generation(c) != gen) }
+                val stop = { halt() || turned() }
+                try {
+                    if (include == BackupStatus.Include.PAUSED) {
+                        state(d) { if (!turned()) it.pending = false }
+                        if (turned()) continue
+                        return End.DONE
                     }
-                }
-                val end = drive(d, plan, items, halt)
-                val changed = items.firstNotNullOfOrNull { i -> sealed.state(d.id, STORE, i.offer.id)?.changed } ?: changedNow
-                if (changed != null) {
-                    lose(ix, changed, seen)
-                    if (++again > MAX_CHANGED) { PrivateState.edit(c) { it.failure = "failed" }; return End.FAILED }
-                    continue
-                }
-                if (end != End.DONE) {
-                    PrivateState.edit(c) { it.failure = when (end) { End.PC_FULL -> "pc_full"; End.UNREACHABLE -> "unreachable"; End.FAILED -> "failed"; else -> it.failure } }
-                    return end
-                }
+                    val seen = if (on) look() else emptyMap()
+                    val files = HashMap<String, SealedSource.SealedFile>()
+                    val chain = nextChain(d, ix, hashes, seen, gen, files, stop)
+                    // A choice made meanwhile stays marked as one still to be carried out.
+                    state(d) { if (!turned()) it.pending = chain != null }
+                    if (turned()) { if (++again > MAX_CHANGED) return End.FAILED; continue }
+                    if (chain == null) {
+                        state(d) { it.failure = null }
+                        if (!on) return End.DONE
+                        val end = roll(d, ix, hashes, seen, files, key!!, stop)
+                        if (!halt() && turned()) continue
+                        return end
+                    }
+                    val can = ix.servable(seen.filterValues { it != null }.keys)
+                    val fresh = ix.unverified()
+                    val plan = BackupPlan(d.id, last.setId, last.created, keep(), null, last,
+                        BackupPlan.Chain(chain.id, chain.segs.map { BackupPlan.Segment(it, it !in fresh) }))
+                    val items = chain.segs.map { s ->
+                        Item(offer(ix, hashes, s, s in can, files, key) { st ->
+                            plan.touched = mono()
+                            if (st.stored && st.verified) { ix.verified(s, wall()); runCatching { ix.save(c) }; progress(d, ix) }
+                        }, reuse = s !in fresh)
+                    }
+                    onChain = {
+                        ix.commit(chain.id) { f -> plainHash(hashes, f) }.also { ok ->
+                            if (ok) { ix.save(c); state(d) { it.failure = null; it.sentAt = wall() }; progress(d, ix) }
+                        }
+                    }
+                    val end = drive(d, plan, items, stop)
+                    val changed = items.firstNotNullOfOrNull { i -> sealed.state(d.id, STORE, i.offer.id)?.changed } ?: changedNow
+                    if (changed != null) {
+                        lose(ix, changed, seen)
+                        if (++again > MAX_CHANGED) { state(d) { it.failure = "failed" }; return End.FAILED }
+                        continue
+                    }
+                    if (!halt() && turned()) continue
+                    if (end != End.DONE) {
+                        state(d) { it.failure = when (end) { End.PC_FULL -> "pc_full"; End.UNREACHABLE -> "unreachable"; End.FAILED -> "failed"; else -> it.failure } }
+                        return end
+                    }
+                } catch (e: Exception) { if (halt() || !turned()) throw e }
             }
         } finally { key?.close() }
     }
 
-    private fun progress(ix: BackupIndex) { val n = ix.sentBytes(); PrivateState.edit(c) { it.sent = minOf(n, it.total) } }
+    private fun progress(d: DeskPairing.Device, ix: BackupIndex) { val n = ix.sentBytes(); state(d) { it.sent = minOf(n, it.total) } }
 
     /** The file (or segment) [id] can't be sealed again under its id: what it was in is sent again. */
     private fun lose(ix: BackupIndex, id: String, seen: Map<String, Seen?>) {
@@ -321,11 +363,11 @@ class BackupHub(
 
     /**
      * Brings [ix] in line with the private area ([seen]) and gives the chain to send, or null when
-     * the PC has it all. [files] is filled with every video that may be sealed, by its file id.
+     * the PC has it all. [gen]: the name of the key it is sealed with (null: nothing private goes).
+     * [files] is filled with every video that may be sealed, by its file id.
      */
-    private fun nextChain(ix: BackupIndex, hashes: ChunkHashes, seen: Map<String, Seen?>, on: Boolean,
+    private fun nextChain(d: DeskPairing.Device, ix: BackupIndex, hashes: ChunkHashes, seen: Map<String, Seen?>, gen: String?,
                           files: MutableMap<String, SealedSource.SealedFile>, halt: () -> Boolean): BackupIndex.Chain? {
-        val gen = if (on) VaultKey.generation(c) ?: return null else null
         val readable = seen.filterValues { it != null }.keys.toMutableSet()
         ix.reconcile(seen.keys, readable, gen)
         for ((h, f) in synchronized(ix) { ix.files.toMap() }) {
@@ -345,7 +387,7 @@ class BackupHub(
         val can = ix.servable(readable)
         (ix.unverified() - can).forEach { ix.breakSeg(it, readable, force = true) }
         ix.prune()
-        if (on && ix.unverified().isEmpty()) {
+        if (gen != null && ix.unverified().isEmpty()) {
             val todo = synchronized(ix) { ix.files.filter { (h, f) -> h in readable && f.missing > 0 }.entries.sortedBy { it.value.missing }.map { it.key } }.toMutableList()
             var bytes = 0L
             val take = ArrayList<String>()
@@ -353,17 +395,17 @@ class BackupHub(
             for (h in readable.filter { it !in ix.files }.sortedBy { seen.getValue(it)!!.size }) {
                 if (bytes >= batch * segment) break
                 val s = seen.getValue(h)!!
-                val f = mint(s, gen!!, hashes, halt) ?: continue
+                val f = mint(s, gen, hashes, halt) ?: continue
                 files[f.first.id] = f.second
                 synchronized(ix) { ix.files[h] = f.first }
                 take += h; bytes += f.first.sealed
             }
-            if (!KeyDependents.whileInstalled(c, gen!!) { ix.lay(take, readable, gen, segment, batch * segment, BackupPlan::newId); ix.save(c) }) return null
+            if (!KeyDependents.whileInstalled(c, gen) { ix.lay(take, readable, gen, segment, batch * segment, BackupPlan::newId); ix.save(c) }) return null
         }
         val chain = ix.chain(BackupPlan::newSetId)
         ix.save(c)
         val total = seen.entries.sumOf { (h, s) -> synchronized(ix) { ix.files[h]?.sealed } ?: s?.size ?: 0L }
-        PrivateState.edit(c) { it.total = total; it.sent = minOf(ix.sentBytes(), total) }
+        state(d) { it.total = total; it.sent = minOf(ix.sentBytes(), total) }
         return chain
     }
 
@@ -433,7 +475,7 @@ class BackupHub(
         }
         ix.rolledAt = now
         ix.save(c)
-        if (bad) PrivateState.edit(c) { it.pending = true }
+        if (bad) state(d) { it.pending = true }
         return if (bad) End.STOPPED else End.DONE
     }
 
@@ -518,11 +560,14 @@ class BackupHub(
     }
 
     /** A set committed before, whose answer the PC never got. */
-    private fun known(d: DeskPairing.Device, setId: String): Boolean? = if (setId in synchronized(BackupIndex) { BackupIndex.get(c, d.fp) }.sets) true else null
+    private fun known(d: DeskPairing.Device, setId: String): Boolean? {
+        val ix = index(d) ?: return false
+        return if (synchronized(ix) { setId in ix.sets }) true else null
+    }
 
     /** The PC commits the chain [chainId], as [commitPublic]. */
     fun commitChain(d: DeskPairing.Device, chainId: String): Boolean? {
-        if (BackupIndex.get(c, d.fp).committed?.chain?.id == chainId) return true
+        if ((index(d) ?: return false).committed?.chain?.id == chainId) return true
         val (plan, items) = current ?: return null
         if (plan.deviceId != d.id || plan.chain?.chainId != chainId) return null
         synchronized(plan) {
@@ -542,6 +587,9 @@ class BackupHub(
     data class SetLine(val setId: String, val created: Long, val recordsId: String?, val recordsSize: Long, val recordsSha: String?, val sealedId: String)
     /** What `/v1/backup/inventory` says; [adopted]: another phone's backups, by its name. Newest first. */
     data class Inventory(val sets: List<SetLine>, val freeBytes: Long, val adopted: String?) {
+        /** Could the PC look? It leaves the free space out when its backups folder can't be opened (a disk unplugged, say): then no set in the list means nothing. */
+        val there: Boolean get() = freeBytes >= 0
+
         companion object {
             fun parse(o: JSONObject): Inventory {
                 val a = o.getJSONArray("sets")
@@ -564,9 +612,10 @@ class BackupHub(
     fun inventory(d: DeskPairing.Device, v: Inventory) {
         if (v.adopted != null) { other = v; return }
         own = v
+        if (!v.there) return
         BackupStatus.setDates(c, v.sets.map { it.created })
-        val ix = BackupIndex.get(c, d.fp)
-        ix.kept(v.sets.mapTo(HashSet()) { it.setId })
+        val ix = index(d) ?: return
+        BackupIndex.kept(c, ix, v.sets.mapTo(HashSet()) { it.setId })
         runCatching { ix.save(c) }
     }
 
