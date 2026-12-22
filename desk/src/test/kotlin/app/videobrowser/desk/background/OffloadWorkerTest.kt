@@ -395,6 +395,22 @@ class OffloadWorkerTest {
         assertEquals(emptyList<String>(), new.ids("forgotten"))
     }
 
+    @Test fun `a delete of a missing video is confirmed as given up, and a wrong hash changes nothing`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); val b = p.offer(3000); d.w.window()
+        Files.delete(d.file(a))
+        d.delete(a, b.sha); d.forget(a, b.sha); d.forget(b, a.sha)
+        assertEquals(mapOf(a.id to "missing", b.id to "ok"), p.states())
+        assertEquals("with the PC's own hashes, though the phone expects none", setOf(a.sha, b.sha), p.inventories.last().arr("files").map { (it as JsonObject).str("sha256") }.toSet())
+        assertEquals(emptyList<String>(), p.ids("forgotten") + p.ids("deleted"))
+        // In another phone's folder too: that one may be it.
+        val there = base.resolve("0123456789abcdef/offload"); Files.createDirectories(there); Files.write(there.resolve("${a.id}.mp4"), a.bytes)
+        d.delete(a); assertEquals("elsewhere", p.states()[a.id]); assertEquals(emptyList<String>(), p.ids("forgotten"))
+        there.toFile().deleteRecursively()
+        d.delete(a)
+        assertEquals(listOf(a.id), p.ids("forgotten")); assertEquals(emptyList<String>(), p.ids("deleted"))
+        assertEquals(mapOf(b.id to "ok"), p.states())
+    }
+
     @Test fun `with VB Desk's own list unreadable nothing is taken and the phone hears unknown`() {
         val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window(); d.close()
         val list = Files.list(home).use { s -> s.filter { it.fileName.toString().startsWith("offload-") }.toList() }.single()

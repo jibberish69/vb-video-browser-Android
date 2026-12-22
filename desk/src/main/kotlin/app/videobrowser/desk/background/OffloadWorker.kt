@@ -388,10 +388,12 @@ class OffloadWorker(
 
     /**
      * `store.delete`: the phone is done with exactly this video (its id and its hash). It hears from the list that it went.
-     * One that isn't here now is left as it is, and nothing is kept of the request (rules D2 to D4).
+     * One that is missing is given up instead (S9). One that is away or elsewhere is left as it is, and nothing is kept of the request (rules D2 to D4).
      */
     fun deleted(body: JsonObject) {
-        runCatching { using { s, go -> s.delete(body.str("fileId"), body.str("sha256").lowercase(), go) } }
+        val p = phone() ?: return
+        val id = body.str("fileId")
+        runCatching { using { s, go -> s.delete(id, body.str("sha256").lowercase(), go) { others(p).any { id in OffloadStore.ids(it) } } } }
         tell()
     }
 

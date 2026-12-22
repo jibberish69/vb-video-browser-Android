@@ -605,14 +605,20 @@ class OffloadStore(
 
     /**
      * The phone asked for exactly this video to go ([id], whose hash is [sha]): the only way anything stored
-     * leaves, and only while it is here. True once it went; it is in [OffloadBook.deleted] then. One that is missing or away, or
-     * is another video than the phone means, is left as it is, and **nothing is kept of the request**: should
-     * it turn up later, only a new request deletes it.
+     * leaves, and only while it is here. True once it went; it is in [OffloadBook.deleted] then. One that is
+     * missing is given up ([forget], rule S9), true as well: nothing is deleted, also not should it turn up later. One that is away
+     * or [elsewhere], or is another video than the phone means, is left as it is, and nothing is kept of the request.
      */
-    fun delete(id: String, sha: String, go: () -> Boolean = { true }): Boolean {
+    fun delete(id: String, sha: String, go: () -> Boolean = { true }, elsewhere: () -> Boolean = { false }): Boolean {
         if (!TransferMath.validId(id) || !SHA.matches(sha) || book.broken) return false
         scan()
-        val e = book.get(id) ?: return dropPart(id, sha)
+        var e = book.get(id) ?: return dropPart(id, sha)
+        if (e.place == Kept.Place.MISSING) {
+            if (e.sha256.isNotEmpty() && !TransferMath.sameHex(e.sha256, sha) || elsewhere()) return false
+            if (forget(id, sha, go)) return true
+            // It is here after all, under another name.
+            e = book.get(id) ?: return false
+        }
         if (e.place != Kept.Place.HERE) return false
         val file = dir.resolve(e.name)
         val before = stamp(file)
@@ -783,7 +789,9 @@ class OffloadStore(
         /** [id]'s record in [book] becomes a note, on disk when this is true. Not for a video that is here (unless its whole folder is [away]), or another one than [sha]. */
         internal fun forget(book: OffloadBook, id: String, sha: String, now: Long, away: Boolean = false): Boolean {
             val e = book.get(id)
-            if (e != null && (e.place == Kept.Place.HERE && !away || e.sha256.isNotEmpty() && !TransferMath.sameHex(e.sha256, sha))) return false
+            val known = (e?.sha256 ?: book.notes()[id]?.sha256).orEmpty()
+            if (known.isNotEmpty() && !TransferMath.sameHex(known, sha)) return false
+            if (e != null && e.place == Kept.Place.HERE && !away) return false
             return runCatching {
                 book.edit(must = true) { m ->
                     m -= id

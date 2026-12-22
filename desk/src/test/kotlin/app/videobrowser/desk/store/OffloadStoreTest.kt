@@ -332,13 +332,18 @@ class OffloadStoreTest {
         assertNull(s.locate(i.fileId))
     }
 
-    @Test fun `a request to delete one that isn't here is forgotten, and doesn't wait for it to come back`() {
-        val s = open(); val b = video(); val i = s.keep(b); s.keep(video())
+    @Test fun `a request to delete one that isn't here deletes nothing, also not when it's back`() {
+        val s = open(); val b = video(); val i = s.keep(b); val other = s.keep(video())
         val bin = base.resolve("bin"); Files.move(at(i), bin)
-        assertFalse(s.delete(i.fileId, i.sha256))
-        assertEquals("missing", s.one(i).state)
+        assertFalse("another video is meant", s.delete(i.fileId, other.sha256))
+        assertFalse(s.delete(i.fileId, i.sha256, elsewhere = { true }))
+        assertEquals("missing", s.one(i).state); assertEquals(i.sha256, s.one(i).sha256)
+        assertTrue("missing, and asked for rightly: given up", s.delete(i.fileId, i.sha256))
+        assertEquals(setOf(i.fileId), book().forgotten()); assertEquals(emptySet<String>(), book().deleted())
+        assertFalse("a note has its hash too", s.forget(i.fileId, other.sha256))
         // Back from the Recycle Bin, also after a restart.
-        Files.move(bin, at(i)); s.scan(); open().scan()
+        Files.move(bin, at(i)); s.scan(); val back = open(); back.scan()
+        assertTrue(back.one(i).found)
         assertArrayEquals(b, Files.readAllBytes(at(i)))
         val drive = base.resolve("drive"); blob!!.close(); Files.move(root, drive)
         assertFalse(open().delete(i.fileId, i.sha256))
@@ -346,6 +351,14 @@ class OffloadStoreTest {
         val t = open(); t.checks()
         assertEquals("ok", t.one(i).state)
         assertTrue("asked now, it goes", t.delete(i.fileId, i.sha256))
+    }
+
+    @Test fun `one the owner renamed isn't missing, and goes when asked`() {
+        val s = open(); val i = s.keep(video())
+        Files.move(at(i), off.resolve("Beach.mp4"))
+        assertTrue(s.delete(i.fileId, i.sha256))
+        assertEquals(setOf(i.fileId), book().deleted()); assertEquals(emptySet<String>(), book().forgotten())
+        assertFalse(Files.exists(off.resolve("Beach.mp4")) || Files.exists(at(i)))
     }
 
     @Test fun `one with no record is read before it is deleted`() {
