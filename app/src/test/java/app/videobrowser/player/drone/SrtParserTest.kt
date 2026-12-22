@@ -40,6 +40,20 @@ class SrtParserTest {
         assertEquals(FlightSample(2000, -471_235_000, 81_235_000, -15, 0), t.samples[1])
     }
 
+    @Test fun aPlainAltitudeIsNoHeightAboveTheTakeoff() {
+        val t = parse("1\n00:00:00,000 --> 00:00:00,033\n[latitude: 47.5] [longitude: 8.5] [altitude: 525.0]\n")!!
+        assertTrue(t.samples[0].hasFix)
+        assertEquals(FlightSample.NONE, t.samples[0].height)
+    }
+
+    /** The Phantoms' way: longitude first, and the height as BAROMETER. */
+    @Test fun thePhantomStyle() {
+        val t = parse("1\n00:00:01,000 --> 00:00:02,000\nHOME(8.1000,47.1000) 2026.12.20 14:11:51\nGPS(8.1234,47.1234,16) BAROMETER:21.9\nISO:100 Shutter:60 EV: Fnum:2.2\n\n" +
+            "2\n00:00:02,000 --> 00:00:03,000\nGPS(8.1235,47.1235,16) BAROMETER:-3.4\n")!!
+        assertEquals(FlightSample(1000, 471_234_000, 81_234_000, 219), t.samples[0])
+        assertEquals(-34, t.samples[1].height)
+    }
+
     @Test fun missingFieldsWindowsLinesAndNoFix() {
         val t = parse("\uFEFF1\r\n00:00:00,000 --> 00:00:00,500\r\n<font size=\"28\">[iso: 100] [latitude: 0.000000] [longtitude: 0.000000] [rel_alt: 1.200 abs_alt: 400.0]</font>\r\n\r\n" +
             "2\r\n00:00:00.500 --> 00:00:01.000\r\n[iso: 100]\r\n\r\n" +

@@ -42,6 +42,13 @@ object PrivacyShift {
          * moved into the private area under a new name): delete what is kept for them, public and private.
          */
         fun gone(context: Context, keys: Set<String>) {}
+
+        /**
+         * A video known as [fromKey] when it was private (or since) is [toKey] now, and nothing is saved
+         * under [fromKey] any more: what is kept for it may go along. Without its own answer a step lets go of
+         * [fromKey], as if deleted. Told instead of [gone], never after it; it may come twice.
+         */
+        fun renamed(context: Context, fromKey: String, toKey: String) = gone(context, setOf(fromKey))
     }
 
     private val steps = CopyOnWriteArrayList<Step>()
@@ -93,7 +100,8 @@ object PrivacyShift {
 
     /**
      * ✏ A video was renamed or moved ([Store.relocateHook]): moved into (or within) the private area
-     * under a new key, what is kept for the old key goes, and the new key's public files move.
+     * under a new key, what is kept for the old key goes along or goes ([Step.renamed]), and the new
+     * key's public files move.
      */
     fun relocated(fromKey: String, toKey: String) {
         val c = app ?: return
@@ -102,9 +110,10 @@ object PrivacyShift {
             runCatching {
                 // Both read under one hold of the Store, so they describe the same moment.
                 val (nowPrivate, oldGone) = synchronized(Store) { Store.isPrivate(toKey) to (Store.get(fromKey) == null) }
-                if (!nowPrivate) return@runCatching
-                steps.forEach { run(it) { s -> s.becamePrivate(c, setOf(toKey)) } }
-                if (oldGone) steps.forEach { run(it) { s -> s.gone(c, setOf(fromKey)) } }
+                // (Renamed once more by now: not private under this name, but still the private video.)
+                if (!nowPrivate && !movedToPrivate(toKey)) return@runCatching
+                if (nowPrivate) steps.forEach { run(it) { s -> s.becamePrivate(c, setOf(toKey)) } }
+                if (oldGone) steps.forEach { run(it) { s -> s.renamed(c, fromKey, toKey) } }
             }
         }
     }
@@ -131,7 +140,18 @@ object PrivacyShift {
         // Read under one hold of the Store, so every key is judged against the same moment.
         val (back, gone) = synchronized(Store) { left.partition { Store.get(it) != null && !Store.isPrivate(it) } }
         if (back.isNotEmpty()) steps.forEach { run(it) { s -> s.becamePublic(c, back.toSet()) } }
-        if (gone.isNotEmpty()) steps.forEach { run(it) { s -> s.gone(c, gone.toSet()) } }
+        // Or renamed: this thread hears of it here, before [relocated] is told on the main one, and must not
+        // take it for deleted. One renamed twice meanwhile is left to [relocated], told of each step.
+        val away = gone.associateWith { Store.renamedTo(it) }
+        for ((k, to) in away) if (to != null) steps.forEach { run(it) { s -> s.renamed(c, k, to) } }
+        val deleted = away.filterValues { it == null }.keys.filterNotTo(HashSet(), ::movedToPrivate)
+        if (deleted.isNotEmpty()) steps.forEach { run(it) { s -> s.gone(c, deleted) } }
+    }
+
+    /** Whether the video once known as [key] is private now under another name, however often it was renamed. */
+    private fun movedToPrivate(key: String): Boolean {
+        val v = VideoRef("vbkey:", key.substringBeforeLast('|'), key.substringAfterLast('|').toLongOrNull() ?: return false)
+        return v.key == key && !Store.isPrivate(key) && Store.isPrivateNow(v)
     }
 
     /** One step's failure never stops the others (and says nothing: it names no video). */

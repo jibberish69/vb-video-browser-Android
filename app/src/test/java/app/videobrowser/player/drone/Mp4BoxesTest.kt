@@ -29,7 +29,10 @@ class Mp4BoxesTest {
         assertEquals(-335_000_000 to 1_512_500_000, Mp4Boxes.iso6709("-33.5+151.25/"))
         assertEquals("degrees and minutes", 475_000_000 to -82_500_000, Mp4Boxes.iso6709("+4730.0-00815.0/"))
         assertEquals("and seconds", 475_100_000 to 82_500_000, Mp4Boxes.iso6709("+473036.0+0081500.0/"))
-        for (s in listOf("", "/", "+47", "47.0,8.0", "+99.0+008.0/", "+00.0000+000.0000/", "+471.0+008.0/", "+" + "4".repeat(500))) assertNull(s, Mp4Boxes.iso6709(s))
+        assertEquals("a longitude not padded", 471_234_000 to 81_234_000, Mp4Boxes.iso6709("+47.1234+8.1234/"))
+        assertEquals(-471_234_000 to -781_234_000, Mp4Boxes.iso6709("-47.1234-78.1234+12.0/"))
+        assertEquals(71_000_000 to 1_781_000_000, Mp4Boxes.iso6709("+7.1+178.1/"))
+        for (s in listOf("", "/", "+47.0+0815.0/", "+473.0+08.0/", "+47.0+181.0/", "+47", "47.0,8.0", "+99.0+008.0/", "+00.0000+000.0000/", "+471.0+008.0/", "+" + "4".repeat(500))) assertNull(s, Mp4Boxes.iso6709(s))
     }
 
     @Test(timeout = 60_000) fun damagedFilesNeitherFailNorHang() {

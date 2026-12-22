@@ -68,6 +68,8 @@ object FlightMath {
         val n = s.size
         val height = DoubleArray(n) { i -> median(i, 500) { if (it.height == FlightSample.NONE) Double.NaN else it.heightM } }
         val speed = DoubleArray(n) { i -> median(i, 1_000) { if (it.speed == FlightSample.NONE) Double.NaN else it.speedMs } }
+        /** No height anywhere in it: then the speed alone tells. */
+        val flat = height.all { it.isNaN() }
         val climb = DoubleArray(n) { i ->
             val (a, b) = around(s, i, 1_000)
             val ms = s[b].t - s[a].t
@@ -87,7 +89,7 @@ object FlightMath {
          * Hovering: not moving, not climbing. (What the gimbal does changes nothing: standing still while
          * only the gimbal moves is the fiddling to be cut too.) Where the GPS is lost there's no telling, so it isn't.
          */
-        fun still(i: Int) = speed[i] < 0.5 && abs(climb[i]) < 0.3
+        fun still(i: Int) = speed[i] < 0.5 && (flat || abs(climb[i]) < 0.3)
 
         /** Stretches (first and last sample) where [f] holds. */
         fun runs(f: (Int) -> Boolean): List<IntRange> {
@@ -103,13 +105,12 @@ object FlightMath {
         fun ms(r: IntRange) = s[r.last].t - s[r.first].t
     }
 
-    /** What stays without the dull ends, however short; null when the drone never left the ground or never stopped hovering, or the heights aren't known. */
+    /** What stays without the dull ends, however short; null when the drone never left the ground or never stopped hovering, or neither its heights nor its speed are known. Below the takeoff point (into a valley) is in the air as well as above. */
     private fun bounds(c: Curve, durationMs: Long): LongRange? {
         val known = (0 until c.n).filter { !c.height[it].isNaN() }
-        if (known.isEmpty()) return null
         var from = 0L
         var to = durationMs
-        if (c.height[known.first()] < GROUND_M) {
+        if (known.isNotEmpty() && abs(c.height[known.first()]) < GROUND_M) {
             from = c.s[takeoff(c) ?: return null].t
         } else if (c.still(0)) {
             var i = 0
@@ -118,8 +119,8 @@ object FlightMath {
             if (i == c.n - 1) return null
             if (c.s[i].t - c.s[0].t >= STILL_MIN_MS) from = min(c.s[i].t, STILL_MAX_MS)
         }
-        if (c.height[known.last()] < GROUND_M) {
-            to = c.s[known.lastOrNull { c.height[it] >= 5 } ?: return null].t
+        if (known.isNotEmpty() && landed(c, known.last())) {
+            to = c.s[known.lastOrNull { abs(c.height[it]) >= 5 } ?: return null].t
         } else if (c.still(c.n - 1)) {
             var i = c.n - 1
             while (i > 0 && c.still(i - 1)) i--
@@ -129,12 +130,17 @@ object FlightMath {
         return if (to > from) from..to else null
     }
 
-    /** The first sample at 5 m, or at 3 m with the climb over for 2 seconds. */
+    /** On the ground at [i], the end: about where it took off, or a little below it, standing still (the barometer drifts as it flies). */
+    private fun landed(c: Curve, i: Int) = abs(c.height[i]) < GROUND_M || (c.height[i] in -5.0..0.0 && c.speed[i] < 0.5)
+
+    /** The first sample 5 m up or down, or 3 m with the climb over for 2 seconds. */
     private fun takeoff(c: Curve): Int? = (0 until c.n).firstOrNull { i ->
-        c.height[i] >= 5 || (c.height[i] >= 3 && run {
+        abs(c.height[i]) >= 5 || (abs(c.height[i]) >= 3 && run {
+            // Away from the takeoff point, whichever way that is.
+            fun away(k: Int) = if (c.height[i] < 0) -c.climb[k] else c.climb[k]
             var k = i
-            while (k < c.n && c.climb[k] < 0.5 && c.s[k].t - c.s[i].t < 2_000) k++
-            k < c.n && c.climb[k] < 0.5 && c.s[k].t - c.s[i].t >= 2_000
+            while (k < c.n && away(k) < 0.5 && c.s[k].t - c.s[i].t < 2_000) k++
+            k < c.n && away(k) < 0.5 && c.s[k].t - c.s[i].t >= 2_000
         })
     }
 
@@ -204,8 +210,8 @@ object FlightMath {
         var moved = false
         for (i in 1 until c.n) {
             val ms = min(c.s[i].t - c.s[i - 1].t, 2_000)
-            // No heights: it's taken to be flying.
-            if (c.height[i].isNaN() || c.height[i] >= GROUND_M) air += ms
+            // No heights: it's taken to be flying. At the takeoff point's own height, it is while it moves.
+            if (c.height[i].isNaN() || abs(c.height[i]) >= GROUND_M || c.speed[i] > 1) air += ms
             // (Slower than this is the GPS wandering on the spot.)
             if (!c.speed[i].isNaN()) { moved = true; if (c.speed[i] >= 0.5) sum += c.speed[i] * ms / 1000 }
         }

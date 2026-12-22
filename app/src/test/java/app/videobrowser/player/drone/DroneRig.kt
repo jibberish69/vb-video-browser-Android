@@ -38,7 +38,6 @@ internal object DroneRig {
         FlightStore.resetForTest()
         videos = emptyList()
         FlightTask.videos = { videos }
-        FlightTask.allSeen = { true }
         DroneFiles.lister = { _, _ -> card.listFiles().orEmpty().map { DroneFiles.Item(Uri.fromFile(it), it.name, it.length(), it.lastModified()) } }
         DroneSiblings.gallery = { videos.filterNot { Store.isPrivate(it.key) } }
         DroneSiblings.remover = { _, u -> File(u.path!!).delete() }

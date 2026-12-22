@@ -203,9 +203,9 @@ class Mp4Boxes private constructor(private val src: ByteSource) {
         /** What [src] says of itself; what came before a part that doesn't add up stands. */
         fun read(src: ByteSource): Mp4Boxes = Mp4Boxes(src).apply { try { top() } catch (_: Broken) {} }
 
-        private val ISO = Regex("^([+-]\\d{2,6}(?:\\.\\d{1,10})?)([+-]\\d{3,7}(?:\\.\\d{1,10})?)")
+        private val ISO = Regex("^([+-]\\d{1,6}(?:\\.\\d{1,10})?)([+-]\\d{1,7}(?:\\.\\d{1,10})?)")
 
-        /** "+47.1234+008.1234/" (ISO 6709: degrees, or degrees with minutes, or with seconds too) in 1e-7 degrees. */
+        /** "+47.1234+008.1234/" (ISO 6709: degrees, or degrees with minutes, or with seconds too) in 1e-7 degrees. Degrees alone may lack their zeros ("+8.1234"), as Android itself writes them. */
         fun iso6709(s: String): Pair<Int, Int>? {
             val m = ISO.find(s.trim()) ?: return null
             fun degrees(v: String, deg: Int): Double? {
@@ -213,7 +213,7 @@ class Mp4Boxes private constructor(private val src: ByteSource) {
                 val rest = v.substringAfter('.', "").let { if (it.isEmpty()) "" else ".$it" }
                 val d = whole.take(deg).toDouble()
                 val out = when (whole.length) {
-                    deg -> (whole + rest).toDouble()
+                    in 1..deg -> (whole + rest).toDouble()
                     deg + 2 -> d + (whole.drop(deg) + rest).toDouble() / 60
                     deg + 4 -> d + whole.substring(deg, deg + 2).toDouble() / 60 + (whole.drop(deg + 2) + rest).toDouble() / 3600
                     else -> return null

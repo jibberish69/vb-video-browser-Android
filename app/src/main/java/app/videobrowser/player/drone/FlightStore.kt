@@ -2,10 +2,8 @@ package app.videobrowser.player.drone
 
 import android.content.Context
 import app.videobrowser.player.data.Privacy
-import app.videobrowser.player.data.PrivacyShift
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
-import java.io.File
 import java.security.MessageDigest
 
 /** 🗺 A video with where it was flown. */
@@ -21,18 +19,10 @@ data class VideoFlight(val video: VideoRef, val samples: List<FlightSample>)
  * Off the main thread.
  */
 object FlightStore {
-    private fun dir(c: Context) = File(c.filesDir, "flight")
+    internal val files = SideFiles("flight", ".bin", FlightCodec.MAX_BYTES.toLong(), ::merged)
 
-    internal fun nameOf(key: String) =
-        MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) } + SUFFIX
-    private const val SUFFIX = ".bin"
-
-    /** 🔒 Follows videos into and out of the private area. Under this object's lock, so a file being written is never half moved. */
-    private val step = object : PrivacyShift.FileStep("flight", ::dir, ::nameOf, SUFFIX) {
-        override fun becamePrivate(context: Context, keys: Set<String>) = synchronized(this@FlightStore) { super.becamePrivate(context, keys) }
-        override fun becamePublic(context: Context, keys: Set<String>) = synchronized(this@FlightStore) { super.becamePublic(context, keys) }
-        override fun gone(context: Context, keys: Set<String>) = synchronized(this@FlightStore) { super.gone(context, keys) }
-    }
+    internal fun sha(key: String) = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+    internal fun nameOf(key: String) = files.nameOf(key)
 
     /* ---------- reading ---------- */
 
@@ -72,16 +62,14 @@ object FlightStore {
     private fun private(v: VideoRef) = Store.isPrivate(v.key) || Store.isPrivateNow(v)
     private fun sideOf(i: Store.PrivateIndex, v: VideoRef) = i.isPrivate(v.key) || i.isPrivateNow(v)
 
-    private fun file(c: Context, key: String, private: Boolean): File? = if (private) step.privateFile(c, key) else step.publicFile(c, key)
-
-    internal fun load(c: Context, key: String, private: Boolean): Flight? = synchronized(this) {
-        runCatching { file(c, key, private)?.takeIf { it.length() in 1..FlightCodec.MAX_BYTES }?.readBytes()?.let(FlightCodec::decode) }.getOrNull()
-    }
+    internal fun load(c: Context, key: String, private: Boolean): Flight? = files.read(c, key, private)?.let(FlightCodec::decode)
+    internal fun load(c: Context, video: VideoRef): Flight? = files.now(video)?.let { load(c, it.key, it.private) }
+    internal fun header(c: Context, video: VideoRef): Flight? = files.now(video)?.let { header(c, it.key, it.private) }
 
     /** All but the samples: quick, for a whole library. */
-    internal fun header(c: Context, key: String, private: Boolean): Flight? = synchronized(this) {
+    internal fun header(c: Context, key: String, private: Boolean): Flight? = synchronized(files) {
         runCatching {
-            file(c, key, private)?.takeIf { it.isFile }?.inputStream()?.use { s ->
+            files.file(c, key, private)?.takeIf { it.isFile }?.inputStream()?.use { s ->
                 val b = ByteArray(FlightCodec.HEADER)
                 var n = 0
                 while (n < b.size) { val r = s.read(b, n, b.size - n); if (r <= 0) break; n += r }
@@ -92,37 +80,34 @@ object FlightStore {
 
     /* ---------- writing ---------- */
 
+    /** What the better source said ([a]'s, when they are equal), with what was done with either. */
+    private fun better(a: Flight, b: Flight): Flight {
+        val best = if (b.samples.isNotEmpty() && (a.samples.isEmpty() || b.source.code > a.source.code)) b else a
+        return best.copy(stamp = a.stamp, flags = ((a.flags or b.flags) and DONE) or (best.flags and Flight.SRT_BAD))
+    }
+    private const val DONE = Flight.MAIN_DONE or Flight.SUGGESTED
+
+    /** Two videos' files that come together (an extra copy deleted onto the one kept, say). */
+    private fun merged(a: ByteArray, b: ByteArray): ByteArray {
+        val x = FlightCodec.decode(a) ?: return b
+        return FlightCodec.encode(better(x, FlightCodec.decode(b) ?: return a))
+    }
+
     /**
-     * Keeps [f] for [video], on its side of the private area. What was known from a better source stays
-     * (only its stamp is brought up to date), and so does what was done with it. False when nothing could be written.
+     * Keeps [f] for [video], under what it's called now and on its side of the private area, or not at
+     * all. What was known from a better source stays (only its stamp is brought up to date, unless
+     * [sameStamp]), and so does what was done with it. False when nothing could be kept.
      */
-    internal fun save(c: Context, video: VideoRef, f: Flight): Boolean = synchronized(this) {
-        val private = private(video)
-        val old = load(c, video.key, private)
-        val done = (old?.flags ?: 0) and (Flight.MAIN_DONE or Flight.SUGGESTED)
-        val keep = old != null && old.samples.isNotEmpty() && (f.samples.isEmpty() || f.source.code < old.source.code)
-        val now = if (keep) old!!.copy(stamp = f.stamp, flags = done or (old.flags and Flight.SRT_BAD))
-        else Flight(f.source, FlightMath.withSpeed(f.samples), f.stamp, done or (f.flags and Flight.SRT_BAD))
-        write(c, video.key, private, now)
+    internal fun save(c: Context, video: VideoRef, f: Flight, sameStamp: Boolean = false): Boolean = files.edit(c, video) { was ->
+        val old = was?.let(FlightCodec::decode)
+        val new = Flight(f.source, FlightMath.withSpeed(f.samples), f.stamp, f.flags and Flight.SRT_BAD)
+        val next = if (old == null) new else better(new, old)
+        FlightCodec.encode(if (sameStamp) next.copy(stamp = old?.stamp ?: 0) else next)
     }
 
-    /** Notes that [flag] was done for [key]'s flight. */
-    internal fun mark(c: Context, video: VideoRef, flag: Int) = synchronized(this) {
-        val private = private(video)
-        load(c, video.key, private)?.takeIf { !it.has(flag) }?.let { write(c, video.key, private, it.copy(flags = it.flags or flag)) }
-    }
-
-    private fun write(c: Context, key: String, private: Boolean, f: Flight): Boolean {
-        val to = file(c, key, private) ?: return false
-        val ok = runCatching {
-            to.parentFile?.mkdirs()
-            val tmp = File(to.parentFile, to.name + ".tmp")
-            tmp.writeBytes(FlightCodec.encode(f))
-            check(tmp.renameTo(to).also { if (!it) tmp.delete() })
-        }.isSuccess
-        // It changed sides while this was written, and its shift may have run before there was a file.
-        if (Store.isPrivate(key) != private) if (private) step.becamePublic(c, setOf(key)) else step.becamePrivate(c, setOf(key))
-        return ok
+    /** Notes that [flag] was done for [video]'s flight. */
+    internal fun mark(c: Context, video: VideoRef, flag: Int) {
+        files.edit(c, video) { was -> was?.let(FlightCodec::decode)?.takeIf { !it.has(flag) }?.let { FlightCodec.encode(it.copy(flags = it.flags or flag)) } }
     }
 
     /**
@@ -134,52 +119,33 @@ object FlightStore {
         if (!DronePrefs.on(c) || bytes.size > FlightCodec.MAX_BYTES) return false
         val f = FlightCodec.decode(bytes)?.takeIf { it.samples.isNotEmpty() } ?: return false
         // The stamp stays: the next look at the phone's own files isn't changed by this.
-        val stamp = synchronized(this) { header(c, video.key, private(video))?.stamp } ?: 0
-        return save(c, video, Flight(FlightSource.PC, f.samples, stamp))
+        return save(c, video, Flight(FlightSource.PC, f.samples), sameStamp = true)
     }
 
     /** Everything kept of these videos goes (deleted). */
-    fun forget(c: Context, keys: Set<String>) = step.gone(c, keys)
+    fun forget(c: Context, keys: Set<String>) { files.forget(c, keys); DroneNames.files.forget(c, keys) }
 
     /** The public files of videos that aren't there any more go. [keys]: every public video there is, wherever its file is. */
-    internal fun keepOnly(c: Context, keys: Collection<String>) = synchronized(this) {
-        val names = keys.mapTo(HashSet(), ::nameOf)
-        dir(c).listFiles()?.forEach { if (it.isFile && it.name !in names) it.delete() }
-    }
+    internal fun keepOnly(c: Context, keys: Collection<String>) { files.keepOnly(c, keys); DroneNames.files.keepOnly(c, keys) }
+    internal fun anyPublic(c: Context) = files.anyPublic(c) || DroneNames.files.anyPublic(c)
 
-    /** All of it goes: drone features were turned off and the owner wants nothing kept. */
-    fun clear(c: Context) = synchronized(this) { dir(c).deleteRecursively(); Unit }
+    /** All of it goes: drone features were turned off and the owner wants nothing kept. (What a video was called stays: no flight.) */
+    fun clear(c: Context) = files.clear(c)
 
     /* ---------- following the videos ---------- */
 
-    @Volatile private var app: Context? = null
-    private val moved: (VideoRef, VideoRef) -> Unit = { from, to -> app?.let { relocated(it, from, to) } }
-
-    /** ✏ Renamed or moved: the flight goes along. */
-    private fun relocated(c: Context, from: VideoRef, to: VideoRef) = synchronized(this) {
-        if (from.key == to.key) return
-        val private = Store.isPrivate(to.key)
-        for (was in listOf(private, !private)) {
-            val f = load(c, from.key, was) ?: continue
-            write(c, to.key, private, f)
-            file(c, from.key, was)?.delete()
-            return
-        }
-    }
-
-    /** Once, as the app starts (after [PrivacyShift.start]). Again: nothing more. */
+    /** Once, as the app starts (after [app.videobrowser.player.data.PrivacyShift.start]). Again: nothing more. */
     @Synchronized
     fun start(context: Context) {
-        if (app != null) return
-        app = context.applicationContext ?: context
-        PrivacyShift.register(step)
-        Store.addRelocateListener(moved)
+        val c = context.applicationContext ?: context
+        files.start(c)
+        DroneNames.files.start(c)
+        FlightTask.watch(c)
     }
 
     @Synchronized
     internal fun resetForTest() {
-        app = null
-        PrivacyShift.unregister(step)
-        Store.removeRelocateListener(moved)
+        files.resetForTest()
+        DroneNames.files.resetForTest()
     }
 }

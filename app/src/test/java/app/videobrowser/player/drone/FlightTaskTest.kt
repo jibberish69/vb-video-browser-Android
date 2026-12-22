@@ -2,6 +2,7 @@ package app.videobrowser.player.drone
 
 import app.videobrowser.player.clips.MainPart
 import app.videobrowser.player.data.Clip
+import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.drone.DronePrefs.Skip
@@ -194,6 +195,21 @@ class FlightTaskTest {
         DroneRig.videos = listOf(other)
         DroneRig.run()
         assertEquals(listOf(FlightStore.nameOf(other.key)), DroneRig.files(false))
+    }
+
+    /** As soon as Android says a video went, by whatever app, and also when only some videos are shared with VB Player. */
+    @Test fun aDeletedVideosFlightGoes() {
+        val v = DroneRig.video("DJI_0042.MP4"); DroneRig.srt("DJI_0042.SRT")
+        val w = DroneRig.video("DJI_0050.MP4"); DroneRig.srt("DJI_0050.SRT")
+        val p = DroneRig.video("DJI_0060.MP4"); DroneRig.srt("DJI_0060.SRT"); DroneRig.hide(p)
+        DroneRig.run()
+        assertEquals(2, DroneRig.files(false).size)
+        DroneRig.videos = listOf(w)
+        Store.forget(listOf(v))
+        app.contentResolver.notifyChange(MediaRepo.collection(), null)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(30, java.util.concurrent.TimeUnit.SECONDS); FlightTask.awaitForTest()
+        assertEquals(listOf(FlightStore.nameOf(w.key)), DroneRig.files(false))
+        assertEquals("a private one's isn't touched", 1, DroneRig.files(true).size)
     }
 
     @Test fun aVideoOnlyOnThePcKeepsItsFlight() {

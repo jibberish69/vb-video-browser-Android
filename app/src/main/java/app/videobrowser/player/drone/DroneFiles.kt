@@ -14,12 +14,13 @@ import app.videobrowser.player.data.VideoRef
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 
 /** 🛩 The files a drone leaves around its videos, and the videos' own bytes. Off the main thread. */
 object DroneFiles {
-    /** An `.SRT` or `.LRF` in the picked folder. */
-    data class Item(val uri: Uri, val name: String, val size: Long, val modified: Long) {
+    /** An `.SRT` or `.LRF` in the picked folder: in its subfolder [folder] ("" the folder itself), whose document is [parent]. */
+    data class Item(val uri: Uri, val name: String, val size: Long, val modified: Long, val folder: String = "", val parent: String? = null) {
         val isSrt: Boolean get() = name.endsWith(".srt", ignoreCase = true)
     }
 
@@ -43,23 +44,40 @@ object DroneFiles {
         var seen = 0
         val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-        fun folder(id: String, depth: Int): Boolean {
+        fun folder(id: String, path: String, depth: Int): Boolean {
             if (depth > MAX_DEPTH) return true
-            val inside = ArrayList<String>()
+            val inside = ArrayList<Pair<String, String>>()
             val cursor = c.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), cols, null, null, null) ?: return false
             cursor.use {
                 while (it.moveToNext() && seen < MAX_SEEN) {
                     seen++
                     val doc = it.getString(0) ?: continue
                     val name = it.getString(1) ?: continue
-                    if (it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) { inside += doc; continue }
+                    if (it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) { inside += doc to if (path.isEmpty()) name else "$path/$name"; continue }
                     if (!name.endsWith(".srt", true) && !name.endsWith(".lrf", true)) continue
-                    out += Item(DocumentsContract.buildDocumentUriUsingTree(tree, doc), name, if (it.isNull(3)) -1 else it.getLong(3), if (it.isNull(4)) 0 else it.getLong(4))
+                    out += Item(DocumentsContract.buildDocumentUriUsingTree(tree, doc), name, if (it.isNull(3)) -1 else it.getLong(3), if (it.isNull(4)) 0 else it.getLong(4), path, id)
                 }
             }
-            return inside.all { folder(it, depth + 1) }
+            return inside.all { (doc, at) -> folder(doc, at, depth + 1) }
         }
-        return try { if (folder(DocumentsContract.getTreeDocumentId(tree), 0)) out else null } catch (_: Exception) { null }
+        return try { if (folder(DocumentsContract.getTreeDocumentId(tree), "", 0)) out else null } catch (_: Exception) { null }
+    }
+
+    fun stream(c: Context, u: Uri): InputStream? = if (u.scheme == "file") File(u.path!!).inputStream() else c.contentResolver.openInputStream(u)
+
+    /** How long each file says it is, by what it was then: reading an `.SRT` takes a moment. (Of the files only, not of whose they are.) */
+    private val lengths = HashMap<String, Long>()
+
+    /** The length of the flight in an `.SRT`, or of the video in an `.LRF`; null when it can't be read. */
+    fun lengthOf(c: Context, i: Item): Long? {
+        val what = "${i.uri}|${i.size}|${i.modified}"
+        synchronized(lengths) { lengths[what] }?.let { return it.takeIf { ms -> ms > 0 } }
+        val ms = try {
+            if (i.isSrt) stream(c, i.uri)?.use { SrtParser.parse(it) }?.endMs
+            else c.contentResolver.openFileDescriptor(i.uri, "r")?.let(::Source)?.use { Mp4Boxes.read(it).durationMs }
+        } catch (_: Exception) { return null }
+        synchronized(lengths) { if (lengths.size > 2_000) lengths.clear(); lengths[what] = ms ?: 0 }
+        return ms?.takeIf { it > 0 }
     }
 
     /** The `.SRT` right next to [ref]'s file, where Android lets VB Player read it without a picked folder. */
@@ -106,5 +124,5 @@ object DroneFiles {
         override fun close() = file.close()
     }
 
-    internal fun resetForTest() { lister = ::walk }
+    internal fun resetForTest() { lister = ::walk; synchronized(lengths) { lengths.clear() } }
 }

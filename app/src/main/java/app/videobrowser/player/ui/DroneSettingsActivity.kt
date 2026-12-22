@@ -43,7 +43,7 @@ import java.util.concurrent.Executors
 class DroneSettingsActivity : VBActivity() {
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-drone-settings").apply { isDaemon = true } }
     private lateinit var list: LinearLayout
-    private var waiting: List<FlightTask.Proposal> = emptyList()
+    @Volatile private var waiting: List<FlightTask.Proposal> = emptyList()
     private var looking = false
 
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) folderPicked(it) }
@@ -76,7 +76,12 @@ class DroneSettingsActivity : VBActivity() {
         paint()
     }
 
-    override fun onStart() { super.onStart(); if (::list.isInitialized) refresh() }
+    override fun onStart() { super.onStart(); Store.addListener(changed); if (::list.isInitialized) { paint(); refresh() } }
+    override fun onStop() { Store.removeListener(changed); super.onStop() }
+
+    /** 🔒 One of the videos shown was hidden, wherever that was done: it goes from the list at once. */
+    private val changed: () -> Unit = { if (waiting.isNotEmpty()) runOnUiThread { if (waiting.any(::hidden)) paint() } }
+    private fun hidden(p: FlightTask.Proposal) = Store.isPrivate(p.video.key) || Store.isPrivateNow(p.video)
     override fun onDestroy() { io.shutdownNow(); super.onDestroy() }
 
     private fun head(s: String) = list.addView(text(s, 15f, R.color.text, bold = true).apply { setPadding(0, dp(14), 0, dp(4)) })
@@ -86,6 +91,7 @@ class DroneSettingsActivity : VBActivity() {
 
     private fun paint() {
         if (isFinishing || isDestroyed) return
+        waiting = waiting.filterNot(::hidden)
         list.removeAllViews()
         val on = DronePrefs.on(this)
         note("For videos from DJI drones: how long and how high each flew, their dull start and end skipped, and the good moments suggested as clips. It reads the .SRT files the drone writes next to its videos (turn on Video captions in DJI Fly).")
@@ -204,6 +210,8 @@ class DroneSettingsActivity : VBActivity() {
         io.execute { runCatching { FlightTask.answer(app, p, yes) } }
     }
 
+    internal fun showWaiting(l: List<FlightTask.Proposal>) { waiting = l; paint() }
+
     /** Reads again what waits for an answer. */
     private fun refresh() {
         val app = applicationContext
@@ -211,7 +219,7 @@ class DroneSettingsActivity : VBActivity() {
         runCatching {
             io.execute {
                 val l = runCatching { if (MediaRepo.access(app) == MediaRepo.Access.NONE) emptyList() else FlightTask.proposals(app, MediaRepo.load(app)) }.getOrDefault(emptyList())
-                runOnUiThread { if (!isDestroyed) { waiting = l; paint() } }
+                runOnUiThread { if (!isDestroyed) showWaiting(l) }
             }
         }
     }

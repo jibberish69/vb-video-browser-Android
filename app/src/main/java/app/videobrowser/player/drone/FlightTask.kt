@@ -1,7 +1,7 @@
 package app.videobrowser.player.drone
 
 import android.content.Context
-import android.net.Uri
+import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -21,6 +21,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 🛩 Reads the flight data of drone videos (docs/ROADMAP-5.md §6) while the phone charges and isn't
@@ -39,9 +40,8 @@ object FlightTask : NightTask {
     /** More `.SRT` files of one name than this aren't told apart. */
     private const val MAX_SAME = 6
 
-    /** For tests: the phone's videos (null: Android gave no answer), whether that is all of them, and the clock. */
+    /** For tests: the phone's videos VB Player may see (null: Android gave no answer), and the clock. */
     @Volatile internal var videos: (Context) -> List<VideoRef>? = ::phoneVideos
-    @Volatile internal var allSeen: (Context) -> Boolean = { MediaRepo.access(it) == MediaRepo.Access.ALL }
     @Volatile internal var mono: () -> Long = SystemClock::elapsedRealtime
 
     private fun phoneVideos(c: Context) = if (MediaRepo.access(c) == MediaRepo.Access.NONE) null else MediaRepo.loadOrNull(c)
@@ -55,19 +55,67 @@ object FlightTask : NightTask {
         if (!DronePrefs.on(c) || !running.compareAndSet(false, true)) return false
         try {
             val end = mono() + WORK_MS
-            return work(c) { stop() || mono() >= end || !DronePrefs.on(c) } && DronePrefs.on(c)
+            val halt = { stop() || mono() >= end || !DronePrefs.on(c) || asked.get() > 0 }
+            return (work(c, false, halt) || work(c, true, halt)) && DronePrefs.on(c)
         } finally { running.set(false) }
     }
 
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-flight").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
 
-    /** 🔄 The owner asked for it now, with the app open. [done] on the main thread. */
+    /** How many times the owner asked and hasn't been answered: any other look stops for it. */
+    private val asked = AtomicInteger()
+
+    /**
+     * 🔄 The owner asked for it now, with the app open. [done] on the main thread once the public videos are
+     * looked at. The private ones come after that without a word, and stop for the next time it's
+     * asked: how long it takes must not tell that there are any.
+     */
     fun now(c: Context, done: () -> Unit) {
         val app = c.applicationContext ?: c
+        asked.incrementAndGet()
         worker.execute {
-            runCatching { run(app) { false } }
-            Handler(Looper.getMainLooper()).post(done)
+            try { alone { work(app, false) { !DronePrefs.on(app) } } }
+            finally { asked.decrementAndGet(); main.post(done) }
+            if (asked.get() == 0) alone { work(app, true) { !DronePrefs.on(app) || asked.get() > 0 } }
         }
+    }
+
+    /** [f], once a look by night has stopped (it does when [asked]). */
+    private fun alone(f: () -> Unit) {
+        while (!running.compareAndSet(false, true)) Thread.sleep(20)
+        try { runCatching(f) } finally { running.set(false) }
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+
+    /* ---------- videos deleted ---------- */
+
+    private const val SETTLE_MS = 5_000L
+    @Volatile private var app: Context? = null
+    private val tidyUp = Runnable { app?.let { c -> worker.execute { runCatching { tidy(c) } } } }
+
+    /** 🗑 Android says something changed among the phone's videos: a deleted one's flight goes too. Once, as the app starts. */
+    internal fun watch(c: Context) {
+        if (app != null) return
+        app = c
+        runCatching {
+            c.contentResolver.registerContentObserver(MediaRepo.collection(), true, object : ContentObserver(main) {
+                override fun onChange(selfChange: Boolean) { main.removeCallbacks(tidyUp); main.postDelayed(tidyUp, SETTLE_MS) }
+            })
+        }
+    }
+
+    /**
+     * What is kept of public videos that aren't there any more goes. One VB Player isn't let see any
+     * more (Android's "selected videos") counts as gone: Android gives no way to tell the two apart.
+     */
+    private fun tidy(c: Context, list: List<VideoRef>? = null) {
+        if (!FlightStore.anyPublic(c)) return
+        // (None at all is taken for no answer: a card that isn't ready yet.)
+        val there = shown((list ?: videos(c))?.takeIf { it.isNotEmpty() } ?: return)
+        // One kept only on the PC, or outside the gallery, is there as long as something is saved for it.
+        val others = Store.all(PUBLIC).map { it.ref }.filterNot { it.uri.startsWith("content://media/") }
+        FlightStore.keepOnly(c, (there + others).map { it.key })
     }
 
     /** Runs [f] off the main thread once no look is under way. */
@@ -78,19 +126,22 @@ object FlightTask : NightTask {
 
     internal fun awaitForTest() { worker.submit {}.get() }
 
-    /** Whether more is left. */
-    private fun work(c: Context, halt: () -> Boolean): Boolean {
-        val list = videos(c) ?: return false
+    private fun publicVideos(c: Context): List<VideoRef>? {
+        val list = videos(c) ?: return null
+        tidy(c, list)
+        return shown(list).filterNot(Inbox::leftOut)
+    }
+
+    private fun shown(list: List<VideoRef>): List<VideoRef> {
         val index = Store.privateIndex()
-        fun hidden(v: VideoRef) = index.isPrivate(v.key) || index.isPrivateNow(v)
-        val public = list.filterNot(::hidden)
-        if (list.isNotEmpty() && allSeen(c)) {
-            // (A video kept only on the PC keeps its flight here.)
-            val stored = Store.all(PUBLIC).map { it.ref }.filter { it.isStored }
-            FlightStore.keepOnly(c, (public + stored).map { it.key })
-        }
-        val private = Store.all(Store.Viewer(private = true, decoy = false)).map { it.ref }
-        val todo = (public.filterNot(Inbox::leftOut) + private).filter { it.onPhone && !SuggestTask.builtIn(it) }.distinctBy { it.key }.sortedByDescending { it.modified }
+        return list.filterNot { index.isPrivate(it.key) || index.isPrivateNow(it) }
+    }
+
+    /** Looks at the [private] videos or at the public ones. Whether more is left. */
+    private fun work(c: Context, private: Boolean, halt: () -> Boolean): Boolean {
+        val list = if (private) Store.all(Store.Viewer(private = true, decoy = false)).map { it.ref } else publicVideos(c) ?: return false
+        val todo = list.filter { it.onPhone && !SuggestTask.builtIn(it) }.distinctBy { it.key }.sortedByDescending { it.modified }
+        if (todo.isEmpty()) return false
         // The folder can't be read now (a card taken out): what is known stays as it is.
         val files = DroneFiles.index(c) ?: return false
         val dji = DroneFiles.savedByDji(c)
@@ -103,14 +154,17 @@ object FlightTask : NightTask {
     }
 
     private fun isPrivate(v: VideoRef) = Store.isPrivate(v.key) || Store.isPrivateNow(v)
+    /** Still called what it was when it was listed: nothing may be saved for a name it no longer has. */
+    private fun same(v: VideoRef) = FlightStore.files.now(v)?.key == v.key
 
     /** Reads [v]'s flight unless what it's made from is as it was. False when stopped before the end. */
     private fun look(c: Context, v: VideoRef, files: Map<String, List<DroneFiles.Item>>, savedByDji: Boolean, places: Boolean, halt: () -> Boolean): Boolean {
-        val named = savedByDji || DjiDetect.name(v.name) != null
+        val names = DroneNames.of(c, v)
+        val named = savedByDji || names.any { DjiDetect.name(it) != null }
         val srts = if (!named) emptyList() else
-            (files[DjiDetect.base(v.name)].orEmpty().filter { it.isSrt } + listOfNotNull(DroneFiles.beside(c, v))).distinctBy { it.uri }.sortedBy { it.uri.toString() }
+            (names.flatMap { files[DjiDetect.base(it)].orEmpty() }.filter { it.isSrt } + listOfNotNull(DroneFiles.beside(c, v))).distinctBy { it.uri }.sortedBy { it.uri.toString() }
         val stamp = stamp(srts, places, savedByDji)
-        val old = FlightStore.header(c, v.key, isPrivate(v))
+        val old = FlightStore.header(c, v)
         if (old != null && old.stamp == stamp) return true
         val f = try { read(c, v, named, srts, stamp, halt) } catch (_: java.io.IOException) { return true } catch (_: SecurityException) { return true }
         if (f == null) return !halt()
@@ -129,7 +183,7 @@ object FlightTask : NightTask {
         var best: Pair<Long, List<FlightSample>>? = null
         for (s in srts.take(MAX_SAME)) {
             if (s.size > SrtParser.MAX_BYTES) { bad = true; continue }
-            val track = stream(c, s.uri)?.use { SrtParser.parse(it, stop = halt) }
+            val track = DroneFiles.stream(c, s.uri)?.use { SrtParser.parse(it, stop = halt) }
             if (halt()) return null
             if (track == null) { bad = true; continue }
             // Not its length: another card's file of the same number.
@@ -148,8 +202,6 @@ object FlightTask : NightTask {
             Flight(FlightSource.NONE, emptyList(), stamp, flags)
         }
     }
-
-    private fun stream(c: Context, u: Uri) = if (u.scheme == "file") java.io.File(u.path!!).inputStream() else c.contentResolver.openInputStream(u)
 
     /* ---------- what comes of it ---------- */
 
@@ -174,20 +226,25 @@ object FlightTask : NightTask {
         val skip = DronePrefs.skip(c)
         for (v in videos) {
             if (halt()) return false
-            val head = FlightStore.header(c, v.key, isPrivate(v)) ?: continue
+            if (!same(v)) continue
+            val head = FlightStore.header(c, v) ?: continue
             if (head.source.code < FlightSource.DJMD.code) continue
             val main = skip == DronePrefs.Skip.ALWAYS && !head.has(Flight.MAIN_DONE)
             val suggest = !head.has(Flight.SUGGESTED) && !isPrivate(v) && SuggestGate.on(c)
             if (!main && !suggest) continue
-            val f = FlightStore.load(c, v.key, isPrivate(v)) ?: continue
+            val f = FlightStore.load(c, v) ?: continue
             if (main) {
-                mainOf(v, f, places)?.let { MainPart.setIfNone(v, it) }
+                val r = mainOf(v, f, places)
+                if (r != null) setMain(v, r)
                 FlightStore.mark(c, v, Flight.MAIN_DONE)
             }
             if (suggest) suggest(c, v, f)
         }
         return true
     }
+
+    /** (The Store held still: a video hidden and renamed at this moment gets nothing under its old name.) */
+    private fun setMain(v: VideoRef, r: LongRange): Boolean = Store.batch { same(v) && MainPart.setIfNone(v, r) }
 
     private fun suggest(c: Context, v: VideoRef, f: Flight) {
         val now = System.currentTimeMillis()
@@ -217,21 +274,22 @@ object FlightTask : NightTask {
             if (head.source.code < FlightSource.DJMD.code || head.has(Flight.MAIN_DONE) || MainPart.of(v.key) != null) return@mapNotNull null
             val f = FlightStore.load(c, v.key, false) ?: return@mapNotNull null
             mainOf(v, f, places)?.let { Proposal(v, it) }
-        }
+        }.filterNot { isPrivate(it.video) }
     }
 
     /** ✓ or ✕ on a proposal. True when the Main part was set (not when the video has one by now, or was hidden). */
     fun answer(c: Context, p: Proposal, yes: Boolean): Boolean {
         if (isPrivate(p.video)) return false
-        val set = yes && MainPart.setIfNone(p.video, p.range)
+        val set = yes && Store.batch { !isPrivate(p.video) && setMain(p.video, p.range) }
         FlightStore.mark(c, p.video, Flight.MAIN_DONE)
         return set
     }
 
     internal fun resetForTest() {
         awaitForTest()
+        main.removeCallbacks(tidyUp)
+        app = null
         videos = ::phoneVideos
-        allSeen = { MediaRepo.access(it) == MediaRepo.Access.ALL }
         mono = SystemClock::elapsedRealtime
     }
 }

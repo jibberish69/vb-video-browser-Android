@@ -235,6 +235,35 @@ class PrivacyShiftTest {
         assertTrue(names().none { it.contains(sha(a.key)) })
     }
 
+    /** Whichever thread hears of it first, a rename is told as one: never as a video deleted. */
+    @Test fun aRenameIsNeverTakenForADeletion() {
+        val said = java.util.Collections.synchronizedList(ArrayList<String>())
+        PrivacyShift.register(object : PrivacyShift.Step {
+            override val name = "watch"
+            override fun becamePrivate(context: Context, keys: Set<String>) {}
+            override fun gone(context: Context, keys: Set<String>) { said += "gone $keys" }
+            override fun renamed(context: Context, fromKey: String, toKey: String) { said += "$fromKey to $toKey" }
+        })
+        Store.relocateHook = { from, to, _ -> PrivacyShift.relocated(from.key, to.key) }
+        PrivacyShift.start(app)
+        Store.setPrivate(listOf(a), true)
+        idle()
+        val c = a.copy(name = "one.mp4"); val d = a.copy(name = "two.mp4")
+        Store.relocate(a, c, private = true)
+        assertTrue(PrivacyShift.awaitIdle())
+        idle()
+        assertEquals(setOf("${a.key} to ${c.key}"), said.toSet())
+        // Twice before anybody hears of the first.
+        said.clear()
+        Store.relocate(c, a, private = true); Store.relocate(a, d, private = true)
+        assertTrue(PrivacyShift.awaitIdle())
+        idle()
+        assertTrue("$said", said.none { it.startsWith("gone") } && "${a.key} to ${d.key}" in said)
+        said.clear()
+        Store.forget(listOf(d)); idle()
+        assertEquals(listOf("gone [${d.key}]"), said.toList())
+    }
+
     @Test fun aRestartedListenerIsNotStartedTwice() {
         var calls = 0
         PrivacyShift.register(object : PrivacyShift.Step {

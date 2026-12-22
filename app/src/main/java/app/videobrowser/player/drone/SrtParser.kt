@@ -44,7 +44,8 @@ data class FlightSample(val t: Long, val lat: Int = NONE, val lon: Int = NONE, v
 /**
  * 🛩 Reads the `.SRT` a DJI drone writes next to its videos (docs/ROADMAP-5.md §6.3), both ways it
  * has been written: a cue per frame with `[latitude: ..] [longitude: ..] [rel_alt: .. abs_alt: ..]`
- * (and sometimes `[gb_pitch: ..]`), and the older `GPS(longitude,latitude,..) .. H 25.3m, H.S 3.2m/s`.
+ * (and sometimes `[gb_pitch: ..]`), and the older `GPS(longitude,latitude,..) .. H 25.3m, H.S 3.2m/s`, or
+ * the Phantoms' `GPS(..) BAROMETER:21.9`. A plain `[altitude: ..]` may be above the sea, so it is no height.
  *
  * The file is anyone's: it is read in one pass with a fixed buffer, long lines are cut, and past
  * [MAX_BYTES] it isn't read at all. What isn't known is skipped.
@@ -93,12 +94,15 @@ object SrtParser {
      */
     fun fit(track: Track, videoMs: Long): List<FlightSample>? {
         if (videoMs <= 0) return track.samples
+        if (!fits(track.endMs, videoMs)) return null
         val off = abs(track.endMs - videoMs)
-        if (off > max(videoMs / 20, 1_500)) return null
         if (off <= max(videoMs / 100, 250) || track.endMs <= 0) return track.samples.filter { it.t <= videoMs }
         val by = videoMs.toDouble() / track.endMs
         return track.samples.map { it.copy(t = (it.t * by).roundToLong()) }.distinctBy { it.t }
     }
+
+    /** Whether a file whose last cue ends at [endMs] can be of a video of [videoMs] (both known). */
+    fun fits(endMs: Long, videoMs: Long): Boolean = abs(endMs - videoMs) <= max(videoMs / 20, 1_500)
 
     /** The cue being read. */
     private class Cue {
@@ -116,7 +120,7 @@ object SrtParser {
             if (lat == null) lat = field(line, "latitude")
             // (Some DJI firmware spells it so.)
             if (lon == null) lon = field(line, "longitude") ?: field(line, "longtitude")
-            if (height == null) height = field(line, "rel_alt") ?: OLD_HEIGHT.find(line)?.groupValues?.get(1)?.toDoubleOrNull()
+            if (height == null) height = field(line, "rel_alt") ?: (OLD_HEIGHT.find(line) ?: BAROMETER.find(line))?.groupValues?.get(1)?.toDoubleOrNull()
             if (pitch == null) pitch = field(line, "gb_pitch")
             if (speed == null) speed = OLD_SPEED.find(line)?.groupValues?.get(1)?.toDoubleOrNull()
             // Longitude first in this one.
@@ -137,6 +141,7 @@ object SrtParser {
     private const val NUM = "(-?\\d{1,6}(?:\\.\\d{1,12})?)"
     private val OLD_GPS = Regex("(?<![A-Za-z])GPS\\s?\\(\\s?$NUM\\s?,\\s?$NUM")
     private val OLD_HEIGHT = Regex("(?<![A-Za-z.])H[: ]?\\s?$NUM\\s?m(?![A-Za-z/])")
+    private val BAROMETER = Regex("(?<![A-Za-z_])BAROMETER\\s?:\\s?$NUM")
     private val OLD_SPEED = Regex("(?<![A-Za-z.])H\\.S[: ]?\\s?$NUM\\s?m/s")
 
     /** The number after `[name]:` in [line], or null. */

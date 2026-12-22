@@ -3,6 +3,7 @@ package app.videobrowser.player.drone
 import app.videobrowser.player.R
 import app.videobrowser.player.clips.MainPart
 import app.videobrowser.player.data.Privacy
+import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.drone.DroneSiblings.Kind
 import app.videobrowser.player.ui.DroneSettingsActivity
@@ -32,7 +33,7 @@ class DroneSiblingsTest {
 
     private fun hidden(): VideoRef {
         val v = DroneRig.video("DJI_0042.MP4")
-        DroneRig.srt("DJI_0042.SRT"); File(DroneRig.card, "DJI_0042.LRF").writeText("low"); File(DroneRig.card, "DJI_0043.LRF").writeText("another")
+        DroneRig.srt("DJI_0042.SRT"); File(DroneRig.card, "DJI_0042.LRF").writeBytes(DroneKit.mp4(durationMs = 90_040)); File(DroneRig.card, "DJI_0043.LRF").writeText("another")
         DroneRig.hide(v)
         return v
     }
@@ -44,6 +45,43 @@ class DroneSiblingsTest {
         assertTrue("the decoy PIN", DroneSiblings.list(app).isEmpty())
         Privacy.lock(); DroneRig.unlock()
         assertEquals(setOf("DJI_0042.SRT" to Kind.SRT, "DJI_0042.LRF" to Kind.LRF), DroneSiblings.list(app).map { it.name to it.kind }.toSet())
+    }
+
+    /** DJI starts its numbers again on each card: the same name on another one is another flight. */
+    @Test fun anotherFlightsFilesAreNotTakenForIts() {
+        val v = DroneRig.video("DJI_0042.MP4"); DroneRig.hide(v)
+        DroneRig.srt("DJI_0042.SRT", 40); File(DroneRig.card, "DJI_0042.LRF").writeBytes(DroneKit.mp4(durationMs = 40_000))
+        DroneRig.unlock()
+        assertTrue("${DroneSiblings.list(app)}", DroneSiblings.list(app).isEmpty())
+        // Two hidden videos of that name: it goes with the one it fits.
+        val w = DroneRig.video("DJI_0042.MP4", 40_000); DroneRig.hide(w)
+        assertEquals(listOf(w, w), DroneSiblings.list(app).map { it.video })
+    }
+
+    @Test fun aHiddenVideoRenamedKeepsWhatItLeft() {
+        val v = hidden()
+        val to = v.copy(name = "Lake.mp4")
+        Store.relocate(v, to, true); DroneRig.settle(); DroneRig.unlock()
+        assertEquals(setOf("DJI_0042.SRT" to to, "DJI_0042.LRF" to to), DroneSiblings.list(app).map { it.name to it.video }.toSet())
+        // Renamed first and hidden after.
+        val x = DroneRig.video("DJI_0050.MP4"); DroneRig.srt("DJI_0050.SRT")
+        val y = x.copy(name = "Hills.mp4")
+        Store.relocate(x, y, false); DroneRig.settle(); DroneRig.hide(y)
+        assertTrue(DroneSiblings.list(app).any { it.name == "DJI_0050.SRT" && it.video == y })
+    }
+
+    /** A folder that deletes a file and then says it couldn't: what is in the vault is all there is of it. */
+    @Test fun theOnlyCopyIsNeverDropped() {
+        hidden(); DroneRig.unlock()
+        DroneSiblings.remover = { _, u -> File(u.path!!).delete(); false }
+        val s = DroneSiblings.list(app).first { it.kind == Kind.SRT }
+        DroneSiblings.moveIntoVault(app, s)
+        assertEquals(listOf(s.name), DroneSiblings.kept(app).map { it.name })
+        // Or leaves half of it.
+        DroneSiblings.remover = { _, u -> File(u.path!!).let { it.writeBytes(it.readBytes().copyOf(10)) }; throw IllegalStateException() }
+        val l = DroneSiblings.list(app).first { it.kind == Kind.LRF }
+        assertNotNull(DroneSiblings.moveIntoVault(app, l))
+        assertEquals(2, DroneSiblings.kept(app).size)
     }
 
     @Test fun theAlbumsCopyToo() {
@@ -63,8 +101,33 @@ class DroneSiblingsTest {
     }
 
     @Test fun aNameAPublicVideoHasTooIsSaid() {
-        hidden(); DroneRig.video("DJI_0042.MOV"); DroneRig.unlock()
-        assertTrue(DroneSiblings.list(app).all { it.shared })
+        hidden(); DroneRig.video("DJI_0042.MOV", 40_000); DroneRig.unlock()
+        assertTrue("it's another flight", DroneSiblings.list(app).all { it.proven && !it.shared })
+        DroneRig.video("DJI_0042.MOV")
+        assertTrue(DroneSiblings.list(app).all { it.shared && !it.proven })
+    }
+
+    /** Only its name says it's the video's: it can be moved, and put back, but isn't offered for deletion. */
+    @Test fun whatCantBeCheckedIsNeverDeleted() {
+        val v = hidden()
+        DroneRig.srt("DJI_0042.SRT", text = "not a flight at all"); DroneRig.unlock()
+        val s = DroneSiblings.list(app).first { it.kind == Kind.SRT }
+        assertEquals(v, s.video); assertFalse(s.proven); assertTrue(DroneSiblings.list(app).first { it.kind == Kind.LRF }.proven)
+        assertNotNull(DroneSiblings.delete(app, s))
+        assertTrue(File(DroneRig.card, s.name).exists())
+        val said = dialog { DroneSiblings.show(it, NoActions) }!!
+        assertEquals(said, 2, said.lines().count { it == "Move into the vault" })
+        assertEquals("the other one's only", 1, said.lines().count { it == "Delete" })
+        assertNull(DroneSiblings.moveIntoVault(app, s))
+        assertFalse(DroneSiblings.kept(app).single().proven)
+    }
+
+    @Test fun whereAFileIsIsSaid() {
+        hidden(); DroneRig.unlock()
+        val lister = DroneFiles.lister
+        DroneFiles.lister = { c, u -> lister(c, u)!!.map { it.copy(folder = "101MEDIA") } }
+        val said = dialog { DroneSiblings.show(it, NoActions) }!!
+        assertTrue(said, "In 101MEDIA." in said)
     }
 
     @Test fun movedIntoTheVaultAndItsFlightKept() {
@@ -134,12 +197,47 @@ class DroneSiblingsTest {
 
     /* ---------- Settings ---------- */
 
-    @Test fun settingsAskAndSetTheMainPart() {
-        DronePrefs.setOn(app, false)
+    private fun settings(): DroneSettingsActivity {
         org.robolectric.Shadows.shadowOf(app.packageManager).addOrUpdateActivity(android.content.pm.ActivityInfo().apply {
             packageName = app.packageName; name = DroneSettingsActivity::class.java.name; theme = R.style.Theme_VBPlayer
         })
-        val a = Robolectric.buildActivity(DroneSettingsActivity::class.java).setup().get()
+        return Robolectric.buildActivity(DroneSettingsActivity::class.java).setup().get()
+    }
+
+    @Test fun aVideoHiddenSinceIsNoLongerShown() {
+        val v = DroneRig.video("DJI_0042.MP4"); DroneRig.srt("DJI_0042.SRT")
+        DroneRig.run()
+        val a = settings()
+        a.showWaiting(FlightTask.proposals(app, listOf(v)))
+        assertTrue("DJI_0042" in words(a.window.decorView))
+        DroneRig.hide(v)
+        assertFalse("DJI_0042" in words(a.window.decorView))
+        a.showWaiting(listOf(FlightTask.Proposal(v, 0L..20_000L)))
+        assertFalse("found before it was hidden, shown after", "DJI_0042" in words(a.window.decorView))
+    }
+
+    /** How long "Looking…" stays says nothing of private videos: they are looked at after it's gone. */
+    @Test fun lookNowIsDoneBeforeThePrivateHalf() {
+        val v = DroneRig.video("DJI_0042.MP4"); DroneRig.srt("DJI_0042.SRT")
+        val p = DroneRig.video("DJI_0050.MP4"); DroneRig.srt("DJI_0050.SRT"); DroneRig.hide(p)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val lister = DroneFiles.lister
+        var calls = 0
+        DroneFiles.lister = { c, u -> if (++calls > 1) go.await(20, java.util.concurrent.TimeUnit.SECONDS); lister(c, u) }
+        var done = 0
+        FlightTask.now(app) { done++ }
+        fun waitFor(n: Int) { val until = System.currentTimeMillis() + 15_000; while (done < n && System.currentTimeMillis() < until) { DroneRig.settle(); Thread.sleep(5) } }
+        waitFor(1)
+        assertEquals(1, done)
+        assertEquals("the public ones are", 180, FlightStore.flight(app, v, DroneRig.PUBLIC)?.size)
+        assertNull("the private ones wait", FlightStore.flight(app, p, DroneRig.PRIVATE))
+        go.countDown(); FlightTask.awaitForTest(); DroneRig.settle()
+        assertEquals(180, FlightStore.flight(app, p, DroneRig.PRIVATE)?.size)
+    }
+
+    @Test fun settingsAskAndSetTheMainPart() {
+        DronePrefs.setOn(app, false)
+        val a = settings()
         fun tap(n: String) { a.window.decorView.findNamed(n)!!.performClick(); FlightTask.awaitForTest(); DroneRig.settle() }
         assertNull("off: nothing more is shown", a.window.decorView.findNamed("drone:folder"))
         tap("drone:on")

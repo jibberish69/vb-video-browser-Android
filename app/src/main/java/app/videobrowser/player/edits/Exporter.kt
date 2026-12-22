@@ -8,6 +8,7 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.C
+import androidx.media3.common.Metadata
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
@@ -18,7 +19,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Crop
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbMatrix
+import androidx.media3.container.MdtaMetadataEntry
+import androidx.media3.container.Mp4LocationData
+import androidx.media3.container.XmpData
+import androidx.media3.muxer.Muxer
 import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.DefaultMuxer
 import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
@@ -39,8 +45,36 @@ import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.player.LookMath
+import com.google.common.collect.ImmutableList
 import java.io.File
 import java.util.concurrent.TimeUnit
+
+/**
+ * 🗺 How every video VB Player makes here is written: as Media3 writes it, but without where it was filmed
+ * (docs/ROADMAP-5.md §6.7). Media3 takes the place from the first video it's made from into the new file,
+ * also when the picture is made anew. Android blanks it in what it hands an app that isn't let read
+ * places, but not on Android 8 and 9, nor in a video from the PC or one VB Player keeps itself.
+ */
+@OptIn(UnstableApi::class)
+internal fun mp4Transformer(context: Context): Transformer.Builder = Transformer.Builder(context).setMuxerFactory(NoPlaceMuxer.Factory())
+
+/** Media3's own file writer, told nothing of the place: not the MP4's own box for it, nor a tag for one, nor an XMP packet (which can hold one). */
+@OptIn(UnstableApi::class)
+internal class NoPlaceMuxer(private val to: Muxer) : Muxer by to {
+    class Factory(private val made: Muxer.Factory = DefaultMuxer.Factory()) : Muxer.Factory {
+        override fun create(path: String): Muxer = NoPlaceMuxer(made.create(path))
+        override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> = made.getSupportedSampleMimeTypes(trackType)
+        override fun supportsWritingNegativeTimestampsInEditList() = made.supportsWritingNegativeTimestampsInEditList()
+    }
+
+    override fun addMetadataEntry(metadataEntry: Metadata.Entry) { if (!tellsPlace(metadataEntry)) to.addMetadataEntry(metadataEntry) }
+
+    private fun tellsPlace(e: Metadata.Entry) = when (e) {
+        is Mp4LocationData, is XmpData -> true
+        is MdtaMetadataEntry -> listOf("location", "gps", "latitude", "longitude").any { e.key.contains(it, ignoreCase = true) }
+        else -> false
+    }
+}
 
 /**
  * ⬇ Makes a video file from an edit with Media3's Transformer: each part clipped from its video,
@@ -134,7 +168,7 @@ class Exporter(private val context: Context) : Maker {
     }
 
     private fun startPrepared(accepted: AcceptedRender, size: Pair<Int, Int>, out: File, listener: Listener, bitrate: Int, sourceDurationsMs: Map<String, Long>) {
-        val t = Transformer.Builder(context)
+        val t = mp4Transformer(context)
             .apply {
                 if (bitrate > 0) setEncoderFactory(
                     DefaultEncoderFactory.Builder(context)

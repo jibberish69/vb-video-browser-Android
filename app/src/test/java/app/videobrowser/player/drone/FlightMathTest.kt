@@ -24,6 +24,25 @@ class FlightMathTest {
         near(7_500L..82_500L, FlightMath.mainPart(DroneKit.whole(90), 90_000))
     }
 
+    /** Off a cliff and down into the valley: the takeoff is where it leaves its height, not where it is first above it. */
+    @Test fun belowWhereItTookOffIsFlyingToo() {
+        val s = flight(90, height = { t -> -minOf(40.0, maxOf(0.0, (t - 5) * 2)) }, north = { t -> flown(t, 10.0, 5.0) })
+        near(7_500L..90_000L, FlightMath.mainPart(s, 90_000))
+        assertEquals(84_000.0, FlightMath.summary(s)!!.airMs.toDouble(), 2_000.0)
+        // Back up again and down where it began.
+        val back = flight(90, height = { t -> -minOf(40.0, maxOf(0.0, (t - 5) * 2), maxOf(0.0, (85 - t) * 2)) }, north = { t -> flown(minOf(t, 70.0), 10.0, 5.0) })
+        near(7_500L..82_500L, FlightMath.mainPart(back, 90_000))
+        // Landed where it took off, and the barometer has drifted a little below.
+        val drift = DroneKit.whole(90).map { if (it.t > 80_000 && it.height < 30) it.copy(height = it.height - 30) else it }
+        near(7_500L..82_500L, FlightMath.mainPart(drift, 90_000), 2_000)
+    }
+
+    /** No heights in the file: by the speed alone. */
+    @Test fun withoutHeightsTheStillEndsGo() {
+        val s = flight(80, height = { null }, north = { t -> flown(minOf(t, 60.0), 12.0, 6.0) })
+        near(12_000L..60_000L, FlightMath.mainPart(s, 80_000), 1_500)
+    }
+
     @Test fun aLowHoverAfterTakeoffCountsToo() {
         // Up to 4 m and stays there, moving: the climb is over at 3 m and more.
         val s = flight(60, height = { minOf(4.0, it) }, north = { flown(it, 4.0, 3.0) })

@@ -43,7 +43,7 @@ class GridMaker(private val context: Context) : Maker {
         val c = composition(parts, sound)
         val (cols, rows) = ExportPlan.gridLayout(parts.size)
         val cell = cell(parts)
-        val t = Transformer.Builder(context)
+        val t = mp4Transformer(context)
             .setEncoderFactory(
                 DefaultEncoderFactory.Builder(context)
                     .setRequestedVideoEncoderSettings(

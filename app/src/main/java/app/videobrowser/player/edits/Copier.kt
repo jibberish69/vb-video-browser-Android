@@ -53,7 +53,7 @@ class Copier(private val context: Context) : Maker {
     fun start(plan: Plan, out: File, listener: Exporter.Listener) {
         out.parentFile?.mkdirs()
         out.delete()
-        val t = Transformer.Builder(context)
+        val t = mp4Transformer(context)
             // One part: its start kept exactly, by making anew only the moment up to its first keyframe.
             .experimentalSetTrimOptimizationEnabled(plan.pieces.size == 1)
             .addListener(object : Transformer.Listener {
@@ -80,7 +80,7 @@ class Copier(private val context: Context) : Maker {
     fun startTurned(ref: app.videobrowser.player.data.VideoRef, degrees: Int, out: File, listener: Exporter.Listener) {
         out.parentFile?.mkdirs()
         out.delete()
-        val t = Transformer.Builder(context)
+        val t = mp4Transformer(context)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     transformer = null
