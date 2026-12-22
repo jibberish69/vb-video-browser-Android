@@ -30,6 +30,11 @@ val shared = listOf(
     // The file-key forms (seal and open with one file's key) for renders the phone keys (§9.3).
     "app/videobrowser/player/pcvault/VaultCrypto.kt",
     "app/videobrowser/player/pcvault/Words.kt", // VaultCrypto's key words
+    // ROADMAP-5 §9.3: a render on the PC keeps the phone's own timeline (parts, blends, caption times).
+    // Both are plain Kotlin; CaptionLayout and TimelineText draw with Android and stay on the phone.
+    "app/videobrowser/player/edits/EditRenderPlan.kt",
+    "app/videobrowser/player/edits/CaptionResolver.kt",
+    "app/videobrowser/player/player/JobOptions.kt", // how a save is asked for, the same on both sides
 )
 
 sourceSets {
@@ -50,6 +55,7 @@ sourceSets {
             // The phone's own tests of the shared transfer maths run here too (plain JVM, JDK only).
             include("app/videobrowser/desk/**")
             include("app/videobrowser/player/TransferMathTest.kt", "app/videobrowser/player/PackMathTest.kt")
+            include("app/videobrowser/player/JobOptionsTest.kt")
         }
     }
 }

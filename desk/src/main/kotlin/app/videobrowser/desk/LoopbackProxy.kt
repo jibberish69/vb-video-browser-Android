@@ -30,6 +30,13 @@ import java.util.concurrent.Executors
  * (ROADMAP-5 §1.8). With [opaque] only those links work and a mid in a link is a plain 404: the
  * private area's own proxy ([PrivateArea.links]) is made that way, for the private reads nobody
  * watches, and lives only as long as its scope.
+ *
+ * **For ffmpeg** (ROADMAP-5 §1.8, §9.3) three more kinds of link, all with fresh random ids:
+ * - [steady]: a phone video read in pieces, so a tool that stops reading for minutes (the next
+ *   part of an edit, waiting its turn) holds no connection to the phone;
+ * - [document]: a text held in memory (a filter graph, the captions), never a file;
+ * - [file]: a public video already on this PC, so ffmpeg never needs its `file` protocol.
+ * [revoke] and [close] let them go, and zero the bytes held for them.
  */
 class LoopbackProxy(
     private val upstream: Upstream,
@@ -108,16 +115,146 @@ class LoopbackProxy(
 
     private fun closedError(): java.io.IOException = if (opaque) PrivateClient.Locked() else java.io.IOException("Closed")
 
-    /** [link] (one [alias] gave) stops working; its connections still open are left to end. */
-    fun revoke(link: String) { aliases.remove(link.substringAfterLast('/')) }
+    /** What a [steady], [document] or [file] link serves: a source per connection, and what to let go at the end. */
+    private class Held(val type: String, val open: () -> HttpCore.Source, val drop: () -> Unit)
+    private val held = java.util.concurrent.ConcurrentHashMap<String, Held>()
+
+    private fun hold(h: Held): String {
+        if (closed) { h.drop(); throw closedError() }
+        var id: String
+        do { id = ALIAS_PREFIX + DeskMath.b64u(ByteArray(ALIAS_BYTES).also(random::nextBytes)) } while (held.putIfAbsent(id, h) != null)
+        // A close that came meanwhile: the new link never works, and nothing is kept.
+        if (closed) { held.remove(id); h.drop(); throw closedError() }
+        return "http://127.0.0.1:$port/$token/$id"
+    }
+
+    /**
+     * A link for [mid] read from the phone [PIECE] bytes at a time: each piece is taken whole, so
+     * the reader may pause as long as it likes. [lost] is called when the phone stops answering in
+     * the middle (a reader only sees its input end early then). [start] first.
+     */
+    fun steady(mid: String, lost: () -> Unit = {}): String {
+        require(DeskMath.validMid(mid))
+        val p = Pieces(upstream, mid, lost)
+        return hold(Held("application/octet-stream", { p.open() }, p::drop))
+    }
+
+    /** A link to [bytes] (taken over: zeroed when the link goes), served from memory only. [start] first. */
+    fun document(bytes: ByteArray): String = hold(Held("text/plain; charset=utf-8", { Bytes(bytes) }, { bytes.fill(0) }))
+
+    /** A link to a **public** video already on this PC. The path never leaves this process. [start] first. */
+    fun file(path: java.nio.file.Path): String = hold(Held("application/octet-stream", { FileSource(path) }, {}))
+
+    /** [link] (one [alias], [steady], [document] or [file] gave) stops working; its connections still open are left to end. */
+    fun revoke(link: String) {
+        val id = link.substringAfterLast('/')
+        aliases.remove(id)
+        held.remove(id)?.drop?.invoke()
+    }
+
+    private class Bytes(private val b: ByteArray) : HttpCore.Source {
+        override val size = b.size.toLong()
+        override fun read(pos: Long, buf: ByteArray, len: Int): Int {
+            if (pos >= b.size) return -1
+            val n = minOf(len.toLong(), b.size - pos).toInt()
+            System.arraycopy(b, pos.toInt(), buf, 0, n)
+            return n
+        }
+        override fun close() {}
+    }
+
+    private class FileSource(path: java.nio.file.Path) : HttpCore.Source {
+        private val ch = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ)
+        override val size = ch.size()
+        override fun read(pos: Long, buf: ByteArray, len: Int): Int = ch.read(java.nio.ByteBuffer.wrap(buf, 0, len), pos)
+        override fun close() = ch.close()
+    }
+
+    /** One phone video read in pieces, the last few kept (zeroed as they go: they may be private). */
+    private class Pieces(private val upstream: Upstream, private val mid: String, private val lost: () -> Unit) {
+        private val kept = object : LinkedHashMap<Long, ByteArray>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>): Boolean =
+                (size > PIECES_KEPT).also { if (it) eldest.value.fill(0) }
+        }
+        private var total = -1L
+        @Volatile private var dropped = false
+
+        fun open(): HttpCore.Source {
+            val n = size()
+            return object : HttpCore.Source {
+                override val size = n
+                override fun read(pos: Long, buf: ByteArray, len: Int): Int = this@Pieces.read(pos, buf, len)
+                override fun close() {}
+            }
+        }
+
+        @Synchronized private fun size(): Long {
+            if (total < 0) total = trying {
+                val a = upstream.open(mid, null, true) ?: throw java.io.FileNotFoundException()
+                a.use { it.headers.firstOrNull { h -> h.first.equals("Content-Length", true) }?.second?.toLongOrNull() }
+                    ?: throw java.io.IOException("No size")
+            }
+            return total
+        }
+
+        @Synchronized fun read(pos: Long, buf: ByteArray, len: Int): Int {
+            if (dropped) throw java.io.IOException("Closed")
+            if (pos >= total) return -1
+            val at = pos / PIECE
+            val piece = kept[at] ?: trying { fetch(at * PIECE, minOf(PIECE, total - at * PIECE).toInt()) }.also {
+                if (dropped) { it.fill(0); throw java.io.IOException("Closed") }
+                kept[at] = it
+            }
+            val from = (pos - at * PIECE).toInt()
+            val n = minOf(len, piece.size - from)
+            System.arraycopy(piece, from, buf, 0, n)
+            return n
+        }
+
+        private fun fetch(from: Long, len: Int): ByteArray {
+            val a = upstream.open(mid, "bytes=$from-${from + len - 1}", false) ?: throw java.io.FileNotFoundException()
+            a.use {
+                if (it.status != 206 && !(it.status == 200 && from == 0L)) throw java.io.IOException("Status ${it.status}")
+                val b = ByteArray(len)
+                var n = 0
+                try {
+                    while (n < len) {
+                        val r = it.body.read(b, n, len - n)
+                        if (r < 0) throw java.io.EOFException()
+                        n += r
+                    }
+                } catch (e: java.io.IOException) { b.fill(0); throw e }
+                return b
+            }
+        }
+
+        /** [f], tried again after a moment when the phone doesn't answer; [lost] when it never does. */
+        private fun <T> trying(f: () -> T): T {
+            var last: java.io.IOException? = null
+            for (wait in RETRY_MS) {
+                if (dropped) throw java.io.IOException("Closed")
+                if (wait > 0) Thread.sleep(wait)
+                try { return f() } catch (e: PrivateClient.Locked) { last = e; break } catch (e: java.io.FileNotFoundException) { last = e; break } catch (e: java.io.IOException) { last = e }
+            }
+            if (!dropped) lost()
+            throw last!!
+        }
+
+        // Not waiting for a fetch under way: it sees [dropped] when it ends and zeroes its own piece.
+        fun drop() {
+            dropped = true
+            Thread({ synchronized(this) { for (b in kept.values) b.fill(0); kept.clear() } }, "vbdesk-proxy-drop").apply { isDaemon = true }.start()
+        }
+    }
 
     /** How many [alias] links work now (for the tests). */
-    internal val aliasCount: Int get() = aliases.size
+    internal val aliasCount: Int get() = aliases.size + held.size
 
     @Synchronized
     override fun close() {
         closed = true
         aliases.clear()
+        for (id in held.keys.toList()) held.remove(id)?.drop?.invoke()
         runCatching { server?.close() }
         server = null
         for (c in open.toList()) runCatching { c.close() }
@@ -136,6 +273,7 @@ class LoopbackProxy(
         val parts = req.path.split('/')
         // "/<token>/<mid>" exactly: "", token, mid.
         if (parts.size != 3 || parts[0].isNotEmpty() || !DeskMath.same(parts[1].toByteArray(Charsets.US_ASCII), tokenBytes)) return answer(out, 404)
+        held[parts[2]]?.let { return serveHeld(it, req.header("Range"), head, out) }
         val mid = resolve(parts[2]) ?: return answer(out, 404)
         val a = try {
             upstream.open(mid, req.header("Range"), head)
@@ -154,6 +292,14 @@ class LoopbackProxy(
             open -= a
             a.close()
         }
+    }
+
+    private fun serveHeld(h: Held, range: String?, head: Boolean, out: OutputStream) {
+        val src = try { h.open() } catch (e: Exception) { return answer(out, 502) }
+        val c = Closeable { src.close() }
+        open.add(c)
+        try { if (!closed) HttpCore.serveRange(out, src, range, h.type, head, listOf("Cache-Control" to "no-store", "Connection" to "close")) } finally { open.remove(c); runCatching { src.close() } }
+        out.flush()
     }
 
     /** The mid a link's last part stands for: an [alias] id, or (unless [opaque]) a mid itself. */
@@ -187,6 +333,11 @@ class LoopbackProxy(
         /** An [alias] id starts with this (never a mid's first character) and has this many random bytes. */
         const val ALIAS_PREFIX = "~"
         const val ALIAS_BYTES = 16
+
+        /** How much of a phone video a [steady] link takes at a time, how many pieces it keeps, and its waits between tries. */
+        const val PIECE = 2L shl 20
+        const val PIECES_KEPT = 3
+        val RETRY_MS = longArrayOf(0, 500, 2_000)
 
         fun reason(code: Int) = when (code) {
             200 -> "OK"
