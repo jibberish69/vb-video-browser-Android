@@ -84,6 +84,17 @@ class RenderQueueTest {
     private var queue: RenderQueue? = null
     /** The phone was let go of: its folder can't be asked for any more. */
     @Volatile private var noStore = false
+    @Volatile private var clock = 1_000_000L
+    /** The mids the phone calls private now. */
+    @Volatile private var gone = ""
+    private fun imports() = phone.calls.filter { it.path == "/v1/jobs/import" }.map { J.parse(it.text)!!.str("fileId") }
+    /** A public save, made. */
+    private fun saved(q: RenderQueue, name: String = "QQname"): RenderQueue.Row {
+        phone.files[mid] = phone.privateFiles.getValue(mid)
+        q.start(ask(name))
+        waitFor("made ${q.rows.value}") { q.rows.value.first().state == RenderQueue.State.DONE }
+        return q.rows.value.first()
+    }
     private lateinit var library: String
 
     @Before fun setUp() {
@@ -100,6 +111,7 @@ class RenderQueueTest {
                     ids += VaultCrypto.hex(id)
                     StubPhone.Reply.json(200, """{"fileId":"${VaultCrypto.hex(id)}","key":"${Base64.getUrlEncoder().withoutPadding().encodeToString(VaultCrypto.fileKey(vault, id))}"}""")
                 }
+                c.path == "/v1/renders/check" -> StubPhone.Reply.json(200, """{"private":[$gone]}""")
                 c.path == "/v1/jobs/import" -> StubPhone.Reply.json(200, "{}")
                 else -> null
             }
@@ -130,7 +142,7 @@ class RenderQueueTest {
         return FfmpegTools(home, pin, if (own) "" else TestFfmpeg.exe!!.parent.toString(), rec, "")
     }
     private fun queue(own: Boolean = true, local: (DeskVideo) -> Path? = { null }) =
-        RenderQueue(tools(own), log, { client }, { area }, { phone.features }, { if (noStore) null else store }, local).also { queue = it }
+        RenderQueue(tools(own), log, { client }, { area }, { phone.features }, { if (noStore) null else store }, local, { clock }).also { queue = it }
 
     private fun video(): DeskVideo = DeskLibrary.parse(library.replace("\"private\"", "\"public\""))!!.videos.single()
     private fun ask(name: String = "QQname", keep: Boolean = false): RenderQueue.Ask {
@@ -154,7 +166,7 @@ class RenderQueueTest {
         assertEquals(listOf(r.file!!.fileName.toString()), files(videos))
         assertEquals("Saved on this PC", JobsText.said(r))
         assertTrue("\"duration\": \"3.0" in TestFfmpeg.look(r.file!!))
-        assertEquals(listOf(RenderLog.Entry(r.file!!, listOf(mid), client.phone.fp, log.all().single().at)), log.all())
+        assertEquals(listOf(RenderLog.Entry(r.file!!, listOf(mid), client.phone.fp, log.all().single().at, Files.size(r.file!!), Ffmpeg.sha256(r.file!!))), log.all())
         // The same name again gets another.
         q.start(ask("My: trip?"))
         waitFor("again") { files(videos).size == 2 && q.rows.value.all { it.state == RenderQueue.State.DONE } }
@@ -329,6 +341,41 @@ class RenderQueueTest {
         assertTrue(onMain { area.isOpen })
     }
 
+    @Test fun `what a crash left half made in the owner's folder goes at the next start, and nothing else`() {
+        phone.files[mid] = phone.privateFiles.getValue(mid)
+        val q = queue(own = false)
+        act = { a -> if ("-map" in a) FakeProcess(holdMs = 60_000) else null }
+        q.start(ask())
+        waitFor("half made") { files(videos).size == 1 }
+        val part = videos.resolve(files(videos).single())
+        // What the disk held at that moment, in another VB Desk's home.
+        val later = tmp.newFolder("later").toPath()
+        Files.copy(home.resolve("renders.json"), later.resolve("renders.json"))
+        q.close()
+        assertEquals(emptyList<String>(), files(videos))
+        Files.write(part, byteArrayOf(1))
+        val other = Files.write(videos.resolve(".vbdeskNotOurs.part"), byteArrayOf(1))
+        RenderLog(later) { Sealer.Plain }.tidy()
+        assertEquals(listOf(other), Files.list(videos).use { it.toList() })
+    }
+
+    @Test fun `a copy for the phone that can't be made says so and leaves nothing`() {
+        phone.files[mid] = phone.privateFiles.getValue(mid)
+        val q = queue(own = false)
+        q.start(ask())
+        waitFor("made") { row(q.rows.value).state == RenderQueue.State.DONE }
+        // A file where the folder should be: nothing can be written there.
+        Files.write(store.resolve("render"), byteArrayOf(1))
+        assertTrue(q.toPhone(row(q.rows.value).id)!!.startsWith("VB Desk couldn't"))
+        assertTrue(phone.calls.none { it.path == "/v1/jobs/import" })
+        assertEquals(RenderQueue.State.DONE, row(q.rows.value).state)
+        Files.delete(store.resolve("render"))
+        noStore = true
+        assertTrue("folder" in q.toPhone(row(q.rows.value).id)!!)
+        noStore = false
+        assertNull(q.toPhone(row(q.rows.value).id))
+    }
+
     @Test fun `a crash's leftovers go at the next start, kept ones stay`() {
         val d = store.resolve("render/kept").also(Files::createDirectories).parent
         val x = "ab".repeat(16)
@@ -355,18 +402,149 @@ class RenderQueueTest {
         val fp = client.phone.fp
         log.add(RenderLog.Entry(a, listOf("x1", "x2"), fp, 1)); log.add(RenderLog.Entry(b, listOf("x3"), fp, 2)); log.add(RenderLog.Entry(b, listOf("x2"), "another", 3))
         log.add(RenderLog.Entry(videos.resolve("never.mp4"), listOf("x2"), fp, 3))
-        phone.extra += { c -> if (c.path == "/v1/renders/check") StubPhone.Reply.json(200, """{"private":["x2"]}""") else null }
+        gone = "\"x2\""
         open()
         val pc = onMain { area.privateClient()!! }
         val again = RenderLog(home) { Sealer.Plain }
-        val hit = again.nowPrivate(pc, fp)
-        assertEquals(listOf(a), hit.map { it.file })
+        assertEquals(setOf("x2"), again.nowPrivate(pc, listOf("x1", "x2", "x3", "x1")))
         assertEquals("""{"mids":["x1","x2","x3"]}""", phone.calls.last { it.path == "/v1/renders/check" }.text)
-        assertTrue(again.delete(hit.single()))
-        assertFalse(Files.exists(a))
         assertEquals(videos, again.folder)
         again.tidy()
         assertEquals(2, RenderLog(home) { Sealer.Plain }.all().size)
+    }
+
+    @Test fun `a save of what became private leaves the public screen and the phone's reach, and only VB Desk's own file is deleted`() {
+        val q = queue(own = false)
+        val first = saved(q, "Trip")
+        val second = saved(q, "Trip")
+        assertNull(q.toPhone(first.id))
+        val hex = imports().single()
+        assertTrue(Files.exists(store.resolve("render/$hex.mp4")))
+        // The owner puts something of theirs in the first one's place.
+        Files.move(first.file!!, videos.resolve("mine.mp4"))
+        Files.write(first.file!!, byteArrayOf(7))
+        // A third one is being made.
+        act = { a -> if ("-map" in a) FakeProcess(holdMs = 60_000) else null }
+        q.start(ask("Trip"))
+        waitFor("going") { q.rows.value.first().state == RenderQueue.State.WORKING && files(videos).any { it.endsWith(".part") } }
+        open()
+        val pc = onMain { area.privateClient()!! }
+        val none = q.nowPrivate(pc, client.phone.fp)
+        assertTrue(none.isEmpty)
+        assertEquals(3, q.rows.value.size)
+        gone = "\"$mid\""
+        val stale = q.nowPrivate(pc, client.phone.fp)
+        assertEquals(listOf(second.file), stale.ours.map { it.file })
+        assertEquals(listOf(first.file), stale.other.map { it.file })
+        assertEquals("nothing of it on the public screen", emptyList<RenderQueue.Row>(), q.rows.value)
+        assertNull(q.locate(hex))
+        assertEquals("the copy for the phone is gone", emptyList<String>(), files(store))
+        waitFor("stopped") { files(videos).none { it.endsWith(".part") } }
+        for (e in stale.ours + stale.other) q.delete(e)
+        assertEquals(listOf(first.file!!.fileName.toString(), "mine.mp4").sorted(), files(videos))
+        assertEquals(listOf<Byte>(7), Files.readAllBytes(first.file!!).toList())
+    }
+
+    @Test fun `deleting a saved video takes back its copy for the phone`() {
+        val q = queue(own = false)
+        val r = saved(q)
+        assertNull(q.toPhone(r.id))
+        val hex = imports().single()
+        assertEquals(RenderLog.Now.GONE, q.delete(log.all().single()))
+        assertNull(q.locate(hex))
+        assertEquals(emptyList<String>(), files(store) + files(videos))
+    }
+
+    /** A public save whose log runs [hook] just after the video's name is written down, before it gets it. */
+    private fun savedWith(hook: (Path) -> Unit): Pair<RenderQueue, RenderLog> {
+        phone.files[mid] = phone.privateFiles.getValue(mid)
+        val wanted = videos.resolve("Trip.mp4")
+        var done = false
+        val sealer = object : Sealer by Sealer.Plain {
+            override fun seal(plain: ByteArray): ByteArray { if (!done && "Trip.mp4" in String(plain)) { done = true; hook(wanted) }; return Sealer.Plain.seal(plain) }
+        }
+        val l = RenderLog(tmp.newFolder("hooked").toPath()) { sealer }.also { it.folder = videos }
+        val q = RenderQueue(tools(false), l, { client }, { area }, { phone.features }, { store }).also { queue = it }
+        q.start(ask("Trip"))
+        waitFor("over") { row(q.rows.value).state !in setOf(RenderQueue.State.WAITING, RenderQueue.State.WORKING) }
+        return q to l
+    }
+
+    @Test fun `a name taken at the last moment is left alone and another one is used`() {
+        val (q, l) = savedWith { Files.write(it, byteArrayOf(7)) }
+        val r = row(q.rows.value)
+        assertEquals(RenderQueue.State.DONE, r.state)
+        assertEquals(videos.resolve("Trip (2).mp4"), r.file)
+        assertEquals(listOf<Byte>(7), Files.readAllBytes(videos.resolve("Trip.mp4")).toList())
+        assertEquals("nothing says the other file is VB Desk's", listOf(r.file), l.all().map { it.file })
+    }
+
+    @Test fun `a save that never got its name isn't written down as one`() {
+        val (q, l) = savedWith { Files.list(videos).use { f -> f.toList() }.forEach(Files::delete) }
+        assertEquals(RenderQueue.State.FAILED, row(q.rows.value).state)
+        assertEquals(emptyList<RenderLog.Entry>(), l.all())
+        Files.write(videos.resolve("Trip.mp4"), byteArrayOf(7))
+        assertEquals("not later either", emptyList<RenderLog.Entry>(), l.all())
+    }
+
+    @Test fun `what the phone never fetched is sent again as the same file, not twice, and not too soon`() {
+        val q = queue(own = false)
+        val r = saved(q)
+        assertNull(q.toPhone(r.id))
+        assertEquals(RenderQueue.State.SENDING, q.rows.value.single().state)
+        assertTrue("asked just now" in q.toPhone(r.id)!!)
+        clock += 50_000
+        val hex = imports().single()
+        assertEquals("render/$hex.mp4", q.locate(hex)) // still fetching
+        clock += 50_000
+        assertTrue("asked just now" in q.toPhone(r.id)!!)
+        clock += RenderQueue.RESEND_MS
+        assertNull(q.toPhone(r.id))
+        assertEquals("the same id", listOf(hex, hex), imports())
+        // The phone says no to the second: it may have the first. No new id, ever.
+        clock += RenderQueue.RESEND_MS
+        phone.extra.add(0) { c -> if (c.path == "/v1/jobs/import") StubPhone.Reply.error(404, "not_found") else null }
+        assertTrue("already" in q.toPhone(r.id)!!)
+        assertEquals("render/$hex.mp4", q.locate(hex))
+        q.deleted(hex)
+        assertEquals(RenderQueue.State.SENT, q.rows.value.single().state)
+        assertEquals(listOf(hex, hex, hex), imports())
+    }
+
+    @Test fun `sealed copies kept here are listed in an area that holds a video, and never under the decoy PIN`() {
+        val x = "ab".repeat(16)
+        Files.write(store.resolve("render/kept").also(Files::createDirectories).resolve("$x.vbv"), ByteArray(2_000_000))
+        Files.write(store.resolve("render/kept/notes.txt"), byteArrayOf(1))
+        val q = queue()
+        q.readKept()
+        open()
+        onMain { q.readKept() }
+        val kept = onMain { q.privateRenders()!!.kept }
+        assertEquals(listOf(x), kept.value.map { it.id })
+        onMain { area.lock("test") }
+        assertEquals("gone with the lock", emptyList<RenderQueue.Kept>(), kept.value)
+        assertFalse(q.deleteKept(x))
+        // The decoy PIN, and then the real one with nothing in the area: the same, nothing.
+        phone.realPin = "111111"; phone.decoyPin = "123456"
+        onMain { area.openPad(); "123456".forEach { area.pad.press(it) }; area.submit() }
+        waitFor("decoy") { onMain { area.isOpen && area.mirror?.rev == phone.emptyRev } }
+        onMain { q.readKept() }
+        assertEquals(emptyList<RenderQueue.Kept>(), onMain { q.privateRenders()!!.kept.value })
+        assertFalse(onMain { q.deleteKept(x) })
+        onMain { area.lock("test") }
+        phone.realPin = "123456"; phone.decoyPin = "999999"
+        phone.privateLibrary = phone.emptyPrivate; phone.privateRev = phone.emptyRev
+        onMain { area.openPad(); "123456".forEach { area.pad.press(it) }; area.submit() }
+        waitFor("empty") { onMain { area.isOpen && area.mirror?.rev == phone.emptyRev } }
+        onMain { q.readKept() }
+        assertEquals(emptyList<RenderQueue.Kept>(), onMain { q.privateRenders()!!.kept.value })
+        onMain { area.lock("test") }
+        phone.privateLibrary = library; phone.privateRev = "p1"
+        open()
+        onMain { q.readKept() }
+        assertTrue(onMain { q.deleteKept(x) })
+        assertEquals(listOf("render/kept/notes.txt"), files(store))
+        assertEquals(emptyList<RenderQueue.Kept>(), onMain { q.privateRenders()!!.kept.value })
     }
 
     @Test fun `names Windows can't have are never used`() {

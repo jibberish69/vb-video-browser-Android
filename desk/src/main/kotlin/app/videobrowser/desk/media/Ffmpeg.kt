@@ -9,8 +9,10 @@ import app.videobrowser.desk.render.FfmpegPlan
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -25,9 +27,19 @@ import java.util.concurrent.TimeUnit
  * - a clean environment ([clean]): no proxy ever sees what ffmpeg reads;
  * - inputs are held to a demuxer VB Desk chose and to http on this PC ([INPUT_LIMITS]), so a
  *   "video" that is really a playlist can't make it read a file or fetch an address;
- * - for private work, only VB Desk's own copy, whose SHA-256 is checked again each time;
+ * - for private work, only VB Desk's own copy; that copy is checked at every start, for any work
+ *   ([trusted]): the right SHA-256, nothing else in its folder, and on Windows held so that nobody
+ *   can change it between the check and the start;
+ * - Windows makes no crash report of it ([Crashes]): that would be a file with its memory in it;
  * - what it writes on its error stream stays in memory, is used for the progress alone, and is
  *   dropped: it can hold what a file says about itself.
+ *
+ * **Known limit** (accepted in ROADMAP-5 §1.8 and docs/DESK.md): while ffmpeg runs, any program of
+ * the same Windows user can read its command line, take the links from it, and read through them
+ * what ffmpeg reads (videos, captions and cuts, private ones too), until the job ends. The links are
+ * random, only on this PC and gone with the job; they are no wall against a program that already
+ * runs as the owner. A file put next to VB Desk's own copy after the check, in the instant before
+ * Windows loads it, isn't caught either.
  */
 class Ffmpeg(
     val exe: Path,
@@ -47,14 +59,17 @@ class Ffmpeg(
             override fun start(argv: List<String>, env: (MutableMap<String, String>) -> Unit, stdout: Path?): Process {
                 val b = ProcessBuilder(argv)
                 env(b.environment())
+                // Where VB Desk happens to run is no place for ffmpeg to look for its libraries.
+                java.io.File(argv[0]).parentFile?.takeIf { it.isDirectory }?.let(b::directory)
                 if (stdout != null) b.redirectOutput(stdout.toFile())
+                Crashes.quiet()
                 return b.start()
             }
         }
     }
 
-    /** VB Desk's own copy isn't the one it fetched (or this one isn't its own): not used for private work. */
-    class NotTrusted : IOException("This ffmpeg may not be used for private videos")
+    /** VB Desk's own copy isn't the one it fetched (never used then), or private work was asked of another one. */
+    class NotTrusted : IOException("This ffmpeg may not be used")
 
     /** ffmpeg took too long and was stopped. */
     class TimedOut : IOException("ffmpeg took too long")
@@ -109,8 +124,8 @@ class Ffmpeg(
     }
 
     /**
-     * Starts ffmpeg (or ffprobe) with [args]. [private]: only VB Desk's own copy, checked now
-     * ([NotTrusted] otherwise). [stdout]: the file its output goes to, opened by VB Desk (its path
+     * Starts ffmpeg (or ffprobe) with [args]. [private]: only VB Desk's own copy. That one is
+     * checked now, whatever the work ([NotTrusted] otherwise). [stdout]: the file its output goes to, opened by VB Desk (its path
      * is never an argument); null for a pipe.
      */
     fun start(args: List<String>, private: Boolean, probe: Boolean = false, stdout: Path? = null): Run {
@@ -119,12 +134,24 @@ class Ffmpeg(
         if (private) {
             // Private frames never go into a file ffmpeg writes.
             require(stdout == null) { "A private render goes to a pipe" }
-            val want = own?.let { if (probe) it.ffprobe else it.ffmpeg } ?: throw NotTrusted()
-            if (!sha256(program).equals(want, true)) throw NotTrusted()
+            if (own == null) throw NotTrusted()
         }
-        val p = launcher.start(listOf(program.toString()) + args, ::clean, stdout)
+        val p = if (own == null) launcher.start(listOf(program.toString()) + args, ::clean, stdout)
+        else hold(program).use { ch ->
+            if (!alone() || !sha256(ch).equals(if (probe) own.ffprobe else own.ffmpeg, true)) throw NotTrusted()
+            launcher.start(listOf(program.toString()) + args, ::clean, stdout)
+        }
         runCatching { p.outputStream.close() }
         return Run(p, stdout == null)
+    }
+
+    /** Nothing but the two programs is in VB Desk's own folder: Windows loads libraries from there first. */
+    private fun alone(): Boolean = Files.list(exe.parent).use { l -> l.allMatch { it == exe || it == probeExe } }
+
+    /** Whether this is VB Desk's own copy as it was fetched, both programs. True for one that isn't its own: nothing is known of that one. */
+    fun trusted(): Boolean {
+        val want = own ?: return true
+        return runCatching { alone() && hold(exe).use(::sha256).equals(want.ffmpeg, true) && hold(probeExe).use(::sha256).equals(want.ffprobe, true) }.getOrDefault(false)
     }
 
     /** Runs it to its end and gives its exit code and what it wrote (at most [max] bytes; the rest is dropped). */
@@ -218,14 +245,22 @@ class Ffmpeg(
             }
         }
 
-        fun sha256(file: Path): String {
+        fun sha256(file: Path): String = java.nio.channels.FileChannel.open(file, StandardOpenOption.READ).use(::sha256)
+
+        private fun sha256(ch: java.nio.channels.FileChannel): String {
             val md = MessageDigest.getInstance("SHA-256")
-            Files.newInputStream(file).use { s ->
-                val b = ByteArray(1 shl 20)
-                while (true) { val n = s.read(b); if (n < 0) break; md.update(b, 0, n) }
-            }
+            val b = ByteBuffer.allocate(1 shl 20)
+            while (ch.read(b) >= 0) { b.flip(); md.update(b); b.clear() }
             return md.digest().joinToString("") { "%02x".format(it) }
         }
+
+        /**
+         * [program] open for reading. On Windows nobody can write, replace, rename or delete it
+         * until it is let go; other systems (a development machine) have no such hold.
+         */
+        private fun hold(program: Path): java.nio.channels.FileChannel = try {
+            java.nio.channels.FileChannel.open(program, StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_WRITE, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)
+        } catch (e: UnsupportedOperationException) { java.nio.channels.FileChannel.open(program, StandardOpenOption.READ) }
 
         /** The major version out of `-version`'s first line ("ffmpeg version 7.1.1-…", "n7.1"); null for a nightly build without one. */
         internal fun version(text: String): Int? =
@@ -277,6 +312,23 @@ class Ffmpeg(
 }
 
 /**
+ * 🧯 No crash report of ffmpeg. When a program crashes, Windows may write its memory to a file and
+ * send it to Microsoft: ffmpeg's holds pictures of the video. A program started with "no fault box"
+ * set ends without that; it is set on VB Desk, whose children take it over (Java never asks for the
+ * default back). It holds for VB Desk too, whose memory is no less private.
+ */
+internal object Crashes {
+    /** SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX. */
+    const val MODE = 0x0001 or 0x0002 or 0x8000
+
+    /** Windows' own call: sets the mode, gives the one before. */
+    internal var set: ((Int) -> Int)? = if (!app.videobrowser.desk.DeskFiles.isWindows) null else { m -> com.sun.jna.platform.win32.Kernel32.INSTANCE.SetErrorMode(m) }
+
+    /** Before every start: something else in the process (libVLC, a driver) may have changed it since. */
+    fun quiet() { set?.let { f -> runCatching { val old = f(MODE); if (old or MODE != MODE) f(old or MODE) } } }
+}
+
+/**
  * 🧰 The ffmpegs this PC has, in the order ROADMAP-5 §9.4 gives: the one the owner chose, one on
  * `PATH` (both for public work only), then VB Desk's own copy, the only one private work may use.
  * What each can do is kept in `media.json` and checked again when the program, its version or its
@@ -306,18 +358,19 @@ class FfmpegTools(
 
     /** The first ffmpeg that works, for [private] work or any; null when there is none. */
     @Synchronized fun find(private: Boolean): Found? {
-        val own = pin?.let { p ->
-            val d = dir.resolve("tools").resolve("ffmpeg-${p.version}")
-            tool(d.resolve("ffmpeg$suffix"), Ffmpeg.Hashes(p.ffmpegSha256, p.ffprobeSha256))
-        }
+        val mine = pin?.let { dir.resolve("tools").resolve("ffmpeg-${it.version}").resolve("ffmpeg$suffix") }
+        val own = mine?.let { tool(it, Ffmpeg.Hashes(pin!!.ffmpegSha256, pin.ffprobeSha256)) }
         val outside = if (private) emptyList() else listOfNotNull(chosen.takeIf { it.isNotEmpty() }?.let(::program)) +
-            path.orEmpty().split(java.io.File.pathSeparatorChar).filter { it.isNotBlank() }.mapNotNull { program(it) }
+            path.orEmpty().split(java.io.File.pathSeparatorChar).filter { it.isNotBlank() }.mapNotNull { program(it) }.filterNot(::inOwnFolder)
         for (f in outside.mapNotNull { tool(it, null) } + listOfNotNull(own)) {
             val can = abilities(f) ?: continue
             return Found(f, can)
         }
         return null
     }
+
+    /** Whether [p] is one of VB Desk's own copies, however it was found: those only ever run checked. */
+    private fun inOwnFolder(p: Path): Boolean = runCatching { p.toRealPath().startsWith(dir.resolve("tools").toRealPath()) }.getOrDefault(false)
 
     private fun program(place: String): Path? = runCatching {
         val p = Path.of(place)
@@ -331,6 +384,8 @@ class FfmpegTools(
     }
 
     private fun abilities(f: Ffmpeg): Ffmpeg.Abilities? {
+        // Before anything of it runs, the checks of what it can do included.
+        if (!f.trusted()) return null
         val sha = runCatching { Ffmpeg.sha256(f.exe) }.getOrNull() ?: return null
         val key = "${f.exe}|$sha"
         if (key in checked) return checked[key]

@@ -31,13 +31,14 @@ import java.util.concurrent.TimeUnit
  * window's thread.
  *
  * - **Public:** an MP4 in the folder the owner picked, written down in [log]; it can also go to
- *   the phone's gallery ([toPhone]).
+ *   the phone's gallery ([toPhone]). When a video in it becomes private, all of it here goes from
+ *   the public side ([nowPrivate]).
  * - **Private:** only inside the private area. Its rows live in the area's own memory
  *   ([PrivateRenders], a slot of the mirror); the video is sealed as it is made
  *   ([PrivateSealWriter]) with a key the phone gives for that one file, and waits in the store
  *   folder's `render\` for the phone's private area. The moment the area locks, the work is
  *   killed, the key zeroed, the rows gone, and the sealed file deleted unless the owner chose to
- *   keep it.
+ *   keep it ([PrivateRenders.kept]).
  *
  * Its requests while it works are background ones: a render never keeps the private area open.
  * Nothing here is logged. ffmpeg is told no name, cut or caption ([FfmpegPlan]).
@@ -54,6 +55,7 @@ class RenderQueue(
     private val store: () -> Path?,
     /** A public video's file on this PC, when that is where it is kept (ROADMAP-5 §13); null: read it from the phone. */
     private val local: (DeskVideo) -> Path? = { null },
+    private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : AutoCloseable {
     enum class State { WAITING, WORKING, DONE, SENDING, SENT, FAILED }
 
@@ -110,6 +112,8 @@ class RenderQueue(
         /** The sealed file (hex id) or public file this job left behind. */
         @Volatile var made: String? = null
 
+        val mids: List<String> get() = ask.videos.map { it.mid }
+
         fun show(f: (Row) -> Row) = rows.update { l -> l.map { if (it.id == id) f(it) else it } }
 
         /** Ends it now, wherever it is. Any thread; quick. */
@@ -126,9 +130,15 @@ class RenderQueue(
     class PrivateRenders internal constructor(private val queue: RenderQueue) : PrivateMirror.Wipeable {
         internal val flow = MutableStateFlow<List<Row>>(emptyList())
         val rows: StateFlow<List<Row>> = flow
+        internal val keptFlow = MutableStateFlow<List<Kept>>(emptyList())
+        /** The sealed copies the owner chose to keep on this PC, earlier ones too ([readKept]). */
+        val kept: StateFlow<List<Kept>> = keptFlow
         internal val jobs = ArrayList<Any>()
         override fun wipe() = queue.wiped(this)
     }
+
+    /** A sealed copy kept on this PC. Its name is sealed inside it: only its size and date can be shown. */
+    data class Kept(val id: String, val size: Long, val at: Long, val file: Path)
 
     private val flow = MutableStateFlow<List<Row>>(emptyList())
     /** The public renders since VB Desk started, newest first. */
@@ -141,7 +151,12 @@ class RenderQueue(
     private val ids = java.util.concurrent.atomic.AtomicLong()
     /** The files the phone may fetch from `render\`, by id: this run's only. */
     private val offered = ConcurrentHashMap<String, Offer>()
-    private class Offer(val rel: String, val file: Path, val keep: Boolean, val job: Job)
+    private class Offer(val rel: String, val file: Path, val keep: Boolean, val job: Job) {
+        /** The phone was (or may have been) told of it: it is never offered under another id, so the phone can't get it twice. */
+        @Volatile var told = false
+        /** When the phone last asked for a part of it, or was told of it. */
+        @Volatile var heard = 0L
+    }
 
     init {
         ticker.scheduleWithFixedDelay({
@@ -154,9 +169,10 @@ class RenderQueue(
 
     /**
      * The store folder of a phone can be used now (called whenever that changes): what an earlier
-     * run left there half done or waiting goes. It is sealed, and no use to anyone now.
+     * run left there half done or waiting goes, no use to anyone now; and what it left half made in
+     * the owner's folder.
      */
-    fun start() = worker.execute { runCatching { sweep() } }
+    fun start() = worker.execute { runCatching { sweep() }; runCatching { log.tidy() } }
 
     /** What makes a public video here now ("your NVIDIA graphics card"); null when there is no ffmpeg. File work. */
     fun maker(private: Boolean = false): String? = tools.find(private)?.can?.best?.said
@@ -205,11 +221,12 @@ class RenderQueue(
     /* ---------- one render ---------- */
 
     private fun make(j: Job) {
+        runCatching { sweep() }
         val pc = j.pc
         val found = tools.find(pc != null) ?: throw Stop(if (pc != null) NO_FFMPEG_PRIVATE else NO_FFMPEG)
         val dir: Path = if (pc != null) {
             if ("filekey" !in features()) throw Stop("Update VB Player on your phone")
-            store()?.resolve(DIR) ?: throw Stop("VB Desk's folder for the phone's files can't be used now. Look at the Backups tab.")
+            store()?.resolve(DIR) ?: throw Stop(NO_STORE)
         } else log.folder
         Files.createDirectories(dir)
         if (Files.getFileStore(dir).usableSpace < MIN_FREE) throw Stop(FULL)
@@ -294,18 +311,33 @@ class RenderQueue(
 
     /** A public one: into a file of no name, then named and written down. False when ffmpeg failed. */
     private fun plain(j: Job, f: Ffmpeg, args: List<String>, dir: Path): Boolean {
-        val part = Files.createTempFile(dir, ".vbdesk", ".part")
+        val part = dir.resolve(RenderLog.partName())
+        log.begin(part)
         try {
+            Files.createFile(part)
             val ok = begin(j, f, args, part).use { it.waitFor() == 0 }
             j.check()
             if (!ok) return false
-            val name = ExportPlan.unique(fileName(j.ask.name)) { Files.exists(dir.resolve(it)) }
-            val file = dir.resolve(name)
-            log.add(RenderLog.Entry(file, j.ask.videos.map { it.mid }.distinct(), j.phone, System.currentTimeMillis()))
-            Files.move(part, file)
+            val made = RenderLog.Entry(part, j.ask.videos.map { it.mid }.distinct(), j.phone, System.currentTimeMillis(), Files.size(part), Ffmpeg.sha256(part))
+            j.check()
+            val file = name(made, dir, j.ask.name)
             j.show { it.copy(state = State.DONE, progress = 100, file = file) }
             return true
-        } finally { runCatching { Files.deleteIfExists(part) } }
+        } finally { runCatching { Files.deleteIfExists(part) }; runCatching { log.ended(part) } }
+    }
+
+    /** Gives the finished video [made] a name of its own in [dir], written down first. Never onto another file. */
+    private fun name(made: RenderLog.Entry, dir: Path, wanted: String): Path {
+        var tries = 0
+        while (true) {
+            val e = made.copy(file = dir.resolve(ExportPlan.unique(fileName(wanted)) { Files.exists(dir.resolve(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) }))
+            log.add(e)
+            try { return Files.move(made.file, e.file) } catch (x: IOException) {
+                // It isn't there: whatever is at that place isn't VB Desk's.
+                log.forget(e)
+                if (x !is java.nio.file.FileAlreadyExistsException || ++tries == 20) throw x
+            }
+        }
     }
 
     /** A private one: a new key for this one try, and sealed as it comes. False when ffmpeg failed. */
@@ -371,52 +403,154 @@ class RenderQueue(
     /**
      * Puts a finished render on the phone: a public one into its gallery, a private one into its
      * private area. The phone fetches it by itself afterwards ([locate]). Null when it took the
-     * request, or what to tell the owner.
+     * request, or what to tell the owner. Asked again ([State.SENDING]) it is the same file under
+     * the same id, which the phone takes once.
      */
     fun toPhone(id: Long): String? {
-        val j = public[id] ?: privateJob(id) ?: return "It isn't here any more"
+        val j = public[id] ?: privateJob(id) ?: return NOT_HERE
+        return try { synchronized(j) { send(j) } } catch (e: Stop) { e.message } catch (e: IOException) { "It didn't work. Try again." }
+    }
+
+    private fun send(j: Job): String? {
         if ("jobs" !in features()) return "Update VB Player on your phone"
         val hex = if (j.pc != null) j.made else offerPublic(j)
-        if (hex == null) return "It isn't here any more"
+        val o = hex?.let { offered[it] } ?: return NOT_HERE
+        if (o.told && mono() - o.heard < RESEND_MS) return "The phone was asked just now. If nothing comes, try again in a minute."
         val body = J.obj("fileId" to hex, "store" to DIR, "area" to if (j.pc != null) "private" else "public").toString().toByteArray()
+        val before = o.told
+        o.told = true
         val status = try {
             // A 404 here can also mean the phone let go of this file's id: that alone doesn't lock the area.
             if (j.pc != null) j.pc.call("POST", "/v1/jobs/import", body, background = false, goneOn404 = false).status
-            else (client() ?: return LOST).call("POST", "/v1/jobs/import", body).status
+            else (client() ?: throw IOException()).call("POST", "/v1/jobs/import", body).status
         } catch (e: IOException) { return LOST }
-        if (status !in 200..299) { if (j.pc == null) withdraw(hex); return "The phone didn't take it. Save it again." }
-        j.show { it.copy(state = State.SENDING) }
+        if (status !in 200..299) {
+            if (before) return "The phone didn't take it again. Look whether it has it already."
+            o.told = false
+            if (j.pc == null) withdraw(hex)
+            return "The phone didn't take it. Save it again."
+        }
+        o.heard = mono()
+        // The phone may have had it all by now.
+        if (offered[hex] === o) j.show { it.copy(state = State.SENDING) }
         return null
     }
 
     /** A public render under an id of its own in the store folder, where the phone's fetches read (a second name for it, or a copy). */
     private fun offerPublic(j: Job): String? {
         j.made?.takeIf(offered::containsKey)?.let { return it }
-        val file = j.rows.value.firstOrNull { it.id == j.id }?.file?.takeIf(Files::exists) ?: return null
-        val root = store() ?: return null
+        val file = j.rows.value.firstOrNull { it.id == j.id }?.file ?: return null
+        val e = log.all().firstOrNull { it.file == file }
+        if (e == null || log.look(e) != RenderLog.Now.OURS) throw Stop("The saved video was moved or changed on this PC. Save it again.")
+        val root = store() ?: throw Stop(NO_STORE)
         val hex = VaultCrypto.hex(VaultCrypto.randomBytes(16))
         val at = root.resolve(DIR).resolve("$hex.mp4")
-        Files.createDirectories(at.parent)
-        runCatching { Files.createLink(at, file) }.getOrElse { Files.copy(file, at) }
+        // On offer first, so that nothing takes the file for a leftover while it is made.
         offered[hex] = Offer("$DIR/$hex.mp4", at, false, j)
+        try {
+            Files.createDirectories(at.parent)
+            // A second name costs nothing; onto another disk it takes a copy.
+            if (runCatching { Files.createLink(at, file) }.isFailure) {
+                if (Files.getFileStore(at.parent).usableSpace < e.size + MIN_LEFT) throw IOException("Full")
+                Files.copy(file, at)
+            }
+        } catch (x: Exception) {
+            withdraw(hex)
+            throw Stop("VB Desk couldn't make a copy for the phone. Look at the free space where VB Desk keeps the phone's files.")
+        }
         j.made = hex
         return hex
     }
 
     /** Where the phone's `fetch` finds the file it asks for in the store folder (`BackupWorker.serve("render", …)`); null: not offered. */
-    fun locate(fileId: String): String? = offered[fileId.lowercase()]?.rel
+    fun locate(fileId: String): String? = offered[fileId.lowercase()]?.also { it.heard = mono() }?.rel
 
     /** The phone has it and is done with it (`store.delete` for `render`): the sealed file goes, unless the owner keeps it. */
     fun deleted(fileId: String) {
-        val o = offered[fileId.lowercase()] ?: return
+        val hex = fileId.lowercase()
+        val o = offered[hex] ?: return
+        withdraw(hex)
         o.job.show { it.copy(state = State.SENT) }
-        withdraw(fileId.lowercase())
     }
 
     private fun withdraw(hex: String) {
         val o = offered.remove(hex) ?: return
-        // By its own place: the phone, and with it the store folder, may be another one by now.
-        if (!o.keep) runCatching { Files.deleteIfExists(o.file) }
+        if (o.keep) return
+        // By its own place: the phone, and with it the store folder, may be another one by now; or
+        // the folder was moved, and the file with it.
+        runCatching { Files.deleteIfExists(o.file) }
+        runCatching { store()?.let { Files.deleteIfExists(it.resolve(o.rel)) } }
+    }
+
+    /* ---------- 🔒 what became private ---------- */
+
+    /** Saved videos that show one that is private by now, by what is at their places. */
+    class Stale(val ours: List<RenderLog.Entry> = emptyList(), val other: List<RenderLog.Entry> = emptyList(), val away: List<RenderLog.Entry> = emptyList()) {
+        val isEmpty get() = ours.isEmpty() && other.isEmpty() && away.isEmpty()
+    }
+
+    /**
+     * Asks the phone, through the private area open now, which public saves hold a video that is
+     * private by now. Those leave the public screen, stop if they were still being made, and are
+     * no longer on offer to the phone. The videos themselves are the owner's to delete ([delete]):
+     * the answer is for the private area only. Reads whole files: off the window's thread.
+     */
+    fun nowPrivate(pc: PrivateClient, phone: String): Stale {
+        val saved = log.all().filter { it.phone == phone }
+        val going = public.values.filter { it.phone == phone }
+        val gone = log.nowPrivate(pc, saved.flatMap { it.mids } + going.flatMap { it.mids })
+        if (gone.isEmpty()) return Stale()
+        for (j in going) if (j.mids.any { it in gone }) drop(j)
+        val by = log.all().filter { e -> e.phone == phone && e.mids.any { it in gone } }.groupBy(log::look)
+        return Stale(by[RenderLog.Now.OURS].orEmpty(), by[RenderLog.Now.OTHER].orEmpty(), by[RenderLog.Now.AWAY].orEmpty())
+    }
+
+    /** Deletes a saved video, if it still is the one VB Desk wrote ([RenderLog.delete]), and its copy for the phone. */
+    fun delete(e: RenderLog.Entry): RenderLog.Now {
+        for (j in public.values) if (j.rows.value.any { it.id == j.id && it.file == e.file }) drop(j)
+        return log.delete(e)
+    }
+
+    /** Ends a public job and everything of it but its saved video. */
+    private fun drop(j: Job) {
+        j.stop()
+        j.rows.update { l -> l.filter { it.id != j.id } }
+        public.remove(j.id)
+        synchronized(j) { j.made?.let(::withdraw) }
+    }
+
+    /* ---------- 🗄 sealed copies kept here ---------- */
+
+    /**
+     * Reads the list of sealed copies kept for this phone into the private area open now ([PrivateRenders.kept]).
+     *
+     * This PC can't tell the real PIN from the decoy, and under the decoy one nothing here may show
+     * that copies exist (ROADMAP-5 §0.4, §9.5). But the area shown under the decoy PIN never holds a
+     * video. So the copies are listed only while the area open now holds one: under the decoy PIN,
+     * and in a real area that is empty, there is nothing to see, the same for both. Disk work.
+     */
+    fun readKept() {
+        val pc = area()?.privateClient() ?: return
+        val slot = privateRenders() ?: return
+        slot.keptFlow.value = if (pc.mirror.library.videos.isEmpty()) emptyList() else keptFiles()
+        if (!pc.alive) slot.keptFlow.value = emptyList()
+    }
+
+    private fun keptFiles(): List<Kept> = runCatching {
+        val d = store()?.resolve(DIR)?.resolve(KEPT)?.takeIf(Files::isDirectory) ?: return emptyList()
+        Files.list(d).use { l -> l.toList() }.filter { KEPT_FILE.matches(it.fileName.toString()) && Files.isRegularFile(it) }
+            .map { Kept(it.fileName.toString().take(32), Files.size(it), Files.getLastModifiedTime(it).toMillis(), it) }.sortedByDescending { it.at }
+    }.getOrDefault(emptyList())
+
+    /** Deletes a sealed copy on the list now; false when it can't be. */
+    fun deleteKept(id: String): Boolean {
+        val slot = privateRenders() ?: return false
+        val k = slot.kept.value.firstOrNull { it.id == id } ?: return false
+        if (runCatching { Files.deleteIfExists(k.file) }.isFailure) return false
+        offered.remove(id)
+        slot.flow.update { l -> val of = jobs(slot).firstOrNull { it.made == id }?.id; l.map { if (it.id == of) it.copy(kept = false) else it } }
+        readKept()
+        return true
     }
 
     /* ---------- ending ---------- */
@@ -450,6 +584,7 @@ class RenderQueue(
         val all = jobs(s)
         synchronized(s.jobs) { s.jobs.clear() }
         s.flow.value = emptyList()
+        s.keptFlow.value = emptyList()
         for (j in all) { j.stopped = true; j.run?.kill() }
         // Shutting and deleting files is disk work: the window waits for it a moment at most.
         val t = Thread({ for (j in all) { j.stop(); j.made?.let(::withdraw) } }, "vbdesk-render-wipe").apply { isDaemon = true; start() }
@@ -477,13 +612,19 @@ class RenderQueue(
         const val DIR = "render"
         const val KEPT = "kept"
         private const val MIN_FREE = 2L shl 30
+        private const val MIN_LEFT = 256L shl 20
         private const val MAX_HW = 8
+        /** How long after the phone last asked for a file it may be told of it again. */
+        internal const val RESEND_MS = 60_000L
         private const val WIPE_MS = 1_500L
         private val KEY = PrivateMirror.Key<PrivateRenders>("renders")
         private val OURS = Regex("^[0-9a-f]{32}\\.(vbv|vbv\\.part|mp4)$")
+        private val KEPT_FILE = Regex("^[0-9a-f]{32}\\.vbv$")
 
         const val CANCELLED = "Cancelled"
         const val LOST = "Lost the phone"
+        private const val NOT_HERE = "It isn't here any more"
+        const val NO_STORE = "VB Desk's folder for the phone's files can't be used now. Look at the Backups tab."
         const val FULL = "This PC's disk is full"
         const val NO_FFMPEG = "This PC has no ffmpeg yet. Save it on the phone instead."
         const val NO_FFMPEG_PRIVATE = "Private videos need VB Desk's own ffmpeg. Save it on the phone instead."
@@ -492,7 +633,8 @@ class RenderQueue(
 
         /** The phone's file name rules ([ExportPlan.fileName]), and never one Windows keeps for itself, or too long. */
         internal fun fileName(name: String): String {
-            val f = ExportPlan.fileName(name)
+            // Cut in the middle of an emoji, half of it is left, which is no name on any disk.
+            val f = ExportPlan.fileName(name).let { t -> t.filterIndexed { i, c -> !c.isSurrogate() || (if (c.isHighSurrogate()) t.getOrNull(i + 1)?.isLowSurrogate() == true else t.getOrNull(i - 1)?.isHighSurrogate() == true) } }
             val base = f.removeSuffix(".mp4").trimEnd('.', ' ').ifEmpty { "Edit" }
             return (if (RESERVED.matches(base.substringBefore('.').trim())) "_$base" else base) + ".mp4"
         }

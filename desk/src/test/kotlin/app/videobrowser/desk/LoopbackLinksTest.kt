@@ -43,6 +43,34 @@ class LoopbackLinksTest {
         assertEquals(416, get(u, "bytes=${data.size}-").responseCode)
     }
 
+    @Test fun `reading in pieces keeps to a few connections to the phone`() {
+        val stub = StubPhone().apply { files[mid] = data }
+        // Counts what the phone is asked to accept.
+        val accepted = AtomicInteger()
+        java.net.ServerSocket(0).use { relay ->
+            Thread {
+                while (!relay.isClosed) {
+                    val a = runCatching { relay.accept() }.getOrNull() ?: break
+                    accepted.incrementAndGet()
+                    val b = java.net.Socket("127.0.0.1", stub.port)
+                    for ((x, y) in listOf(a to b, b to a)) Thread { runCatching { x.getInputStream().copyTo(y.getOutputStream()) }; runCatching { y.close() } }.apply { isDaemon = true }.start()
+                }
+            }.apply { isDaemon = true }.start()
+            val me = DesktopIdentity.create()
+            val any: (java.net.InetAddress) -> Boolean = { true }
+            val pairing = PhoneClient.Pairing(me, "127.0.0.1", relay.localPort, any)
+            PhoneClient(me, pairing.pair(pairing.look(), stub.code, "PC"), any).use { c ->
+                val before = accepted.get()
+                LoopbackProxy(c, opaque = true).use { p ->
+                    p.start()
+                    repeat(6) { assertArrayEquals(data, get(p.steady(mid)).inputStream.readBytes()) }
+                }
+                assertTrue("${accepted.get() - before} connections for 18 pieces", accepted.get() - before <= 3)
+            }
+        }
+        stub.close()
+    }
+
     @Test fun `a phone that stumbles is asked again, one that is gone is told of`() {
         val fails = AtomicInteger(2)
         val lost = AtomicInteger()

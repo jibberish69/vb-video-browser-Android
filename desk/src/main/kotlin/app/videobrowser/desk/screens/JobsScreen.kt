@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.videobrowser.desk.DeskFiles
+import app.videobrowser.desk.DeskLibrary
+import app.videobrowser.desk.DeskVideo
 import app.videobrowser.desk.PrivateArea
 import app.videobrowser.desk.PrivateClient
 import app.videobrowser.desk.media.FfmpegDownload
@@ -79,18 +82,38 @@ object JobsText {
         RenderQueue.State.FAILED -> r.message
     }
 
-    /** "2 saved videos on this PC show videos that are now private." */
-    fun nowPrivate(n: Int): String = if (n == 1) "1 saved video on this PC shows a video that is now private." else "$n saved videos on this PC show videos that are now private."
+    const val TRY_AGAIN = "It didn't work. Try again."
+
+    /** The files' names, each with its folder, a few at most. */
+    fun names(l: List<RenderLog.Entry>): String = l.take(SHOWN).joinToString(", ") { it.file.toString() } + if (l.size > SHOWN) " and ${l.size - SHOWN} more" else ""
+    private const val SHOWN = 10
+
+    /** "2 saved videos on this PC show videos that are now private: …" */
+    fun nowPrivate(l: List<RenderLog.Entry>): String =
+        (if (l.size == 1) "1 saved video on this PC shows a video that is now private: " else "${l.size} saved videos on this PC show videos that are now private: ") + names(l)
+
+    fun other(l: List<RenderLog.Entry>): String =
+        "VB Desk also saved videos of what is now private here, but the files there now aren't the ones it wrote, so it leaves them alone: ${names(l)}. If you moved or changed a saved video, look for it yourself."
+
+    fun away(l: List<RenderLog.Entry>): String = "VB Desk couldn't look at these saved videos of what is now private. Connect the drive they are on: ${names(l)}"
+
+    /** "12.0 MB, saved 22 Dec 2026, 14:05": the name is sealed inside. */
+    fun kept(k: RenderQueue.Kept): String =
+        String.format(java.util.Locale.US, "%.1f MB", k.size / 1048576.0) + ", saved " + java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", java.util.Locale.US).format(java.time.Instant.ofEpochMilli(k.at).atZone(java.time.ZoneId.systemDefault()))
+
+    /** Where a save goes unless the owner says otherwise: here, but only when it surely has no music, which only the phone can add. */
+    fun startsHere(music: Boolean?): Boolean = music == false
 
     fun here(maker: String?): String = when { maker == null -> "This PC (needs ffmpeg)"; maker.isEmpty() -> "This PC"; else ->  "This PC (uses $maker)" }
 }
 
 /** 🎬 The public Jobs screen: edits to save, saves on this PC, and saves on the phone. */
 @Composable
-fun JobsScreen(jobs: Jobs, edits: List<DeskEdit>) {
+fun JobsScreen(jobs: Jobs, library: DeskLibrary, edits: List<DeskEdit>) {
     val rows by jobs.renders.rows.collectAsState()
     val onPhone = phoneJobs(jobs.phone, null)
-    var saving by remember { mutableStateOf<DeskEdit?>(null) }
+    var saving by remember { mutableStateOf<Save?>(null) }
+    var grid by remember { mutableStateOf(false) }
     var said by remember { mutableStateOf<String?>(null) }
     var folder by remember { mutableStateOf(jobs.log.folder) }
     val scope = rememberCoroutineScope()
@@ -103,13 +126,15 @@ fun JobsScreen(jobs: Jobs, edits: List<DeskEdit>) {
         }
         GetFfmpeg(jobs)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            renderRows(jobs, rows) { id -> scope.launch { said = withContext(Dispatchers.IO) { jobs.renders.toPhone(id) } } }
+            renderRows(jobs, rows) { id -> scope.launch { said = withContext(Dispatchers.IO) { runCatching { jobs.renders.toPhone(id) }.getOrElse { JobsText.TRY_AGAIN } } } }
             phoneRows(onPhone) { id -> scope.launch(Dispatchers.IO) { runCatching { jobs.phone.cancel(id) } } }
             if (rows.isEmpty() && onPhone.isEmpty()) item { Text("Nothing is being saved.") }
-            editRows(edits) { saving = it }
+            gridRow(library) { grid = true }
+            editRows(edits) { saving = Save.OfEdit(it) }
         }
     }
-    saving?.let { e -> SaveVideoDialog(jobs, Save.OfEdit(e), null) { saving = null } }
+    if (grid) GridPicker(library.videos, { grid = false }) { v, sound -> grid = false; saving = Save.OfGrid(v, sound) }
+    saving?.let { SaveVideoDialog(jobs, it, null) { saving = null } }
     said?.let { Note(it) { said = null } }
 }
 
@@ -118,37 +143,74 @@ fun JobsScreen(jobs: Jobs, edits: List<DeskEdit>) {
  * Also offers to delete saved public videos of what has become private since (§0.5).
  */
 @Composable
-fun PrivateJobs(jobs: Jobs, area: PrivateArea, edits: List<DeskEdit>, phone: String) {
+fun PrivateJobs(jobs: Jobs, area: PrivateArea, library: DeskLibrary, edits: List<DeskEdit>, phone: String) {
     val pc = area.privateClient() ?: return
     val slot = jobs.renders.privateRenders() ?: return
     val rows by slot.rows.collectAsState()
     val onPhone = phoneJobs(jobs.phone, pc)
-    var saving by remember(pc) { mutableStateOf<DeskEdit?>(null) }
+    var saving by remember(pc) { mutableStateOf<Save?>(null) }
+    var grid by remember(pc) { mutableStateOf(false) }
     var said by remember(pc) { mutableStateOf<String?>(null) }
-    var stale by remember(pc) { mutableStateOf<List<RenderLog.Entry>>(emptyList()) }
+    var stale by remember(pc) { mutableStateOf(RenderQueue.Stale()) }
+    var deleting by remember(pc) { mutableStateOf<RenderQueue.Kept?>(null) }
+    val kept by slot.kept.collectAsState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(pc) { stale = withContext(Dispatchers.IO) { runCatching { jobs.log.nowPrivate(pc, phone) }.getOrDefault(emptyList()) } }
+    suspend fun lookAgain() { stale = withContext(Dispatchers.IO) { runCatching { jobs.renders.nowPrivate(pc, phone) }.getOrDefault(RenderQueue.Stale()) } }
+    LaunchedEffect(pc, library.rev) { lookAgain() }
+    LaunchedEffect(pc, library.rev, rows.map { it.state }) { withContext(Dispatchers.IO) { runCatching { jobs.renders.readKept() } } }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(PrivateArea.BACKGROUND_NOTE, style = MaterialTheme.typography.bodySmall)
-        if (stale.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(JobsText.nowPrivate(stale.size), Modifier.weight(1f))
-            Button(onClick = {
-                val all = stale
-                scope.launch {
-                    stale = withContext(Dispatchers.IO) { all.filterNot { e -> runCatching { jobs.log.delete(e) }.getOrDefault(false) } }
-                    if (stale.isNotEmpty()) said = "A video couldn't be deleted. Close it in other programs, then try again."
-                }
-            }) { Text("Delete") }
-        }
+        if (!stale.isEmpty) StaleSaves(stale, delete = {
+            scope.launch {
+                val left = withContext(Dispatchers.IO) { stale.ours.filter { e -> runCatching { jobs.renders.delete(e) }.getOrDefault(RenderLog.Now.AWAY) == RenderLog.Now.OURS } }
+                lookAgain()
+                if (left.isNotEmpty()) said = "Couldn't delete ${JobsText.names(left)}. Close it in other programs, then try again."
+            }
+        }, forget = { scope.launch { withContext(Dispatchers.IO) { for (e in stale.other) runCatching { jobs.log.forget(e) } }; lookAgain() } })
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            renderRows(jobs, rows) { id -> scope.launch { said = withContext(Dispatchers.IO) { runCatching { jobs.renders.toPhone(id) }.getOrNull() } } }
+            renderRows(jobs, rows) { id -> scope.launch { said = withContext(Dispatchers.IO) { runCatching { jobs.renders.toPhone(id) }.getOrElse { JobsText.TRY_AGAIN } } } }
             phoneRows(onPhone) { id -> scope.launch(Dispatchers.IO) { runCatching { jobs.phone.cancel(id, pc) } } }
+            if (kept.isNotEmpty()) item { Text("Sealed copies on this PC", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium) }
+            items(kept, key = { "kept${it.id}" }) { k ->
+                Line("🔒 " + JobsText.kept(k), "", null) {
+                    TextButton(onClick = { showInFolder(k.file) }) { Text("Show in folder") }
+                    TextButton(onClick = { deleting = k }) { Text("Delete") }
+                }
+            }
             if (rows.isEmpty() && onPhone.isEmpty()) item { Text("Nothing is being saved.") }
-            editRows(edits) { saving = it }
+            gridRow(library) { grid = true }
+            editRows(edits) { saving = Save.OfEdit(it) }
         }
     }
-    saving?.let { e -> SaveVideoDialog(jobs, Save.OfEdit(e), pc) { saving = null } }
+    deleting?.let { k ->
+        AlertDialog(
+            onDismissRequest = { deleting = null }, text = { Text("Delete this sealed copy from this PC? ${JobsText.kept(k)}") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    scope.launch { if (!withContext(Dispatchers.IO) { jobs.renders.deleteKept(k.id) }) said = "It couldn't be deleted now. Try again." }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+    if (grid) GridPicker(library.videos, { grid = false }) { v, sound -> grid = false; saving = Save.OfGrid(v, sound) }
+    saving?.let { SaveVideoDialog(jobs, it, pc) { saving = null } }
     said?.let { Note(it) { said = null } }
+}
+
+/** What was saved of videos that are private by now, by name: what VB Desk may delete, and what the owner has to look at. */
+@Composable
+private fun StaleSaves(s: RenderQueue.Stale, delete: () -> Unit, forget: () -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    if (s.ours.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(JobsText.nowPrivate(s.ours), Modifier.weight(1f))
+        Button(onClick = delete) { Text("Delete") }
+    }
+    if (s.other.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(JobsText.other(s.other), Modifier.weight(1f))
+        OutlinedButton(onClick = forget) { Text("OK, forget them") }
+    }
+    if (s.away.isNotEmpty()) Text(JobsText.away(s.away))
 }
 
 /** The phone's own jobs, asked for every few seconds while the screen shows. */
@@ -172,6 +234,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.renderRows(jobs: Jobs
             if (r.state == RenderQueue.State.DONE) TextButton(onClick = { toPhone(r.id) }) {
                 Text(if (r.file != null) "Also put it on the phone" else "Send to the phone's private area")
             }
+            if (r.state == RenderQueue.State.SENDING) TextButton(onClick = { toPhone(r.id) }) { Text("Send again") }
             r.file?.let { f -> TextButton(onClick = { showInFolder(f) }) { Text("Show in folder") } }
             TextButton(onClick = { jobs.renders.cancel(r.id) }) { Text(if (busy) "Cancel" else "✕") }
         }
@@ -190,6 +253,39 @@ private fun androidx.compose.foundation.lazy.LazyListScope.editRows(edits: List<
     items(edits, key = { "ed${it.id}" }) { e ->
         Line(e.name.ifBlank { "Edit" }, "", null) { OutlinedButton(onClick = { save(e) }) { Text("Save as a video") } }
     }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.gridRow(library: DeskLibrary, pick: () -> Unit) {
+    if (library.videos.size >= 2) item { OutlinedButton(onClick = pick, Modifier.padding(top = 12.dp)) { Text("🧩 Put 2 to 4 videos side by side") } }
+}
+
+/** 🧩 Picks 2 to 4 videos, in the order pressed, and whose sound is heard. */
+@Composable
+internal fun GridPicker(videos: List<DeskVideo>, close: () -> Unit, done: (List<DeskVideo>, Int) -> Unit) {
+    var picked by remember { mutableStateOf<List<DeskVideo>>(emptyList()) }
+    var sound by remember { mutableStateOf("") }
+    val list = remember(videos) { videos.sortedByDescending { it.ref.modified } }
+    AlertDialog(
+        onDismissRequest = close,
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Side by side", style = MaterialTheme.typography.titleLarge)
+                Text("Pick 2 to 4 videos. They play together from their starts, for as long as the shortest.")
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(list, key = { it.mid }) { v ->
+                        val at = picked.indexOfFirst { it.mid == v.mid }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(at >= 0, { on -> picked = if (on) (if (picked.size < 4) picked + v else picked) else picked.filter { it.mid != v.mid } }, enabled = at >= 0 || picked.size < 4)
+                            Text((if (at >= 0) "${at + 1}. " else "") + v.ref.name, Modifier.weight(1f), maxLines = 1)
+                            if (at >= 0) FilterChip(sound == v.mid || (at == 0 && picked.none { it.mid == sound }), { sound = v.mid }, { Text("🔊") })
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(enabled = picked.size in 2..4, onClick = { done(picked, picked.indexOfFirst { it.mid == sound }.coerceAtLeast(0)) }) { Text("Next") } },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -246,15 +342,17 @@ sealed class Save {
         override val music get() = e.music
         override fun here(o: JobOptions, hevc: Boolean, place: Boolean, keep: Boolean) = RenderQueue.Ask.edit(e, o, hevc, place, keep)
     }
-    class OfClip(private val v: app.videobrowser.desk.DeskVideo, private val c: app.videobrowser.player.data.Clip) : Save() {
+    class OfClip(private val v: DeskVideo, private val c: app.videobrowser.player.data.Clip) : Save() {
         override val name get() = c.name.ifBlank { v.ref.name }
         override val phone get() = PhoneJobs.What.OfClip(v.mid, c.id)
         override fun here(o: JobOptions, hevc: Boolean, place: Boolean, keep: Boolean) = RenderQueue.Ask.clip(v, c, o, hevc, place, keep)
     }
-    class OfGrid(private val videos: List<app.videobrowser.desk.DeskVideo>, private val startsMs: List<Long>, private val lengthMs: Long, private val sound: Int) : Save() {
+    /** [videos] side by side from their starts for as long as the shortest, as the phone makes it, with the sound of number [sound]. */
+    class OfGrid(private val videos: List<DeskVideo>, private val sound: Int) : Save() {
         override val name get() = "Grid"
         override val phone get() = PhoneJobs.What.OfGrid(videos.map { it.mid }, sound)
-        override fun here(o: JobOptions, hevc: Boolean, place: Boolean, keep: Boolean) = RenderQueue.Ask.grid(name, videos, startsMs, lengthMs, sound, o, keep)
+        override fun here(o: JobOptions, hevc: Boolean, place: Boolean, keep: Boolean) = RenderQueue.Ask.grid(name, videos, videos.map { 0L }, videos.map { it.ref.durationMs }.filter { it > 0 }.minOrNull() ?: LONG, sound, o, keep)
+        private companion object { const val LONG = 24 * 3_600_000L }
     }
 }
 
@@ -262,7 +360,7 @@ sealed class Save {
 @Composable
 fun SaveVideoDialog(jobs: Jobs, what: Save, pc: PrivateClient?, close: () -> Unit) {
     val maker by produceState<String?>("") { value = withContext(Dispatchers.IO) { jobs.renders.maker(pc != null) } }
-    var here by remember { mutableStateOf(what.music != true) }
+    var here by remember { mutableStateOf(JobsText.startsHere(what.music)) }
     var o by remember { mutableStateOf(JobOptions(1080, ExportPlan.HIGH)) }
     var hevc by remember { mutableStateOf(false) }
     var place by remember { mutableStateOf(false) }

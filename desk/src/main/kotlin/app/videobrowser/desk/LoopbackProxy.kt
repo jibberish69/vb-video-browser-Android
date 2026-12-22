@@ -223,6 +223,10 @@ class LoopbackProxy(
                         if (r < 0) throw java.io.EOFException()
                         n += r
                     }
+                    // To the very end of the answer: one closed before its end takes its connection with
+                    // it, and the phone lets in only so many new ones a minute (the lock needs one too).
+                    // A whole file sent for a part isn't read on: it could be any length.
+                    if ((it.status == 206 || len.toLong() == total) && it.body.read() >= 0) throw java.io.IOException("Too long")
                 } catch (e: java.io.IOException) { b.fill(0); throw e }
                 return b
             }

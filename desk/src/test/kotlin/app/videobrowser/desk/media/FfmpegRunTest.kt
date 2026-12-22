@@ -177,6 +177,46 @@ class FfmpegRunTest {
         assertTrue("another program: tried again", r.argv.size > n)
     }
 
+    @Test fun `VB Desk's own copy that isn't what it fetched is never run, for any work`() {
+        val dir = tmp.newFolder("vb").toPath()
+        val own = dir.resolve("tools").resolve("ffmpeg-7.1").also(Files::createDirectories)
+        for (n in listOf("ffmpeg", "ffprobe")) Files.write(own.resolve(n), byteArrayOf(n.length.toByte()))
+        val pin = FfmpegDownload.Pin("7.1", "https://github.com/x.zip", 1, "0", Ffmpeg.sha256(own.resolve("ffmpeg")), Ffmpeg.sha256(own.resolve("ffprobe")))
+        val r = pc("7.1", setOf("libx264"))
+        fun tools(path: String = "") = FfmpegTools(dir, pin, path, r, "")
+        for (bad in listOf("ffmpeg", "ffprobe")) {
+            val good = Files.readAllBytes(own.resolve(bad))
+            Files.write(own.resolve(bad), byteArrayOf(66))
+            for (private in listOf(true, false)) assertNull("$bad $private", tools().find(private))
+            assertNull("found on PATH either", tools("$own").find(false))
+            assertTrue("$bad was started", r.argv.isEmpty())
+            Files.write(own.resolve(bad), good)
+        }
+        // A library put next to it would be loaded into it.
+        val extra = Files.write(own.resolve("version.dll"), byteArrayOf(1))
+        for (private in listOf(true, false)) assertNull(tools().find(private))
+        assertTrue(r.argv.isEmpty())
+        Files.delete(extra)
+        val f = tools().find(true)!!.ffmpeg
+        // And at every start after that.
+        val n = r.argv.size
+        for (change in listOf<() -> Unit>({ Files.write(own.resolve("version.dll"), byteArrayOf(1)) }, { Files.delete(own.resolve("version.dll")); Files.write(own.resolve("ffmpeg"), byteArrayOf(66)) })) {
+            change()
+            for (private in listOf(true, false)) try { f.start(listOf("-version"), private); fail() } catch (_: Ffmpeg.NotTrusted) {}
+        }
+        assertEquals(n, r.argv.size)
+    }
+
+    @Test fun `every start asks Windows for no crash report, keeping what else is set`() {
+        TestFfmpeg.need()
+        var mode = 0x0004
+        val before = Crashes.set
+        Crashes.set = { m -> mode.also { mode = m } }
+        try { assertEquals(0, real().start(listOf("-version"), private = false).waitFor()) } finally { Crashes.set = before }
+        assertEquals(0x8007, mode)
+        if (System.getProperty("os.name").startsWith("Linux")) assertNull(before)
+    }
+
     @Test fun `without a pinned build there is nothing to offer`() {
         assertNull("set PIN only with values taken from a real download (ROADMAP-5 §9.4), then change this test", FfmpegDownload.PIN)
     }
