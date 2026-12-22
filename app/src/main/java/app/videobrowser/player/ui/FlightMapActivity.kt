@@ -361,7 +361,7 @@ class FlightMapActivity : VBActivity() {
         panel.removeAllViews()
         fun line(s: String, tag: String = "") = panel.addView(text(s, 13f, R.color.muted).apply { setPadding(0, dp(4), 0, dp(4)) }.named(tag))
         panel.addView(text("🖼 Map background", 15f, R.color.text, bold = true))
-        line("VB Player never loads a map from the internet: whoever sends the map would learn where you fly. Flights are drawn on a plain grid, or on a map file you bring: an .mbtiles file with PNG or JPEG pictures.")
+        line("VB Player never loads a map from the internet: whoever sends the map would learn where you fly. Flights are drawn on a plain grid, or on a map file you bring: an .mbtiles file with PNG, JPEG or WebP pictures.")
         line("Choose one for a whole region or country, made from OpenStreetMap data for example. Don't have one made of just the area around your home: whoever makes it would learn where that is.")
         val now = MapBackground.copying
         if (now != null) {

@@ -16,7 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
 /**
- * 🖼 A map background the owner picked: an `.mbtiles` file (a SQLite database of PNG or JPEG squares). The file is
+ * 🖼 A map background the owner picked: an `.mbtiles` file (a SQLite database of PNG, JPEG or WebP squares). The file is
  * anyone's, so SQLite never sees it: [SqliteReader] looks its squares up, with a time limit and an upper size for
  * everything, and what a file may be is only what map packs are: a table of squares, or a view that joins
  * two tables so that equal ones are kept once. A damaged file only means no picture. Nothing about it, nor which
@@ -85,7 +85,6 @@ class Mbtiles private constructor(private val db: SqliteReader) : Closeable {
         }
 
         fun value(r: SqliteReader.Row, c: Int, most: Int = SqliteReader.MAX_KEY): Any? = value(table, r, c, most)
-        fun some() = db.edge(root, table.key == null)
         private fun word(v: Any?): Any? = when (v) { is SqliteReader.Text -> "t" + String(v.b, Charsets.ISO_8859_1); is ByteArray -> "b" + String(v, Charsets.ISO_8859_1); else -> v }
     }
 
@@ -94,6 +93,8 @@ class Mbtiles private constructor(private val db: SqliteReader) : Closeable {
     private lateinit var numbers: List<Int>
     private var pictures: Finder? = null
     private var link = 0
+    /** Which of the three numbers this file keeps as words ("7"). */
+    private var worded = listOf(false, false, false)
     private var data = 0
 
     private fun check() {
@@ -121,7 +122,7 @@ class Mbtiles private constructor(private val db: SqliteReader) : Closeable {
             // Those SQLite made by itself have no text: they are the table's PRIMARY KEY and UNIQUE ones, in order.
             val unnamed = indexes.filter { it.table == name && it.sql == null }.map { it.root }
             val l = (if (unnamed.size == t.unique.size) t.unique.zip(unnamed) else emptyList()) +
-                indexes.filter { it.table == name && it.sql != null }.mapNotNull { i -> MapSchema.index(i.sql!!)?.map(t.columns::indexOf)?.let { it to i.root } }
+                indexes.filter { it.table == name && it.sql != null }.mapNotNull { i -> MapSchema.index(i.sql!!)?.map(t.columns::indexOf)?.takeIf { c -> c.none { it in t.folded } }?.let { it to i.root } }
             return Finder(p.root, t, by.map(::col), l)
         }
         val tiles = parts["tiles"] ?: throw Unusable(NOT_A_MAP)
@@ -170,25 +171,43 @@ class Mbtiles private constructor(private val db: SqliteReader) : Closeable {
         } catch (_: Unusable) { } catch (_: SqliteReader.Bad) { }
         name = words(meta["name"], 60)
         credit = words(meta["attribution"], 120)
-        // One square, to see that there are pictures in it.
-        val (zoom, one) = ask {
-            val r = places.some() ?: throw Unusable("There is no map in that file.")
-            places.value(r, numbers[0]) to bytes(r)
+        // A picture among the first squares, to see that there are any: one alone may be missing, or odd.
+        var zoom: Long? = null; var rows = 0; var big = false
+        ask {
+            db.each(places.root, places.table.key == null) { r ->
+                val v = picked(r)
+                if (v === SqliteReader.TOO_LONG) big = true
+                else if (v is ByteArray && picture(v)) {
+                    val at = numbers.map { places.value(r, it) }
+                    // (Numbers this wouldn't find again: "07", "seven".)
+                    if (at.any { whole(it) == null || it is SqliteReader.Text && string(it) != whole(it).toString() }) throw Unusable(ODD)
+                    zoom = whole(at[0]); worded = at.map { it is SqliteReader.Text }
+                }
+                zoom == null && ++rows < MOST_LOOKED
+            }
         }
-        if (one == null || !picture(one)) throw Unusable(if (meta["format"]?.lowercase() in setOf("png", "jpg", "jpeg")) DAMAGED else "That map isn't made of PNG or JPEG pictures. Pick a raster map (not a vector one).")
+        val z = zoom ?: throw Unusable(when {
+            rows == 0 -> "There is no map in that file."
+            big -> "The squares of that map are too big: 1 MB each is the most."
+            meta["format"]?.lowercase() == "webp" && !webp -> "That map is made of WebP pictures, which aren't safe to open with this phone's version of Android. Pick one made of PNG or JPEG."
+            meta["format"]?.lowercase() in setOf("png", "jpg", "jpeg", "webp") -> DAMAGED
+            else -> "That map isn't made of PNG, JPEG or WebP pictures. Pick a raster map (not a vector one)."
+        })
         fun level(s: String?) = s?.trim()?.toIntOrNull()?.takeIf { it in 0..MAX_LEVEL }
         val a = level(meta["minzoom"]); val b = level(meta["maxzoom"])
-        if (a != null && b != null && a <= b && zoom is Long && zoom in a..b) { minZoom = a; maxZoom = b }
+        if (a != null && b != null && a <= b && z in a..b) { minZoom = a; maxZoom = b }
         else ask {
-            var low: Any? = null; var high: Any? = null
+            var low: Long? = null; var high: Long? = null
+            fun seen(z: Long?) { if (z != null) { low = minOf(z, low ?: z); high = maxOf(z, high ?: z) } }
             val by = places.byZoom
-            if (by != null) { low = db.edge(by, false)?.value(0); high = db.edge(by, false, last = true)?.value(0) }
-            else db.each(places.root, places.table.key == null) { r ->
-                (places.value(r, numbers[0]) as? Long)?.let { z -> low = minOf(z, low as Long? ?: z); high = maxOf(z, high as Long? ?: z) }
-                true
+            when {
+                by == null -> db.each(places.root, places.table.key == null) { r -> seen(whole(places.value(r, numbers[0]))); true }
+                // (As words, "10" is before "9".)
+                worded[0] -> for (n in 0L..MAX_LEVEL) if (db.byKey(by, listOf(number(n, 0))) != null) seen(n)
+                else -> { seen(whole(db.edge(by, false)?.value(0))); seen(whole(db.edge(by, false, last = true)?.value(0))) }
             }
-            minZoom = ((low as? Long) ?: 0L).coerceIn(0L, MAX_LEVEL.toLong()).toInt()
-            maxZoom = ((high as? Long) ?: 0L).coerceIn(minZoom.toLong(), MAX_LEVEL.toLong()).toInt()
+            minZoom = (low ?: 0L).coerceIn(0L, MAX_LEVEL.toLong()).toInt()
+            maxZoom = (high ?: 0L).coerceIn(minZoom.toLong(), MAX_LEVEL.toLong()).toInt()
         }
         box = meta["bounds"]?.split(',')?.mapNotNull { it.trim().toDoubleOrNull()?.takeIf(Double::isFinite) }?.takeIf { it.size == 4 }?.let { (w, s, e, n) ->
             if (w !in -180.0..180.0 || e !in -180.0..180.0 || s !in -90.0..90.0 || n !in -90.0..90.0 || s >= n || w == e) null
@@ -197,17 +216,26 @@ class Mbtiles private constructor(private val db: SqliteReader) : Closeable {
     }
     private fun string(v: Any?): String? = when (v) { is SqliteReader.Text -> String(v.b, db.charset); is Long, is Double -> v.toString(); else -> null }
 
-    /** The picture of [r], a row of [places]. */
-    private fun bytes(r: SqliteReader.Row): ByteArray? {
-        val p = pictures ?: return places.value(r, data, MAX_TILE) as? ByteArray
-        return p.find(listOf(places.value(r, link)))?.let { p.value(it, data, MAX_TILE) } as? ByteArray
+    /** A whole number, however it is written. */
+    private fun whole(v: Any?): Long? = when (v) { is Long -> v; is Double -> v.toLong().takeIf { it.toDouble() == v }; is SqliteReader.Text -> string(v)?.trim()?.toLongOrNull(); else -> null }
+    private fun words(n: Long) = SqliteReader.Text(n.toString().toByteArray(db.charset))
+    /** [n] as this file has its number [i]. */
+    private fun number(n: Long, i: Int): Any = if (worded[i]) words(n) else n
+
+    /** What [r], a row of [places], has for a picture. */
+    private fun picked(r: SqliteReader.Row): Any? {
+        val p = pictures ?: return places.value(r, data, MAX_TILE)
+        val id = places.value(r, link)
+        // 7 in one table may be "7" in the other: SQLite takes them for the same.
+        val there = p.find(listOf(id)) ?: whole(id)?.let { n -> p.find(listOf(if (id is SqliteReader.Text) n else words(n))) } ?: return null
+        return p.value(there, data, MAX_TILE)
     }
 
     /** Square [x], [y] (counted from the north) at zoom [z] as its file has it, or null when it has none that is sane. */
     fun tile(z: Int, x: Int, y: Int): ByteArray? {
         if (z !in minZoom..maxZoom || x !in 0 until (1 shl z) || y !in 0 until (1 shl z)) return null
         // The rows are counted from the south.
-        return ask { places.find(listOf(z.toLong(), x.toLong(), ((1 shl z) - 1 - y).toLong()))?.let(::bytes) }?.takeIf(::picture)
+        return ask { places.find(listOf(number(z.toLong(), 0), number(x.toLong(), 1), number(((1 shl z) - 1 - y).toLong(), 2)))?.let(::picked) as? ByteArray }?.takeIf(::picture)
     }
 
     override fun close() = db.close()
@@ -223,6 +251,11 @@ class Mbtiles private constructor(private val db: SqliteReader) : Closeable {
         /** A map without an index: more squares than this aren't gone through. */
         private const val MAX_LISTED = 50_000
         private const val MAX_WORDS = 8L * 1024 * 1024
+        /** So many of the first squares are looked at for a picture. */
+        private const val MOST_LOOKED = 200
+        /** Before this a WebP picture could take over the app that shows it (CVE-2023-4863): no limit of ours helps there. */
+        @Volatile internal var patched: () -> Boolean = { android.os.Build.VERSION.SECURITY_PATCH >= "2023-10-06" }
+        private val webp get() = patched()
         private val ASKED = listOf("zoom_level", "tile_column", "tile_row")
         private val KNOWN = setOf("name", "attribution", "format", "minzoom", "maxzoom", "bounds")
         internal const val NOT_A_MAP = "That isn't an .mbtiles map."
@@ -242,7 +275,8 @@ class Mbtiles private constructor(private val db: SqliteReader) : Closeable {
 
         private fun picture(b: ByteArray) = b.size > 8 &&
             ((b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()) ||
-                (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()))
+                (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()) ||
+                (b.size > 12 && String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(b, 8, 4, Charsets.ISO_8859_1) == "WEBP" && webp))
 
         /** What a file says of itself, as one short line without its links and marks. */
         internal fun words(s: String?, most: Int): String = (s ?: "").replace(Regex("<[^>]*>?"), "")

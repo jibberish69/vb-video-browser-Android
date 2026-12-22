@@ -175,6 +175,87 @@ class MbtilesTest {
         }
     }
 
+    private fun joined(name: String, ids: String = "TEXT", build: (SQLiteDatabase) -> Unit) = make(File(dir, name), tiles = false) { d ->
+        d.execSQL("CREATE TABLE map (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_id $ids)"); d.execSQL("CREATE UNIQUE INDEX m ON map (zoom_level, tile_column, tile_row)")
+        d.execSQL("CREATE VIEW tiles AS SELECT map.zoom_level AS zoom_level, map.tile_column AS tile_column, map.tile_row AS tile_row, images.tile_data AS tile_data FROM map JOIN images ON images.tile_id = map.tile_id")
+        build(d)
+    }
+
+    @Test fun oneOddFirstSquareIsNotTheWholeMap() {
+        val big = png(Color.RED).copyOf(Mbtiles.MAX_TILE + 1)
+        fun both(m: Mbtiles) { assertEquals(Color.RED, colour(m, 1, 0, 0)); assertEquals(Color.BLUE, colour(m, 1, 1, 1)) }
+        Mbtiles.open(joined("a.mbtiles") { d ->
+            d.execSQL("CREATE TABLE images (tile_id TEXT PRIMARY KEY, tile_data BLOB)")
+            d.execSQL("INSERT INTO map VALUES (1, 1, 1, 'gone'), (1, 0, 1, 'r'), (1, 1, 0, 'b')")
+            d.execSQL("INSERT INTO images VALUES ('r', ?)", arrayOf(png(Color.RED))); d.execSQL("INSERT INTO images VALUES ('b', ?)", arrayOf(png(Color.BLUE)))
+        }).use { both(it); assertNull(it.tile(1, 1, 0)) }
+        for (first in listOf(big, ByteArray(400) { 7 }, null)) Mbtiles.open(make(File(dir, "b.mbtiles"), tiles = false, meta = emptyMap()) { d ->
+            d.execSQL("CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob)"); d.execSQL("CREATE UNIQUE INDEX t ON tiles (zoom_level, tile_column, tile_row)")
+            d.execSQL("INSERT INTO tiles VALUES (1, 1, 1, ?)", arrayOf(first)); d.execSQL("INSERT INTO tiles VALUES (1, 0, 1, ?)", arrayOf(png(Color.RED))); d.execSQL("INSERT INTO tiles VALUES (1, 1, 0, ?)", arrayOf(png(Color.BLUE)))
+        }).use(::both)
+        val said = turnedDown(make(File(dir, "c.mbtiles"), tiles = false) { d ->
+            d.execSQL("CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob)")
+            repeat(300) { d.execSQL("INSERT INTO tiles VALUES (9, $it, 1, ?)", arrayOf(if (it == 0) big else ByteArray(9))) }
+        })
+        assertTrue(said, said.contains("too big"))
+    }
+
+    /** 7 in one table and "7" in the other. */
+    @Test fun idsWrittenInTwoWays() {
+        for ((a, b) in listOf("TEXT" to "INTEGER", "INTEGER" to "TEXT", "TEXT" to "INTEGER PRIMARY KEY")) for (index in listOf(true, false)) Mbtiles.open(joined("i.mbtiles", a) { d ->
+            d.execSQL("CREATE TABLE images (tile_data BLOB, tile_id $b)"); if (index) d.execSQL("CREATE INDEX x ON images (tile_id)")
+            d.execSQL("INSERT INTO map VALUES (1, 0, 1, 7), (1, 1, 0, 12)")
+            d.execSQL("INSERT INTO images VALUES (?, 7)", arrayOf(png(Color.RED))); d.execSQL("INSERT INTO images VALUES (?, 12)", arrayOf(png(Color.BLUE)))
+        }).use { assertEquals("$a $b", Color.RED, colour(it, 1, 0, 0)); assertEquals(Color.BLUE, colour(it, 1, 1, 1)) }
+    }
+
+    @Test fun anIndexInAnotherOrderIsNotSearched() {
+        val ids = listOf("a", "B", "c", "D", "e", "F", "g", "H", "_", "i", "J")
+        Mbtiles.open(joined("n.mbtiles") { d ->
+            d.execSQL("CREATE TABLE images (tile_id TEXT COLLATE NOCASE, tile_data BLOB)"); d.execSQL("CREATE UNIQUE INDEX x ON images (tile_id)")
+            ids.forEachIndexed { i, id -> d.execSQL("INSERT INTO map VALUES (1, ${i % 2}, ${i / 2}, '$id')"); d.execSQL("INSERT INTO images VALUES (?, ?)", arrayOf(id, png(Color.rgb(i, 0, 0)))) }
+            ids.forEachIndexed { i, id -> d.execSQL("INSERT INTO map VALUES (4, $i, 15, '$id')") }
+            d.execSQL("UPDATE metadata SET value = '4' WHERE name = 'maxzoom'")
+        }).use { m -> ids.indices.forEach { assertEquals(ids[it], Color.rgb(it, 0, 0), colour(m, 4, it, 0)) } }
+    }
+
+    @Test fun numbersKeptAsWords() {
+        for (said in listOf(true, false)) for (key in listOf("CREATE UNIQUE INDEX t ON tiles (zoom_level, tile_column, tile_row)", "SELECT 1")) for (code in listOf("UTF-8", "UTF-16le")) {
+            val f = File(dir, "w.mbtiles").apply { delete() }
+            SQLiteDatabase.openOrCreateDatabase(f, null).use { d ->
+                d.execSQL("PRAGMA encoding='$code'"); d.execSQL("CREATE TABLE metadata (name text, value text)")
+                if (said) d.execSQL("INSERT INTO metadata VALUES ('minzoom', '9'), ('maxzoom', '10')")
+                d.execSQL("CREATE TABLE tiles (zoom_level TEXT, tile_column TEXT, tile_row TEXT, tile_data BLOB)"); if (key != "SELECT 1") d.execSQL(key)
+                d.execSQL("INSERT INTO tiles VALUES (9, 7, 511, ?)", arrayOf(png(Color.RED))); d.execSQL("INSERT INTO tiles VALUES (10, 14, 1023, ?)", arrayOf(png(Color.BLUE)))
+            }
+            Mbtiles.open(f).use { m ->
+                assertEquals(9 to 10, m.minZoom to m.maxZoom)
+                assertEquals("$said $key $code", Color.RED, colour(m, 9, 7, 0)); assertEquals(Color.BLUE, colour(m, 10, 14, 0)); assertNull(m.tile(9, 8, 0))
+            }
+        }
+        assertEquals("not \"07\"", Mbtiles.ODD, turnedDown(make(File(dir, "z.mbtiles"), tiles = false) { d ->
+            d.execSQL("CREATE TABLE tiles (zoom_level TEXT, tile_column TEXT, tile_row TEXT, tile_data BLOB)"); d.execSQL("INSERT INTO tiles VALUES ('07', '1', '1', ?)", arrayOf(png(Color.RED)))
+        }))
+    }
+
+    @Test fun webpSquares() {
+        fun webp(c: Int, side: Int) = ByteArrayOutputStream().also { o -> Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).apply { eraseColor(c) }.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, o) }.toByteArray()
+        val f = make(File(dir, "p.mbtiles"), tiles = false, meta = mapOf("format" to "webp")) { d ->
+            d.execSQL("CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob)")
+            for ((x, side) in listOf(0 to 256, 1 to 3000, 2 to 1024)) d.execSQL("INSERT INTO tiles VALUES (2, $x, 3, ?)", arrayOf(webp(Color.RED, side)))
+        }
+        val was = Mbtiles.patched
+        try {
+            Mbtiles.patched = { true }
+            Mbtiles.open(f).use { m ->
+                assertEquals(Color.RED, colour(m, 2, 0, 0))
+                assertNull("bigger than any map's", Mbtiles.picture(m.tile(2, 1, 0)!!, 256)); assertEquals(256, Mbtiles.picture(m.tile(2, 2, 0)!!, 256)!!.width)
+            }
+            Mbtiles.patched = { false }
+            assertTrue(turnedDown(f), turnedDown(f).contains("WebP"))
+        } finally { Mbtiles.patched = was }
+    }
+
     /** One picture or word as big as it likes is left where it is. */
     @Test fun oneHugeValueIsNotRead() {
         val f = make(File(dir, "h.mbtiles"), meta = mapOf("minzoom" to "1", "maxzoom" to "2")) { d ->

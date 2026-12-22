@@ -269,8 +269,8 @@ internal class SqliteReader(f: File, private val limitMs: () -> Long) : Closeabl
  * read as words. What is written in any other way is not guessed at: null.
  */
 internal object MapSchema {
-    /** [unique]: the columns of each PRIMARY KEY and UNIQUE that has an index of its own, in order. [rowId]: the column that is the row number. */
-    class Table(val columns: List<String>, val rowId: Int, val unique: List<List<Int>>, val key: List<Int>?)
+    /** [unique]: the columns of each PRIMARY KEY and UNIQUE that has an index of its own, in order. [rowId]: the column that is the row number. [folded]: columns whose words are ordered some other way than byte by byte (NOCASE), so an index over one can't be searched here. */
+    class Table(val columns: List<String>, val rowId: Int, val unique: List<List<Int>>, val key: List<Int>?, val folded: Set<Int>)
     /** `tiles`: which column of which table each of its four is; [join]: a column of each that are equal, when there are two. */
     class View(val tables: List<String>, val from: Map<String, Pair<Int?, String>>, val join: Pair<String, String>?)
 
@@ -317,7 +317,7 @@ internal object MapSchema {
 
     fun table(sql: String): Table? = read(sql) {
         need("CREATE", "TABLE"); name(); need("(")
-        val columns = ArrayList<String>(); val whole = ArrayList<Boolean>(); val unique = ArrayList<List<String>>(); var primary: List<String>? = null; var down = false
+        val columns = ArrayList<String>(); val whole = ArrayList<Boolean>(); val unique = ArrayList<List<String>>(); var primary: List<String>? = null; var down = false; val folded = HashSet<Int>()
         var limits = false
         while (true) {
             val named = has("CONSTRAINT"); if (named) name()
@@ -337,7 +337,7 @@ internal object MapSchema {
                 has("UNIQUE") -> unique += listOf(columns.last())
                 // Worked out, not kept: the columns after it are elsewhere.
                 has("GENERATED") || has("AS") -> throw Odd()
-                has("COLLATE") -> { if (!name().equals("binary", true)) down = true }
+                has("COLLATE") -> { if (!name().equals("binary", true)) { down = true; folded += columns.lastIndex } }
                 has("(") -> close()
                 else -> i++
             }
@@ -350,7 +350,7 @@ internal object MapSchema {
         val row = primary?.singleOrNull()?.let(columns::indexOf)?.takeIf { it >= 0 && whole[it] && !keyed && !down } ?: -1
         // In an order this doesn't read: its indexes aren't used, and without row numbers neither is the table.
         if (down && keyed || keyed && primary == null) throw Odd()
-        Table(columns, row, if (down) emptyList() else unique.filterNot { row >= 0 && it == primary || keyed && it == primary }.map(::places), if (keyed) places(primary!!) else null)
+        Table(columns, row, if (down) emptyList() else unique.filterNot { row >= 0 && it == primary || keyed && it == primary }.map(::places), if (keyed) places(primary!!) else null, folded)
     }
     private val AFTER_TYPE = setOf("PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT", "CONSTRAINT", "REFERENCES", "COLLATE", ",", ")")
 
