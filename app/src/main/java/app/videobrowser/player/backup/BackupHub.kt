@@ -102,7 +102,7 @@ class BackupHub(
                 Thread.sleep(tickMs)
             }
             return work(d, halt)
-        } finally { turn.unlock() }
+        } finally { endedAt = mono(); turn.unlock() }
     }
 
     /* ---------- 🔑 the key of a session ---------- */
@@ -151,8 +151,15 @@ class BackupHub(
         return End.FAILED
     }
 
-    /** The records of ids that went away in an earlier session: no stream can still be sealing under them. */
+    /** When the last session ended (0: none has in this process). */
+    @Volatile private var endedAt = 0L
+
+    /**
+     * Deletes the records of ids that went away in an earlier session, once no stream can still be
+     * sealing under them: a record gone while one is would let changed bytes be sealed under its id (§1.5.1).
+     */
     private fun tidy(ix: BackupIndex, hashes: ChunkHashes) {
+        if (endedAt != 0L && mono() - endedAt < QUIET_MS) return
         val old = synchronized(ix) { ix.trash.toList() }
         if (old.isEmpty()) return
         for (id in old) TransferMath.unhex(id)?.let { hashes.delete(it); BackupKeys.dropMeta(c, it) }
@@ -585,6 +592,7 @@ class BackupHub(
         /** A 256 MiB segment over slow Wi-Fi, read back and hashed, is well inside this. */
         const val IDLE_MS = 6L * 60_000
         const val AWAY_MS = 60_000L
+        private const val QUIET_MS = 10L * 60_000
         const val ASK_MS = 60_000L
         private const val OTHER_MS = 2_000L
         const val ROLL = 16
