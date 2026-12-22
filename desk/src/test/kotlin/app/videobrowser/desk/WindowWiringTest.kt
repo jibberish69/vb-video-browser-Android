@@ -25,4 +25,19 @@ class WindowWiringTest {
         assertTrue(Regex("""e\.isCtrlPressed && e\.key == Key\.L && app\.priv\.lockKey\(\)""").containsMatchIn(main))
         assertTrue(main.contains("else { app.priv.touch(); false }"))
     }
+
+    /** ROADMAP-5 §14.5, Z2: the background drives the ops' phone and the backups, and quitting closes them. */
+    @Test fun `the background and the backups follow the phone and end with VB Desk`() {
+        for (line in listOf(
+            "backgroundFor(app, home).also(app::useBackground)",
+            "it.register(bg)",
+            "if (s == Background.Status.CONNECTED) backups?.connected()",
+            "bg.attach(app.client, app.phone); backups?.start()",
+            "val quitAll = { bg.stop(); app.quit(); backups?.close();",
+            "DeskApp.Tab.BACKUPS -> if (backups != null) BackupScreen(backups)",
+        )) assertTrue(line, main.contains(line))
+        // The tabs are drawn by their order.
+        val drawn = Regex("""Tab\(app\.tab == DeskApp\.Tab\.(\w+)""").findAll(main).map { it.groupValues[1] }.toList()
+        assertEquals(DeskApp.Tab.entries.map { it.name }, drawn)
+    }
 }
