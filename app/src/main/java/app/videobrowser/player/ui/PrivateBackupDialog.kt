@@ -74,7 +74,7 @@ object PrivateBackupDialog {
         override fun giveUp() = BackupStatus.giveUpPrivate(c)
     }
 
-    /** 🎭 A decoy session's: on or off, its last backup ([BackupRestore.decoyMade]), and how its Back up now went. */
+    /** 🎭 A decoy session's: on or off, its last backup ([BackupRestore.decoyMade]), and how its Back up now went ([BackupRestore.decoyFailed]). */
     internal data class DecoyState(val included: Boolean = false, val last: Long = 0, val failure: String? = null)
     internal val DECOY = DecoyMemory.Slot("backupPrivate", { DecoyState() })
 
@@ -82,20 +82,9 @@ object PrivateBackupDialog {
         private val s get() = DecoyMemory.get(DECOY)
         override val included get() = s.included
         override fun include(on: Boolean) { DecoyMemory.update(DECOY) { it.copy(included = on) } }
-        private fun settle() {
-            val end = BackupNow.ended(BackupNow.Ask.Decoy) ?: return
-            BackupNow.forgetEnd(BackupNow.Ask.Decoy)
-            DecoyMemory.update(DECOY) {
-                when (end) {
-                    BackupHub.End.DONE -> it.copy(failure = null)
-                    BackupHub.End.UNREACHABLE -> it.copy(failure = "unreachable")
-                    else -> it
-                }
-            }
-        }
-        override val last: Long get() { settle(); return s.last }
+        override val last get() = s.last
         override val sentAt get() = 0L
-        override val failure: String? get() { settle(); return s.failure }
+        override val failure get() = s.failure
         override val sent get() = 0L
         override val total get() = 0L
         override val ask get() = BackupNow.Ask.Decoy

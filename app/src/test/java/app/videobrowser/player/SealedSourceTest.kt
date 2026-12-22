@@ -59,6 +59,9 @@ class SealedSourceTest {
         }
     }
 
+    /** [b] as the segment [segId] is sent; the same again gives it back. */
+    private fun masked(b: ByteArray, segId: ByteArray) = b.copyOf().also { PackMath.mask(PackMath.maskKey(key, segId), 0, it) }
+
     private fun segment(videos: List<Video>, segBytes: Long, segId: ByteArray, h: ChunkHashes = hashes(), sealer: SealedSource.Sealer = SealedSource.Sealer.Vault): Pair<SealedSource, ByteArray> {
         val files = videos.associate { it.file().let { f -> f.idHex to f } }
         val p = PackMath.pack(videos.map { PackMath.Item(TransferMath.hex(it.id), it.file().size) }, { TransferMath.hex(segId) }, segBytes)
@@ -66,15 +69,17 @@ class SealedSourceTest {
         val src = SealedSource.segment(segId, p.pieces, files, { key.copyOf() }, h, sealer, segBytes)
         val sealedAll = videos.flatMap { it.sealed(key).toList() }.toByteArray()
         val pad = PackMath.padding(PackMath.padKey(key, segId), sealedAll.size.toLong(), (segBytes - sealedAll.size).toInt())
-        return src to (sealedAll + pad)
+        return src to masked(sealedAll + pad, segId)
     }
 
     @Test fun aSegmentIsItsFilesEndToEndThenPadding() {
         val vs = listOf(Video(fid(1), bytes(2 * mib + 5, 1)), Video(fid(2), bytes(100, 2)), Video(fid(3), bytes(mib, 3)))
         val segBytes = 6L * mib
         val (src, want) = segment(vs, segBytes, fid(77))
-        val got = src.open(0).all()
-        assertArrayEquals(want, got)
+        val sent = src.open(0).all()
+        assertArrayEquals(want, sent)
+        assertFalse("no header shows", (0..sent.size - 4).any { at -> VaultCrypto.MAGIC.indices.all { sent[at + it] == VaultCrypto.MAGIC[it] } })
+        val got = masked(sent, fid(77))
         // Each video comes out of the segment whole, and opens with K.
         var at = 0
         for (v in vs) {
@@ -86,8 +91,25 @@ class SealedSourceTest {
             at += n
         }
         // The whole hash of what was sent.
-        val slices = (0 until TransferMath.slices(segBytes)).map { i -> TransferMath.slice(i, segBytes).let { r -> TransferMath.sliceHash(got, r.first.toInt(), (r.last - r.first + 1).toInt()) } }
+        val slices = (0 until TransferMath.slices(segBytes)).map { i -> TransferMath.slice(i, segBytes).let { r -> TransferMath.sliceHash(sent, r.first.toInt(), (r.last - r.first + 1).toInt()) } }
         assertEquals(TransferMath.listHashHex(slices), src.sentSha())
+    }
+
+    /** What `desktop/test_backup.py` opens: made here, so the phone and the Python vault can't drift apart. */
+    @Test fun theSegmentsThePythonVaultIsTestedWithAreWhatThePhoneSends() {
+        val k = ByteArray(32) { it.toByte() }
+        val h = hashes()
+        val files = listOf(700, 500).mapIndexed { i, n ->
+            val plain = ByteArray(n) { (it * 7 + i).toByte() }
+            SealedSource.SealedFile(ByteArray(16) { (it + 96 + 16 * i).toByte() }, """{"name":"v$i.mp4","size":$n}""".toByteArray(), n.toLong()) { from -> ByteArrayInputStream(plain, from.toInt(), n - from.toInt()) }
+                .also { it.recordAll(h) }
+        }
+        val ids = ArrayDeque(listOf("a0".repeat(16), "b1".repeat(16)))
+        val p = PackMath.pack(files.map { PackMath.Item(it.idHex, it.size) }, { ids.removeFirst() }, 1024)
+        val sent = p.segments.map { SealedSource.segment(TransferMath.unhex(it.segId)!!, p.pieces, files.associateBy { f -> f.idHex }, { k.copyOf() }, h, segment = 1024).open(0).all() }
+        assertEquals(listOf(
+            "ec4f4e057626b982669e943e15644a3f48ccc0f39855881f060862c86eaa263c",
+            "81e1b8adcb737bae2a55ccb63fd5338079e11c75cc423d2a84d2b08615baf1f5"), sent.map { TransferMath.hex(MessageDigest.getInstance("SHA-256").digest(it)) })
     }
 
     @Test fun aResumedPullGivesTheSameBytesAsAWholeOne() {
@@ -212,12 +234,16 @@ class SealedSourceTest {
         val opened = ArrayList<Long>()
         val rawOffset = mib + 1000L
         val n = 3L * mib + 5
-        fun relay(id: ByteArray, from: ByteArray = oldId) = SealedSource(id, n, listOf(SealedSource.Stretch.Raw(0, n, from, old.size.toLong(), rawOffset) { at ->
+        fun relay(id: ByteArray, from: ByteArray = oldId, unmask: Boolean = false) = SealedSource(id, n, listOf(SealedSource.Stretch.Raw(0, n, from, old.size.toLong(), rawOffset, sourceMasked = unmask) { at ->
             opened += at; ByteArrayInputStream(pc, at.toInt(), pc.size - at.toInt())
         }), { key.copyOf() }, h)
         val want = old.copyOfRange(rawOffset.toInt(), (rawOffset + n).toInt())
         assertArrayEquals(want, relay(fid(14)).open(0).all())
         assertArrayEquals(want.copyOfRange(2 * mib, want.size), relay(fid(14)).open(2L * mib).all())
+        // From a masked segment: its mask comes off, whatever offset it starts or resumes at.
+        val bare = masked(old, oldId).copyOfRange(rawOffset.toInt(), (rawOffset + n).toInt())
+        assertArrayEquals(bare, relay(fid(18), unmask = true).open(0).all())
+        assertArrayEquals(bare.copyOfRange(mib, bare.size), relay(fid(18), unmask = true).open(mib.toLong()).all())
         assertTrue("whole slices of the source only: $opened", opened.all { it % mib == 0L })
         // A byte rotted in slice 3 of the PC's copy: nothing of that slice is passed on.
         pc[3 * mib + 7] = (pc[3 * mib + 7].toInt() xor 1).toByte()
@@ -248,7 +274,7 @@ class SealedSourceTest {
                     else sealedFile.copyOfRange(s.fileOffset.toInt(), (s.fileOffset + s.length).toInt())
                 System.arraycopy(b, 0, want, s.offset.toInt(), b.size)
             }
-            SealedSource.segment(segId, p.pieces, mapOf(f.idHex to f), { key.copyOf() }, h, sealer, segBytes) to want
+            SealedSource.segment(segId, p.pieces, mapOf(f.idHex to f), { key.copyOf() }, h, sealer, segBytes) to masked(want, segId)
         }
     }
 
@@ -284,7 +310,7 @@ class SealedSourceTest {
         assertEquals("no (key, nonce) ever sealed two plaintexts", 0, watch.clashes)
         // Joined, the two hold the video, which opens with K.
         val out = ByteArrayOutputStream()
-        VaultCrypto.open(key, ByteArrayInputStream((wantA + wantB).copyOf(v.file().size.toInt())), out)
+        VaultCrypto.open(key, ByteArrayInputStream((masked(wantA, fid(90)) + masked(wantB, fid(91))).copyOf(v.file().size.toInt())), out)
         assertArrayEquals(v.plain, out.toByteArray())
         // Recorded again: compared only. Changed since: refused, and nothing of it is sealed.
         v.file().recordAll(h)

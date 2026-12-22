@@ -126,28 +126,64 @@ class BackupHub(
 
     /**
      * Backs up: the public part when [public], then the private chain when [chain]. [urgent] for
-     * the owner's own Back up now.
+     * the owner's own Back up now. 🎭 [decoy]: the chain is that of an area with nothing in it, and
+     * what is said of it goes to the decoy session; the real one is neither read nor sent.
      */
-    fun backUp(public: Boolean, chain: Boolean, urgent: Boolean, stop: () -> Boolean): End {
+    fun backUp(public: Boolean, chain: Boolean, urgent: Boolean, decoy: Boolean = false, stop: () -> Boolean): End {
         var met = false
-        val end = session(urgent, stop) { d, halt -> met = true; run(d, public, chain, halt) }
+        val end = session(urgent, stop) { d, halt -> met = true; run(d, public, chain, decoy, halt) }
         if (!met && end == End.UNREACHABLE) {
             if (public) BackupStatus.bad(c, BackupStatus.Failure.UNREACHABLE)
-            else PrivateState.edit(c) { it.failure = "unreachable" }
+            else if (decoy) BackupRestore.decoyFailed("unreachable") else PrivateState.edit(c) { it.failure = "unreachable" }
         }
         return end
     }
 
-    private fun run(d: DeskPairing.Device, public: Boolean, chain: Boolean, halt: () -> Boolean): End {
+    /** How many sets were committed in this process. */
+    private val setsMade = AtomicInteger()
+
+    /**
+     * 🔒 **Back up the private area now**: the whole chain, then a set that lists it, as what was
+     * sent can be restored from then on. With no backup on the PC the chain's session makes a set
+     * first; when nothing private came after it, that set says it all, and there is no second one.
+     *
+     * 🎭 [decoy]: the very same steps for an area with nothing in it, so one tap leaves one more
+     * backup in the PC's list, as it does there. It doesn't wait for a real chain on its way ([decoys]):
+     * such an area has none, and a long wait would say there is one.
+     */
+    fun backUpPrivate(decoy: Boolean, stop: () -> Boolean): End {
+        if (decoy) decoys.incrementAndGet()
+        try {
+            val before = setsMade.get()
+            val end = backUp(public = false, chain = true, urgent = false, decoy = decoy, stop = stop)
+            if (end != End.DONE) return end
+            if (setsMade.get() != before && (decoy || listed())) return end
+            return backUp(public = true, chain = false, urgent = false, stop = stop)
+        } finally { if (decoy) decoys.decrementAndGet() }
+    }
+
+    /** 🎭 A decoy session's Back up now is under way: the real chain stops at its next check, and goes on later. */
+    private val decoys = AtomicInteger()
+
+    /** Does the newest set list every private video that is on the PC? */
+    private fun listed(): Boolean {
+        val ix = index(pc() ?: return false) ?: return false
+        return synchronized(ix) {
+            val done = ix.committed ?: return true
+            done.files.isEmpty() || ix.lastSet?.let { ix.sets[it.setId] } == done.chain.id
+        }
+    }
+
+    private fun run(d: DeskPairing.Device, public: Boolean, chain: Boolean, decoy: Boolean, halt: () -> Boolean): End {
         // It can't be unlocked just now: nothing is sent as if there were none.
-        val ix = index(d) ?: return failedPublic(public).also { if (!public) state(d) { it.failure = "failed" } }
-        return try { run(d, ix, public, chain) { halt() || !ix.current() } } finally { BackupIndex.leave(c, ix) }
+        val ix = index(d) ?: return failedPublic(public).also { if (!public) { if (decoy) BackupRestore.decoyFailed("failed") else state(d) { it.failure = "failed" } } }
+        return try { run(d, ix, public, chain, decoy) { halt() || !ix.current() } } finally { BackupIndex.leave(c, ix) }
     }
 
     /** The index for [d], or null when it can't be read now. */
     private fun index(d: DeskPairing.Device): BackupIndex? = runCatching { BackupIndex.get(c, d.fp) }.getOrNull()
 
-    private fun run(d: DeskPairing.Device, ix: BackupIndex, public: Boolean, chain: Boolean, halt: () -> Boolean): End {
+    private fun run(d: DeskPairing.Device, ix: BackupIndex, public: Boolean, chain: Boolean, decoy: Boolean, halt: () -> Boolean): End {
         val hashes = BackupKeys.hashes(c) ?: return failedPublic(public)
         tidy(ix, hashes)
         // The PC lost (or was told to delete) the newest set: a new one, whatever the hour.
@@ -157,8 +193,10 @@ class BackupHub(
             if (end != End.DONE) { if (!chain || halt() || end == End.UNREACHABLE || ix.lastSet == null) return end }
         }
         if (!chain) return End.DONE
-        return try { privatePart(d, ix, hashes, halt) } catch (_: Halted) { End.STOPPED } catch (_: Exception) {
-            if (halt()) End.STOPPED else { state(d) { it.failure = "failed" }; End.FAILED }
+        if (decoy) return if (halt()) End.STOPPED else { BackupRestore.decoyFailed(null); End.DONE }
+        val off = { halt() || decoys.get() > 0 }
+        return try { privatePart(d, ix, hashes, off) } catch (_: Halted) { End.STOPPED } catch (_: Exception) {
+            if (off()) End.STOPPED else { state(d) { it.failure = "failed" }; End.FAILED }
         }
     }
 
@@ -223,6 +261,7 @@ class BackupHub(
             onPublic = {
                 ix.addSet(plan.lastSet(), keep())
                 ix.save(c)
+                setsMade.incrementAndGet()
                 BackupStatus.good(c, wall())
                 BackupNow.forgetEnd(BackupNow.Ask.Public)
                 PrivateState.edit(c) { s -> s.known = r.known; s.stale = (BackupPrivacyStep.knownNow(c) - r.known).isNotEmpty(); if (r.whole) s.last = now }
@@ -384,6 +423,8 @@ class BackupHub(
             }
             files[f.id] = file
         }
+        // Begun unmasked by 4.22.0 and never finished: it can't go on under that id, so its videos go in new ones.
+        ix.unverified().filter(ix::clear).forEach { ix.breakSeg(it, readable, force = true) }
         val can = ix.servable(readable)
         (ix.unverified() - can).forEach { ix.breakSeg(it, readable, force = true) }
         ix.prune()

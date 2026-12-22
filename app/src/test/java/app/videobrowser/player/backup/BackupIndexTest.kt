@@ -52,6 +52,44 @@ class BackupIndexTest {
         assertEquals(setOf("a", "b"), ix.committed!!.files.keys)
     }
 
+    /** As VB Player 4.22.0 left it: every segment so far went unmasked. */
+    private fun unmasked() {
+        for (f in ix.files.values) f.pieces = f.pieces.map { it.copy(masked = false) }
+        ix.committed = ix.committed!!.let { c -> BackupIndex.Committed(c.chain, c.files.mapValues { (_, s) -> BackupIndex.Sent(s.id, s.size, s.sealed, s.sha, s.pieces.map { it.copy(masked = false) }) }) }
+    }
+
+    @Test fun whatWentUnmaskedIsSentAgainInTurnAndEveryVideoIsWholeInEveryChain() {
+        add("a", 2_500_000); add("b", 900_000); add("c", 3_000_000); add("d", 700_000)
+        lay("a", "b", "c", "d"); commit(); unmasked()
+        val ids4 = ix.files.mapValues { it.value.id }
+        val old = ix.segs.keys.toSet()
+        // What 4.22.0 wrote has four numbers a piece, and reads as unmasked.
+        val o = ix.json("dk")
+        for (h in listOf("a", "b", "c", "d")) o.getJSONObject("files").getJSONObject(h).getJSONArray("p").let { a -> for (i in 0 until a.length()) a.getJSONArray(i).remove(4) }
+        assertTrue(BackupIndex.parse(o).files.values.all { f -> f.pieces.none { it.masked } })
+        var turns = 0
+        while (ix.segs.any { (id, s) -> s.live && ix.clear(id) }) {
+            assertTrue("it comes to an end", ++turns < 20)
+            val new = ix.lay(emptyList(), present, "g", seg, 2 * seg, ids)
+            assertTrue("no more than a batch: ${new.size}", new.size in 1..2)
+            assertTrue(new.none { it in old } && new.none(ix::clear))
+            whole(); commit()
+            assertEquals("none is ever missing from what a set would list", ids4, ix.committed!!.files.mapValues { it.value.id })
+        }
+        assertTrue(turns > 1)
+        assertTrue("then nothing is sent again", ix.lay(emptyList(), present, "g", seg, 2 * seg, ids).isEmpty())
+    }
+
+    @Test fun anUnmaskedSegmentWithAVideoThatCantBeReadNowStaysForIt() {
+        add("a", 400_000); add("b", 300_000)
+        val s = lay("a", "b").single(); commit(); unmasked()
+        assertTrue(lay(readable = setOf("a")).isEmpty())
+        assertTrue(ix.segs.getValue(s).live)
+        assertEquals("once it can", 1, lay().size)
+        assertFalse(ix.segs[s]?.live ?: false)
+        whole()
+    }
+
     @Test fun aDeletedVideoTakesItsSegmentsAndTheOthersInThemAreSentAgain() {
         add("a", 400_000); add("b", 300_000); add("c", 2_900_000)
         lay("a", "b", "c"); commit()

@@ -260,7 +260,7 @@ class BackupRoutesTest {
         assertTrue(r.index.files.values.all { it.gen == name })
         val f = r.index.committed!!.files.values.single()
         val out = java.io.ByteArrayOutputStream()
-        app.videobrowser.player.pcvault.VaultCrypto.open(other, java.io.ByteArrayInputStream(pc.file(f)), out)
+        app.videobrowser.player.pcvault.VaultCrypto.open(other, java.io.ByteArrayInputStream(pc.file(f, other)), out)
         assertEquals(1000, out.size())
     }
 

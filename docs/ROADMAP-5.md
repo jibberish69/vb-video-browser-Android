@@ -477,6 +477,20 @@ each is (§3.5), sealed private videos are not stored one file per video. They a
   makes it) end to end across segments; a big file spans several, small ones share one; the last
   segment is filled to 256 MiB with **padding** from AES-CTR under `HKDF(K, segId, "vbv1 pad")`, so
   the phone can recompute it for a challenge and it looks like ciphertext.
+- **The mask.** A `.vbv` starts with 28 clear bytes, which would show how many files there are and
+  how long each is. So the phone masks the whole segment, files and padding, as it streams:
+  `maskKey = HKDF-SHA256(K, salt = segId, info = "vbv1 mask")`, and every byte is XORed with the
+  AES-256-CTR keystream of `maskKey`, whose 16-byte block counter is the byte's offset in the segment
+  divided by 16 (`PackMath.mask`). Without `K` a segment can't be told from random bytes, which is
+  what the PC's filler is. Slice hashes, `listHash`, `/stored` and `/verify` are all over the masked
+  bytes, as the PC holds them. A restore takes the mask off each piece it fetches, from its offset
+  on. The mask only hides: what a restore uses is proved by the `.vbv` inside, as before.
+- **Why a counter from 0 is safe:** a key belongs to one `segId`, and a `segId` to one content for
+  good. Ids are 16 random bytes and never used again; where everything lies in a segment is fixed,
+  and saved, before the PC is offered it; and §1.5.1 lets one `fileId` seal only one plaintext. So
+  sending again, resuming and answering a challenge make the very same bytes. Re-packing puts the
+  same ciphertext under a new `segId`, so under a new key. If a source changed, the stream stops
+  before the changed chunk and its videos get a new `segId`.
 - The phone keeps where each sealed file lives (`fileId → [(segId, offset, length)]`) in its index
   and, for backups, inside the sealed records file (§3.2), so a new phone with `K` can find it.
 - Segments are immutable once verified. A segment whose live share falls under 50 % (its videos
@@ -493,7 +507,7 @@ each is (§3.5), sealed private videos are not stored one file per video. They a
 - A **public** file streams from `GET /v1/media/{mid}` (Range, `docs/DESK.md` §8.5).
 - **Sealed** data streams from a new `GET /v1/sealed/{id}?store=backup|offload` (feature `sealed`),
   where `id` is a `segId` or a sealed records file's `fileId`. The phone builds the bytes on the fly
-  from `VaultCrypto` chunks and padding. `Range` is honoured on 1 MiB boundaries only
+  from `VaultCrypto` chunks and padding, masked. `Range` is honoured on 1 MiB boundaries only
   (`bytes=<n·1 MiB>-`), otherwise `416`; that is all a resume needs. `404 not_found` for any id the
   phone did not hand to **this** device in a plan (items 1 and 11). Sealed ids are only ever handed
   out in a plan the phone made, so the route gives nothing to a device that only guesses.
@@ -790,7 +804,7 @@ One **set** per night, named by a random `setId` (12 bytes, `b64u`):
 | Part | What | On the PC |
 |---|---|---|
 | Newest public records | `Store.backupText(withPrivate = false)`, the same JSON the existing scheduled backup and Settings restore use, now including item 11's stored refs | **one** plain file, `backup\records\latest.json`, replaced at each commit. It is the only plain records file on the PC: it opens with no key, which matters most when the phone is lost, and older plain versions are not kept, so a video that became private (or was deleted) leaves no plain history on the PC (§0.5). |
-| Sealed records (every set, always) | this set's public records (so older versions can be restored), and, when the private area is included, new `Store.privateBackupText()`: the records whose key is in `privateKeys`, `privateKeys` itself, private edits and playlists, the private area's folders, clip captions, and for each private video where its sealed copy lives (`fileId` and segment pieces). **Never** the PIN or decoy hashes, `wrongPinTimes`/`wrongPinFrom`, or the vault key. It records `VaultKey.generation`. | one `.vbv` per set (meta `{"name":"records","kind":"vb-records","v":1}`), padded to a size bucket (256 KiB × 2ⁿ). Sealed with `K` when the phone has one, otherwise with `Bk`, a random key the phone keeps wrapped in its Keystore. So every set has one, of a bucket size, whether private backups are on or off. |
+| Sealed records (every set, always) | this set's public records (so older versions can be restored), and, when the private area is included, new `Store.privateBackupText()`: the records whose key is in `privateKeys`, `privateKeys` itself, private edits and playlists, the private area's folders, clip captions, and for each private video where its sealed copy lives (`fileId` and segment pieces). **Never** the PIN or decoy hashes, `wrongPinTimes`/`wrongPinFrom`, or the vault key. It records `VaultKey.generation`. | one `.vbv` per set (meta `{"name":"records","kind":"vb-records","v":1}`), padded to a size bucket (4 MiB × 2ⁿ: the plain records beside it show how big its public half is, so a smaller bucket would say when private records are in it). Sealed with `K` when the phone has one, otherwise with `Bk`, a random key the phone keeps wrapped in its Keystore. So every set has one, of a bucket size, whether private backups are on or off. |
 | Private videos (only when included) | every local, readable private video: vault files and hidden-in-place ones, each a whole `.vbv` with meta from `PcVaultExport.meta(ref)`, so the Python PC vault and the phone's existing `.vbv` import can open them once taken out of the segments | packed into 256 MiB segments (§1.5.2) |
 
 Public videos are not copied: they are the gallery's own files. Item 11 is how a public video is
@@ -926,18 +940,18 @@ changeable in VB Desk):
   sizes. **Owner's decision (§16, Q1): fixed filler.** From the day backups are first set up, the
   store PC always holds at least 20 GiB of segments (80 × 256 MiB, `BackupStore.FILLER_SEGMENTS` in VB Desk),
   whether or not a private area is used: filler segments are padding (§1.5.2) under a random
-  `segId`, with made-up `.vbv` headers laid out as the phone packs, so a search for clear headers
-  can't tell them from real ones, and are replaced by real segments as private video is
+  `segId`, under a key that is thrown away. Real ones are masked (§1.5.2), so both are random bytes to
+  anyone without `K`. Filler segments are replaced by real segments as private video is
   added, so the disk shows a constant 20 GiB until private video passes that; only above 20 GiB
   does the rounded total grow. Filler is never re-packed or verified more often than real segments.
-  The headers of real segments still show about how many files there are and their sizes (§3.9).
 - Backups never need the PIN and never open a scope. They never read `Privacy.unlocked` or
   `Privacy.decoy`.
 - **Decoy parity on the phone:** the Settings status line, the notification, Back up now and every
   failure message reflect the public part only, so a phone with 50 GB of private segments still to
   send shows exactly what a phone with no private area shows. Sizes, counts and progress of private
   things are only ever shown inside the REAL private area. The decoy private area has the same entry
-  (§0.4). Restoring from Settings restores public records only; the private part can only be
+  (§0.4), and its Back up now leaves the same sets on the PC as an empty real area's (§3.9, 14).
+  Restoring from Settings restores public records only; the private part can only be
   restored from the REAL private area.
 - **Decoy parity at the PC:** the Backups screen shows dates only. The Store screen shows the
   folder, its total size and the free space, and no count or size of sealed files.
@@ -1012,10 +1026,36 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
     then newest.
 12. There is no "Back up now" on the PC: the protocol has no request for it.
 
-**Open, to decide before private backups are relied on:** real segments show clear `.vbv` headers
-(§3.5), so someone at the PC can estimate how many private videos there are and their sizes. The fix
-is for the phone to mask each whole segment under a key made from `K` and the segment id, and unmask
-it at restore and for the Python vault; `BackupStore.fakeHeads()` must go in the same change.
+13. **Segments are masked (§1.5.2), since the version after VB Player 4.22.0.** 4.22.0 sent them with
+    clear `.vbv` headers, from which someone at the PC could count the private videos and tell their
+    sizes; VB Desk 1.2.0 made filler with invented headers to match.
+    - *In the records:* a piece is `[segId, offset, length, fileOffset, 1]`. Without the fifth number
+      its segment went unmasked, and it is restored as it is.
+    - *Already on the PC:* unmasked segments are sent again under new ids, masked, some with each
+      batch, so every committed chain has a whole copy of every video. Sets from before still need the
+      old ones and still restore; the PC deletes those segments when the last such set goes. Deleting
+      the older backups in VB Desk gets rid of them sooner.
+    - *Half sent:* a segment 4.22.0 began is never finished under its id, as that would put both
+      kinds in one file and show what the mask hides. Its videos go into new segments.
+    - *VB Desk:* `fakeHeads()` is gone. Filler with invented headers would now stand out, so it is
+      replaced one by one (`fv` and `oldFiller` in the index).
+    - **Update both apps.** A new phone with VB Desk 1.2.0 works, but that filler still shows headers
+      and real segments don't. 4.22.0 can't bring back private videos from a backup a newer version
+      made: each fails its check, nothing of it is kept, and 4.22.0 wrongly calls the PC's copy
+      damaged. The backup is fine: a phone with a newer version restores it.
+    - *Space:* until the sets from before go, the PC may hold both copies of the private videos.
+14. **"Back up the private area now" leaves one more backup** when nothing private was sent, under
+    either PIN (`BackupHub.backUpPrivate`). With no backup on the PC, the chain's session makes a set
+    first, as a chain's plan names one; the set that follows is there to list the chain, so it is
+    left out when there is nothing it would add. The decoy area goes through the same steps for an
+    area with nothing in it, never reads the real one, and doesn't wait for a real chain on its way.
+    Its failures show in the decoy session only, as the real area's show only there.
+
+**What the PC can still learn:** the times of backups and of traffic, and how much is sent; the
+rounded total once it passes 20 GiB; and, by comparing the folder over time, that segments were
+replaced, so that something private changed and about how much, in steps of 256 MiB. A real area with
+videos whose very first backup is Back up now makes two sets, not one. Until the last set from 4.22.0
+is gone, its segments still show their headers.
 
 ## 4. Item 2: keyboard clip marking on VB Desk (size M, after M4 and the player screen split of wave 0)
 
@@ -2531,7 +2571,7 @@ behind `FrameSource` (§5.2) and nothing here uses NSD.
 | **Frame-exact stepping on VB Desk** | libVLC 3 steps forward by one frame but not back; its `setTime` has no precise mode; a back-seek over the loopback proxy re-buffers a 4K stream from its key frame, seconds per press; 4× shuttle of a 100 Mbps file is more than the phone's Wi-Fi gives. | A ring of recent decoded frames makes back-steps instant within it, and I/O use the shown frame's time (§4.7); beyond the ring, a seek; L capped at 2× for heavy files. The phone's own tools can refine a clip. |
 | **Playing a video kept only on the PC** | It needs the PC on, VB Desk running and the phone's server up. | Said on the badge; `DeskService` started for playback; "Bring back to the phone" before travelling. |
 | **Access timing of private videos kept on the PC** | The store PC sees when sealed data is read and roughly how fast, even with no scope. | Whole-file sequential fetches whatever the seeks, and cover fetches of other segments (§13.3); never shown or logged by VB Desk. What remains is that sealed data is being read. |
-| **What a PC's disk shows** | Even with segments and padded records, someone at the PC can see the **rounded total** of private video (in 256 MiB steps) and when it grows, and that private backups or private offload are on at all, even if they only know the decoy PIN. | Counts and sizes per video are hidden (§1.5.2, §3.5); VB Desk shows nothing sealed in its UI; BitLocker recommended. **Owner's decision (§16, Q1): a fixed 20 GiB of filler segments from the day backups are set up** (§3.5), so the total shows nothing below 20 GiB. |
+| **What a PC's disk shows** | Even with segments and padded records, someone at the PC can see the **rounded total** of private video (in 256 MiB steps) and when it grows, and that private backups or private offload are on at all, even if they only know the decoy PIN. | Counts and sizes per video are hidden (segments are masked, §1.5.2, §3.5); VB Desk shows nothing sealed in its UI; BitLocker recommended. **Owner's decision (§16, Q1): a fixed 20 GiB of filler segments from the day backups are set up** (§3.5), so the total shows nothing below 20 GiB. |
 | **Cloud-synced folders on the PC** | A store folder inside OneDrive, Dropbox, Google Drive or iCloud would send sealed private files off the LAN; a folder can start syncing later. | Refused at pick time and at every start and window, best effort (§1.7, §3.4). A sync tool VB Desk doesn't know can't be detected: the setup text says to pick a plain local folder. |
 | **The phone's address changes** | DHCP gives the phone a new address; VB Desk only knew the old one. | The home-network sweep of the /24 with the pinned TLS check (§1.7); a DHCP reservation is suggested. Larger home networks fall back to the last address. |
 | **A gallery file made to attack ffmpeg** | A "video" that is really a playlist could make ffmpeg read local files or fetch URLs; a local proxy could see private plaintext. | Forced input formats, a format whitelist, no `file` protocol, a cleaned environment (§1.8). ffmpeg itself parsing a hostile MP4 is still ffmpeg's attack surface; the pinned build is updated through VB Desk updates. |

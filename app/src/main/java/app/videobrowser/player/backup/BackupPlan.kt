@@ -82,7 +82,7 @@ class BackupPlan(
 /**
  * 📜 The sealed records file of a set (docs/ROADMAP-5.md §3.2): this set's public records, so an
  * older version can be put back, and, with the private area included, its records and where each
- * private video's sealed copy lies. One `.vbv` whose size is always a bucket (256 KiB × 2ⁿ),
+ * private video's sealed copy lies. One `.vbv` whose size is always a bucket (4 MiB × 2ⁿ),
  * padded with spaces, so its size says next to nothing, and which is there in every set.
  */
 object SealedRecords {

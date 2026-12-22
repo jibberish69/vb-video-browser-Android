@@ -11,7 +11,8 @@ import java.security.MessageDigest
  * 💾 Sealed bytes made as they're sent (docs/ROADMAP-5.md §1.5.2): a segment of whole `.vbv`
  * files laid end to end and padded to its size, or one sealed file on its own, built on the fly
  * from each video's plaintext, `VaultCrypto` chunks and `PackMath` padding. Nothing sealed is ever
- * written on the phone.
+ * written on the phone. A segment is [masked] as a whole (`PackMath.mask`), so nothing in it shows
+ * without the vault key; everything the PC is asked about or hashes is the masked bytes, as it holds them.
  *
  * Every chunk's plaintext is hashed and checked against [ChunkHashes] **before** it is sealed
  * (§1.5.1): a file changed in place stops the stream before any byte of the changed chunk goes out
@@ -35,6 +36,8 @@ class SealedSource(
     private val vaultKey: () -> ByteArray,
     private val hashes: ChunkHashes,
     private val sealer: Sealer = Sealer.Vault,
+    /** Masked under its id. An id sent one way is never sent the other. */
+    val masked: Boolean = false,
 ) {
     init {
         require(id.size == 16 && size >= 0)
@@ -91,8 +94,9 @@ class SealedSource(
          * slice is checked against the slice hash recorded when [source] went
          * ([ChunkHashes.Log.slice]) before any byte of it is handed on, so a copy that rotted, or
          * a PC that lies, can't pass its bytes into a new segment ([IOException] stops it).
+         * With [sourceMasked] the PC's copy is a masked segment: once checked, that mask comes off.
          */
-        class Raw(offset: Long, length: Long, val source: ByteArray, val sourceSize: Long, val rawOffset: Long,
+        class Raw(offset: Long, length: Long, val source: ByteArray, val sourceSize: Long, val rawOffset: Long, val sourceMasked: Boolean,
                   val open: (from: Long) -> InputStream) : Stretch(offset, length) {
             init { require(source.size == 16 && rawOffset >= 0 && rawOffset + length <= sourceSize) { "a stretch inside its source" } }
         }
@@ -157,6 +161,7 @@ class SealedSource(
         } else null
         private val key: ByteArray = vaultKey()
         private var padKey: ByteArray? = null
+        private val maskKey: ByteArray? = if (masked) PackMath.maskKey(key, id) else null
         private val fileKeys = HashMap<String, ByteArray>()
 
         override fun read(): Int {
@@ -189,7 +194,9 @@ class SealedSource(
                     val i = TransferMath.sliceOf(want)
                     val slice = rawSlice(s, i)
                     val from = (want - i * TransferMath.SLICE).toInt()
-                    slice.copyOfRange(from, from + minOf(left, (slice.size - from).toLong()).toInt())
+                    slice.copyOfRange(from, from + minOf(left, (slice.size - from).toLong()).toInt()).also { b ->
+                        if (s.sourceMasked) PackMath.maskKey(key, s.source).let { k -> PackMath.mask(k, want, b); k.fill(0) }
+                    }
                 }
                 is Stretch.Vbv -> {
                     val fo = s.fileOffset + inStretch
@@ -201,6 +208,8 @@ class SealedSource(
                     if (piece.size > left) piece.copyOf(left.toInt()) else piece
                 }
             }
+            // Always an array of its own, never the plaintext's or a kept one.
+            maskKey?.let { PackMath.mask(it, at, next) }
             buf = next; pos = 0
             at += next.size
             if (s is Stretch.Vbv && at == s.offset + s.length) { cursor?.close(); cursor = null }
@@ -238,6 +247,7 @@ class SealedSource(
             runCatching { rawIn?.close() }
             key.fill(0)
             padKey?.fill(0)
+            maskKey?.fill(0)
             fileKeys.values.forEach { it.fill(0) }
         }
     }
@@ -297,6 +307,7 @@ class SealedSource(
         /**
          * Segment [segId] of [segment] bytes as `PackMath` laid it out ([pieces] of every file in
          * it), with the files it holds in [files] by their hex id. Gaps and its end are padding.
+         * Masked, unless its pieces say it is one of 4.22.0's.
          */
         fun segment(segId: ByteArray, pieces: Map<String, List<PackMath.Piece>>, files: Map<String, SealedFile>,
                     vaultKey: () -> ByteArray, hashes: ChunkHashes, sealer: Sealer = Sealer.Vault,
@@ -305,7 +316,9 @@ class SealedSource(
                 if (s.fileId == null) Stretch.Pad(s.offset, s.length)
                 else Stretch.Vbv(s.offset, s.length, requireNotNull(files[s.fileId]) { "a file of the segment is missing" }, s.fileOffset)
             }
-            return SealedSource(segId, segment, stretches, vaultKey, hashes, sealer)
+            val how = pieces.values.flatten().filter { it.segId == TransferMath.hex(segId) }.mapTo(HashSet()) { it.masked }
+            require(how.size < 2) { "a segment is masked, or it isn't" }
+            return SealedSource(segId, segment, stretches, vaultKey, hashes, sealer, masked = how.firstOrNull() ?: true)
         }
     }
 }

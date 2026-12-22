@@ -30,6 +30,10 @@ import javax.crypto.AEADBadTagException
  * leaves the next chain, and the other videos' pieces that were in it are sent again in a new
  * one, under the same file ids. What was deleted leaves the PC with the backups that knew it.
  *
+ * VB Player 4.22.0 sent its segments unmasked ([clear]): the clear headers in them tell someone at
+ * the PC how many videos there are. They stay restorable, and are sent again masked under new ids,
+ * as many at a time as go in one chain ([lay]), so no video is ever without a whole copy.
+ *
  * No I/O but [load] and [save]: the arithmetic is tested on its own. Guarded by itself: hold it
  * for anything that reads or changes more than one thing.
  */
@@ -155,6 +159,26 @@ class BackupIndex {
         prune()
     }
 
+    /** Did segment [seg] go unmasked (VB Player 4.22.0)? */
+    @Synchronized
+    fun clear(seg: String): Boolean = files.values.any { f -> f.pieces.any { it.segId == seg && !it.masked } }
+
+    /** Segments that went unmasked and are on the PC: they leave the chain, their videos with new ones, up to [most] bytes with [bytes] others. */
+    @Synchronized
+    private fun remask(bytes: Long, readable: Set<String>, most: Long): Set<String> {
+        val can = servable(readable)
+        val old = LinkedHashSet<String>()
+        var n = bytes
+        for ((id, s) in segs) {
+            if (id !in can || s.at == 0L || !clear(id)) continue
+            if (n > 0 && n + s.used > most) break
+            old += id; n += s.used
+        }
+        val moving = files.filterValues { f -> f.pieces.any { it.segId in old } }.keys.toSet()
+        old.forEach { breakSeg(it, readable) }
+        return moving
+    }
+
     /** Live segments under half full whose videos could share: they leave the chain when that makes fewer segments, given [bytes] more to send. */
     @Synchronized
     private fun merge(bytes: Long, readable: Set<String>, segment: Long, most: Long): Set<String> {
@@ -175,11 +199,13 @@ class BackupIndex {
 
     /**
      * The next segments: the gaps of [todo] (hashes of videos in [files], readable) laid end to end
-     * in new ones, those of nearly empty segments with them when that saves some. Nothing when all is there.
+     * in new ones, those of nearly empty segments with them when that saves some, and those of segments that went
+     * unmasked, as far as [most] goes. Nothing when all is there.
      */
     @Synchronized
     fun lay(todo: List<String>, readable: Set<String>, gen: String, segment: Long, most: Long, newId: () -> String): Set<String> {
-        val moving = merge(todo.sumOf { files.getValue(it).missing }, readable, segment, most)
+        val low = merge(todo.sumOf { files.getValue(it).missing }, readable, segment, most)
+        val moving = low + remask((todo.toSet() + low).sumOf { files.getValue(it).missing }, readable, most)
         class Part(val f: FileRec, val from: Long)
         val parts = LinkedHashMap<String, Part>()
         val items = ArrayList<PackMath.Item>()
@@ -310,8 +336,9 @@ class BackupIndex {
     companion object {
         fun file(c: Context) = File(BackupKeys.dir(c), "index.bin")
 
-        internal fun pieces(ps: List<PackMath.Piece>) = JSONArray().apply { ps.forEach { put(JSONArray().put(it.segId).put(it.offset).put(it.length).put(it.fileOffset)) } }
-        internal fun pieces(a: JSONArray) = List(a.length()) { i -> a.getJSONArray(i).let { PackMath.Piece(it.getString(0), it.getLong(1), it.getLong(2), it.getLong(3)) } }
+        /** Five numbers a piece; 4.22.0 wrote four, for segments it sent unmasked. */
+        internal fun pieces(ps: List<PackMath.Piece>) = JSONArray().apply { ps.forEach { put(JSONArray().put(it.segId).put(it.offset).put(it.length).put(it.fileOffset).put(if (it.masked) 1 else 0)) } }
+        internal fun pieces(a: JSONArray) = List(a.length()) { i -> a.getJSONArray(i).let { PackMath.Piece(it.getString(0), it.getLong(1), it.getLong(2), it.getLong(3), masked = it.optInt(4) == 1) } }
         private fun strings(a: JSONArray) = List(a.length()) { a.getString(it) }
 
         fun parse(o: JSONObject): BackupIndex = BackupIndex().apply {

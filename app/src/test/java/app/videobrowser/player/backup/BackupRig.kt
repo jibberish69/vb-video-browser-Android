@@ -16,6 +16,7 @@ import app.videobrowser.player.desk.DeskPairing
 import app.videobrowser.player.desk.DeskSealed
 import app.videobrowser.player.desk.DeskUpload
 import app.videobrowser.player.pcvault.VaultKey
+import app.videobrowser.player.transfer.core.PackMath
 import app.videobrowser.player.transfer.core.TransferMath
 import org.json.JSONArray
 import org.json.JSONObject
@@ -226,9 +227,12 @@ class BackupPc(val r: BackupRig, val id: DeskIdentity = r.rig.desktop, val disk:
         adopted?.let { (label, o) -> check(post("/v1/backup/inventory", o.list().put("adopted", JSONObject().put("label", label).put("last", 1L))).code == 204) }
     }
 
-    /** The bytes of the sealed file [f], put together from the segments here. */
-    fun file(f: BackupIndex.Sent): ByteArray = f.pieces.sortedBy { it.fileOffset }
-        .fold(ByteArray(0)) { a, p -> a + disk.getValue(p.segId).copyOfRange(p.offset.toInt(), (p.offset + p.length).toInt()) }
+    /** The bytes of the sealed file [f], put together from the segments here, unmasked with [key]. */
+    fun file(f: BackupIndex.Sent, key: ByteArray = BackupRig.K): ByteArray = f.pieces.sortedBy { it.fileOffset }.fold(ByteArray(0)) { a, p ->
+        val b = disk.getValue(p.segId).copyOfRange(p.offset.toInt(), (p.offset + p.length).toInt())
+        if (p.masked) PackMath.mask(PackMath.maskKey(key, TransferMath.unhex(p.segId)!!), p.offset, b)
+        a + b
+    }
 }
 
 val String.isId get() = TransferMath.validId(this)

@@ -162,7 +162,7 @@ class BackupPlanTest {
     private fun Privacy.removeDecoyForTest() { ctx.getSharedPreferences("prefs", 0).edit().clear().commit() }
 
     @Test fun everySealedRecordsFileIsExactlyABucket() {
-        for (n in listOf(0, 1, 262_000, 262_044, 262_045, 1_048_400, 1_048_576, 3_000_000, 4_194_100, 9_000_000)) {
+        for (n in listOf(0, 1, 262_000, 262_044, 262_045, 1_048_400, 1_048_576, 3_000_000, 4_194_100, 4_194_304, 9_000_000)) {
             val p = SealedRecords.plainFor(n.toLong())
             assertTrue("$n", p >= n)
             val s = VaultCrypto.sealedSize(p.toLong(), SealedRecords.META.size)

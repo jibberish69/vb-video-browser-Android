@@ -97,14 +97,32 @@ class PackMathTest {
         assertEquals(100, PackMath.padding(pk, far, 100).size)
     }
 
+    @Test fun theMaskIsItsOwnStreamAndComesOffFromAnyOffset() {
+        val k = ByteArray(32) { (it + 1).toByte() }
+        val seg = ByteArray(16) { (it * 5).toByte() }
+        val mk = PackMath.maskKey(k, seg)
+        assertArrayEquals("HKDF(K, segId, \"vbv1 mask\")", hkdf(k, seg, "vbv1 mask"), mk)
+        assertFalse("not the padding's", mk.contentEquals(PackMath.padKey(k, seg)))
+        assertFalse("nor another segment's", mk.contentEquals(PackMath.maskKey(k, ByteArray(16))))
+        val plain = ByteArray(200_000) { (it * 7).toByte() }
+        val whole = plain.copyOf().also { PackMath.mask(mk, 0, it) }
+        assertFalse(plain.copyOf(16).contentEquals(whole.copyOf(16)))
+        for (at in listOf(0, 1, 15, 16, 17, 65_535, 131_073)) for (n in listOf(0, 1, 16, 33, 66_000)) {
+            // Masked from there on: the same bytes. Unmasked from there on: the plain ones, and nothing outside is touched.
+            val a = plain.copyOf().also { PackMath.mask(mk, at.toLong(), it, at, n) }
+            assertArrayEquals("$at+$n", plain.copyOf(at) + whole.copyOfRange(at, at + n) + plain.copyOfRange(at + n, plain.size), a)
+            assertArrayEquals("$at+$n", plain, a.also { PackMath.mask(mk, at.toLong(), it, at, n) })
+        }
+    }
+
     @Test fun repackAndBuckets() {
         assertTrue(PackMath.needsRepack(PackMath.SEGMENT / 2 - 1))
         assertFalse(PackMath.needsRepack(PackMath.SEGMENT / 2))
         assertEquals(0.5, PackMath.liveShare(PackMath.SEGMENT / 2), 1e-9)
-        assertEquals(256L shl 10, PackMath.bucket(0))
-        assertEquals(256L shl 10, PackMath.bucket(48_211))
-        assertEquals(256L shl 10, PackMath.bucket(256L shl 10))
-        assertEquals(512L shl 10, PackMath.bucket((256L shl 10) + 1))
-        assertEquals(4L shl 20, PackMath.bucket(3L shl 20))
+        assertEquals(4L shl 20, PackMath.bucket(0))
+        assertEquals(4L shl 20, PackMath.bucket(48_211))
+        assertEquals(4L shl 20, PackMath.bucket(4L shl 20))
+        assertEquals(8L shl 20, PackMath.bucket((4L shl 20) + 1))
+        assertEquals(16L shl 20, PackMath.bucket(9L shl 20))
     }
 }

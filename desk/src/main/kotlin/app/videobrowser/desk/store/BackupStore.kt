@@ -10,7 +10,6 @@ import app.videobrowser.desk.J.obj
 import app.videobrowser.desk.J.str
 import app.videobrowser.desk.J.strings
 import app.videobrowser.desk.Sealer
-import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.transfer.core.PackMath
 import app.videobrowser.player.transfer.core.TransferMath
 import kotlinx.serialization.json.JsonObject
@@ -92,9 +91,9 @@ class BackupPlan(
  *
  * **Filler (§3.5, the owner's decision):** from the first plan on there are always
  * [fillerSegments] segments (20 GiB) here. What the phone hasn't sent is made on this PC: AES-CTR
- * under a random key that is thrown away, with the clear headers a segment of the phone's shows
- * laid over it ([fakeHeads]). Each segment from the phone takes the place of one of
- * filler, and one that goes is replaced, so the folder's size is the same until private video
+ * under a random key that is thrown away. A segment of the phone's is masked as a whole
+ * ([PackMath.mask]), so without the phone's key both are just random bytes. Each segment from the
+ * phone takes the place of one of filler, and one that goes is replaced, so the folder's size is the same until private video
  * passes 20 GiB. Every segment has the same fixed file times, so those don't tell them apart.
  *
  * **Retention** ([gc]): the newest `keep` sets, the chains they need, the last committed chain,
@@ -128,6 +127,12 @@ class BackupStore(
     private val openSets = LinkedHashMap<String, OpenSet>()
     private val setChains = HashMap<String, Set<String>>()
     private val filler = LinkedHashSet<String>()
+    /**
+     * Those of [filler] that VB Desk 1.2.0 made, with made-up clear headers like the ones segments
+     * showed then. None from the phone shows any now, so these would tell which ones are filler:
+     * each is replaced ([makeFiller]).
+     */
+    private val oldFiller = HashSet<String>()
     /** Segments that were here when the index was found lost: kept until no set from before is left ([orphanSets]). */
     private val orphans = HashSet<String>()
     private val orphanSets = HashSet<String>()
@@ -299,8 +304,12 @@ class BackupStore(
 
     private fun segments(): Set<String> = names(SEG).filter { it.endsWith(".seg") }.map { it.removeSuffix(".seg") }.toSet()
 
-    /** How many segments of filler are missing (0 before backups are set up). */
-    @Synchronized fun fillerMissing(): Int = if (!setUp || closed) 0 else (fillerSegments - segments().size).coerceAtLeast(0)
+    /** How many segments of filler are to be made (0 before backups are set up): those missing, and the old ones. */
+    @Synchronized fun fillerMissing(): Int {
+        if (!setUp || closed) return 0
+        val have = segments()
+        return (fillerSegments - have.size).coerceAtLeast(0) + oldFiller.count { it in filler && it in have }
+    }
 
     /** Over the fixed amount: filler goes, never anything else. */
     @Synchronized fun trimFiller() {
@@ -331,11 +340,14 @@ class BackupStore(
     fun makeFiller(go: () -> Boolean = { true }): Boolean {
         if (fillerMissing() == 0) return false
         val id = TransferMath.hex(ByteArray(16).also(random::nextBytes))
+        // An old one goes first, so the disk never needs room for both.
+        synchronized(this) {
+            if (fillerSegments - segments().size <= 0) filler.firstOrNull { it in oldFiller }?.let { blob.delete(seg(it)); filler -= it; save() }
+        }
         // Written down as filler first, so a crash never leaves one that looks like the phone's.
         synchronized(this) { filler += id; beingMade += id; save() }
         try {
             val key = ByteArray(32).also(random::nextBytes)
-            val heads = fakeHeads()
             blob.writer(seg(id), segment).use { w ->
                 try {
                     val buf = ByteArray(1 shl 20)
@@ -344,7 +356,6 @@ class BackupStore(
                         if (!go()) { w.abort(); return false }
                         val n = minOf(buf.size.toLong(), segment - at).toInt()
                         PackMath.padding(key, at, buf, 0, n)
-                        for ((p, h) in heads) for (i in h.indices) if (p + i in at until at + n) buf[(p + i - at).toInt()] = h[i]
                         w.write(buf, 0, n)
                         at += n
                     }
@@ -357,30 +368,6 @@ class BackupStore(
             synchronized(this) { beingMade -= id; if (!closed) trimFiller() }
         }
         return fillerMissing() > 0
-    }
-
-    /**
-     * Where a made-up segment's `.vbv` files begin, with their headers. A segment from the phone is
-     * whole `.vbv` files end to end, each with 28 clear bytes at its start (`VBV1`, its id, the
-     * chunk size, its description's size); without them here, a search for those bytes would tell
-     * the two apart. Laid out as the phone packs: a night's first segment starts with a file,
-     * another goes on with one begun before, files are of the exact sizes sealing gives, and now
-     * and then the end is padding. Sizes run evenly in their logarithm from a 64th of a segment to
-     * eight of them (4 MiB to 2 GiB).
-     */
-    private fun fakeHeads(): List<Pair<Long, ByteArray>> {
-        fun plain(): Long = (segment / 64.0 * Math.pow(512.0, random.nextDouble())).toLong().coerceAtLeast(1)
-        // The rest of a file begun in the segment before, unless this one starts a night's.
-        var at = if (random.nextInt(3) == 0) 0L else (plain() * random.nextDouble()).toLong()
-        val end = if (random.nextInt(4) == 0) (segment * random.nextDouble()).toLong() else segment
-        val out = ArrayList<Pair<Long, ByteArray>>()
-        while (at < end || at == 0L) {
-            // Its description, sealed: a name, sizes and dates, perhaps some clips.
-            val meta = 110 + random.nextInt(140) + if (random.nextInt(5) == 0) random.nextInt(900) else 0
-            out += at to VaultCrypto.header(ByteArray(16).also(random::nextBytes), meta + VaultCrypto.TAG_BYTES)
-            at += VaultCrypto.sealedSize(plain(), meta)
-        }
-        return out
     }
 
     /** Every segment has the same times, so they don't tell when private video was added or what is filler. */
@@ -450,6 +437,8 @@ class BackupStore(
         val all = sets()
         for (s in all) openSets -= s.setId
         all.firstOrNull()?.let { if (blob.exists(next(it.recordsId))) promote(it.recordsId) }
+        // One that landed just before a crash still has the time it came.
+        for (id in segments()) plainTimes(seg(id))
         val waiting = openSets.values.map { "next-${it.set.recordsId}.json" }.toSet()
         for (n in names(RECORDS)) if (n.startsWith("next-") && n.removeSuffix(BlobStore.PART) !in waiting) Files.deleteIfExists(blob.path(RECORDS).resolve(n))
     }
@@ -475,6 +464,7 @@ class BackupStore(
         }
         o.obj("sets")?.let { m -> for (k in m.keys) setChains[k] = m.strings(k).toSet() }
         filler += o.strings("filler")
+        oldFiller += if (o.int("fv") == FILLER_FORMAT) o.strings("oldFiller") else o.strings("filler")
         orphans += o.strings("orphans")
         orphanSets += o.strings("orphanSets")
         hold = o.bool("hold")
@@ -491,12 +481,13 @@ class BackupStore(
     }
 
     private fun save() {
+        oldFiller.retainAll(filler)
         val o = J.obj(
             "v" to 1, "last" to lastChain.orEmpty(), "hold" to hold,
             "chains" to chains.values.map { J.obj("id" to it.id, "segs" to it.segs, "touched" to it.touched, "state" to it.state.name) },
             "open" to openSets.values.map { J.obj("set" to setJson(it.set), "at" to it.at, "chains" to it.chains.toList(), "asked" to it.asked) },
             "sets" to JsonObject(setChains.mapValues { (_, v) -> J.obj("x" to v.toList())["x"]!! }),
-            "filler" to filler.toList(), "orphans" to orphans.toList(), "orphanSets" to orphanSets.toList(),
+            "filler" to filler.toList(), "fv" to FILLER_FORMAT, "oldFiller" to oldFiller.toList(), "orphans" to orphans.toList(), "orphanSets" to orphanSets.toList(),
         ).toString().toByteArray(Charsets.UTF_8)
         // Padded with spaces to 1 MiB × 2ⁿ, so its size doesn't count the segments.
         var size = INDEX_BUCKET
@@ -554,6 +545,8 @@ class BackupStore(
         /** 20 GiB of 256 MiB segments, always (ROADMAP-5 §3.5). */
         const val FILLER_SEGMENTS = 80
         const val KEEP = 7
+        /** How filler looks: 2 is random bytes and nothing else; before, it had made-up headers. */
+        private const val FILLER_FORMAT = 2
         /** What was never committed goes after 48 h without a plan that names it. */
         const val REAP_MS = 48L * 3_600_000
         const val OFFLOAD = "offload"
