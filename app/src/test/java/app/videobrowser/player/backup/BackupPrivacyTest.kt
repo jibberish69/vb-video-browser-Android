@@ -3,9 +3,11 @@ package app.videobrowser.player.backup
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.data.DecoyMemory
+import app.videobrowser.player.data.DerivedKey
 import app.videobrowser.player.data.LockCause
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.jobs.UserTransferJob
 import app.videobrowser.player.pcvault.DecoyKeyBox
@@ -172,6 +174,82 @@ class BackupPrivacyTest {
         assertEquals(was, restored(r, pc.sets[0]))
     }
 
+    /* ---------- a copy on the PC is never let go before another takes its place ---------- */
+
+    /**
+     * Two videos are backed up. [change] gives the phone a reason to send their bytes again; that
+     * window ends after the new layout is saved and before any of it is sent. Then `a.mp4` can't be
+     * read (its card is out) for so long that every backup from before is gone from the PC.
+     */
+    private fun cutOff(size: Int, change: (BackupRig, BackupPc, List<VideoRef>) -> Unit) = phone { r, pc ->
+        BackupStatus.setKeep(app, 3); pc.keeps = 3
+        val vs = listOf(BackupRig.video(app, "a.mp4", size), BackupRig.video(app, "b.mp4", size + 1))
+        val was = sha(BackupRig.file(vs[0]).readBytes())
+        BackupRig.include(app)
+        night(r, pc); night(r, pc)
+        change(r, pc, vs)
+        pc.before = { _, _ -> false }
+        r.wall += BackupStatus.NIGHT_MS
+        val laid = pc.plans.size
+        r.hub.backUp(true, chain = true, urgent = false) { pc.plans.size > laid + 1 && r.index.unverified().isNotEmpty() }; pc.settle()
+        assertTrue("it was cut off with segments still to send", r.index.unverified().isNotEmpty())
+        val f = BackupRig.file(vs[0]); val away = java.io.File(f.parentFile, "away"); assertTrue(f.renameTo(away))
+        pc.before = { _, _ -> true }
+        repeat(10) { night(r, pc); assertTrue("night $it", named(vs[0]) in r.index.committed!!.files) }
+        assertEquals("from the PC's newest backup, when no older one is left", was, restored(r, pc.sets[0])["a.mp4"])
+        assertTrue(pc.problems.joinToString(), pc.problems.isEmpty())
+    }
+    private fun named(v: VideoRef) = DerivedKey.name(app, v.key)
+
+    @Test fun aCopyStaysWhenMaskingItIsCutOffAndTheVideoCantBeReadAfter() = cutOff(3_000_000) { r, pc, _ -> as4220(r, pc) }
+
+    @Test fun aCopyStaysWhenMergingItsSegmentIsCutOff() = cutOff(200_000) { _, _, _ -> BackupRig.video(app, "c.mp4", 150_000) }
+
+    @Test fun aCopyStaysWhenAVideoBesideItWasDeleted() = cutOff(200_000) { _, _, vs -> BackupRig.file(vs[1]).delete(); Store.forget(listOf(vs[1])) }
+
+    @Test fun aCopyStaysWhenItMustBeSentUnderAnotherId() = cutOff(3_000_000) { r, _, _ ->
+        // What it was sealed with is lost: it can't be sealed again under its id.
+        r.index.files.values.forEach { BackupKeys.dropMeta(app, TransferMath.unhex(it.id)!!) }
+    }
+
+    @Test fun onANearlyFullPcNewVideosGoFirstAndMaskingGoesOnAsRoomAllows() = phone { r, pc ->
+        BackupStatus.setKeep(app, 3); pc.keeps = 3
+        val vs = (0 until 5).map { BackupRig.video(app, "v$it.mp4", 3_000_000 + it) }.toMutableList()
+        BackupRig.include(app)
+        night(r, pc); night(r, pc)
+        as4220(r, pc)
+        val clear = r.index.committed!!.chain.segs
+        pc.room = clear.size + 2
+        val new = BackupRig.video(app, "new.mp4", 50_000); vs += new
+        night(r, pc)
+        assertTrue("the new one is there after its first night", named(new) in r.index.committed!!.files)
+        assertNull("all is backed up: nothing to complain of", PrivateState.read(app) { it.failure })
+        // Room comes back as old backups go, and with it the rest.
+        var n = 0
+        while (r.index.committed!!.chain.segs.any { it in clear }) { assertTrue("it gets there", ++n < 12); night(r, pc) }
+        repeat(4) { night(r, pc) }
+        assertEquals(0 to emptyList<Int>(), SegmentSpy.estimate(r.index.committed!!.chain.segs.map(pc.disk::getValue)))
+        val was = vs.associate { it.name to sha(BackupRig.file(it).readBytes()) }
+        assertEquals(was, restored(r, pc.sets[0]))
+    }
+
+    @Test fun aNewVideoDoesntWaitBehindMaskingThatWasCutOff() = phone { r, pc ->
+        repeat(3) { BackupRig.video(app, "v$it.mp4", 3_000_000 + it) }
+        BackupRig.include(app)
+        night(r, pc); as4220(r, pc)
+        pc.room = r.index.committed!!.chain.segs.size + 1
+        pc.before = { _, _ -> false }
+        r.wall += BackupStatus.NIGHT_MS
+        val laid = pc.plans.size
+        r.hub.backUp(true, chain = true, urgent = false) { pc.plans.size > laid + 1 }; pc.settle()
+        assertTrue(r.index.unverified().isNotEmpty())
+        pc.before = { _, _ -> true }
+        val new = BackupRig.video(app, "new.mp4", 50_000)
+        night(r, pc)
+        assertTrue(named(new) in r.index.committed!!.files)
+        assertEquals(4, r.index.committed!!.files.size)
+    }
+
     /* ---------- 🎭 Back up the private area now ---------- */
 
     private fun pins() { Privacy.setPin("2468"); Privacy.setDecoyPin("1357") }
@@ -195,7 +273,9 @@ class BackupPrivacyTest {
             does(a); pc.settle()
             r.wall += 60_000
             out.add(listOf(pc.sets.size, pc.plans.size, pc.plans.count { it.has("chain") }, pc.chains.size, pc.pulled.size,
-                pc.seen.map { it.getString("type") }.groupingBy { it }.eachCount().toSortedMap().toString(), pc.sets.map { pc.disk.getValue(it.sealedId).size }))
+                pc.sets.map { pc.disk.getValue(it.sealedId).size },
+                // In the order it came: what the PC asked for and committed, and the events it got.
+                pc.log.toList(), pc.seen.map { it.getString("type") }))
         }
         out
     }

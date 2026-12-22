@@ -168,7 +168,7 @@ object PrivateBackupDialog {
             }.named("pbackup:delete"), lp(WRAP, WRAP).apply { topMargin = activity.dp(6) })
             body.addView(activity.text(
                 "Private videos are locked with the PC-vault key before they leave the phone, and go only to the PC you picked, on your home Wi-Fi. Without that key nobody can open them, so keep its backup. " +
-                    "The PC shows no names, no counts and no sizes of them; only that more than 20 GB is kept, once there is.\n\n" +
+                    "The PC shows no names, no counts and no size of any video, and its folder shows only that more than 20 GB is kept, once there is. Someone signed in to your Windows account could work out about how much there is in total.\n\n" +
                     "Turned off, the next backups leave the private area out, and what is on the PC goes as older backups make way for new ones.",
                 13f, R.color.muted), lp(MATCH, WRAP).apply { topMargin = activity.dp(12) })
             if (waiting && !BackupNow.busy(BackupNow.Ask.List)) BackupNow.ended(BackupNow.Ask.List)?.let { end ->

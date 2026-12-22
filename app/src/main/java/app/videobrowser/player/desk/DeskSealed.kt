@@ -76,7 +76,7 @@ class DeskSealed(
          * `pc_full`, `failed` (too many bad `stored`), `challenge` (a wrong answer), `changed`
          * (changed in place on the phone), `unsent`, `unreadable`, `unreachable` (an offloaded
          * file's slice didn't come from the PC: ask again later), `mismatch` (it came, and isn't
-         * what was sent). `changed` stays, with [changed], whatever comes after (a matching
+         * what was sent), `gone` (the PC lost one that was only named, not served). `changed` stays, with [changed], whatever comes after (a matching
          * `stored`, a passed challenge, another failure) until the offer is replaced.
          */
         val failure: String? = null,
@@ -200,6 +200,8 @@ class DeskSealed(
             if (store !in STORES) return call.error(400, "bad_request")
             if (!TransferMath.validId(id)) return call.notFound()
             val e = entry(call.device.id, store!!, id)
+            // Only named in the plan, as the phone can't make it now: the PC asks because it lost it.
+            if (e != null && e.offer.source == null && e.offer.kind == DeskEvents.Kind.SEALED) update(e) { it.copy(failure = "gone") }
             val src = e?.offer?.source ?: return call.notFound()
             if (src.damaged) {
                 // Its slices can't be recorded or checked: never served under this id again.

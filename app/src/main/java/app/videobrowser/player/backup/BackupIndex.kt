@@ -25,14 +25,19 @@ import javax.crypto.AEADBadTagException
  *   with where every video lay in it: that is what each set's sealed records list, so a set never
  *   points to a segment that isn't checked.
  *
- * A segment is only ever live while the phone can make every byte of it again (to send it once
- * more, or to answer a challenge). So when a video in it is deleted or changed, the whole segment
- * leaves the next chain, and the other videos' pieces that were in it are sent again in a new
- * one, under the same file ids. What was deleted leaves the PC with the backups that knew it.
+ * **A copy the PC has committed is never let go before another has taken its place.** A segment is
+ * live while anything needs it: where a video is laid now, or where the committed chain has it. So
+ * when a video must be sent again (another in its segment was deleted, it is masked now, its old id
+ * can't be used), the old segment stays in every chain until one with the new copy whole is
+ * committed, however long that takes and whether or not the video can be read meanwhile.
+ *
+ * The phone must be able to make every byte of a segment again to send it once more or to answer a
+ * challenge. One it can't ([SegRec.holed]) is only named in the plan, and the videos in it move to
+ * new ones, under the same file ids. What was deleted leaves the PC with the backups that knew it.
  *
  * VB Player 4.22.0 sent its segments unmasked ([clear]): the clear headers in them tell someone at
- * the PC how many videos there are. They stay restorable, and are sent again masked under new ids,
- * as many at a time as go in one chain ([lay]), so no video is ever without a whole copy.
+ * the PC how many videos there are. They stay restorable, and their videos move as well. New videos
+ * go first, in a chain of their own; the moves ([chores]) come when nothing else is to be sent.
  *
  * No I/O but [load] and [save]: the arithmetic is tested on its own. Guarded by itself: hold it
  * for anything that reads or changes more than one thing.
@@ -59,7 +64,7 @@ class BackupIndex {
 
     /** A segment: [at] is when the PC proved it holds it (0: not yet), [checked] when it last did again. */
     class SegRec(val used: Long, val gen: String, var live: Boolean = true, var at: Long = 0, var checked: Long = 0) {
-        /** Part of it was a video that's gone, but one in it can't be read now: it stays as it is for that one. */
+        /** The phone can't make all of it again (a video in it is gone, or moves to another), or the PC's copy is in doubt: it stays as it is until nothing needs it. */
         var holed = false
     }
 
@@ -96,25 +101,60 @@ class BackupIndex {
         return segs.filter { (id, s) -> s.live && !s.holed && id !in bad }.keys.toSet()
     }
 
-    /** The video [h] is gone, or isn't what was sealed: what it was in is sent again without it. */
+    /** The committed copy of video [h], when it is of the file it is sealed as now. */
+    private fun copy(h: String): Sent? = committed?.files?.get(h)?.takeIf { it.id == files[h]?.id }
+
+    /** What was sealed as video [h] can't be any more: it's sent again whole, under another id. Its committed copy stays until then. */
     @Synchronized
-    fun drop(h: String, readable: Set<String>) {
+    fun drop(h: String) {
         val f = files.remove(h) ?: return
         trash += f.id
-        f.pieces.map { it.segId }.distinct().forEach { breakSeg(it, readable) }
+        f.pieces.map { it.segId }.distinct().filter { segs[it]?.at == 0L }.forEach(::unsend)
+        settle()
     }
 
-    /**
-     * Segment [seg] leaves the next chain, unless a video in it can't be read now (it can't be
-     * sent again then) and the PC does have it ([force] false).
-     */
+    /** Segment [seg], not on the PC yet, won't be sent. What the committed chain has of its videos counts again; the rest is a gap. */
     @Synchronized
-    fun breakSeg(seg: String, readable: Set<String>, force: Boolean = false) {
+    fun unsend(seg: String) {
+        if (segs[seg]?.at != 0L) return
+        for ((h, f) in files) if (f.pieces.any { it.segId == seg }) { f.pieces = f.pieces.filter { it.segId != seg }; patch(h, f) }
+        settle()
+    }
+
+    /** The PC doesn't have segment [seg] any more, and the phone can't make it again: there is no copy to keep. */
+    @Synchronized
+    fun lost(seg: String) {
+        committed = committed?.let { c -> Committed(c.chain, c.files.filterValues { s -> s.pieces.none { it.segId == seg } }) }
+        for (f in files.values) f.pieces = f.pieces.filter { it.segId != seg }
+        settle()
+    }
+
+    /** Segment [seg] can't be made again, or the PC's copy didn't hold: its videos move to a new one. */
+    @Synchronized
+    fun doubt(seg: String) {
         val s = segs[seg] ?: return
-        val stuck = !force && s.at > 0 && files.any { (h, f) -> h !in readable && f.pieces.any { it.segId == seg } }
-        if (stuck) { s.holed = true; return }
-        s.live = false
-        for (f in files.values) if (f.pieces.any { it.segId == seg }) f.pieces = f.pieces.filter { it.segId != seg }
+        if (s.at == 0L) unsend(seg) else s.holed = true
+    }
+
+    /** Fills the gaps of [f] with what the committed chain has of it. */
+    private fun patch(h: String, f: FileRec) {
+        val old = copy(h) ?: return
+        val back = f.gaps().flatMap { (from, n) -> old.pieces.mapNotNull { p ->
+            val a = maxOf(from, p.fileOffset); val b = minOf(from + n, p.fileOffset + p.length)
+            if (a < b && (segs[p.segId]?.at ?: 0) > 0) p.copy(offset = p.offset + a - p.fileOffset, length = b - a, fileOffset = a) else null
+        } }
+        f.pieces = (f.pieces + back).sortedBy { it.fileOffset }
+    }
+
+    /** Puts right which segments are live, and which can't be made again. */
+    private fun settle() {
+        val laid = HashMap<String, Long>()
+        for (f in files.values) for (p in f.pieces) laid.merge(p.segId, p.length, Long::plus)
+        val old = committed?.files?.values.orEmpty().flatMapTo(HashSet()) { f -> f.pieces.map { it.segId } }
+        for ((id, s) in segs) {
+            s.live = id in laid || id in old
+            if (s.at > 0 && laid[id] != s.used) s.holed = true
+        }
     }
 
     /**
@@ -149,70 +189,76 @@ class BackupIndex {
 
     /**
      * Brings this in line with the private area now: [present] is every private video still there,
-     * [readable] those that can be read. One gone, or sealed under another key than [gen], leaves.
+     * [gen] the key now. One gone, or sealed under another key, leaves, its copy too.
      */
     @Synchronized
-    fun reconcile(present: Set<String>, readable: Set<String>, gen: String?) {
-        files.filter { (h, f) -> h !in present || f.gen != gen }.keys.toList().forEach { drop(it, readable) }
-        for ((id, s) in segs) if (s.holed && s.live) breakSeg(id, readable)
-        segs.filterValues { !it.live }.keys.forEach { id -> open?.let { if (id in it.segs) open = null } }
+    fun reconcile(present: Set<String>, gen: String?) {
+        val gone = files.filter { (h, f) -> h !in present || f.gen != gen }.keys.toSet()
+        committed = committed?.let { c -> Committed(c.chain, c.files.filter { (h, s) -> h in present && h !in gone && s.pieces.all { segs[it.segId]?.gen == gen } }) }
+        gone.forEach(::drop)
+        // Gaps with a copy on the PC: 4.22.0 left some.
+        for ((h, f) in files) if (f.missing > 0) patch(h, f)
+        settle()
+        open?.let { o -> if (o.segs.any { segs[it]?.live != true }) open = null }
         prune()
     }
 
     /** Did segment [seg] go unmasked (VB Player 4.22.0)? */
     @Synchronized
-    fun clear(seg: String): Boolean = files.values.any { f -> f.pieces.any { it.segId == seg && !it.masked } }
+    fun clear(seg: String): Boolean =
+        (files.values.map { it.pieces } + committed?.files?.values.orEmpty().map { it.pieces }).any { ps -> ps.any { it.segId == seg && !it.masked } }
 
-    /** Segments that went unmasked and are on the PC: they leave the chain, their videos with new ones, up to [most] bytes with [bytes] others. */
+    /** Unsent segments with nothing in them the PC doesn't have: moves, which wait for whatever else there is. */
     @Synchronized
-    private fun remask(bytes: Long, readable: Set<String>, most: Long): Set<String> {
-        val can = servable(readable)
-        val old = LinkedHashSet<String>()
-        var n = bytes
-        for ((id, s) in segs) {
-            if (id !in can || s.at == 0L || !clear(id)) continue
-            if (n > 0 && n + s.used > most) break
-            old += id; n += s.used
-        }
-        val moving = files.filterValues { f -> f.pieces.any { it.segId in old } }.keys.toSet()
-        old.forEach { breakSeg(it, readable) }
-        return moving
-    }
-
-    /** Live segments under half full whose videos could share: they leave the chain when that makes fewer segments, given [bytes] more to send. */
-    @Synchronized
-    private fun merge(bytes: Long, readable: Set<String>, segment: Long, most: Long): Set<String> {
-        val can = servable(readable)
-        val low = ArrayList<Pair<String, Long>>()
-        var moved = 0L
-        for ((id, s) in segs.entries.filter { it.key in can && it.value.at > 0 && PackMath.needsRepack(it.value.used, segment) }.sortedBy { it.value.used }) {
-            if (moved + s.used > most) break
-            low += id to s.used; moved += s.used
-        }
-        fun count(n: Long) = (n + segment - 1) / segment
-        if (low.isEmpty() || count(bytes + moved) >= count(bytes) + low.size) return emptySet()
-        val ids = low.map { it.first }.toSet()
-        val moving = files.filterValues { f -> f.pieces.any { it.segId in ids } }.keys.toSet()
-        ids.forEach { breakSeg(it, readable) }
-        return moving
+    fun chores(): Set<String> {
+        val first = files.filterKeys { copy(it) == null }.values.flatMapTo(HashSet()) { f -> f.pieces.map { it.segId } }
+        return unverified() - first
     }
 
     /**
+     * Takes videos out of segments they should leave, up to [most] bytes, for [lay] to lay them in
+     * new ones: those that can't be made again, those under half full when sharing makes fewer, and those that
+     * went unmasked. Only from the committed chain, which keeps every one until its new copy is committed.
+     * In the order of those segments, so on a nearly full PC the first new one to land already empties one.
+     */
+    private fun move(readable: Set<String>, segment: Long, most: Long): List<Part> {
+        val c = committed ?: return emptyList()
+        val stay = files.filterKeys { it !in readable || copy(it) == null }.values.flatMapTo(HashSet()) { f -> f.pieces.map { it.segId } }
+        val laid = LinkedHashMap<String, Long>()
+        for (f in files.values) for (p in f.pieces) laid.merge(p.segId, p.length, Long::plus)
+        val can = segs.filter { (id, s) -> s.live && s.at > 0 && id in c.chain.segs && id in laid && id !in stay }
+        val pick = LinkedHashSet<String>()
+        var n = 0L
+        fun take(id: String) { val b = laid.getValue(id); if (n == 0L || n + b <= most) { pick += id; n += b } }
+        can.filterValues { it.holed }.keys.forEach(::take)
+        val low = ArrayList<String>()
+        var more = 0L
+        for ((id, s) in can.entries.filter { !it.value.holed && PackMath.needsRepack(it.value.used, segment) }.sortedBy { it.value.used }) {
+            if (n + more + s.used > most) break
+            low += id; more += s.used
+        }
+        fun count(x: Long) = (x + segment - 1) / segment
+        if (low.isNotEmpty() && count(n + more) < count(n) + low.size) { pick += low; n += more }
+        can.keys.filter { it !in pick && clear(it) }.forEach(::take)
+        val from = files.values.flatMap { f -> f.pieces.map { f to it } }.groupBy { it.second.segId }
+        val out = pick.flatMap { id -> from.getValue(id).sortedBy { it.second.offset }.map { (f, p) -> Part(f, p.fileOffset, p.length) } }
+        for (f in files.values) f.pieces = f.pieces.filter { it.segId !in pick }
+        return out
+    }
+
+    /** [length] bytes of a sealed file from [from], to be laid. */
+    private class Part(val f: FileRec, val from: Long, val length: Long)
+
+    /**
      * The next segments: the gaps of [todo] (hashes of videos in [files], readable) laid end to end
-     * in new ones, those of nearly empty segments with them when that saves some, and those of segments that went
-     * unmasked, as far as [most] goes. Nothing when all is there.
+     * in new ones. With nothing to do, videos that should be elsewhere are ([move]), as far as [most] goes.
      */
     @Synchronized
     fun lay(todo: List<String>, readable: Set<String>, gen: String, segment: Long, most: Long, newId: () -> String): Set<String> {
-        val low = merge(todo.sumOf { files.getValue(it).missing }, readable, segment, most)
-        val moving = low + remask((todo.toSet() + low).sumOf { files.getValue(it).missing }, readable, most)
-        class Part(val f: FileRec, val from: Long)
         val parts = LinkedHashMap<String, Part>()
         val items = ArrayList<PackMath.Item>()
-        for (h in LinkedHashSet(todo) + moving) {
-            val f = files.getValue(h)
-            for ((from, n) in f.gaps()) { val id = newId(); parts[id] = Part(f, from); items += PackMath.Item(id, n) }
-        }
+        val all = if (todo.isEmpty()) move(readable, segment, most) else todo.distinct().map(files::getValue).flatMap { f -> f.gaps().map { (from, n) -> Part(f, from, n) } }
+        for (part in all) { val id = newId(); parts[id] = part; items += PackMath.Item(id, part.length) }
         if (items.isEmpty()) return emptySet()
         val p = PackMath.pack(items, newId, segment)
         for (s in p.segments) segs[s.segId] = SegRec(s.used, gen)
@@ -220,6 +266,7 @@ class BackupIndex {
             val part = parts.getValue(id)
             part.f.pieces = (part.f.pieces + ps.map { it.copy(fileOffset = it.fileOffset + part.from) }).sortedBy { it.fileOffset }
         }
+        settle()
         return p.segments.mapTo(LinkedHashSet()) { it.segId }
     }
 
@@ -244,12 +291,16 @@ class BackupIndex {
         if (o.id != id || o.segs.any { segs[it]?.at == 0L || segs[it] == null }) return false
         val whole = LinkedHashMap<String, Sent>()
         for ((h, f) in files) if (f.pieces.isNotEmpty() && f.gaps().isEmpty()) {
-            val s = sha(f) ?: committed?.files?.get(h)?.takeIf { it.id == f.id }?.sha ?: continue
+            if (f.pieces.any { it.segId !in o.segs }) continue
+            val s = sha(f) ?: copy(h)?.sha ?: continue
             whole[h] = Sent(f.id, f.size, f.sealed, s, f.pieces)
         }
+        // One whose new copy isn't whole yet keeps the old one, which is in this chain too.
+        committed?.files?.forEach { (h, s) -> if (h !in whole && s.pieces.all { it.segId in o.segs }) whole[h] = s }
         committed = Committed(o, whole)
         chains[o.id] = o.segs
         open = null
+        settle()
         prune()
         return true
     }
@@ -283,7 +334,7 @@ class BackupIndex {
 
     /** How many sealed bytes of private video are proved to be on the PC, and how many there are in [files]. */
     @Synchronized
-    fun sentBytes(): Long = files.values.sumOf { f -> f.pieces.filter { (segs[it.segId]?.at ?: 0) > 0 }.sumOf { it.length } }
+    fun sentBytes(): Long = files.entries.sumOf { (h, f) -> if (copy(h) != null) f.sealed else f.pieces.filter { (segs[it.segId]?.at ?: 0) > 0 }.sumOf { it.length } }
 
     /** Every vault key ([app.videobrowser.player.pcvault.VaultKey.generation]) some segment on the PC needs. */
     @Synchronized fun generations(): Set<String> = segs.values.mapTo(HashSet()) { it.gen }

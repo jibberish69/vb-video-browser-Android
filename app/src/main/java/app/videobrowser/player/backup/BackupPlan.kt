@@ -39,7 +39,8 @@ class BackupPlan(
 
     /** The chain: every segment of it, and which of them the PC proved to hold already. */
     class Chain(val chainId: String, val segments: List<Segment>)
-    class Segment(val segId: String, val reuse: Boolean)
+    /** [masked]: nothing in it shows without the vault key; false for those 4.22.0 sent. */
+    class Segment(val segId: String, val reuse: Boolean, val masked: Boolean = true)
 
     @Volatile var publicDone = false
     @Volatile var chainDone = chain == null
@@ -57,12 +58,14 @@ class BackupPlan(
     fun json(): JSONObject {
         val s = lastSet()
         return JSONObject().put("setId", setId).put("created", created).put("keep", keep)
+            // This phone masks what it sends (4.22.0 didn't, and says nothing): the PC's filler goes by it (§3.5).
+            .put("masks", true)
             .put("records", JSONObject().put("fileId", s.recordsId).put("size", s.recordsSize).put("sha256", s.recordsSha))
             .put("sealedRecords", JSONObject().put("fileId", s.sealedId).put("size", s.sealedSize))
             .apply {
                 chain?.let { c ->
                     put("chain", JSONObject().put("chainId", c.chainId).put("segments", JSONArray().apply {
-                        c.segments.forEach { put(JSONObject().put("segId", it.segId).put("reuse", it.reuse)) }
+                        c.segments.forEach { put(JSONObject().put("segId", it.segId).put("reuse", it.reuse).put("masked", it.masked)) }
                     }))
                 }
             }

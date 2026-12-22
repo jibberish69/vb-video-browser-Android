@@ -148,7 +148,25 @@ class BackupRoutesTest {
         assertEquals("more to do", BackupHub.End.STOPPED, night())
         assertEquals(BackupHub.End.DONE, night(public = false))
         assertTrue(s !in r.index.committed!!.chain.segs)
-        assertEquals(2, pc.chains.size)
+        assertEquals("beside the new one until that is committed, then without it", listOf(true, true, false), pc.chains.map { s in it.second })
+    }
+
+    @Test fun aSegmentThePcLostThatCantBeMadeAgainDoesntHoldUpTheRest() {
+        val a = BackupRig.video(ctx, "a.mp4", 1000); val b = BackupRig.video(ctx, "b.mp4", 2000); BackupRig.include(ctx)
+        val pc = honest()
+        night()
+        // a is deleted, b's card is out, and the PC loses the segment with both.
+        BackupRig.file(a).delete(); app.videobrowser.player.data.Store.forget(listOf(a))
+        val f = BackupRig.file(b); val away = java.io.File(f.parentFile, "away"); assertTrue(f.renameTo(away))
+        pc.disk.remove(pc.chains[0].second.single())
+        val c = BackupRig.video(ctx, "c.mp4", 3000)
+        r.wall += BackupStatus.NIGHT_MS
+        assertEquals(BackupHub.End.DONE, night())
+        assertEquals(setOf(app.videobrowser.player.data.DerivedKey.name(ctx, c.key)), r.index.committed!!.files.keys)
+        assertTrue(away.renameTo(f))
+        r.wall += BackupStatus.NIGHT_MS
+        assertEquals(BackupHub.End.DONE, night())
+        assertEquals(2, r.index.committed!!.files.size)
     }
 
     @Test fun aPcThatStoresBadBytesNeverPasses() {

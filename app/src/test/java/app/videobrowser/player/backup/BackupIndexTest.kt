@@ -86,8 +86,10 @@ class BackupIndexTest {
         assertTrue(lay(readable = setOf("a")).isEmpty())
         assertTrue(ix.segs.getValue(s).live)
         assertEquals("once it can", 1, lay().size)
-        assertFalse(ix.segs[s]?.live ?: false)
         whole()
+        assertTrue("until the new one is committed", s in ix.chain(ids)!!.segs)
+        commit()
+        assertFalse("then it goes", s in ix.chain(ids)!!.segs)
     }
 
     @Test fun aDeletedVideoTakesItsSegmentsAndTheOthersInThemAreSentAgain() {
@@ -95,13 +97,14 @@ class BackupIndexTest {
         lay("a", "b", "c"); commit()
         val old = ix.segs.keys.toSet()
         val bId = ix.files.getValue("b").id
-        ix.reconcile(setOf("b", "c"), setOf("b", "c"), "g")
-        assertTrue("its segment's other video has a gap now", ix.files.getValue("b").missing > 0)
-        assertEquals("under the same id", bId, ix.files.getValue("b").id)
-        assertEquals("the last committed chain keeps what it lists", old, ix.segs.keys)
-        lay(*ix.files.filterValues { it.missing > 0 }.keys.toTypedArray())
+        ix.reconcile(setOf("b", "c"), "g")
+        assertEquals("the others keep their copy meanwhile", old, ix.segs.filterValues { it.live }.keys)
+        assertTrue("which can't be made again", old.first() !in ix.servable(present))
+        lay()
         whole()
-        commit()
+        assertEquals("under the same id", bId, ix.files.getValue("b").id)
+        assertTrue("still there until the new one is committed", ix.chain(ids)!!.segs.containsAll(old))
+        commit(); commit()
         assertTrue("no set needs the old segment: it's forgotten", ix.segs.values.all { it.live })
         assertEquals(setOf("b", "c"), ix.committed!!.files.keys)
     }
@@ -111,7 +114,7 @@ class BackupIndexTest {
         val c1 = commit()
         fun set(id: String) = BackupIndex.LastSet(id, 1, ids(), 1, "s", ids(), 1)
         ix.addSet(set("s1"), 2)
-        ix.reconcile(emptySet(), emptySet(), "g")
+        ix.reconcile(emptySet(), "g")
         assertEquals("nothing private any more: an empty chain says so", emptySet<String>(), ix.chain(ids)!!.segs)
         val c2 = commit()
         assertEquals(setOf(c1, c2), ix.chains.keys)
@@ -126,14 +129,20 @@ class BackupIndexTest {
     @Test fun thePcsOwnListEndsWhatItNoLongerKeeps() {
         add("a", 400_000); lay("a"); commit()
         ix.addSet(BackupIndex.LastSet("s1", 1, ids(), 1, "s", ids(), 1), 7)
-        ix.reconcile(emptySet(), emptySet(), null); commit()
+        ix.reconcile(emptySet(), null); commit()
         assertEquals(setOf("g"), ix.generations())
         ix.kept(emptySet())
         assertTrue(ix.generations().isEmpty())
     }
 
     @Test fun nearlyEmptySegmentsShareOneWhenThatSavesSome() {
-        for (h in listOf("a", "b", "c")) { add(h, 200_000); lay(h); if (ix.chain(ids) != null) commit() }
+        for (h in listOf("a", "b", "c")) {
+            add(h, 200_000)
+            assertEquals("a new one goes alone", 1, lay(h).size)
+            assertEquals(setOf(h), ix.files.filterValues { f -> f.pieces.any { ix.segs.getValue(it.segId).at == 0L } }.keys)
+            commit()
+            while (lay().isNotEmpty() || ix.chain(ids) != null) commit()
+        }
         // Each night's small video joined the last ones: never one segment a video.
         assertEquals(1, ix.segs.values.count { it.live })
         whole()
@@ -145,19 +154,55 @@ class BackupIndexTest {
     @Test fun aVideoThatCantBeReadKeepsItsCopy() {
         add("a", 300_000); add("b", 300_000); lay("a", "b"); commit()
         // b's card is out, and a is deleted: the segment holding both can't be made again, so it stays.
-        ix.reconcile(setOf("b"), emptySet(), "g")
+        ix.reconcile(setOf("b"), "g")
         assertEquals(1, ix.segs.values.count { it.live })
         assertTrue(ix.servable(emptySet()).isEmpty())
         assertNull(ix.chain(ids))
-        // It's back: now the segment can go, and b is sent again in a new one.
-        ix.reconcile(setOf("b"), setOf("b"), "g")
+        // It's back: b is sent again in a new one, and then the segment can go.
+        ix.reconcile(setOf("b"), "g")
+        val old = ix.segs.keys.single()
+        lay(); whole(); commit(); commit()
+        assertFalse(old in ix.segs)
+    }
+
+    /** Whatever happens to a move that isn't committed yet, every committed video keeps a whole copy in the next chain. */
+    @Test fun aMoveThatFailsPutsThingsBackAndACopyIsNeverLetGoFirst() {
+        fun copies() { val live = ix.segs.filterValues { it.live }.keys; for (f in ix.committed!!.files.values) assertTrue(f.pieces.all { it.segId in live } && f.pieces.sumOf { it.length } == f.sealed) }
+        add("a", 1_500_000); add("b", 900_000); lay("a", "b"); commit(); unmasked()
+        val old = ix.segs.keys.toSet()
+        val new = lay()
+        assertEquals(new, ix.chores())
+        copies()
+        // One lands, the others never do, and a can't be read any more.
+        ix.verified(new.first(), 6)
+        (new - new.first()).forEach(ix::unsend)
+        copies(); whole0()
+        val a = ix.files.getValue("a").pieces
+        ix.lay(emptyList(), setOf("b"), "g", seg, 8 * seg, ids)
+        assertEquals("nothing it can't read is moved", a, ix.files.getValue("a").pieces)
+        commit(); copies()
+        assertEquals(setOf("a", "b"), ix.committed!!.files.keys)
+        // It can again: it ends as it would have.
+        while (lay().isNotEmpty() || ix.chain(ids) != null) { copies(); commit(); copies() }
+        whole()
+        assertTrue(ix.segs.filterValues { it.live }.keys.none { it in old || ix.clear(it) })
+    }
+    private fun whole0() { for (f in ix.files.values) { assertTrue(f.gaps().isEmpty()); assertEquals(f.sealed, f.pieces.sumOf { it.length }) } }
+
+    @Test fun aSegmentThePcLostIsNoCopyAndItsVideosAreSentAgainFirst() {
+        add("a", 400_000); add("b", 300_000); lay("a", "b"); commit()
+        ix.reconcile(setOf("b"), "g")
+        ix.lost(ix.segs.keys.single())
         assertTrue(ix.files.getValue("b").missing > 0)
-        lay("b"); whole()
+        assertTrue(ix.committed!!.files.isEmpty())
+        val new = lay("b")
+        assertTrue(ix.chores().isEmpty()); assertEquals(new, ix.chain(ids)!!.segs)
+        commit(); whole()
     }
 
     @Test fun anotherKeyStartsOver() {
         add("a", 300_000); lay("a"); commit()
-        ix.reconcile(setOf("a"), setOf("a"), "other")
+        ix.reconcile(setOf("a"), "other")
         assertTrue(ix.files.isEmpty())
         assertEquals("the old one is still needed for what is on the PC", setOf("g"), ix.generations())
     }
@@ -165,7 +210,7 @@ class BackupIndexTest {
     @Test fun aChangedSetOfSegmentsIsAnotherChain() {
         add("a", 300_000); lay("a")
         val c = ix.chain(ids)!!
-        ix.breakSeg(c.segs.single(), present, force = true); ix.prune()
+        ix.unsend(c.segs.single()); ix.prune()
         lay("a")
         assertNotEquals(c.id, ix.chain(ids)!!.id)
     }

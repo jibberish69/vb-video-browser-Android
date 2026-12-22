@@ -944,6 +944,15 @@ changeable in VB Desk):
   anyone without `K`. Filler segments are replaced by real segments as private video is
   added, so the disk shows a constant 20 GiB until private video passes that; only above 20 GiB
   does the rounded total grow. Filler is never re-packed or verified more often than real segments.
+  While segments from VB Player 4.22.0 may be left, some or all filler has invented headers like
+  theirs (§3.9, 13).
+- **Limit: filler hides nothing from someone in the owner's signed-in Windows session.** VB Desk must
+  know which segments are filler, and keeps that list and each chain's segments in
+  `backup\index.bin.dpapi`. DPAPI opens it for any program run as that Windows user. Such a person
+  can tell filler from real segments, and so get the total of private video in steps of 256 MiB,
+  below 20 GiB too, and that there is a private area. They still get no names, no count and no size
+  of any one video. Filler protects against someone with the disk, or another Windows account,
+  without that session. A Windows password and locking the PC are what protects the total.
 - Backups never need the PIN and never open a scope. They never read `Privacy.unlocked` or
   `Privacy.decoy`.
 - **Decoy parity on the phone:** the Settings status line, the notification, Back up now and every
@@ -1010,8 +1019,18 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
    last committed set again.
 3. **The chain is committed in batches of about 8 segments (2 GiB),** so a large area never waits
    past the PC's 48 h clean-up.
-4. **A segment holding a deleted or changed video is replaced at once,** not when it falls below
-   50 % live.
+4. **A segment holding a deleted or changed video is replaced as soon as nothing new is to be sent,**
+   not when it falls below 50 % live. **A committed copy is never let go before another has taken its
+   place:** a segment stays in every chain while the last committed chain has a video in it that is
+   still on the phone's list, until a chain with that video's new copy whole is committed. It doesn't
+   matter how often sending is cut off, or whether the video can be read meanwhile (card out, file
+   moved). A segment the phone can't make again is only named, never sent or challenged; if the PC has
+   lost one, its videos count as not backed up and are sent again.
+   **Order:** videos the PC doesn't have go first, in chains of their own. Only when there are none do
+   videos move to other segments: out of those with a deleted video, those under half full when
+   that makes fewer, and those 4.22.0 sent unmasked. If the PC is full during a move, what landed is
+   committed, the rest is taken back, one segment is tried alone, and then the night ends as done, as
+   every video is on the PC. A new video that arrives during a move goes before what is left of it.
 5. **A video sent tonight can be restored from the next set on.** "Back up the private area now"
    ends with a public set for that reason, and the dialog says so.
 6. **Turning private backups off commits an empty chain.** "Delete the private backups" (REAL only)
@@ -1019,7 +1038,9 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
 7. **`/v1/backup/inventory` has a 64 KiB body cap,** as it lists up to 30 sets.
 8. **No plain `backup\chains\<id>.json` on the PC.** It would show which segments are filler.
    Chains, the filler list and which chain each set needs are in `backup\index.bin.dpapi`: sealed,
-   padded to 1 MiB × 2ⁿ, there from the first plan. Set files say nothing about chains.
+   padded to 1 MiB × 2ⁿ, there from the first plan. Set files say nothing about chains. The seal keeps
+   out other Windows accounts and whoever has only the disk, not someone in the owner's signed-in
+   session: they can read which segments are filler, and so the total in 256 MiB steps (§3.5).
 9. **Set files are named `set-<setId>.json`,** as an id may start with `-`.
 10. **Every segment has the same fixed file times,** so dates don't tell filler from real ones.
 11. **After the owner deletes the newest set, the inventory leaves out `records`** for the one that is
@@ -1031,16 +1052,25 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
     sizes; VB Desk 1.2.0 made filler with invented headers to match.
     - *In the records:* a piece is `[segId, offset, length, fileOffset, 1]`. Without the fifth number
       its segment went unmasked, and it is restored as it is.
-    - *Already on the PC:* unmasked segments are sent again under new ids, masked, some with each
-      batch, so every committed chain has a whole copy of every video. Sets from before still need the
+    - *Already on the PC:* unmasked segments are sent again under new ids, masked, some at a time, when
+      nothing new is waiting (4), so every committed chain has a whole copy of every video. Sets from before still need the
       old ones and still restore; the PC deletes those segments when the last such set goes. Deleting
       the older backups in VB Desk gets rid of them sooner.
     - *Half sent:* a segment 4.22.0 began is never finished under its id, as that would put both
       kinds in one file and show what the mask hides. Its videos go into new segments.
-    - *VB Desk:* `fakeHeads()` is gone. Filler with invented headers would now stand out, so it is
-      replaced one by one (`fv` and `oldFiller` in the index).
-    - **Update both apps.** A new phone with VB Desk 1.2.0 works, but that filler still shows headers
-      and real segments don't. 4.22.0 can't bring back private videos from a backup a newer version
+    - *VB Desk's filler* goes by what may be in the folder. The plan says `"masks":true` when the phone
+      masks (in every plan, private area or not) and `"masked"` for each segment. 4.22.0 says neither.
+      With a phone that doesn't mask, all filler keeps invented headers (`fakeHeads()`), so its
+      segments don't stand out. Once the phone masks, a random number of segments between a quarter and
+      three quarters of the filler, kept in the index, shows headers and the rest don't, so neither
+      kind is only the phone's. A segment from the phone takes the place of filler of its own look, as
+      far as there is any. Headers go for good when every kept set was made after the phone began to
+      mask, not counting the first such set, and no unmasked segment is left. That night is the same
+      with an empty private area. (`heads`, `masks`, `masked`, `maskedSets` and `mix` in the index.)
+    - **Update both apps.** New VB Desk with 4.22.0: as before, headers show on filler and segments
+      alike. New phone with VB Desk 1.2.0: backups work, but all its filler shows headers and masked
+      segments don't, so the segments (not the videos) can be counted until VB Desk is updated.
+      4.22.0 can't bring back private videos from a backup a newer version
       made: each fails its check, nothing of it is kept, and 4.22.0 wrongly calls the PC's copy
       damaged. The backup is fine: a phone with a newer version restores it.
     - *Space:* until the sets from before go, the PC may hold both copies of the private videos.
@@ -1052,7 +1082,8 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
     Its failures show in the decoy session only, as the real area's show only there.
 
 **What the PC can still learn:** the times of backups and of traffic, and how much is sent; the
-rounded total once it passes 20 GiB; and, by comparing the folder over time, that segments were
+rounded total once it passes 20 GiB (someone in the owner's signed-in Windows session can work it
+out below that too, from `index.bin.dpapi`, §3.5); and, by comparing the folder over time, that segments were
 replaced, so that something private changed and about how much, in steps of 256 MiB. A real area with
 videos whose very first backup is Back up now makes two sets, not one. Until the last set from 4.22.0
 is gone, its segments still show their headers.
@@ -2571,7 +2602,7 @@ behind `FrameSource` (§5.2) and nothing here uses NSD.
 | **Frame-exact stepping on VB Desk** | libVLC 3 steps forward by one frame but not back; its `setTime` has no precise mode; a back-seek over the loopback proxy re-buffers a 4K stream from its key frame, seconds per press; 4× shuttle of a 100 Mbps file is more than the phone's Wi-Fi gives. | A ring of recent decoded frames makes back-steps instant within it, and I/O use the shown frame's time (§4.7); beyond the ring, a seek; L capped at 2× for heavy files. The phone's own tools can refine a clip. |
 | **Playing a video kept only on the PC** | It needs the PC on, VB Desk running and the phone's server up. | Said on the badge; `DeskService` started for playback; "Bring back to the phone" before travelling. |
 | **Access timing of private videos kept on the PC** | The store PC sees when sealed data is read and roughly how fast, even with no scope. | Whole-file sequential fetches whatever the seeks, and cover fetches of other segments (§13.3); never shown or logged by VB Desk. What remains is that sealed data is being read. |
-| **What a PC's disk shows** | Even with segments and padded records, someone at the PC can see the **rounded total** of private video (in 256 MiB steps) and when it grows, and that private backups or private offload are on at all, even if they only know the decoy PIN. | Counts and sizes per video are hidden (segments are masked, §1.5.2, §3.5); VB Desk shows nothing sealed in its UI; BitLocker recommended. **Owner's decision (§16, Q1): a fixed 20 GiB of filler segments from the day backups are set up** (§3.5), so the total shows nothing below 20 GiB. |
+| **What a PC's disk shows** | Even with segments and padded records, someone at the PC can see the **rounded total** of private video (in 256 MiB steps) and when it grows, and that private backups or private offload are on at all, even if they only know the decoy PIN. | Counts and sizes per video are hidden (segments are masked, §1.5.2, §3.5); VB Desk shows nothing sealed in its UI; BitLocker recommended. **Owner's decision (§16, Q1): a fixed 20 GiB of filler segments from the day backups are set up** (§3.5), so the disk shows nothing of the total below 20 GiB. Someone in the owner's signed-in Windows session can still work it out (§3.5). |
 | **Cloud-synced folders on the PC** | A store folder inside OneDrive, Dropbox, Google Drive or iCloud would send sealed private files off the LAN; a folder can start syncing later. | Refused at pick time and at every start and window, best effort (§1.7, §3.4). A sync tool VB Desk doesn't know can't be detected: the setup text says to pick a plain local folder. |
 | **The phone's address changes** | DHCP gives the phone a new address; VB Desk only knew the old one. | The home-network sweep of the /24 with the pinned TLS check (§1.7); a DHCP reservation is suggested. Larger home networks fall back to the last address. |
 | **A gallery file made to attack ffmpeg** | A "video" that is really a playlist could make ffmpeg read local files or fetch URLs; a local proxy could see private plaintext. | Forced input formats, a format whitelist, no `file` protocol, a cleaned environment (§1.8). ffmpeg itself parsing a hostile MP4 is still ffmpeg's attack surface; the pinned build is updated through VB Desk updates. |
