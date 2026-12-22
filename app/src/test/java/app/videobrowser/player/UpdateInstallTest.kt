@@ -292,6 +292,68 @@ class UpdateInstallTest {
         assertFalse(UpdateActivity.open)
     }
 
+    /** Android ended the app to replace it, then made the screen anew in the new version. */
+    private fun madeAnewUpdated(): ActivityController<UpdateActivity> {
+        val f = apk()
+        state.started(now, 5)
+        setVersion(now + 1)
+        val c = Robolectric.buildActivity(UpdateActivity::class.java)
+        c.create(Bundle().apply { putString("copy", f.name) }).start().resume().visible()
+        // Long enough for a check of the copy, were one started, to answer.
+        Thread.sleep(300)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("the installed copy is gone", f.exists())
+        return c
+    }
+
+    private fun Activity.saysUpdated() {
+        assertNotNull(root().words(), root().findNamed("update:done"))
+        assertNull(root().words(), root().findNamed("update:problem"))
+        assertNull(root().findNamed("update:pick"))
+        assertTrue(root().words(), root().words().contains("already running"))
+    }
+
+    @Test fun theScreenMadeAnewAfterTheUpdateSaysItWentThroughAndReminds() {
+        val c = madeAnewUpdated()
+        c.get().saysUpdated()
+        val d = org.robolectric.shadows.ShadowDialog.getLatestDialog() as AlertDialog
+        assertTrue(d.isShowing)
+        assertEquals(AfterUpdate.TEXT, d.findViewById<TextView>(android.R.id.message)!!.text.toString())
+        d.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(state.record)
+        // Turned sideways once answered: still done, not reminded again.
+        c.recreate()
+        shadowOf(Looper.getMainLooper()).idle()
+        c.get().saysUpdated()
+        assertFalse((org.robolectric.shadows.ShadowDialog.getLatestDialog() as AlertDialog).isShowing)
+        c.get().finish(); c.pause().stop().destroy()
+    }
+
+    @Test fun theScreenMadeAnewAfterTheUpdateOnOtherPhonesOnlySaysSo() {
+        ShadowBuild.setManufacturer("Google")
+        org.robolectric.shadows.ShadowDialog.reset()
+        val c = madeAnewUpdated()
+        c.get().saysUpdated()
+        assertNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+        assertNull("nothing left to remind of", state.record)
+        c.get().finish(); c.pause().stop().destroy()
+    }
+
+    @Test fun comingBackBeforeAndroidsAnswerArrivesKeepsTheRecordForIt() {
+        val c = ready()
+        val a = c.get()
+        c.pause()
+        // Cancelled: Android's session is gone before it says so.
+        state.started(now, 5)
+        assertFalse(UpdateInstaller.alive(app, 5))
+        c.resume()
+        assertNotNull(state.record)
+        status(5, PackageInstaller.STATUS_FAILURE_ABORTED)
+        assertNotNull(a.root().findNamed("update:problem"))
+        a.finish(); c.pause().stop().destroy()
+    }
+
     @Test fun otherPhonesSeeNoAutoBlockerStep() {
         ShadowBuild.setManufacturer("Google")
         val c = ready()

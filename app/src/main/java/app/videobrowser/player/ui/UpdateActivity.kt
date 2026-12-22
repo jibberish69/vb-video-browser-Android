@@ -12,9 +12,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.update.AfterUpdate
 import app.videobrowser.player.update.ApkCheck
 import app.videobrowser.player.update.ApkCheck.said
 import app.videobrowser.player.update.UpdateInstaller
+import app.videobrowser.player.update.UpdateState
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.color
@@ -43,6 +45,8 @@ class UpdateActivity : VBActivity() {
     private var blamed = false
     /** Android's install question was opened: seen again without an answer, it can be asked for again. */
     private var asked = false
+    /** Android replaced the app under this screen and made it anew: the new version is what's running. */
+    private var updated = false
     private lateinit var body: LinearLayout
 
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) picked(uri) }
@@ -52,7 +56,13 @@ class UpdateActivity : VBActivity() {
         Prefs.init(this)
         Secure.apply(this)
         screens++
-        val kept = ApkCheck.kept(this, savedInstanceState?.getString(COPY))
+        updated = savedInstanceState != null && (savedInstanceState.getBoolean(UPDATED) || wentThrough())
+        if (updated) {
+            // The copy is what's installed now: checked again, it would only be refused as the same version.
+            ApkCheck.clean(this)
+            stage = Stage.DONE
+        }
+        val kept = if (updated) null else ApkCheck.kept(this, savedInstanceState?.getString(COPY))
         // A new visit: whatever an earlier one left (the app was ended meanwhile) goes.
         if (savedInstanceState == null && screens == 1) {
             ApkCheck.clean(this)
@@ -82,9 +92,16 @@ class UpdateActivity : VBActivity() {
         if (kept != null) check { kept } else paint()
     }
 
+    /** Did the update started here go in? */
+    private fun wentThrough(): Boolean {
+        val from = UpdateState(this).record?.from ?: return false
+        return runCatching { ApkCheck.installed(this).versionCode > from }.getOrDefault(false)
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         copy?.let { outState.putString(COPY, it.name) }
+        outState.putBoolean(UPDATED, updated)
     }
 
     override fun onResume() {
@@ -92,6 +109,8 @@ class UpdateActivity : VBActivity() {
         Secure.apply(this) // the setting may have changed meanwhile
         paint() // back from Android's settings: the switch there may have been turned on
         UpdateInstaller.listener = ::happened
+        // Only then: with Android's answer still on its way, it would forget the install the answer is for.
+        if (updated) AfterUpdate.check(this)
     }
 
     override fun onPause() {
@@ -224,7 +243,7 @@ class UpdateActivity : VBActivity() {
                 addView(text("Handing the update to Android… When Android asks, tap Update. VB Player closes while it's replaced; open it again afterwards.", 15f, R.color.text))
                 if (asked) gap(pill("Ask again") { install() }.named("update:again"))
             }
-            Stage.DONE -> card("update:done") { addView(text("Update installed. Close VB Player and open it again.", 15f, R.color.text)) }
+            Stage.DONE -> card("update:done") { addView(text(if (updated) "Update installed. The new version is already running." else "Update installed. Close VB Player and open it again.", 15f, R.color.text)) }
         }
     }
 
@@ -255,6 +274,7 @@ class UpdateActivity : VBActivity() {
 
     companion object {
         private const val COPY = "copy"
+        private const val UPDATED = "updated"
         private var screens = 0
 
         /** Is an update screen up (its copy of the APK is then in use)? */
