@@ -45,6 +45,7 @@ class RemoteLinkTest {
     @After fun tearDown() {
         controllers.forEach { c -> runCatching { if (!c.get().isDestroyed) c.pause().stop().destroy() } }
         RemoteLink.reset()
+        RemoteLink.restMs = 30_000
         TvSession.clear()
         idle()
         TvSession.resetScreens()
@@ -408,6 +409,69 @@ class RemoteLinkTest {
         assertEquals("the phone keeps it until it runs out", 1, p.mailLeft())
     }
 
+    /**
+     * "Use on a PC" went off while a backup window runs: the server is the store PC's alone, so this TV
+     * is answered as if it weren't paired. Once it is on again the TV must find it by itself.
+     */
+    @Test fun aPhoneThatDidntKnowThisTvForAWhileIsFoundAgainInFront(): Unit = M3Phone().use { p ->
+        RemoteLink.restMs = 200
+        val home = home(p)
+        val label = home.get().findViewById<View>(R.id.remote_ready)
+        val hellos = java.util.concurrent.atomic.AtomicInteger()
+        p.first = { r ->
+            when {
+                r.path == "/v1/hello" -> { hellos.incrementAndGet(); FakePhone.Response(200, UNPAIRED_HELLO) }
+                r.path.startsWith("/v1/events") -> FakePhone.Response(401, NOT_PAIRED)
+                else -> null
+            }
+        }
+        // The wait's connection ends with the old server; this one is answered so the next one meets the new one.
+        p.send("remote.stop", "{\"session\":\"$b\"}")
+        waitFor("not ready") { !RemoteLink.ready && hellos.get() >= 2 }
+        idle()
+        assertEquals(View.GONE, label.visibility)
+        assertTrue("what the phone offers a paired TV isn't forgotten", "private" in TvSession.features!!)
+        // Asked at a slow, steady pace, and only hello: not the mailbox it was turned away from.
+        val asked = p.fake.requests.count { it.path.startsWith("/v1/events") }
+        val before = hellos.get()
+        waitFor("hello again") { hellos.get() >= before + 2 }
+        assertEquals(asked, p.fake.requests.count { it.path.startsWith("/v1/events") })
+
+        p.first = null
+        waitFor("ready again without leaving") { RemoteLink.ready }
+        assertEquals(View.VISIBLE, label.visibility)
+        p.send("remote.play", play(a, listOf(item(pub))))
+        opened(home)
+        waitState(p, "playing") { it.getString("session") == a && it.getString("state") == "playing" }
+    }
+
+    /** A hello that fails (too many asked, a server on its way down) doesn't end the wait for good either. */
+    @Test fun aHelloThatFailsIsAskedAgain(): Unit = M3Phone().use { p ->
+        RemoteLink.restMs = 200
+        val no = java.util.concurrent.atomic.AtomicInteger()
+        p.first = { r -> if (r.path == "/v1/hello") { no.incrementAndGet(); FakePhone.Response(401, NOT_PAIRED) } else null }
+        TvSession.use(p.offerRemote().link())
+        up(Robolectric.buildActivity(HomeActivity::class.java))
+        // Home asks once, the wait asks too.
+        waitFor("the noes") { no.get() >= 3 }
+        assertFalse(RemoteLink.ready)
+        p.first = null
+        waitFor("ready") { RemoteLink.ready }
+    }
+
+    @Test fun aRestingWaitEndsWhenVbTvLeaves(): Unit = M3Phone().use { p ->
+        RemoteLink.restMs = 200
+        TvSession.use(p.link())
+        val home = up(Robolectric.buildActivity(HomeActivity::class.java))
+        waitFor("asking") { p.fake.requests.count { it.path == "/v1/hello" } >= 3 }
+        home.pause()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        Thread.sleep(300)
+        val asked = p.fake.requests.size
+        Thread.sleep(800)
+        assertEquals("nothing is asked while nothing is in front", asked, p.fake.requests.size)
+    }
+
     @Test fun aPhoneWithoutTheRemoteIsNeverPolled(): Unit = M3Phone().use { p ->
         TvSession.use(p.link())
         val home = up(Robolectric.buildActivity(HomeActivity::class.java))
@@ -417,7 +481,9 @@ class RemoteLinkTest {
         assertFalse(RemoteLink.ready)
         assertEquals(View.GONE, home.get().findViewById<View>(R.id.remote_ready).visibility)
         assertTrue(p.fake.requests.none { it.path.startsWith("/v1/events") })
-        // VB Player was updated meanwhile: found the next time VB TV comes to the front.
+        // Asked again only after a long rest.
+        assertTrue(p.fake.requests.count { it.path == "/v1/hello" } <= 2)
+        // VB Player was updated meanwhile: found at once when VB TV comes to the front.
         p.offerRemote()
         home.pause()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
@@ -494,6 +560,47 @@ class RemoteLinkTest {
         waitState(p, "idle") { it.getString("session") == b && it.getString("state") == "idle" }
     }
 
+    /** The phone says its library is busy: the area is open here, with no private library yet. */
+    private fun openPrivateWithoutLibrary(p: M3Phone, busy: java.util.concurrent.atomic.AtomicBoolean) {
+        // Made private on the phone since Home read the public library, which still has it here.
+        p.publicLib = M3Phone.PUBLIC_LIB.replace("pubR1", "pubR2")
+        TvSession.library = TvLibrary.parse(M3Phone.PUBLIC_LIB.replace("\"videos\":[", "\"videos\":[{\"mid\":\"$priv\",\"name\":\"old.mp4\",\"durationMs\":5000,\"clips\":[]},"))
+        assertNotNull(TvSession.library!!.video(priv))
+        // The watch gets no news, so only the remote's own reading is seen.
+        p.first = { r ->
+            when {
+                r.path == "/v1/library?area=private" && busy.get() -> FakePhone.Response(503, "{\"error\":{\"code\":\"busy\",\"message\":\"Busy\"}}")
+                r.path.startsWith("/v1/changes") -> { Thread.sleep(300); FakePhone.Response(503, "{\"error\":{\"code\":\"busy\",\"message\":\"Busy\"}}") }
+                else -> null
+            }
+        }
+        p.openScope("real")
+        TvSession.openPrivate(context, TvSession.link!!, PhoneLink.Unlock.Open(System.currentTimeMillis() + 7_200_000, 60_000))
+        assertNull(TvSession.privateArea!!.library)
+    }
+
+    @Test fun aVideoJustMadePrivatePlaysPrivateWhileThePrivateLibraryLoads(): Unit = M3Phone().use { p ->
+        val home = home(p)
+        openPrivateWithoutLibrary(p, java.util.concurrent.atomic.AtomicBoolean(false))
+        p.send("remote.play", play(a, listOf(item(priv))))
+        val screen = opened(home).get() as PlayerActivity
+        assertTrue("a private screen", screen.intent.getBooleanExtra(HomeActivity.PRIVATE, false))
+        assertTrue(RemoteLink.session!!.isPrivate)
+        TvSession.lockPrivate(PrivateArea.IDLE)
+        idle()
+        assertNull("it goes with the area", screen.player)
+        assertTrue(screen.isFinishing)
+    }
+
+    @Test fun aPrivateLibraryThatCantBeReadIsMissingNotPublic(): Unit = M3Phone().use { p ->
+        home(p)
+        openPrivateWithoutLibrary(p, java.util.concurrent.atomic.AtomicBoolean(true))
+        p.send("remote.play", play(a, listOf(item(priv)), mode = "wall", tiles = 2))
+        waitState(p, "missing") { it.getString("session") == a && it.getString("error") == "missing" }
+        waitFor("letting go") { RemoteLink.session == null }
+        assertNull(shadowOf(context as android.app.Application).nextStartedActivity)
+    }
+
     @Test fun aPrivateWallThatOpensAfterTheAreaClosedNeverPlays(): Unit = M3Phone().use { p ->
         home(p)
         openPrivate(p)
@@ -561,5 +668,11 @@ class RemoteLinkTest {
         assertNull(parse("remote.other", ctl(a, "pause")))
         assertEquals(RemoteCommand.Stop(a), parse("remote.stop", """{"session":"$a"}"""))
         assertSame(null, parse("remote.stop", "{}"))
+    }
+
+    private companion object {
+        /** What a server that is the store PC's alone tells this TV (docs/ROADMAP-5.md §1.6.3). */
+        const val UNPAIRED_HELLO = """{"api":1,"phone":{"name":"VB-TEST","fp":""},"paired":false,"features":[]}"""
+        const val NOT_PAIRED = """{"error":{"code":"not_paired","message":"Not paired"}}"""
     }
 }

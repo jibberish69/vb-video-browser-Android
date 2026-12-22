@@ -52,6 +52,8 @@ class RemoteSession(val play: RemoteCommand.Play) {
  * - It polls only while VB TV is in front ([TvSession.addFrontListener]) and only a phone whose
  *   hello has `events` and `remote`. When VB TV leaves, the wait is hung up, so the phone soon
  *   stops listing this TV; a command that waits there meanwhile runs out on the phone (30 s).
+ * - A phone that says it doesn't know this TV or offers no remote is asked again every [restMs]: it
+ *   says so too while only its store PC may use it (§1.6.3), and nobody touches the TV when that ends.
  * - A control or a stop for a session this TV isn't playing is ignored.
  * - Items are looked up in the libraries this TV holds. Private ones are known only while the
  *   private area is open, and play in a private screen that closes with it; the phone then hears
@@ -97,7 +99,7 @@ object RemoteLink {
     fun attach(context: Context) {
         app = context.applicationContext
         TvSession.addFrontListener(onFront)
-        // Front already, but with a phone just paired. (One that ended by itself waits for the next time VB TV comes to the front.)
+        // Front already, but with a phone just paired.
         if (front && poll?.link !== TvSession.link) startPoll()
     }
 
@@ -128,6 +130,8 @@ object RemoteLink {
         @Volatile private var hold: PhoneLink.Hold? = null
         private var run: String = before?.run.orEmpty()
         private var after: Long = before?.after ?: 0
+        /** The phone turned this TV away: what it offered before no longer counts. */
+        private var turnedAway = false
 
         init { isDaemon = true }
 
@@ -147,7 +151,7 @@ object RemoteLink {
             var wait = RETRY_MS
             while (live()) {
                 try {
-                    if (!offered()) break
+                    if (!offered()) { rest(); continue }
                     val began = System.nanoTime()
                     val h = PhoneLink.Hold { ready(true) }
                     hold = h
@@ -155,33 +159,43 @@ object RemoteLink {
                     val a = link.request("GET", "$EVENTS?run=$run&after=$after", readTimeoutMs = PhoneLink.CHANGES_READ_MS,
                         maxBytes = MAX_EVENTS, longWait = true, background = true, hold = h)
                     if (!live()) break
-                    if (a.status == 401 || a.status == 404) break
+                    if (a.status == 401 || a.status == 404) { turnedAway = true; rest(a.retryAfterS * 1000); continue }
                     if (!a.ok) throw Busy(a.retryAfterS * 1000)
                     val n = handle(JSONObject(a.text))
                     wait = RETRY_MS
                     // An empty answer at once (another wait of this TV's took over): don't spin on it.
                     if (n == 0 && System.nanoTime() - began < QUICK_MS * 1_000_000) sleep(QUICK_MS)
-                } catch (e: PhoneLink.PhoneError) {
-                    // The phone doesn't know this TV any more, or is an older one: until VB TV comes back.
-                    break
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Exception) {
-                    ready(false)
-                    try { sleep(maxOf(wait, (e as? Busy)?.ms ?: 0)) } catch (_: InterruptedException) { break }
+                    try {
+                        // hello itself was refused.
+                        if (e is PhoneLink.PhoneError) { rest(); continue }
+                        ready(false)
+                        sleep(maxOf(wait, (e as? Busy)?.ms ?: 0))
+                    } catch (_: InterruptedException) { break }
                     wait = (wait * 2).coerceAtMost(RETRY_MAX_MS)
                 }
             }
             ready(false)
         }
 
+        /** Not now, says the phone: ask again after [restMs], or [atLeast] when that is longer. */
+        private fun rest(atLeast: Long = 0) {
+            ready(false)
+            sleep(maxOf(restMs, atLeast))
+        }
+
         /** Whether the phone has both features; asked again when it didn't, as VB Player may have been updated since. */
         private fun offered(): Boolean {
             fun has(f: List<String>?) = f != null && "events" in f && "remote" in f
-            if (has(TvSession.features)) return true
-            val f = link.hello().features
-            if (live()) TvSession.features = f
-            return has(f)
+            if (!turnedAway && has(TvSession.features)) return true
+            val h = link.hello()
+            // An unpaired hello names no features: that isn't what the phone offers this TV.
+            if (!h.paired) return false
+            if (live()) TvSession.features = h.features
+            turnedAway = false
+            return has(h.features)
         }
 
         @Synchronized private fun handle(o: JSONObject): Int {
@@ -245,8 +259,13 @@ object RemoteLink {
         }
     }
 
-    /** Whether this TV knows every item of [s] now; a private one among them makes it a private session. */
+    /**
+     * Whether this TV knows every item of [s] now; a private one among them makes it a private
+     * session. While the private area is open but its library hasn't come, nothing is known: the
+     * public library here may be older than the video's move to the private area.
+     */
     private fun known(s: RemoteSession): Boolean {
+        TvSession.privateArea?.let { if (it.library == null) return false }
         val mids = s.play.items.map { it.mid }.toSet()
         val secret = TvSession.libraryOf(true)?.videos.orEmpty().mapTo(HashSet()) { it.mid }
         s.isPrivate = mids.any { it in secret }
@@ -392,4 +411,6 @@ object RemoteLink {
     private const val QUICK_MS = 500L
     private const val RETRY_MS = 1000L
     private const val RETRY_MAX_MS = 10_000L
+    /** How long until a phone that doesn't offer the remote, or doesn't know this TV, is asked again. Tests shorten it. */
+    @Volatile internal var restMs = 30_000L
 }
