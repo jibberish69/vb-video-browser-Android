@@ -76,6 +76,7 @@ class BlobStore private constructor(
      * file [rel], which will be [size] bytes. Refused with [Full] when the disk can't take it.
      */
     fun writer(rel: String, size: Long, from: Long = 0): Writer {
+        if (lock == null) throw IOException("This folder is open for reading only")
         require(size >= 0 && from >= 0 && from <= size && from % TransferMath.SLICE == 0L) { "Not a resume point" }
         val target = path(rel)
         Files.createDirectories(target.parent)
@@ -188,7 +189,10 @@ class BlobStore private constructor(
         }
     }
 
-    fun delete(rel: String) { Files.deleteIfExists(path(rel)); Files.deleteIfExists(part(rel)) }
+    fun delete(rel: String) {
+        if (lock == null) throw IOException("This folder is open for reading only")
+        Files.deleteIfExists(path(rel)); Files.deleteIfExists(part(rel))
+    }
 
     /** The store folder's free space. */
     fun free(): Long = freeSpace(root)

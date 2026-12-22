@@ -45,9 +45,25 @@ class Mailbox(
     private val mayPoll: () -> Boolean = { true },
     /** Where this phone's mailbox got to, shared with the mailboxes made after this one. */
     val progress: Progress = Progress(),
+    private val holding: () -> Held = { Held() },
 ) {
     /** One event, as the phone queued it. [body]'s shape belongs to [type]'s owner. */
-    class Event(val seq: Long, val type: String, val at: Long, val body: JsonObject)
+    class Event(val seq: Long, val type: String, val at: Long, val body: JsonObject, val held: Held = Held())
+
+    /**
+     * ⏳ Since when an event is held: since its poll *began*, for an answer can lie in a sleeping laptop for days
+     * before it is read. Told by two clocks, as sleep can stop the first and the owner can set the second.
+     */
+    class Held(private val mono: () -> Long = System::nanoTime, private val wall: () -> Long = System::currentTimeMillis) {
+        private val monoAt = mono()
+        private val wallAt = wall()
+
+        /** Under [limitMs] by both clocks. Never after the wall clock went back. */
+        fun fresh(limitMs: Long = STALE_MS): Boolean {
+            val w = wall() - wallAt
+            return mono() - monoAt <= limitMs * 1_000_000 && w in 0..limitMs
+        }
+    }
 
     /**
      * 🧭 A phone's `run` and `after`, and the owners' lanes, kept across mailboxes. Only the
@@ -140,6 +156,7 @@ class Mailbox(
         if (!mayPoll()) { held = true; return false }
         held = false
         val askedRun = progress.run
+        val since = holding()
         val a = try { poll(askedRun, progress.after) } catch (e: IOException) { failures++; onPoll(false); return false }
         if (stopping) return false
         if (a.status == 404) { unsupported = true; failures++; onPoll(false); return false }
@@ -154,7 +171,7 @@ class Mailbox(
         val newRun = o.str("run")
         if (!progress.answered(this, newRun)) return false
         val events = o.arr("events").mapNotNull { e ->
-            (e as? JsonObject)?.let { Event(it.long("seq"), it.str("type"), it.long("at"), it.obj("body") ?: JsonObject(emptyMap())) }
+            (e as? JsonObject)?.let { Event(it.long("seq"), it.str("type"), it.long("at"), it.obj("body") ?: JsonObject(emptyMap()), since) }
         }.sortedBy { it.seq }
         for (e in events) {
             if (stopping) break
@@ -211,6 +228,8 @@ class Mailbox(
     val running: Boolean get() = thread?.isAlive == true && !stopping
 
     companion object {
+        /** So long a `store.delete` or `store.forget` may be held (rule S13): the phone asks again. */
+        const val STALE_MS = 120_000L
         /** The phone holds a poll for at most 25 s; the request may wait a little longer. */
         const val POLL_TIMEOUT_MS = 40_000L
         /** How often a mailbox that may not poll (away from home) looks again. */

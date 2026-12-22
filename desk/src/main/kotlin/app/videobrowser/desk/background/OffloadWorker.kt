@@ -113,7 +113,7 @@ class OffloadWorker(
     /** Takes the event types this owns. */
     fun register(bg: Background) {
         bg.own("offload.due") { window() }
-        bg.own("store.forget") { if (it.body.str("store") == OFFLOAD) forgotten(it.body) }
+        bg.own("store.forget") { e -> if (e.body.str("store") == OFFLOAD) forgotten(e.body, { e.held.fresh() }) }
     }
 
     /* ---------- the folder ---------- */
@@ -388,34 +388,44 @@ class OffloadWorker(
 
     /**
      * `store.delete`: the phone is done with exactly this video (its id and its hash). It hears from the list that it went.
-     * One that is missing is given up instead (S9). One that is away or elsewhere is left as it is, and nothing is kept of the request (rules D2 to D4).
+     * One that is missing, or never came, is given up instead (S9, S16). One that is away or elsewhere is left as it is, and nothing is kept of the request (rules D2 to D4).
+     * [fresh] is [Mailbox.Held.fresh]: one held too long is dropped, at the start and again right before the file goes (S13).
      */
-    fun deleted(body: JsonObject) {
+    fun deleted(body: JsonObject, fresh: () -> Boolean) {
         val p = phone() ?: return
         val id = body.str("fileId")
-        runCatching { using { s, go -> s.delete(id, body.str("sha256").lowercase(), go) { others(p).any { id in OffloadStore.ids(it) } } } }
+        if (fresh()) runCatching {
+            // A move cancelled before anything ever came: the folder is made, as for a first video, to say that it isn't there.
+            using(make = first(p)) { s, go -> s.delete(id, body.str("sha256").lowercase(), go, fresh) { others(p).any { id in OffloadStore.ids(it) } } }
+        }
         tell()
     }
 
+    /** No video was ever kept for [p], and nothing it relies on is somewhere else: its folder may be made. */
+    private fun first(p: PairedPhone): Boolean = book(StoreSettings.phoneName(p.fp)).all().isEmpty() && !waits(p, emptySet())
+
     /**
      * `store.forget`: the owner gave this video up on the phone. No file is deleted: VB Desk keeps a note
-     * and waits for it no longer. One that is here after all is just listed (rules D3, S2, S3).
+     * and waits for it no longer. One that is here after all is just listed (rules D3, S2, S3). [fresh] as for [deleted].
      */
-    fun forgotten(body: JsonObject) {
+    fun forgotten(body: JsonObject, fresh: () -> Boolean) {
         val p = phone() ?: return
         val id = body.str("fileId")
         val sha = body.str("sha256").lowercase()
-        val done = try { using { s, go -> s.forget(id, sha, go) } ?: forgetAway(p, id, sha) } catch (_: IOException) { false }
+        val elsewhere = { others(p).any { id in OffloadStore.ids(it) } }
+        val done = fresh() && try { using(make = first(p)) { s, go -> s.forget(id, sha, go, fresh, elsewhere) } ?: forgetAway(p, id, sha, fresh, elsewhere) } catch (_: IOException) { false }
         if (done) asked = asked.first to asked.second - id
         tell()
     }
 
     /** The folder isn't here, or can't be used; while another VB Desk has it, its list isn't ours to change. */
-    private fun forgetAway(p: PairedPhone, id: String, sha: String): Boolean {
+    private fun forgetAway(p: PairedPhone, id: String, sha: String, fresh: () -> Boolean, elsewhere: () -> Boolean): Boolean {
         if (!TransferMath.validId(id) || !Regex("[0-9a-f]{64}").matches(sha)) return false
         if (Files.isDirectory(folder(p)) && (backups.view.value.trouble == BackupWorker.Trouble.LOCKED || OffloadStore.find(folder(p), id) != null)) return false
         val b = book(StoreSettings.phoneName(p.fp))
-        return !b.broken && OffloadStore.forget(b, id, sha, now(), away = true)
+        // Nothing is known of it, and the folder isn't in view (S16).
+        if (b.get(id) == null && id !in b.notes() && !elsewhere()) return false
+        return !b.broken && fresh() && OffloadStore.forget(b, id, sha, now(), away = true)
     }
 
     private fun tell() {
@@ -426,7 +436,11 @@ class OffloadWorker(
     /* ---------- 🔍 looking after them ---------- */
 
     /** Compares the list with the folder. False when the folder can't be used now. */
-    private fun look(): Boolean = try { using { s, _ -> s.scan(); true } ?: false } catch (e: IOException) { trouble(Trouble.DISK); false }
+    private fun look(): Boolean = try {
+        // VB Desk's own list may have been put right, also while the folder is away.
+        phone()?.let { p -> book(StoreSettings.phoneName(p.fp)).let { if (it.broken) it.reload() } }
+        using { s, _ -> s.scan(); true } ?: false
+    } catch (e: IOException) { trouble(Trouble.DISK); false }
 
     /** Once around: what is here, then at most one video read whole. True when more are due. */
     internal fun tick(): Boolean {
@@ -437,7 +451,7 @@ class OffloadWorker(
                 using { s, go ->
                     val slow = { sleep(restMs); go() }
                     // A video on its way comes first.
-                    if (!busy.get()) more = s.findRenamed(slow) && s.checkNext { slow() && !busy.get() }
+                    if (!busy.get()) more = s.findRenamed(go = slow) && s.checkNext { slow() && !busy.get() }
                 }
             }
         }

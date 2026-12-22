@@ -36,6 +36,17 @@ class BlobStoreTest {
         return TransferMath.listHashHex(slices)
     }
 
+    @Test fun `a folder opened only for reading can't be written to`() {
+        val root = java.nio.file.Files.createTempDirectory("vbdesk-ro")
+        BlobStore.open(root).use { s -> s.writer("a/x", 3).use { it.write(byteArrayOf(1, 2, 3)); it.commit() } }
+        val r = BlobStore.reader(root)
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { r.delete("a/x") }
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { r.writer("a/y", 3) }
+        org.junit.Assert.assertEquals(3L, r.size("a/x")); org.junit.Assert.assertEquals(1, r.open("a/x", 0, 0).use { it.read() })
+        org.junit.Assert.assertFalse(java.nio.file.Files.exists(root.resolve("a/y.part")))
+        root.toFile().deleteRecursively()
+    }
+
     @Test fun `a file is written, renamed and read back with the phone's whole-file hash`() {
         val s = store()
         val b = data(3 * 1024 * 1024 + 123)

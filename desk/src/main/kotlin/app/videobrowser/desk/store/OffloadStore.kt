@@ -317,7 +317,7 @@ class OffloadStore(
     private val here: String get() = dir.toAbsolutePath().normalize().toString()
     /** Files looked at for a missing video, and not it: name, size and time. */
     private val notThese = HashSet<String>()
-    /** Ids whose deletion was asked since VB Desk started: never taken again (rule D5), a pull on its way included. */
+    /** Ids that were deleted, or given up instead, since VB Desk started: never taken again (rule D5), a pull on its way included. */
     @Volatile private var retired: Set<String> = emptySet()
     /** The video [part] was last asked for. */
     @Volatile private var coming: OffloadPlan.Item? = null
@@ -356,7 +356,7 @@ class OffloadStore(
     /** Looks at what is here of [item]. A bad file of that id stays until a good one is whole ([Incoming.finish]). */
     fun ask(item: OffloadPlan.Item, go: () -> Boolean = { true }): Asked {
         scan()
-        if (item.fileId in retired || item.fileId in book.deleted()) return Asked.TAKEN
+        if (used(item.fileId)) return Asked.TAKEN
         val name = locate(item.fileId)?.substringAfterLast('/') ?: return Asked.FETCH
         val file = dir.resolve(name)
         val before = stamp(file)
@@ -378,6 +378,9 @@ class OffloadStore(
             return if (e.sha256.isNotEmpty() && st.size == e.size && TransferMath.sameHex(st.sha256, e.sha256)) Asked.TAKEN else Asked.FETCH
         }
     }
+
+    /** The id was deleted or given up: never taken (again). */
+    private fun used(id: String) = id in retired || id in book.deleted() || id in book.notes()
 
     /** [file]'s hash; what fails to be read is tried twice. */
     private fun read(file: Path, go: () -> Boolean): BlobStore.Stored? {
@@ -440,6 +443,7 @@ class OffloadStore(
             synchronized(this@OffloadStore) {
                 if (item.fileId in retired) { Files.deleteIfExists(part); return null }
                 scan()
+                if (used(item.fileId)) { Files.deleteIfExists(part); return null }
                 if (away() || book.broken || !go() || !Files.isRegularFile(part)) return null
                 val name = item.fileId + kind(part)
                 // The bad one it was fetched for ([ask]) is kept beside it; a rename never goes over a file.
@@ -484,16 +488,21 @@ class OffloadStore(
         val sizes = byId.values.flatten().associateWith { n -> runCatching { Files.size(dir.resolve(n)) }.getOrDefault(-1L) }
         // Of videos that were deleted or given up, a record can be left (the power went in between).
         val done = book.deleted() + book.notes().keys
+        val back = HashSet<String>()
+        val ended = HashSet<String>()
         book.edit { m ->
-            for (id in cardIds) if (id !in m && (id in byId || id !in done)) readCard(id)?.let { m[id] = it.copy(dir = here) }
+            for (id in cardIds) if (id !in m && id !in notes && (id in byId || id !in done)) readCard(id)?.let { m[id] = it.copy(dir = here) }
             for ((id, ns) in byId) if (id !in m) {
-                m[id] = Kept(id, ns.first(), sizes.getValue(ns.first()).coerceAtLeast(0), "", runCatching { Files.getLastModifiedTime(dir.resolve(ns.first())).toMillis() }.getOrDefault(now()), dir = here)
+                // One that was given up is held against what is known of it, whatever a record beside it says.
+                val n = notes[id]?.takeIf { it.sha256.isNotEmpty() }
+                if (n != null) back += id
+                m[id] = if (n != null) Kept(id, ns.first(), n.size.takeIf { it > 0 } ?: sizes.getValue(ns.first()).coerceAtLeast(0), n.sha256, now(), dir = here) else Kept(id, ns.first(), sizes.getValue(ns.first()).coerceAtLeast(0), "", runCatching { Files.getLastModifiedTime(dir.resolve(ns.first())).toMillis() }.getOrDefault(now()), dir = here)
             }
             for (e in m.values.toList()) {
                 val ns = byId[e.id]
                 if (ns == null) {
                     // Its deletion was all but done.
-                    if (e.deleting && there && e.dir == here) { m -= e.id; deleted += e.id; continue }
+                    if (e.deleting && there && e.dir == here) { m -= e.id; deleted += e.id; ended += e.id; continue }
                     m[e.id] = if (e.id in cardIds) e.copy(place = Kept.Place.MISSING, dir = here) else e.copy(place = Kept.Place.AWAY)
                     continue
                 }
@@ -512,7 +521,8 @@ class OffloadStore(
         }
         val gone = book.deleted() + book.notes().keys
         if (there) for (id in cardIds) if (id !in byId && id in gone && book.get(id) == null) runCatching { Files.deleteIfExists(card(id)) }
-        for (e in book.all()) if (e.place == Kept.Place.HERE && e.sha256.isNotEmpty() && e.id !in cardIds) runCatching { writeCard(e) }
+        for (e in book.all()) if (e.place == Kept.Place.HERE && e.sha256.isNotEmpty() && (e.id !in cardIds || e.id in back)) runCatching { writeCard(e) }
+        for (id in ended) runCatching { dropAsides(id) }
         if (there) { readme(); reap() }
     }
 
@@ -555,7 +565,7 @@ class OffloadStore(
         val sha = when {
             got == null -> e.sha256
             e.sha256.isEmpty() -> card.ifEmpty { got.sha256 }
-            TransferMath.sameHex(card, got.sha256) -> card
+            !e.found && TransferMath.sameHex(card, got.sha256) -> card
             else -> e.sha256
         }
         val good = got != null && TransferMath.sameHex(got.sha256, sha)
@@ -573,10 +583,11 @@ class OffloadStore(
     /**
      * A missing (or damaged) video may be here under another name: the owner renamed it, or it was
      * set aside. Files nobody knows, of just its size, are read, and the one that is it gets its name
-     * back. Nothing else is touched. False when [go] said to stop.
+     * back; one of several ids of the same video, first one whose deletion wasn't asked ([asked], and [last]: rule S15).
+     * Nothing else is touched. False when [go] said to stop.
      */
-    fun findRenamed(go: () -> Boolean = { true }): Boolean {
-        val wanted = book.all().filter { it.sha256.isNotEmpty() && (it.place == Kept.Place.MISSING || it.place == Kept.Place.HERE && it.content == Kept.Content.DAMAGED) }
+    fun findRenamed(last: String? = null, go: () -> Boolean = { true }): Boolean {
+        var wanted = book.all().filter { it.sha256.isNotEmpty() && (it.place == Kept.Place.MISSING || it.place == Kept.Place.HERE && it.content == Kept.Content.DAMAGED) }
         if (wanted.isEmpty() || !Files.isDirectory(dir)) return true
         val used = book.all().map { it.name }.toSet()
         for (n in names()) {
@@ -587,7 +598,8 @@ class OffloadStore(
             val mark = "$n $size ${runCatching { Files.getLastModifiedTime(f).toMillis() }.getOrDefault(0)}"
             if (mark in notThese) continue
             val st = try { OffloadDisk.hash(f, go) ?: return false } catch (_: IOException) { continue }
-            val e = wanted.firstOrNull { it.size == st.size && TransferMath.sameHex(it.sha256, st.sha256) }
+            val e = wanted.filter { it.size == st.size && TransferMath.sameHex(it.sha256, st.sha256) }
+                .minWithOrNull(compareBy({ it.id == last || it.id in asked }, { it.place != Kept.Place.MISSING }))
             if (e == null) { notThese += mark; continue }
             synchronized(this) {
                 if (!Files.isRegularFile(f)) return true
@@ -596,6 +608,7 @@ class OffloadStore(
                 OffloadDisk.settle(dir.resolve(e.name))
                 scan()
                 book.edit { m -> m[e.id]?.let { m[e.id] = it.copy(checked = now(), content = Kept.Content.OK) } }
+                wanted = wanted - e
             }
         }
         return true
@@ -603,19 +616,40 @@ class OffloadStore(
 
     /* ---------- the phone is done with one ---------- */
 
+    /** Ids the phone asked to delete, rightly, since VB Desk started. */
+    @Volatile private var asked: Set<String> = emptySet()
+
+    /** Whole reads made for a deletion: a big file takes longer than a request may be held, so the next one finds the answer here. */
+    private val reads = java.util.concurrent.ConcurrentHashMap<Path, Triple<String, BlobStore.Stored, Long>>()
+
+    /** [file] read whole, now or in the last [READ_MS] with nothing about it changed since. Null when [go] said to stop. */
+    private fun readFor(file: Path, go: () -> Boolean): BlobStore.Stored? {
+        val before = stamp(file) ?: throw NoSuchFileException(file.toString())
+        reads[file]?.let { (s, st, at) -> if (s == before && now() - at in 0..READ_MS) return st }
+        val st = read(file, go) ?: return null
+        reads.keys.removeIf { f -> reads[f]?.let { now() - it.third !in 0..READ_MS } == true }
+        if (stamp(file) == before) reads[file] = Triple(before, st, now())
+        return st
+    }
+
     /**
      * The phone asked for exactly this video to go ([id], whose hash is [sha]): the only way anything stored
      * leaves, and only while it is here. True once it went; it is in [OffloadBook.deleted] then. One that is
-     * missing is given up ([forget], rule S9), true as well: nothing is deleted, also not should it turn up later. One that is away
-     * or [elsewhere], or is another video than the phone means, is left as it is, and nothing is kept of the request.
+     * missing, or that VB Desk never had, is given up instead ([OffloadBook.forgotten], rules S9 and S16), true as well: nothing is deleted, also not
+     * should it turn up later. One that is away or [elsewhere], or is another video than the phone means, is left as it is.
+     *
+     * Another id of the same video keeps a good copy: when it has none, this file becomes its (rule S15).
+     *
+     * Nothing is kept of a request that wasn't done. [fresh] says whether it still holds (rule S13): asked first, and
+     * again right before anything goes, after all reading.
      */
-    fun delete(id: String, sha: String, go: () -> Boolean = { true }, elsewhere: () -> Boolean = { false }): Boolean {
-        if (!TransferMath.validId(id) || !SHA.matches(sha) || book.broken) return false
+    fun delete(id: String, sha: String, go: () -> Boolean = { true }, fresh: () -> Boolean = { true }, elsewhere: () -> Boolean = { false }): Boolean {
+        if (!TransferMath.validId(id) || !SHA.matches(sha) || book.broken || !fresh()) return false
         scan()
-        var e = book.get(id) ?: return dropPart(id, sha)
+        var e = book.get(id) ?: return dropPart(id, sha, fresh, elsewhere)
         if (e.place == Kept.Place.MISSING) {
             if (e.sha256.isNotEmpty() && !TransferMath.sameHex(e.sha256, sha) || elsewhere()) return false
-            if (forget(id, sha, go)) return true
+            if (forget(id, sha, go, fresh)) { asked = asked + id; retired = retired + id; return true }
             // It is here after all, under another name.
             e = book.get(id) ?: return false
         }
@@ -623,38 +657,92 @@ class OffloadStore(
         val file = dir.resolve(e.name)
         val before = stamp(file)
         val card = readCard(id)?.sha256 ?: e.sha256
-        // The records don't know its hash, or don't agree: the video itself says.
-        val same = if (e.sha256.isEmpty() || card != e.sha256) (try { read(file, go) } catch (_: IOException) { null } ?: return false).sha256 else e.sha256
-        if (!TransferMath.sameHex(same, sha)) return false
+        val seen = HashMap<String, String?>()
+        var heir: String? = null
+        var mine: BlobStore.Stored? = null
+        try {
+            // The records don't know its hash, or don't agree: the video itself says.
+            val same = if (e.sha256.isEmpty() || card != e.sha256) (readFor(file, go) ?: return false).sha256 else e.sha256
+            if (!TransferMath.sameHex(same, sha)) return false
+            asked = asked + id
+            for (t in twins(id, sha)) {
+                val f = dir.resolve(t.name)
+                val was = stamp(f)
+                val good = t.place == Kept.Place.HERE && was != null && try {
+                    TransferMath.sameHex((readFor(f, go) ?: return false).sha256, sha)
+                } catch (x: OffloadDisk.NotOpened) { throw x } catch (x: ClosedByInterruptException) { throw x } catch (_: IOException) { false }
+                if (!good) { heir = t.id; break }
+                seen[t.id] = was
+            }
+            if (heir != null) mine = try { readFor(file, go) ?: return false } catch (x: OffloadDisk.NotOpened) { throw x } catch (x: ClosedByInterruptException) { throw x } catch (_: IOException) { null }
+        } catch (_: IOException) { return false }
         synchronized(this) {
             scan()
             val now = book.get(id) ?: return false
             if (now.place != Kept.Place.HERE || now.name != e.name || now.sha256 != e.sha256 || stamp(file) != before) return false
+            // Reading took a while: each other copy is still the one that was read.
+            val others = twins(id, sha)
+            if (heir == null && others.any { it.place != Kept.Place.HERE || it.id !in seen || stamp(dir.resolve(it.name)) != seen[it.id] }) return false
+            val to = if (heir == null) null else others.firstOrNull { it.id == heir } ?: return false
+            if (!go() || !fresh()) return false
             try {
-                // Written down first, so a crash in the middle never leaves a video "missing" that was asked to go.
-                book.edit(must = true) { it[id] = now.copy(deleting = true) }
-                retired = retired + id
-                for (n in names()) if (n == id + PART || ASIDE.matchEntire(n)?.groupValues?.get(1) == id) OffloadDisk.patiently { Files.deleteIfExists(dir.resolve(n)) }
-                Files.deleteIfExists(card(id))
-                for (n in names()) if (idOf(n) == id) OffloadDisk.patiently { Files.deleteIfExists(dir.resolve(n)) }
+                if (to != null) handOver(now, to, mine != null && TransferMath.sameHex(mine.sha256, sha), fresh)
+                else {
+                    // Written down first, so a crash in the middle never leaves a video "missing" that was asked to go.
+                    book.edit(must = true) { it[id] = now.copy(deleting = true) }
+                    Files.deleteIfExists(card(id))
+                    for (n in names()) if (idOf(n) == id) OffloadDisk.patiently { if (!fresh()) throw Stale(); Files.deleteIfExists(dir.resolve(n)) }
+                    book.edit { it -= id; deleted += id }
+                }
             } catch (x: IOException) {
-                // A program has it open: it is still here, and the phone asks again.
+                // A program has it open, or it took too long: it is still here, and the phone asks again.
                 runCatching { scan() }
                 return book.get(id) == null
             }
-            book.edit { it -= id; deleted += id }
+            retired = retired + id
+            runCatching { dropAsides(id); Files.deleteIfExists(partOf(id)) }
             readme()
             return true
         }
     }
 
-    /** Nothing whole of [id] is here, only what came so far (the phone changed its mind), or it was deleted already: the phone hears that it's gone. */
-    @Synchronized private fun dropPart(id: String, sha: String): Boolean {
+    private class Stale : IOException("The request is too old")
+
+    /** The other ids of the video with the hash [sha], wherever they are; those whose deletion was asked too come last (the phone may have taken it back, so they count). */
+    private fun twins(id: String, sha: String): List<Kept> = book.all().filter { it.id != id && TransferMath.sameHex(it.sha256, sha) }.sortedBy { it.id in asked }
+
+    /** [from]'s file becomes [to]'s, which has no good one; what [to] has stays beside it. [from] counts as deleted. */
+    private fun handOver(from: Kept, to: Kept, good: Boolean, fresh: () -> Boolean) {
+        val name = to.id + "." + from.name.substringAfterLast('.')
+        names().filter { idOf(it) == to.id }.forEach(::setAside)
+        OffloadDisk.patiently { if (!fresh()) throw Stale(); Files.move(dir.resolve(from.name), dir.resolve(name)) }
+        OffloadDisk.settle(dir.resolve(name))
+        val k = to.copy(name = name, place = Kept.Place.HERE, dir = here, checked = now(), content = if (good) Kept.Content.OK else Kept.Content.DAMAGED)
+        writeCard(k)
+        book.edit(must = true) { it -= from.id; it[to.id] = k; deleted += from.id }
+        Files.deleteIfExists(card(from.id))
+    }
+
+    /** The bad copies of [id], kept beside the good one until it is deleted. */
+    private fun dropAsides(id: String) {
+        for (n in names()) if (ASIDE.matchEntire(n)?.groupValues?.get(1) == id) Files.deleteIfExists(dir.resolve(n))
+    }
+
+    /**
+     * Nothing whole of [id] is here. Only what came so far (the phone changed its mind), or it was deleted already: the phone hears
+     * that it's gone. No trace of it at all: it is given up (rule S16), if everything else is in view.
+     */
+    @Synchronized private fun dropPart(id: String, sha: String, fresh: () -> Boolean, elsewhere: () -> Boolean): Boolean {
         // Given up: it may well be on the drive that isn't here.
         if (id in book.notes()) return false
         val c = coming?.takeIf { it.fileId == id }
         if (c != null && !TransferMath.sameHex(c.sha256, sha)) return false
-        if (c == null && id !in retired && id !in book.deleted() && !Files.exists(partOf(id))) return false
+        if (!fresh() || elsewhere()) return false
+        if (c == null && id !in retired && id !in book.deleted() && !Files.exists(partOf(id))) {
+            if (away() || !blob.alive() || !forget(book, id, sha, now())) return false
+            retired = retired + id
+            return true
+        }
         retired = retired + id
         try { Files.deleteIfExists(partOf(id)); book.edit(must = true) { deleted += id } } catch (_: IOException) { return false }
         return true
@@ -663,14 +751,18 @@ class OffloadStore(
     /**
      * The owner gave the video [id] up on the phone. **Deletes no video**: its record becomes a note
      * ([OffloadBook.notes]), so nothing waits for it any more. False, and nothing changes, when it is here
-     * after all (also under another name), when it couldn't be looked for, or when the phone means another one.
+     * after all (also under another name), when it couldn't be looked for, when the phone means another one, or when
+     * nothing is known of it and something is away (unless it is [elsewhere]). [fresh]: as for [delete].
      */
-    fun forget(id: String, sha: String, go: () -> Boolean = { true }): Boolean {
-        if (!TransferMath.validId(id) || !SHA.matches(sha) || book.broken) return false
+    fun forget(id: String, sha: String, go: () -> Boolean = { true }, fresh: () -> Boolean = { true }, elsewhere: () -> Boolean = { false }): Boolean {
+        if (!TransferMath.validId(id) || !SHA.matches(sha) || book.broken || !fresh()) return false
         scan()
-        if (book.get(id)?.place == Kept.Place.MISSING && !findRenamed(go)) return false
+        if (book.get(id)?.place == Kept.Place.MISSING && !findRenamed(id, go)) return false
+        val other = elsewhere()
         synchronized(this) {
             scan()
+            val trace = book.get(id) != null || id in book.notes() || Files.exists(partOf(id)) || other
+            if (!trace && (away() || !blob.alive()) || !go() || !fresh()) return false
             if (!forget(book, id, sha, now())) return false
             // The note is written: its record beside the videos would only make it "missing" again.
             runCatching { Files.deleteIfExists(card(id)) }
@@ -744,6 +836,8 @@ class OffloadStore(
         /** A good video is read again after 30 days, a bad one after a day. */
         const val CHECK_MS = 30L * 86_400_000
         const val AGAIN_MS = 86_400_000L
+        /** So long a whole read made for a deletion counts, while the file is unchanged. */
+        private const val READ_MS = 15 * 60_000L
         private const val REAP_MS = 7L * 86_400_000
         private const val EXT = "mp4|mov|mkv|webm|avi|ts|3gp"
         private val NAME = Regex("^([0-9a-f]{32})\\.(?:$EXT)$")

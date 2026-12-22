@@ -310,7 +310,7 @@ class OffloadStoreTest {
         val s = open(); val b = video(); val i = s.keep(b); val j = s.keep(video())
         flip(at(i)); s.keep(b, i)
         assertFalse(s.delete("not an id", i.sha256)); assertFalse(s.delete("../../x", i.sha256))
-        assertFalse("nothing is known of it, so it isn't said to be gone", s.delete(id(99), i.sha256))
+        assertTrue(s.delete(id(99), i.sha256)); assertEquals("nothing is known of it, so it isn't said to be gone", emptySet<String>(), book().deleted())
         assertFalse("another video is meant", s.delete(i.fileId, j.sha256)); assertFalse(s.delete(i.fileId, ""))
         assertEquals(2, s.all().size)
         assertArrayEquals(b, Files.readAllBytes(at(i)))
@@ -392,7 +392,102 @@ class OffloadStoreTest {
         assertEquals("not even after the phone has heard", emptyList<Kept>(), open().all())
     }
 
+    /* ---------- one video under two ids (rule S15) ---------- */
+
+    @Test fun `the last good copy of a video goes to its other id, and isn't deleted`() {
+        for (how in listOf("missing", "damaged", "cut", "away")) {
+            tearDown(); Files.createDirectories(base)
+            val s = open(); val b = video(); val x = s.keep(b); val y = s.keep(b, item(b, id(40 + n)))
+            when (how) {
+                "missing" -> Files.delete(at(y))
+                "damaged" -> flip(at(y))
+                "cut" -> Files.write(at(y), b.copyOf(100))
+                "away" -> { Files.delete(at(y)); Files.delete(off.resolve("index/${y.fileId}.json")) }
+            }
+            assertTrue(how, s.delete(x.fileId, x.sha256))
+            assertArrayEquals(how, b, Files.readAllBytes(at(y)))
+            assertFalse(how, Files.exists(at(x)))
+            for (t in listOf(s, open())) { t.scan(); assertEquals(how, listOf(y.fileId to "ok"), t.all().map { it.id to it.state }) }
+            assertEquals(how, setOf(x.fileId), book().deleted())
+            if (how == "damaged") assertTrue("the bad copy stays too", Files.exists(off.resolve("${y.fileId}.damaged-1.mp4")))
+            assertEquals(Asked.TAKEN, s.ask(x))
+        }
+    }
+
+    @Test fun `with a good copy under its other id, the one asked for goes`() {
+        val s = open(); val b = video(); val x = s.keep(b); val y = s.keep(b, item(b, id(77)))
+        assertTrue(s.delete(x.fileId, x.sha256))
+        assertEquals(listOf(y.fileId), s.all().map { it.id })
+        assertArrayEquals(b, Files.readAllBytes(at(y))); assertFalse(Files.exists(at(x)))
+        assertTrue("both were asked for", s.delete(y.fileId, y.sha256))
+        assertFalse(Files.exists(at(y)))
+    }
+
+    @Test fun `a renamed file goes first to the id the phone keeps`() {
+        // Whichever id comes first.
+        for (first in listOf(true, false)) {
+            tearDown(); Files.createDirectories(base)
+            val s = open(); val b = video(); val p = s.keep(b); val q = s.keep(b, item(b, id(77 + n)))
+            val (x, y) = if (first) p to q else q to p
+            Files.delete(at(x)); Files.move(at(y), off.resolve("Beach.mp4"))
+            assertTrue(s.delete(x.fileId, x.sha256))
+            assertArrayEquals(b, Files.readAllBytes(at(y)))
+            assertEquals(listOf(y.fileId to "ok"), s.all().map { it.id to it.state })
+            assertEquals(setOf(x.fileId), book().forgotten())
+        }
+    }
+
+    @Test fun `two files, both renamed, go to their two ids`() {
+        val s = open(); val b = video(); val x = s.keep(b); val y = s.keep(b, item(b, id(77)))
+        Files.move(at(x), off.resolve("a.mp4")); Files.move(at(y), off.resolve("b.mp4"))
+        s.scan(); s.findRenamed()
+        assertEquals(setOf("ok"), s.all().map { it.state }.toSet())
+        assertArrayEquals(b, Files.readAllBytes(at(x))); assertArrayEquals(b, Files.readAllBytes(at(y)))
+        assertEquals("nothing was set aside", 2, Files.list(off).use { l -> l.filter { it.toString().endsWith(".mp4") }.count().toInt() })
+    }
+
+    /* ---------- one VB Desk never had (rule S16) ---------- */
+
+    @Test fun `a request for an id nothing is known of is confirmed only when all is in view, and the id is used up`() {
+        val s = open(); val kept = s.keep(video()); val b = video(); val i = item(b, id(80)); val j = item(b, id(81))
+        assertFalse("it is in another phone's folder", s.delete(i.fileId, i.sha256, elsewhere = { true }))
+        // One is away: it may be with it.
+        val card = off.resolve("index/${kept.fileId}.json"); val c = Files.readAllBytes(card); Files.delete(card)
+        val bin = base.resolve("bin"); Files.move(at(kept), bin); s.scan(); assertTrue(s.away())
+        assertFalse(s.delete(i.fileId, i.sha256)); assertFalse(s.forget(j.fileId, j.sha256))
+        assertEquals(emptySet<String>(), book().forgotten() + book().deleted())
+        Files.write(card, c); Files.move(bin, at(kept))
+        assertTrue(s.delete(i.fileId, i.sha256)); assertTrue(s.forget(j.fileId, j.sha256))
+        assertEquals(setOf(i.fileId, j.fileId), book().forgotten()); assertEquals(emptySet<String>(), book().deleted())
+        book().edit { forgotten.clear() }
+        assertEquals(Asked.TAKEN, s.ask(i)); assertEquals("also later", Asked.TAKEN, open().ask(i))
+        assertEquals(1, s.all().size)
+    }
+
     /* ---------- the owner gives one up ---------- */
+
+    @Test fun `a given up video that comes back changed is damaged, and never gets a new hash`() {
+        for (how in listOf("bytes", "size", "with its record")) {
+            tearDown(); Files.createDirectories(base)
+            val s = open(); val b = video(); val i = s.keep(b)
+            val bin = base.resolve("bin"); Files.move(at(i), bin)
+            assertTrue(s.forget(i.fileId, i.sha256))
+            val bad = if (how == "size") b.copyOf(2_000_000) else b.copyOf().also { it[5_000] = (it[5_000] + 1).toByte() }
+            Files.write(at(i), bad)
+            if (how == "with its record") {
+                // Another drive's record beside it says the changed bytes are right.
+                val other = base.resolve("o/0123456789abcdef"); val mine = root; blob!!.close(); root = other
+                val h = base.resolve("h"); BlobStore.open(other).use { bl -> OffloadStore(bl, OffloadBook.of(h, "0123456789abcdef"), { clock }).keep(bad, item(bad, i.fileId)) }
+                Files.createDirectories(mine.resolve("offload/index")); Files.copy(other.resolve("offload/index/${i.fileId}.json"), mine.resolve("offload/index/${i.fileId}.json"))
+                root = mine
+            }
+            val t = open()
+            assertTrue(t.one(i).state in setOf("unchecked", "damaged"))
+            t.checks(); t.scan(); t.checkAll(); t.checks()
+            assertEquals(how, "damaged", t.one(i).state); assertEquals(i.sha256, t.one(i).sha256); assertTrue(t.one(i).found)
+            assertArrayEquals("and it stays", bad, Files.readAllBytes(at(i)))
+        }
+    }
 
     @Test fun `giving up a missing video leaves a note, and one that is here is only listed`() {
         val s = open(); val b = video(); val i = s.keep(b); val j = s.keep(video())

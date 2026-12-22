@@ -124,8 +124,8 @@ class OffloadWorkerTest {
         val off: Path get() = base.resolve(p.stub.phone().fp.take(16)).resolve("offload")
         /** What a file that is read back or looked at goes through first. */
         var reading: (Path) -> Unit = {}
-        fun delete(v: Video, sha: String = v.sha) = w.deleted(ask(v.id, sha))
-        fun forget(v: Video, sha: String = v.sha) = w.forgotten(ask(v.id, sha))
+        fun delete(v: Video, sha: String = v.sha) = w.deleted(ask(v.id, sha)) { true }
+        fun forget(v: Video, sha: String = v.sha) = w.forgotten(ask(v.id, sha)) { true }
         fun file(v: Video) = off.resolve("${v.id}.mp4")
         fun close() { w.close(); b.close() }
     }
@@ -262,7 +262,7 @@ class OffloadWorkerTest {
         assertFalse(Files.exists(d.file(a)))
         assertEquals(mapOf(b.id to "ok"), p.states())
         assertEquals(listOf(a.id), p.ids("deleted"))
-        d.w.deleted(ask("", "")); d.w.deleted(J.obj()); d.delete(b, a.sha); d.delete(b, "")
+        d.w.deleted(ask("", "")) { true }; d.w.deleted(J.obj()) { true }; d.delete(b, a.sha); d.delete(b, "")
         assertEquals("another video is meant, or none", mapOf(b.id to "ok"), p.states())
         assertArrayEquals(b.bytes, Files.readAllBytes(d.file(b)))
         // Listed until the phone has heard, also after a restart.
@@ -409,6 +409,46 @@ class OffloadWorkerTest {
         d.delete(a)
         assertEquals(listOf(a.id), p.ids("forgotten")); assertEquals(emptyList<String>(), p.ids("deleted"))
         assertEquals(mapOf(b.id to "ok"), p.states())
+    }
+
+    @Test fun `a request that is too old is dropped, at the start and after the reading`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); val b = p.offer(3000); d.w.window()
+        d.w.deleted(ask(a.id, a.sha)) { false }
+        Files.move(d.file(b), dir.resolve("b")); d.w.forgotten(ask(b.id, b.sha)) { false }
+        assertEquals(mapOf(a.id to "ok", b.id to "missing"), p.states())
+        // Its hash isn't known, so it is read first, and that takes too long.
+        d.close(); home.toFile().deleteRecursively(); d.off.resolve("index").toFile().deleteRecursively()
+        val e = Desk(p); var read = 0; e.reading = { read++ }
+        e.w.deleted(ask(a.id, a.sha)) { read == 0 }
+        assertEquals(1, read); assertArrayEquals(a.bytes, Files.readAllBytes(e.file(a)))
+        assertEquals(emptyList<String>(), p.ids("deleted") + p.ids("forgotten"))
+        // Asked again, it needn't be read again.
+        e.delete(a)
+        assertEquals(1, read); assertEquals(listOf(a.id), p.ids("deleted"))
+    }
+
+    @Test fun `Look again reads a list that couldn't be read, also while the folder is away`() {
+        val p = Phone(); val d = Desk(p); val a = p.offer(3000); d.w.window(); d.close(); p.plan.clear()
+        val list = Files.list(home).use { s -> s.filter { it.fileName.toString().startsWith("offload-") }.toList() }.single()
+        val good = Files.readAllBytes(list); Files.writeString(list, "{")
+        val drive = dir.resolve("drive"); Files.move(base, drive)
+        val e = Desk(p); e.w.refresh(); assertTrue(e.w.view.value.brokenList.isNotEmpty())
+        Files.write(list, good); e.w.lookAgain()
+        assertEquals("", e.w.view.value.brokenList)
+        assertEquals(mapOf(a.id to "away"), p.states())
+    }
+
+    @Test fun `a move cancelled before anything came is confirmed, also when it would have been the first`() {
+        val p = Phone(); val d = Desk(p); val v = p.offer(3000, planned = false); val w = p.offer(3000, planned = false)
+        d.delete(v)
+        assertEquals(listOf(v.id), p.ids("forgotten"))
+        p.plan += p.json(v); d.w.window()
+        assertEquals(emptyList<StubPhone.Call>(), p.media())
+        assertEquals("failed", p.stored.single().str("error"))
+        // Nothing is known while the folder isn't here.
+        p.plan.clear(); p.offer(3000); d.w.window(); val drive = dir.resolve("drive"); Files.move(base, drive)
+        d.delete(w); d.forget(w)
+        assertEquals(listOf(v.id), p.ids("forgotten"))
     }
 
     @Test fun `with VB Desk's own list unreadable nothing is taken and the phone hears unknown`() {
