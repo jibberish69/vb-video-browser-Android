@@ -10,6 +10,7 @@ import app.videobrowser.desk.J.obj
 import app.videobrowser.desk.J.str
 import app.videobrowser.desk.J.strings
 import app.videobrowser.desk.Sealer
+import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.transfer.core.PackMath
 import app.videobrowser.player.transfer.core.TransferMath
 import kotlinx.serialization.json.JsonObject
@@ -91,7 +92,8 @@ class BackupPlan(
  *
  * **Filler (§3.5, the owner's decision):** from the first plan on there are always
  * [fillerSegments] segments (20 GiB) here. What the phone hasn't sent is made on this PC: AES-CTR
- * under a random key that is thrown away. Each segment from the phone takes the place of one of
+ * under a random key that is thrown away, with the clear headers a segment of the phone's shows
+ * laid over it ([fakeHeads]). Each segment from the phone takes the place of one of
  * filler, and one that goes is replaced, so the folder's size is the same until private video
  * passes 20 GiB. Every segment has the same fixed file times, so those don't tell them apart.
  *
@@ -333,6 +335,7 @@ class BackupStore(
         synchronized(this) { filler += id; beingMade += id; save() }
         try {
             val key = ByteArray(32).also(random::nextBytes)
+            val heads = fakeHeads()
             blob.writer(seg(id), segment).use { w ->
                 try {
                     val buf = ByteArray(1 shl 20)
@@ -341,6 +344,7 @@ class BackupStore(
                         if (!go()) { w.abort(); return false }
                         val n = minOf(buf.size.toLong(), segment - at).toInt()
                         PackMath.padding(key, at, buf, 0, n)
+                        for ((p, h) in heads) for (i in h.indices) if (p + i in at until at + n) buf[(p + i - at).toInt()] = h[i]
                         w.write(buf, 0, n)
                         at += n
                     }
@@ -353,6 +357,30 @@ class BackupStore(
             synchronized(this) { beingMade -= id; if (!closed) trimFiller() }
         }
         return fillerMissing() > 0
+    }
+
+    /**
+     * Where a made-up segment's `.vbv` files begin, with their headers. A segment from the phone is
+     * whole `.vbv` files end to end, each with 28 clear bytes at its start (`VBV1`, its id, the
+     * chunk size, its description's size); without them here, a search for those bytes would tell
+     * the two apart. Laid out as the phone packs: a night's first segment starts with a file,
+     * another goes on with one begun before, files are of the exact sizes sealing gives, and now
+     * and then the end is padding. Sizes run evenly in their logarithm from a 64th of a segment to
+     * eight of them (4 MiB to 2 GiB).
+     */
+    private fun fakeHeads(): List<Pair<Long, ByteArray>> {
+        fun plain(): Long = (segment / 64.0 * Math.pow(512.0, random.nextDouble())).toLong().coerceAtLeast(1)
+        // The rest of a file begun in the segment before, unless this one starts a night's.
+        var at = if (random.nextInt(3) == 0) 0L else (plain() * random.nextDouble()).toLong()
+        val end = if (random.nextInt(4) == 0) (segment * random.nextDouble()).toLong() else segment
+        val out = ArrayList<Pair<Long, ByteArray>>()
+        while (at < end || at == 0L) {
+            // Its description, sealed: a name, sizes and dates, perhaps some clips.
+            val meta = 110 + random.nextInt(140) + if (random.nextInt(5) == 0) random.nextInt(900) else 0
+            out += at to VaultCrypto.header(ByteArray(16).also(random::nextBytes), meta + VaultCrypto.TAG_BYTES)
+            at += VaultCrypto.sealedSize(plain(), meta)
+        }
+        return out
     }
 
     /** Every segment has the same times, so they don't tell when private video was added or what is filler. */

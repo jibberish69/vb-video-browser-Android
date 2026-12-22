@@ -2,6 +2,7 @@ package app.videobrowser.desk.background
 
 import app.videobrowser.desk.J
 import app.videobrowser.desk.J.int
+import app.videobrowser.desk.J.long
 import app.videobrowser.desk.J.str
 import app.videobrowser.desk.J.strings
 import app.videobrowser.desk.PairedPhone
@@ -21,12 +22,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 💾 The PC's half of the phone's backups (ROADMAP-5 §3). It owns four of the mailbox's event types:
@@ -59,6 +62,8 @@ class BackupWorker(
     private val fillerSegments: Int = BackupStore.FILLER_SEGMENTS,
     /** How long a commit may wait for the phone's own checks (`409`) before the window is left. */
     private val commitWaitMs: Long = 5 * 60_000L,
+    /** Moves a phone's folder in one step (fails onto another disk, and while a file in it is open). */
+    private val rename: (Path, Path) -> Unit = { a, b -> Files.move(a, b, StandardCopyOption.ATOMIC_MOVE) },
     /** Runs the filler (its own quiet thread; at once in tests). */
     private val quietly: (() -> Unit) -> Unit = { f -> Thread(f, "vbdesk-filler").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() } },
 ) : AutoCloseable {
@@ -100,6 +105,10 @@ class BackupWorker(
     private val current: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val filling = AtomicBoolean()
     private val busy = AtomicBoolean()
+    /** Files of the folder being read for the phone (`fetch`, `verify`), outside any window. Goes up under [lock]. */
+    private val reading = AtomicInteger()
+    /** How far the adopted folder's plain records were sent, from their start on. Under [lock]. */
+    private var recordsSent = 0L
     @Volatile private var closed = false
 
     /** Takes the event types this owns. */
@@ -134,7 +143,11 @@ class BackupWorker(
         opened?.let { (d, s) -> if (d == dir.toString()) return s else shut() }
         if (!make && !Files.isDirectory(dir)) return null
         try {
-            openAt(dir).also { opened = dir.toString() to it }
+            openAt(dir).also {
+                opened = dir.toString() to it
+                // What kept it from opening is over; what that attempt had wanted to do is done now.
+                if (flow.value.trouble in OPENING) { trouble(Trouble.NONE); if (!busy.get()) topUp() }
+            }
         } catch (e: Exception) { trouble(why(e)); null }
     }
 
@@ -184,6 +197,7 @@ class BackupWorker(
             refused.clear()
             current += listOf(plan.recordsId, plan.sealedId) + plan.chain?.segments.orEmpty().map { it.segId }
             store.begin(plan)
+            makeRoom(store)
             runCatching { adopter().seen(p.fp, p.name) }
             try { publicPart(c, store, plan) } catch (e: FileSystemException) { trouble(Trouble.DISK); throw e }
             // What goes wrong with the private chain itself is the phone's to say, in its private area.
@@ -199,6 +213,13 @@ class BackupWorker(
             topUp()
         }
     }
+
+    /**
+     * On a full disk filler goes until a segment fits, before the phone would hear of a full PC.
+     * Done for every plan, whatever is in it: a folder with fewer segments than usual then says
+     * the disk is full, never that private video came, and the owner's own backup always fits.
+     */
+    private fun makeRoom(store: BackupStore) { while (store.blob.free() < BlobStore.MIN_FREE + segment && store.giveUpFiller()) Unit }
 
     private fun publicPart(c: PhoneClient, store: BackupStore, plan: BackupPlan) {
         if (store.committed(plan.setId)) return
@@ -233,8 +254,7 @@ class BackupWorker(
             for (s in chain.segments) {
                 if (if (only != null) s.segId !in only else s.reuse && store.hasSegment(s.segId)) continue
                 if (!allowed()) return false
-                // On a full disk filler makes room, one segment for one, before the phone would hear of it.
-                while (store.blob.free() < BlobStore.MIN_FREE + segment && store.giveUpFiller()) Unit
+                makeRoom(store)
                 when (pull(c, store, "/v1/sealed/${s.segId}?store=$BACKUP", BackupStore.seg(s.segId), segment, s.segId)) {
                     is BlobLink.Pulled.Verified -> { store.landed(s.segId); failing = 0 }
                     BlobLink.Pulled.Full -> return false
@@ -383,19 +403,40 @@ class BackupWorker(
         return o.locate(id)?.let { o.blob to it }
     }
 
+    /** [f] with the file [e] names, which [alone] waits for: its folder can't move while it's read. */
+    private fun <T> reading(e: Mailbox.Event, f: (Pair<BlobStore, String>?) -> T): T {
+        val file = synchronized(lock) { find(e).also { reading.incrementAndGet() } }
+        try { return f(file) } finally { reading.decrementAndGet() }
+    }
+
     internal fun fetch(e: Mailbox.Event) {
         val c = client() ?: return
-        val f = find(e)
-        if (f != null) { BlobLink(c, f.first) { _, _ -> f.second }.fetch(e); return }
+        val done = reading(e) { f -> f?.let { it to BlobLink(c, it.first) { _, _ -> it.second }.fetch(e) } }
+        if (done != null) {
+            val (file, status) = done
+            if (status in 200..299) sent(e, file.first, file.second)
+            return
+        }
         val reqId = e.body.str("reqId").takeIf(BlobLink::validReqId) ?: return
         c.call("POST", "/v1/put/$reqId", ByteArray(0), headers = listOf("X-VB-Error" to "missing"), contentType = "application/octet-stream", background = true)
     }
 
+    /** The phone took this range: once that is all of the adopted folder's plain records, it's written down. */
+    private fun sent(e: Mailbox.Event, blob: BlobStore, rel: String) = synchronized(lock) {
+        if (rel != BackupStore.LATEST || other?.second?.blob !== blob) return@synchronized
+        val total = blob.size(rel) ?: return@synchronized
+        val start = e.body.long("start", -1)
+        if (start == 0L) recordsSent = 0
+        if (start !in 0..recordsSent) return@synchronized
+        recordsSent = maxOf(recordsSent, e.body.long("end", -1) + 1)
+        if (recordsSent >= total) { recordsSent = 0; phone()?.let { adopter().restored(it.fp) } }
+    }
+
     internal fun verify(e: Mailbox.Event) {
         val c = client() ?: return
-        val f = find(e)
-        val store = f?.first ?: open()?.blob ?: return
-        val status = BlobLink(c, store) { _, _ -> f?.second }.verify(e)
+        val status = reading(e) { f ->
+            (f?.first ?: opened?.second?.blob)?.let { store -> BlobLink(c, store) { _, _ -> f?.second }.verify(e) }
+        } ?: return
         val id = e.body.str("fileId")
         // Not what the phone sent: fetched again before the commit. A file of an earlier backup
         // stays (nothing better is on offer).
@@ -482,8 +523,9 @@ class BackupWorker(
 
     /**
      * The owner picked another folder for the store: refused inside a synced one. What is in the
-     * old folder moves along on the same disk; onto another disk it stays where it is (and
-     * nothing is started over there while videos kept only on this PC are in the old one).
+     * old folder moves along on the same disk; onto another disk, or where a phone's folder is
+     * there already, it stays where it is (and nothing is started over there while videos kept
+     * only on this PC are in the old one).
      */
     fun pickFolder(picked: Path) = tap {
         val old = settings.base
@@ -494,14 +536,14 @@ class BackupWorker(
         val moved = alone {
             Files.createDirectories(to)
             val m = moveAlong(old, to)
-            if (!m && onlyCopies(old)) throw AdoptFolder.NotYet("The folder in use holds videos that are only on this PC. Choose a folder on the same disk.")
+            if (!m && onlyCopies(old)) throw AdoptFolder.NotYet("The folder in use holds videos that are only on this PC. Choose a new folder on the same disk.")
             settings.moveTo(to)
             m
         }
         trouble(Trouble.NONE)
         topUp()
         connected()
-        if (moved) null else "New backups go to the new folder. The older ones stay in $old."
+        if (moved) null else "New backups go to the new folder. The ones made until now stay in $old."
     }
 
     private fun phoneDirs(base: Path): List<Path> =
@@ -514,18 +556,34 @@ class BackupWorker(
         Files.isDirectory(o) && Files.walk(o).use { s -> s.anyMatch(Files::isRegularFile) }
     }
 
-    /** Renames every phone's folder from [old] into [to]; false, with everything as it was, when one can't be. */
+    /**
+     * Renames every phone's folder from [old] into [to]; false, with everything as it was, when
+     * [to] is on another disk or already has a folder of one of them. On the same disk a folder
+     * that can't be renamed has a file open (Windows): [AdoptFolder.NotYet], and nothing changes.
+     */
     private fun moveAlong(old: Path, to: Path): Boolean {
+        val dirs = phoneDirs(old).map { it to to.resolve(it.fileName.toString()) }
+        if (dirs.any { Files.exists(it.second) }) return false
         val done = ArrayList<Pair<Path, Path>>()
-        for (d in phoneDirs(old)) {
-            val dst = to.resolve(d.fileName.toString())
-            if (Files.exists(dst)) continue
-            try { Files.move(d, dst, StandardCopyOption.ATOMIC_MOVE); done += d to dst } catch (e: IOException) {
-                for ((a, b) in done.asReversed()) Files.move(b, a, StandardCopyOption.ATOMIC_MOVE)
-                return false
+        for ((d, dst) in dirs) {
+            try { patiently(d, dst); done += d to dst } catch (e: IOException) {
+                for ((a, b) in done.asReversed()) patiently(b, a)
+                if (e is AtomicMoveNotSupportedException || Files.getFileStore(old) != Files.getFileStore(to)) return false
+                throw AdoptFolder.NotYet(BUSY)
             }
         }
         return true
+    }
+
+    /** [rename], a few times: a virus scanner lets go of a file soon. */
+    private fun patiently(from: Path, to: Path) {
+        var tries = 0
+        while (true) {
+            try { return rename(from, to) } catch (e: AtomicMoveNotSupportedException) { throw e } catch (e: IOException) {
+                if (++tries >= TRIES) throw e
+                sleep(300)
+            }
+        }
     }
 
     /** [f] with the folder let go of (nothing of it open), and nothing opening it meanwhile. */
@@ -534,10 +592,11 @@ class BackupWorker(
         try {
             synchronized(lock) {
                 shut()
-                // The filler stops within a MiB once its store is let go.
+                // The filler stops within a MiB once its store is let go; the phone's reads are short.
                 var left = 100
-                while (filling.get() && left-- > 0) Thread.sleep(100)
-                if (filling.get()) throw AdoptFolder.NotYet(BUSY)
+                fun used() = filling.get() || reading.get() > 0
+                while (used() && left-- > 0) Thread.sleep(100)
+                if (used()) throw AdoptFolder.NotYet(BUSY)
                 return f()
             }
         } finally { busy.set(false) }
@@ -564,6 +623,8 @@ class BackupWorker(
         /** The folder made inside the one the owner picks. */
         const val FOLDER = "VB Desk Store"
         const val BUSY = "VB Desk is working with this folder. Try again in a few minutes."
+        /** What a failed [open] says: over once one works. */
+        private val OPENING = setOf(Trouble.LOCKED, Trouble.KEYSTORE, Trouble.DISK)
         /** A dropped connection is tried this often before the window is taken as closed. */
         private const val TRIES = 3
         /** So many segments in a row that can't be had end the chain's turn. */

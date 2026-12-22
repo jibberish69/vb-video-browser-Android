@@ -28,8 +28,8 @@ class AdoptFolder(
     /** Another phone's folder: its [dir] name (never shown), the phone's [label] and its [last] backup's date. */
     data class Other(val dir: String, val label: String, val last: Long)
 
-    /** The phone [to] (its folder name) reads the backups in the folder [from], picked at [at]. */
-    data class Adoption(val to: String, val from: String, val label: String, val last: Long, val at: Long)
+    /** The phone [to] (its folder name) reads the backups in the folder [from], picked at [at]. [restored]: when it last had all of the newest plain records there, 0 for never. */
+    data class Adoption(val to: String, val from: String, val label: String, val last: Long, val at: Long, val restored: Long = 0)
 
     /** A move that would lose something: said to the owner. */
     class NotYet(message: String) : IOException(message)
@@ -54,16 +54,24 @@ class AdoptFolder(
     /** The owner confirmed on this PC: [fp] may read [o]'s backups. */
     fun adopt(fp: String, o: Other): Adoption {
         require(others(fp).any { it.dir == o.dir }) { "Those backups aren't here any more." }
-        val a = Adoption(StoreSettings.phoneName(fp), o.dir, o.label, o.last, now())
-        val json = J.obj("v" to 1, "to" to a.to, "from" to a.from, "label" to a.label, "last" to a.last, "at" to a.at)
+        return Adoption(StoreSettings.phoneName(fp), o.dir, o.label, o.last, now()).also(::write)
+    }
+
+    /**
+     * [fp] was just sent all of the old phone's newest plain records: a backup it makes from now on
+     * has them. Its sealed records don't count, since the phone may have no key that opens them.
+     */
+    fun restored(fp: String) { active(fp)?.let { write(it.copy(restored = now())) } }
+
+    private fun write(a: Adoption) {
+        val json = J.obj("v" to 1, "to" to a.to, "from" to a.from, "label" to a.label, "last" to a.last, "at" to a.at, "restored" to a.restored)
         DeskFiles.writePrivate(file(), sealer.seal(json.toString().toByteArray(Charsets.UTF_8)))
-        return a
     }
 
     /** The adoption [fp] has now (its folder still there), or null. */
     fun active(fp: String): Adoption? {
         val o = read(file()) ?: return null
-        val a = Adoption(o.str("to"), o.str("from"), o.str("label"), o.long("last"), o.long("at"))
+        val a = Adoption(o.str("to"), o.str("from"), o.str("label"), o.long("last"), o.long("at"), o.long("restored"))
         return a.takeIf { it.to == StoreSettings.phoneName(fp) && it.from != it.to && StoreSettings.NAME.matches(it.from) && Files.isDirectory(settings.base.resolve(it.from)) }
     }
 
@@ -73,9 +81,9 @@ class AdoptFolder(
     /**
      * **Move these backups to this phone:** the old folder becomes [fp]'s. When [fp] has a folder
      * of its own already, the old phone's sets join it as its oldest. Both stores must be closed;
-     * [open] opens one. Refused ([NotYet]) while [fp]'s own backups are all from before the old
-     * ones were picked: the newest plain records there would be a new phone's empty ones, and the
-     * old phone's, perhaps the only ones that open without a key, would go.
+     * [open] opens one. Refused ([NotYet]) while [fp] has backups of its own but none made
+     * since it was sent the old phone's newest plain records ([restored]): they would be a new
+     * phone's empty ones, and the old phone's, perhaps the only ones that open without a key, would go.
      */
     fun move(fp: String, name: String, open: (Path) -> BackupStore) {
         val a = active(fp) ?: throw NotYet("There are no backups to move.")
@@ -85,7 +93,8 @@ class AdoptFolder(
         else open(to).use { mine ->
             open(from).use { old ->
                 val own = mine.sets()
-                val waitsForLatest = old.hasLatest() && own.isNotEmpty() && own.none { it.stored > a.at }
+                // [created] too: a window that was open during the restore stores records from before it.
+                val waitsForLatest = old.hasLatest() && own.isNotEmpty() && (a.restored == 0L || own.none { minOf(it.created, it.stored) > a.restored })
                 if (waitsForLatest) throw NotYet(WAIT)
                 mine.absorb(old)
             }
@@ -119,6 +128,6 @@ class AdoptFolder(
     companion object {
         const val FILE = "adopted.json"
         const val PHONE = "phone.json"
-        const val WAIT = "Restore on your phone first, then tap Back up now there. After that backup these ones can move."
+        const val WAIT = "On your phone, first restore the newest of these backups, then tap Back up now there. After that backup these ones can move."
     }
 }

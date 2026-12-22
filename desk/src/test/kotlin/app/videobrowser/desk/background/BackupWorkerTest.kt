@@ -25,11 +25,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** 💾 BackupWorker against a [StubPhone] that plays the phone's side of ROADMAP-5 §3.3. */
 class BackupWorkerTest {
@@ -121,12 +127,15 @@ class BackupWorkerTest {
     private fun id() = TransferMath.hex(MessageDigest.getInstance("SHA-256").digest(byteArrayOf((++ids).toByte())).copyOf(16))
     private fun listHash(b: ByteArray): String = TransferMath.listHashHex(listOf(MessageDigest.getInstance("SHA-256").digest(b)))
 
-    private inner class Desk(val p: Phone, sealer: Sealer = Sealer.Plain) {
+    /** What a rename of the store's folders does first (a failure is thrown). */
+    @Volatile private var renaming: (Path, Path) -> Unit = { _, _ -> }
+
+    private inner class Desk(val p: Phone, sealer: Sealer = Sealer.Plain, sealers: () -> Sealer = { sealer }, blob: (Path) -> BlobStore = { BlobStore.open(it, freeSpace = { free }) }, filler: Int = this@BackupWorkerTest.filler) {
         var phone: PairedPhone? = p.stub.phone()
         val views = CopyOnWriteArrayList<BackupWorker.View>()
         val w = BackupWorker(
-            home, { p.client }, { phone }, { sealer }, sync, StoreSettings(home, base), { clock }, { clock += it },
-            { BlobStore.open(it, freeSpace = { free }) }, seg.toLong(), filler, commitWaitMs = 60_000, quietly = { it() },
+            home, { p.client }, { phone }, sealers, sync, StoreSettings(home, base), { clock }, { clock += it },
+            blob, seg.toLong(), filler, commitWaitMs = 60_000, rename = { a, b -> renaming(a, b); Files.move(a, b, StandardCopyOption.ATOMIC_MOVE) }, quietly = { it() },
         ).also { closing += it }
         val root: Path get() = base.resolve(p.stub.phone().fp.take(16))
         fun segs(): Set<String> = root.resolve("backup/seg").toFile().list().orEmpty().toSet()
@@ -261,13 +270,150 @@ class BackupWorkerTest {
         val full = BackupWorker(
             home, { p.client }, { d.phone }, { Sealer.Plain }, sync, StoreSettings(home, base), { clock }, { clock += it },
             { r -> BlobStore.open(r, freeSpace = { BlobStore.MIN_FREE + 10_000 + (filler - d.segs().count { it.endsWith(".seg") }) * seg.toLong() }) },
-            seg.toLong(), filler, 60_000, { it() },
+            seg.toLong(), filler, 60_000, quietly = { it() },
         ).also { closing += it }
         full.run("setnumber2")
         assertTrue("$a.seg" in d.segs() && "$b.seg" in d.segs())
         assertEquals(filler, d.segs().size)
         assertEquals(BackupWorker.Trouble.NONE, full.view.value.trouble)
         assertTrue("the phone never hears of a full PC", p.stored.none { it.str("error").isNotEmpty() })
+    }
+
+    /** A disk that has [missing] segments less than one more segment needs, and gets what filler gives up. */
+    private fun nearlyFull(missing: Int, many: Int, chain: Boolean): Pair<Int, BackupWorker.View> {
+        dir.resolve("Store").toFile().deleteRecursively()
+        clock = 1_700_000_000_000L
+        val p = Phone()
+        var full = false
+        fun segs() = base.resolve(p.stub.phone().fp.take(16)).resolve("backup/seg").toFile().list().orEmpty().count { it.endsWith(".seg") }
+        val d = Desk(p, blob = { r -> BlobStore.open(r, freeSpace = { if (!full) Long.MAX_VALUE else BlobStore.MIN_FREE + 10_000 + (1 - missing + many - segs()) * seg.toLong() }) }, filler = many)
+        p.offer("setnumber1")
+        d.w.run("setnumber1")
+        assertEquals(many, d.segs().size)
+        full = true
+        if (chain) p.offer("setnumber2", "chain-one", listOf(id() to false, id() to false)) else p.offer("setnumber2")
+        d.w.run("setnumber2")
+        assertEquals("no pc_full for either part", 0, p.stored.count { it.str("error").isNotEmpty() })
+        assertEquals(if (chain) 1 else 0, p.commits.count { it.str("part") == "private" })
+        val out = d.segs().size to d.w.view.value
+        d.w.close()
+        return out
+    }
+
+    @Test fun `on a nearly full disk the folder and the screen come out the same with and without private video`() {
+        val without = nearlyFull(3, 8, chain = false)
+        val with = nearlyFull(3, 8, chain = true)
+        assertEquals(without, with)
+        assertEquals("the owner's own backup is taken", listOf("setnumber2", "setnumber1"), without.second.sets.map { it.setId })
+    }
+
+    @Test fun `once the folder opens again the screen stops saying it can't, and the filler goes on`() {
+        for (why in listOf(BackupWorker.Trouble.LOCKED, BackupWorker.Trouble.KEYSTORE)) {
+            dir.resolve("Store").toFile().deleteRecursively()
+            val p = Phone()
+            Desk(p).let { it.filler0(p); it.w.close() }
+            var sealer: Sealer = Sealer.Plain
+            val d = Desk(p, sealers = { sealer })
+            Files.delete(d.root.resolve("backup/seg").resolve(d.segs().first()))
+            val other = if (why == BackupWorker.Trouble.LOCKED) BlobStore.open(d.root) else { sealer = Sealer.Unavailable("test"); null }
+            d.w.start()
+            assertEquals(why, d.w.view.value.trouble)
+            other?.close(); sealer = Sealer.Plain
+            d.w.refresh()
+            assertEquals(BackupWorker.Trouble.NONE, d.w.view.value.trouble)
+            assertEquals(1, d.w.view.value.sets.size)
+            assertEquals(filler, d.segs().size)
+            d.w.close()
+        }
+    }
+
+    private fun Desk.filler0(p: Phone) { p.offer("setnumber1"); w.run("setnumber1") }
+
+    @Test fun `going back to a folder used before says where the newer backups stay, and never leaves an only copy`() {
+        val p = Phone(); val d = Desk(p)
+        p.offer("setnumber1"); d.w.run("setnumber1")
+        val first = d.root
+        // To another disk: the backups so far stay.
+        renaming = { a, _ -> throw AtomicMoveNotSupportedException(a.toString(), "", "another disk") }
+        val b = dir.resolve("diskD").resolve(BackupWorker.FOLDER)
+        d.w.pickFolder(dir.resolve("diskD"))
+        assertTrue(d.w.view.value.notice!!.contains(base.toString()))
+        assertEquals(emptyList<BackupWorker.Line>(), d.w.view.value.sets)
+        p.offer("setnumber2"); d.w.run("setnumber2")
+        renaming = { _, _ -> }
+        val name = first.fileName.toString()
+        val only = b.resolve(name).resolve("offload/x.mp4")
+        Files.createDirectories(only.parent); Files.write(only, byteArrayOf(1))
+        // [base] has this phone's folder already (it holds one, so it's taken as it is).
+        d.w.pickFolder(base)
+        assertTrue(d.w.view.value.notice!!.contains("only on this PC"))
+        assertEquals(b.toString(), d.w.view.value.folder)
+        assertEquals(listOf("setnumber2"), d.w.view.value.sets.map { it.setId })
+        Files.delete(only)
+        d.w.pickFolder(base)
+        assertTrue(d.w.view.value.notice!!.contains("stay in $b"))
+        assertEquals(listOf("setnumber1"), d.w.view.value.sets.map { it.setId })
+        assertTrue(Files.exists(b.resolve(name).resolve("backup/records/latest.json")))
+    }
+
+    @Test fun `a file open in the folder never leaves the backups behind on the same disk`() {
+        val p = Phone(); val d = Desk(p)
+        p.offer("setnumber1"); d.w.run("setnumber1")
+        renaming = { a, _ -> throw FileSystemException(a.toString(), null, "in use") }
+        d.w.pickFolder(dir.resolve("other"))
+        assertEquals(BackupWorker.BUSY, d.w.view.value.notice)
+        assertEquals(base.toString(), d.w.view.value.folder)
+        assertEquals(1, d.w.view.value.sets.size)
+        assertEquals(base, StoreSettings(home, base).base)
+        // Held only for a moment.
+        var held = 1
+        renaming = { a, _ -> if (held-- > 0) throw FileSystemException(a.toString(), null, "in use") }
+        d.w.pickFolder(dir.resolve("other"))
+        assertNull(d.w.view.value.notice)
+        assertEquals(1, d.w.view.value.sets.size)
+    }
+
+    @Test fun `the folder moves only after the phone's reads are done`() {
+        val p = Phone(); val d = Desk(p)
+        val rec = p.offer("setnumber1"); d.w.run("setnumber1")
+        val asked = CountDownLatch(1); val go = CountDownLatch(1)
+        p.stub.extra.add(0) { c -> if (c.path.startsWith("/v1/verify/")) { asked.countDown(); go.await(5, TimeUnit.SECONDS) }; null }
+        var moved = false
+        renaming = { _, _ -> moved = true }
+        val reads = thread { d.w.verify(Mailbox.Event(1, "verify", 0, J.parse("""{"reqId":"${DeskMath.b64u(ByteArray(16))}","fileId":"$rec","store":"backup","nonce":"AQID","ranges":[[0,3]]}""")!!)) }
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        val moves = thread { d.w.pickFolder(dir.resolve("other")) }
+        moves.join(500)
+        assertFalse("still being read", moved)
+        go.countDown()
+        moves.join(8_000); reads.join(5_000)
+        assertTrue(moved)
+        assertNull(d.w.view.value.notice)
+    }
+
+    @Test fun `a lost phone's backups move only once their newest records were restored and backed up here`() {
+        val a = Phone(); val da = Desk(a)
+        val rec = a.offer("setnumber1"); da.w.run("setnumber1"); da.w.close()
+        val b = Phone(); val db = Desk(b)
+        b.offer("minenumber1", text = "{}"); db.w.run("minenumber1")
+        db.w.adopt(db.w.others().single())
+        fun day() { clock += 24 * 3_600_000L }
+        fun ask(id: String, from: Int, to: Int) = db.w.fetch(Mailbox.Event(1, "fetch", 0, J.parse("""{"reqId":"${DeskMath.b64u(ByteArray(16) { (++ids).toByte() })}","fileId":"$id","start":$from,"end":$to,"store":"backup"}""")!!))
+        fun refused() { db.w.moveAdopted(); assertEquals(app.videobrowser.desk.store.AdoptFolder.WAIT, db.w.view.value.notice); assertTrue(Files.exists(da.root.resolve("backup/records/latest.json"))) }
+        // Allowed in the evening, backed up overnight, nothing restored.
+        day(); b.offer("minenumber2", text = "{}"); db.w.run("minenumber2")
+        refused()
+        // Only part of it was read.
+        ask(rec, 0, 5)
+        day(); b.offer("minenumber3", text = "{}"); db.w.run("minenumber3")
+        refused()
+        ask(rec, 6, 8 * 1024 * 1024 - 1)
+        refused()
+        day(); b.offer("minenumber4", text = "restored"); db.w.run("minenumber4")
+        db.w.moveAdopted()
+        assertFalse(Files.exists(da.root))
+        assertTrue("setnumber1" in db.w.view.value.sets.map { it.setId })
+        assertEquals("restored", Files.readString(db.root.resolve("backup/records/latest.json")))
     }
 
     @Test fun `a folder that has become synced pauses backups, and nothing is asked of the phone`() {
