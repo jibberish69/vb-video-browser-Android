@@ -1451,19 +1451,14 @@ object Store {
         .firstOrNull { it.live(now) && (it.from.key == m.from.key || it.from.key == m.to.key || it.to.key == m.from.key || it.to.key == m.to.key) }
 
     /**
-     * 🛩 [copy]'s file has just gone: to 🗑 Recently deleted ([trashed]), or for good. [original]: the one
-     * its data moved to, [offsetMs] later. Whatever was saved on the copy since goes there too, in the
-     * same step as the copy is let go; when it can't (the original is in the bin or not known any
-     * more), it stays the copy's. Null: nothing is moved (a public copy of a private video).
+     * 🛩 [copy]'s file has just gone to 🗑 Recently deleted. [original]: the one its data moved to,
+     * [offsetMs] later. Whatever was saved on the copy since goes there too, in the same step as the
+     * copy is let go; when it can't (the original is in the bin or not known any more), it stays the
+     * copy's. Null: nothing is moved (a public copy of a private video).
      */
-    internal fun copyGone(copy: VideoRef, original: VideoRef?, offsetMs: Long, trashed: Boolean) = synchronized(this) {
-        val r = if (original != null && original.key in records) mergeHeld(copy, original, offsetMs, System.currentTimeMillis()) else null
-        when {
-            trashed -> toBin(listOf(copy))
-            // Gone for good with something left on it: that is kept, though its video isn't there.
-            original != null && (r == null || r.copyNeeded) -> changed()
-            else -> forget(listOf(copy))
-        }
+    internal fun copyGone(copy: VideoRef, original: VideoRef?, offsetMs: Long) = synchronized(this) {
+        if (original != null && original.key in records) mergeHeld(copy, original, offsetMs, System.currentTimeMillis())
+        toBin(listOf(copy))
     }
 
     /** 🛩 [key]'s record is joined with [other], the same video's under another name or from a backup: what that has too isn't the move's to take back. */

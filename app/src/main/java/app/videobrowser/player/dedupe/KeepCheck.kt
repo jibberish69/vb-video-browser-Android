@@ -88,8 +88,8 @@ internal object KeepCheck {
     /**
      * May [goes] be deleted because [keep] has all of it? [fileProblem], then the pictures of both
      * compared along the whole video and near its end ([keep] shows them [offsetMs] later), all of the
-     * sound, and what else is in them; then [fileProblem] once more, and that neither file was changed
-     * meanwhile. Slow (some seconds, for a long video more).
+     * sound, and what else is in them; then the pictures again, much closer ([closely]); then
+     * [fileProblem] once more, and that neither file was changed meanwhile. Slow (minutes for a long video).
      */
     fun look(c: Context, keep: VideoRef, goes: VideoRef, offsetMs: Long, stop: () -> Boolean = { false }): Answer {
         fileProblem(c, keep)?.let { return Answer(it) }
@@ -101,7 +101,9 @@ internal object KeepCheck {
             val g = CopiesTask.facts(c, goes)?.durationMs ?: 0
             CopiesTask.frames(c, goes).use { small -> CopiesTask.frames(c, keep).use { large ->
                 pictures(k, g, offsetMs, { print(small, it) }, { print(large, it) }, stop)
-            } } ?: rest(c, keep, goes, offsetMs, quick = false, stop)
+            } } ?: rest(c, keep, goes, offsetMs, quick = false, stop) ?: PictureMatch.open(c, goes).use { small -> PictureMatch.open(c, keep).use { large ->
+                closely(k, g, offsetMs, small::at, large::at, stop)
+            } }
         } catch (_: Exception) {
             return Answer("its pictures can't be read")
         }
@@ -179,6 +181,40 @@ internal object KeepCheck {
         return if (last == null) "the end of the two can't be compared" else if (far(last)) END else null
     }
 
+    /** A copy longer than this isn't looked at [closely], so it isn't deleted: it would take too long. */
+    const val LONGEST_MS = 10 * 60_000L
+    const val TOO_LONG = "a video of more than 10 minutes can't be looked at closely enough. Look at both videos first; then you can delete the copy yourself"
+    /** Up to this length a picture a second is looked at, for longer ones every other second. */
+    private const val EACH_SECOND_MS = 5 * 60_000L
+    /** The same moment can be the picture before or after in the other file. */
+    private val BESIDE_MS = listOf(0L, -17L, 17L, -34L, 34L)
+
+    /**
+     * Has [goes] anything drawn on it, covered or recoloured that [keep] hasn't ([PictureMatch])? A
+     * picture of each at least every two seconds, so that a caption shown that long is seen. One picture
+     * that differs is enough.
+     */
+    fun closely(keepMs: Long, goesMs: Long, offsetMs: Long, goes: (Long) -> FloatArray?, keep: (Long) -> FloatArray?, stop: () -> Boolean = { false }): String? {
+        if (keepMs <= 0 || goesMs <= 0) return "its length can't be read"
+        if (goesMs > LONGEST_MS) return TOO_LONG
+        val last = minOf(goesMs, keepMs - offsetMs) - NEAR_END_MS.last()
+        val step = if (goesMs <= EACH_SECOND_MS) 1_000L else 2_000L
+        var beside = 0L
+        for (t in (maxOf(0L, -offsetMs)..last step step) + listOf(last)) {
+            if (stop()) return "the check was stopped"
+            if (t < 0) continue
+            val a = goes(t) ?: return "parts of the copy can't be read"
+            var read = false
+            // Where the last one fitted first.
+            val at = (listOf(beside) + BESIDE_MS).distinct().filter { t + offsetMs + it in 0 until keepMs }.firstOrNull { d ->
+                keep(t + offsetMs + d)?.let { read = true; PictureMatch.same(a, it) } == true
+            }
+            beside = at ?: return if (read) DRAWN else "parts of it can't be read"
+        }
+        return null
+    }
+
+    const val DRAWN = "its pictures aren't quite the copy's, which may have text or something else on them"
     private const val DIFFERS = "its pictures aren't the same all the way through"
     private fun far(p: PHashMath.Two) = p.copy == null || p.original == null || (!(p.copy.weak && p.original.weak) && PHashMath.distance(p.copy, p.original) > PHashMath.SAME_BITS)
 
@@ -210,5 +246,5 @@ internal object KeepCheck {
         }
     }
 
-    fun resetForTest() { tail = ::lastSampleRead; CopyContents.resetForTest() }
+    fun resetForTest() { tail = ::lastSampleRead; CopyContents.resetForTest(); PictureMatch.resetForTest() }
 }

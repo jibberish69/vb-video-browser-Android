@@ -309,41 +309,32 @@ object CopyList {
 
     data class Card(
         val kind: Kind, val copy: VideoRef, val original: VideoRef, val offsetMs: Long,
-        /** Deleting [copy] may be offered: [original] was read all through and is the better file. ([KeepCheck.problem] still has the last word.) */
+        /** Deleting [copy] may be offered: [original] was read all through and is the better file. ([KeepCheck.look] still has the last word.) */
         val canDelete: Boolean = false,
         /** Not [canDelete]: why, in words for the owner. */
         val why: String = "",
     )
 
-    /** How [copy]'s file would go. */
-    enum class Way {
-        /** To 🗑 Recently deleted: it can come back for 30 days. */
-        TRASH,
-        /** For good, by VB Player itself, right after its last look at the original. */
-        FOR_GOOD,
-        /** For good, and only through a question of Android's that can stay open for hours after that last look: VB Player doesn't. */
-        NOT_HERE,
-    }
-
-    fun way(copy: VideoRef): Way = when {
-        !copy.uri.startsWith("content://media/") -> Way.FOR_GOOD
-        Store.isPrivate(copy.key) -> Way.NOT_HERE
-        Trash.supported() -> Way.TRASH
-        else -> Way.FOR_GOOD
-    }
+    /**
+     * [copy]'s file would go to Android's own Recently deleted, where the owner can take it back for
+     * weeks. Only then is deleting offered: this feature never deletes anything for good. (A private
+     * video would go for good, and Android 10 and older have no Recently deleted.)
+     */
+    fun comesBack(copy: VideoRef): Boolean = Trash.supported() && copy.uri.startsWith("content://media/") && !Store.isPrivateNow(copy)
 
     private fun card(kind: Kind, copy: VideoRef, original: VideoRef, offsetMs: Long, e: CopyPairs.Entry, turned: Boolean = false): Card {
         val why = when {
             turned || !better(original, copy) -> "the original is the smaller file, or its picture is"
             !e.whole -> e.why.ifEmpty { "it couldn't be read all the way through" }.let { "about the original, $it" }
-            way(copy) == Way.NOT_HERE -> HIDDEN
+            !comesBack(copy) -> FOR_GOOD
+            copy.durationMs > KeepCheck.LONGEST_MS -> KeepCheck.TOO_LONG
             else -> ""
         }
         return Card(kind, copy, original, offsetMs, why.isEmpty(), why)
     }
 
-    /** Why a hidden copy that is still in the gallery isn't deleted here. */
-    const val HIDDEN = "this copy is hidden but still in the phone's gallery, and Android would delete it for good. You can delete it yourself once its clips have moved"
+    /** Why a copy that couldn't be brought back isn't deleted here. */
+    const val FOR_GOOD = "it would be gone for good, with no Recently deleted to bring it back from. Look at both videos first; then you can delete the copy yourself"
 
     /** [keep] is no worse than [goes] in any way: only then may [goes] be deleted for it. */
     internal fun better(keep: VideoRef, goes: VideoRef) = CopyFinder.ordered(goes, keep).first === keep &&

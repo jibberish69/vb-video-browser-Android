@@ -44,7 +44,9 @@ internal object CopiesRig {
     }
 
     /** A video of film [seed]; what it shows at a moment is what the film shows [late] later. [dark]: nothing but black. */
-    class Film(val seed: Int, val late: Long = 0, val dark: Boolean = false, val broken: Boolean = false, val readTo: Long = Long.MAX_VALUE, val frozenAt: Long = Long.MAX_VALUE)
+    class Film(val seed: Int, val late: Long = 0, val dark: Boolean = false, val broken: Boolean = false, val readTo: Long = Long.MAX_VALUE, val frozenAt: Long = Long.MAX_VALUE,
+        /** Drawn on it, seen by a close look only: the colour at a moment and a place (0 to 1 across and down), or null for the film's own. */
+        val drawn: ((Long, Double, Double) -> Int?)? = null, /** Black and white. */ val grey: Boolean = false)
 
     val films = HashMap<String, Film>()
     /** What is in a file besides its pictures (none: silent). */
@@ -66,6 +68,33 @@ internal object CopiesRig {
         }
     }
 
+    /** The same film as [PictureMatch] sees it: full of small squares, each of another colour. */
+    class Close(private val f: Film) : PictureMatch.Source {
+        override fun at(ms: Long): FloatArray? {
+            onLook()
+            if (f.broken || ms >= f.readTo) return null
+            val at = minOf(ms, f.frozenAt) + f.late
+            val w = PictureMatch.W; val h = PictureMatch.H
+            val c = PictureMatch.Cells(w, h)
+            val base = if (f.dark) null else picture(f.seed, at, w / 4, h / 4)
+            val line = IntArray(w)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val v = base?.get((y / 4 * (w / 4) + x / 4) * 3) ?: 4
+                    var r = (v + (x * 7 + y * 13) % 30).coerceIn(0, 255); var g = v; var b = (v - 25).coerceIn(0, 255)
+                    f.drawn?.invoke(at, (x + .5) / w, (y + .5) / h)?.let { p -> r = p shr 16 and 255; g = p shr 8 and 255; b = p and 255 }
+                    if (f.grey) { g = (r + g + b) / 3; r = g; b = g }
+                    line[x] = (r shl 16) or (g shl 8) or b
+                }
+                c.line(y, line, 0)
+            }
+            return c.done()
+        }
+    }
+
+    /** Ran on every close look at a picture. */
+    @Volatile var onLook: () -> Unit = {}
+
     fun video(n: Int, name: String, w: Int, h: Int, ms: Long = 60_000, size: Long = w.toLong() * h * 10 + n, folder: String = "Camera") =
         VideoRef("content://media/external/video/media/$n", name, size, ms, w, h, folder, 1_780_000_000_000 + n, n.toLong())
 
@@ -86,7 +115,7 @@ internal object CopiesRig {
         Store.init(app)
         CopyPairs.resetForTest(app)
         File(app.filesDir, "phash").deleteRecursively()
-        films.clear(); contents.clear(); opened.set(0); library = emptyList(); onRead = {}
+        films.clear(); contents.clear(); opened.set(0); library = emptyList(); onRead = {}; onLook = {}
         CopiesTask.videos = { library }
         CopiesTask.allSeen = { true }
         CopiesTask.recorded = { _, _ -> null }
@@ -94,6 +123,7 @@ internal object CopiesRig {
         CopiesTask.nowMs = { CopiesTask.WORK_MS }
         KeepCheck.tail = { _, _ -> true }
         CopyContents.open = { _, v -> contents[v.key] ?: silent }
+        PictureMatch.open = { _, v -> Close(films.getValue(v.key)) }
         CopiesTask.frames = { _, r ->
             opened.incrementAndGet()
             val f = films.getValue(r.key)

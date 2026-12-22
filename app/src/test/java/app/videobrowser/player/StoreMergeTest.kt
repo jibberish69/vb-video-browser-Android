@@ -272,20 +272,18 @@ class StoreMergeTest {
     /* ---------- the copy being deleted ---------- */
 
     @Test fun whatIsSavedOnACopyUntilItsFileGoesFollowsInTheSameStep() {
-        for (trashed in listOf(true, false)) {
-            Store.addClip(copy, clip("a$trashed", 1_000, 5_000)); merge()
-            val n = Store.clips(original.key).size
-            Store.addClip(copy, clip("late$trashed", 20_000L + 1_000 * n, 23_000L + 1_000 * n)); Store.addMark(copy, 30_000)
-            Store.saveEdit(Edit("late$trashed", "Late", listOf(EditPart(copy, 7_000, 8_000))))
-            Store.copyGone(copy, original, 750, trashed)
-            assertEquals(n + 1, Store.clips(original.key).size); assertTrue(30_750L in Store.marks(original.key))
-            assertEquals(original.key, Store.edit("late$trashed")!!.parts.single().video.key)
-            assertEquals(trashed, Store.inBin(copy.key)); assertNull(Store.get(copy.key))
-            if (trashed) Store.fromBin(listOf(copy))
-        }
-        // Gone for good with something that has no place in the original: kept all the same.
+        Store.addClip(copy, clip("a", 1_000, 5_000)); merge()
+        Store.addClip(copy, clip("late", 21_000, 24_000)); Store.addMark(copy, 30_000)
+        Store.saveEdit(Edit("late", "Late", listOf(EditPart(copy, 7_000, 8_000))))
+        Store.copyGone(copy, original, 750)
+        assertEquals(2, Store.clips(original.key).size); assertTrue(30_750L in Store.marks(original.key))
+        assertEquals(original.key, Store.edit("late")!!.parts.single().video.key)
+        assertTrue(Store.inBin(copy.key)); assertNull(Store.get(copy.key))
+        // Something that has no place in the original waits with the copy, and comes back with it.
+        Store.fromBin(listOf(copy))
         Store.addClip(copy, clip("early", 0, 1_000))
-        Store.copyGone(copy, original, -5_000, trashed = false)
+        Store.copyGone(copy, original, -5_000)
+        Store.fromBin(listOf(copy))
         assertEquals("early", Store.clips(copy.key).single().id)
     }
 
@@ -305,7 +303,7 @@ class StoreMergeTest {
         assertEquals(listOf("later"), Store.clips(copy.key).map { it.id })
         // And by the copies' own screen, the original deleted while Android was asking.
         Store.toBin(emptyList())
-        Store.copyGone(copy, original, 0, trashed = true); Store.fromBin(listOf(copy))
+        Store.copyGone(copy, original, 0); Store.fromBin(listOf(copy))
         assertEquals(listOf("later"), Store.clips(copy.key).map { it.id })
     }
 

@@ -60,12 +60,12 @@ class CacheCopiesActivityTest {
             name = CacheCopiesActivity::class.java.name
             theme = R.style.Theme_VBPlayer
         })
-        shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
+        shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         ScreensTest.FakeMedia.reset()
         ScreensTest.FakeMedia.refs = listOf(big, small)
         TrashMedia.trashed.clear(); TrashMedia.savedThen = null; TrashMedia.atTrash = { "" }
         Robolectric.setupContentProvider(TrashMedia::class.java, "media")
-        TrashMedia.pending.clear(); TrashMedia.cut.clear(); TrashMedia.touched.clear(); TrashMedia.asks = false
+        TrashMedia.pending.clear(); TrashMedia.cut.clear(); TrashMedia.touched.clear(); TrashMedia.asks = false; TrashMedia.deletes.clear()
         CacheCopiesActivity.resetForTest(); ScreensTest.FakeMedia.trashConfirmation = null
         CopiesRig.films[big.key] = CopiesRig.Film(3); CopiesRig.films[small.key] = CopiesRig.Film(3, late = 750)
         CopiesTask.facts = { _, v -> CopiesTask.Facts(v.durationMs, v.width, v.height) }
@@ -80,7 +80,13 @@ class CacheCopiesActivityTest {
     }
 
     private fun settle(a: CacheCopiesActivity) {
-        repeat(40) { CopiesRig.idle(); shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200)); Thread.sleep(5) }
+        // Until it has been quiet for a while: a check goes on in several steps.
+        var quiet = 0
+        for (i in 0 until 6_000) {
+            CopiesRig.idle(); shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200)); Thread.sleep(5)
+            quiet = if (a.workingForTest()) 0 else quiet + 1
+            if (quiet == 40) break
+        }
         assertFalse(a.workingForTest())
     }
 
@@ -284,32 +290,122 @@ class CacheCopiesActivityTest {
         }
     }
 
-    @Test fun aHiddenCopyStillInTheGalleryIsNotDeletedHere() {
-        Store.setPrivate(listOf(big, small), true); offer()
+    /* ---------- never for good ---------- */
+
+    /** Nothing on [a] deletes [copy], and it says that the owner can. */
+    private fun onlyMoves(what: String, a: CacheCopiesActivity) {
+        assertNotNull(what, a.named("copies:card0"))
+        assertNull(what, a.named("copies:moveDelete0")); assertNull(what, a.named("copies:delete0"))
+        val why = (a.named("copies:why0") as TextView).text
+        assertTrue("$what: $why", "gone for good" in why && "you can delete the copy yourself" in why)
+        assertFalse(what, a.cardsForTest()!!.single().canDelete)
+        if (a.named("copies:move0") != null) {
+            a.tap("copies:move0"); assertEquals(what, 1, Store.clips(big.key).size)
+            a.tap("copies:undo0"); assertEquals(what, 1, Store.clips(small.key).size)
+        }
+        nothingGone(what)
+        open.last().pause().stop().destroy(); open.removeAt(open.lastIndex)
+    }
+    private fun nothingGone(what: String) { assertTrue(what, TrashMedia.trashed.isEmpty()); assertTrue(what, TrashMedia.deletes.isEmpty()); assertTrue(what, ScreensTest.FakeMedia.deleted.isEmpty()) }
+
+    /** Android 9, 11, 14 and 15, and each side: what can be taken back can be deleted, anything else only moved from. */
+    @Test @Config(sdk = [28, 30, 34, 35]) fun deletingIsOnlyOfferedWhereTheCopyCanBeTakenBack() {
+        val trash = android.os.Build.VERSION.SDK_INT >= 30
+        // Two public ones.
+        if (trash) {
+            val a = screen()
+            a.named("copies:moveDelete0")!!.performClick()
+            val said = ShadowDialog.getLatestDialog().findViewById<TextView>(android.R.id.message).text.toString()
+            for (s in listOf("Recently deleted for 30 days", "very quiet sound", "very small or faint text", "bring it back")) assertTrue(said, s in said)
+            assertFalse(said, "can't be undone" in said)
+            (ShadowDialog.getLatestDialog() as AlertDialog).dismiss()
+            open.last().pause().stop().destroy(); open.removeAt(open.lastIndex)
+        } else onlyMoves("public", screen())
+        // A public copy of a private one.
+        Store.setPrivate(listOf(big), true); offer()
         assertTrue(Privacy.open("1234"))
-        val a = screen(private = true)
-        assertNull(a.named("copies:moveDelete0")); assertTrue("You can delete it yourself" in (a.named("copies:why0") as TextView).text)
-        a.tap("copies:move0"); assertEquals(1, Store.clips(big.key).size)
+        if (trash) {
+            val a = screen(private = true)
+            a.named("copies:delete0")!!.performClick()
+            val said = ShadowDialog.getLatestDialog().findViewById<TextView>(android.R.id.message).text.toString()
+            assertTrue(said, "Recently deleted for 30 days" in said && "very quiet sound" in said)
+            (ShadowDialog.getLatestDialog() as AlertDialog).dismiss()
+            open.last().pause().stop().destroy(); open.removeAt(open.lastIndex)
+        } else onlyMoves("a leak", screen(private = true))
+        // Two private ones, still in the gallery.
+        Store.setPrivate(listOf(big, small), true); offer()
+        Privacy.lock(); assertTrue(Privacy.open("1234"))
+        onlyMoves("private", screen(private = true))
+        // And under the decoy PIN nothing at all.
+        Privacy.lock(); assertTrue(Privacy.open("9999"))
+        assertNotNull(screen(private = true).named("copies:none"))
+        nothingGone("all of it")
     }
 
-    @Test fun aCopyInsideThePrivateAreaIsDeletedForGoodByVbPlayerItself() {
+    @Test fun onEachAndroidOnlyAPublicGalleryVideoComesBack() {
+        val file = small.copy(uri = "file:///data/x.mp4", mediaId = -1); val document = small.copy(uri = "content://com.android.externalstorage.documents/document/1", mediaId = -1)
+        Store.setPrivate(listOf(big), true)
+        val real = android.os.Build.VERSION.SDK_INT
+        try {
+            for (sdk in 26..36) {
+                org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.VERSION::class.java, "SDK_INT", sdk)
+                assertEquals("$sdk", sdk >= 30, CopyList.comesBack(small))
+                for (v in listOf(big, file, document)) assertFalse("$sdk ${v.uri}", CopyList.comesBack(v))
+            }
+        } finally {
+            org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.VERSION::class.java, "SDK_INT", real)
+        }
+    }
+
+    @Test fun aCopyInsideThePrivateAreaIsOnlyMovedFrom() {
         // Files of their own, as the vault keeps them.
         val o = File(app.filesDir, "o.mp4"); val c = File(app.filesDir, "c.mp4")
         fun make(f: File, v: VideoRef) = f.also { java.io.RandomAccessFile(it, "rw").use { r -> r.setLength(v.size) } }.let { v.copy(uri = "file://" + it.path, mediaId = -1) }
         val big = make(o, big); val small = make(c, small)
-        Store.setPrivate(listOf(big, small), true); Store.touch(big); Store.touch(small); offer()
-        Store.relocate(this.small, small, true)
+        Store.setPrivate(listOf(big, small), true); Store.touch(big); Store.touch(small)
+        Store.relocate(this.small, small, true); offer()
         assertTrue(Privacy.open("1234"))
-        for (changed in listOf(true, false)) {
-            offer()
-            val a = screen(private = true)
-            duringTheCheck { if (changed) o.setLastModified(1_000_000) }
+        onlyMoves("in the vault", screen(private = true))
+        assertTrue(o.isFile); assertTrue(c.isFile)
+        o.delete(); c.delete()
+    }
+
+    @Test fun hiddenDuringTheCheckItIsNotDeletedAfterAll() {
+        val a = screen()
+        duringTheCheck { Store.setPrivate(listOf(big, small), true) }
+        a.named("copies:moveDelete0")!!.performClick(); yes(a)
+        nothingGone("hidden"); assertFalse(Store.inBin(small.key))
+    }
+
+    /* ---------- something drawn on the copy ---------- */
+
+    @Test fun aCopyWithTextOrAnotherLookIsNeverDeleted() {
+        val edits = linkedMapOf(
+            "captions for two seconds" to CopiesRig.Film(3, late = 750, drawn = { t, x, y -> if (t in 30_800..32_800 && y in .8..0.82 && x in .3..0.7 && (x * 400).toInt() % 3 > 0) 0xFFFFFF else null }),
+            "a title" to CopiesRig.Film(3, late = 750, drawn = { t, x, y -> if (t < 4_000 && y in .45..0.5 && x in .2..0.8 && (x * 100).toInt() % 3 > 0) 0xFFFFFF else null }),
+            "a covered part" to CopiesRig.Film(3, late = 750, drawn = { _, x, y -> if (x in .6..0.64 && y in .6..0.66) 0x808080 else null }),
+            "a small sticker" to CopiesRig.Film(3, late = 750, drawn = { _, x, y -> if (x in .1..0.106 && y in .3..0.31) 0xFF0000 else null }),
+            "black and white" to CopiesRig.Film(3, late = 750, grey = true),
+        )
+        for ((what, f) in edits) {
+            CopiesRig.films[small.key] = f; offer()
+            val a = screen()
             a.named("copies:moveDelete0")!!.performClick(); yes(a)
-            assertEquals(changed, c.exists()); assertTrue(o.exists())
-            assertEquals(1, Store.clips(big.key).size)
+            notDeleted(what, a)
+            val b = screen()
+            assertNull("$what: not offered again", b.named("copies:moveDelete0")); assertTrue(what, "text or something else" in (b.named("copies:why0") as TextView).text)
+            open.last().pause().stop().destroy(); open.removeAt(open.lastIndex)
         }
-        assertNull(Store.get(small.key))
-        o.delete()
+    }
+
+    @Test fun aCopyTooLongToBeLookedAtCloselyIsOnlyMovedFrom() {
+        val long = big.copy(durationMs = 11 * 60_000L); val cut = small.copy(durationMs = 11 * 60_000L - 1_000)
+        ScreensTest.FakeMedia.refs = listOf(long, cut)
+        CopyPairs.put(app, CopyPairs.Entry(cut.key, long.key, State.SAME, 750, whole = true))
+        Store.addClip(cut, 1_000, 5_000, 1, 0, null)
+        val a = screen()
+        assertNull(a.named("copies:moveDelete0")); assertNotNull(a.named("copies:move0"))
+        assertTrue("more than 10 minutes" in (a.named("copies:why0") as TextView).text)
     }
 
     @Test fun nothingOnThePublicScreenNamesAHiddenVideo() {
@@ -491,6 +587,8 @@ class CacheCopiesActivityTest {
             val touched = java.util.concurrent.CopyOnWriteArraySet<Long>()
             /** Android asks the owner first. */
             @Volatile var asks = false
+            /** Asked to delete something for good. */
+            val deletes = java.util.concurrent.CopyOnWriteArrayList<Uri>()
             val pending = java.util.concurrent.CopyOnWriteArraySet<Long>()
             /** Files shorter than Android's index says. */
             val cut = java.util.concurrent.CopyOnWriteArraySet<Long>()
@@ -524,7 +622,7 @@ class CacheCopiesActivityTest {
         override fun getType(uri: Uri) = "video/mp4"
         override fun call(method: String, arg: String?, extras: Bundle?) = media.call(if (method == "create_trash_request") "create_delete_request" else method, arg, extras)
         override fun insert(uri: Uri, values: ContentValues?): Uri? = media.insert(uri, values)
-        override fun delete(uri: Uri, s: String?, a: Array<out String>?) = media.delete(uri, s, a)
+        override fun delete(uri: Uri, s: String?, a: Array<out String>?): Int { deletes += uri; return media.delete(uri, s, a) }
         override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<out String>?): Int = synchronized(trashed) {
             val id = uri.lastPathSegment!!.toLong()
             when (values?.getAsInteger(MediaStore.MediaColumns.IS_TRASHED)) {

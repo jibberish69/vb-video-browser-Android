@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
-import android.provider.DocumentsContract
 import android.view.Gravity
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -25,7 +24,6 @@ import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.StoreMerge
 import app.videobrowser.player.data.Trash
-import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.dedupe.CopiesTask
 import app.videobrowser.player.dedupe.CopyList
@@ -43,7 +41,6 @@ import app.videobrowser.player.util.named
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.rounded
 import app.videobrowser.player.util.text
-import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -69,7 +66,7 @@ class CacheCopiesActivity : VBActivity() {
     private val askTrash = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val g = going?.takeIf { it.private == private } ?: return@registerForActivityResult
         going = null
-        if (result.resultCode == RESULT_OK) gone(g.copy, g.original, if (private) null else g.offsetMs, trashed = true, g.stamp) else tell("The copy wasn't deleted")
+        if (result.resultCode == RESULT_OK) gone(g.copy, g.original, if (private) null else g.offsetMs, g.stamp) else tell("The copy wasn't deleted")
         load()
     }
     /** ↩ Waiting for Android's OK to bring the copy back from Recently deleted. */
@@ -95,7 +92,7 @@ class CacheCopiesActivity : VBActivity() {
             if (copy != null && original != null && going == null) going = Going(false, copy, original, s.getLong("goingOffset"), s.getString("goingStamp"))
             val was = BundleCompat.getParcelable(s, "warnCopy", VideoRef::class.java)
             val stays = BundleCompat.getParcelable(s, "warnOriginal", VideoRef::class.java)
-            if (was != null && stays != null && warning == null) warning = Warning(false, was, stays, s.getString("warnWhy").orEmpty(), true)
+            if (was != null && stays != null && warning == null) warning = Warning(false, was, stays, s.getString("warnWhy").orEmpty())
         }
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(24)) }
         val root = LinearLayout(this).apply {
@@ -301,13 +298,11 @@ class CacheCopiesActivity : VBActivity() {
     }
 
     private fun askMoveAndDelete(c: CopyList.Card) {
-        val trash = CopyList.way(c.copy) == CopyList.Way.TRASH
         AlertDialog.Builder(this)
             .setTitle("Move the clips and delete the copy?")
             .setMessage(
-                "Everything saved for “${c.copy.name}” moves to “${c.original.name}”. Then the copy (${Format.size(c.copy.size)}) " +
-                    if (trash) "goes to 🗑 Recently deleted for 30 days. For a day, Undo here brings back both."
-                    else "is deleted for good. That can't be undone; the clips stay with the original.",
+                "Everything saved for “${c.copy.name}” moves to “${c.original.name}”. Then the copy (${Format.size(c.copy.size)}) goes to 🗑 Recently deleted. " +
+                    "For a day, Undo here brings back both.\n\n$NOT_NOTICED",
             )
             .setPositiveButton("Move and delete") { _, _ -> if (!working && holds(c)) move(c, delete = true) else load() }
             .setNegativeButton("Cancel", null)
@@ -318,10 +313,12 @@ class CacheCopiesActivity : VBActivity() {
     private fun <T> off(work: () -> T, f: (T) -> Unit) {
         if (isDestroyed) return
         working = true
+        list.keepScreenOn = true
         io.execute {
             val r = work()
             runOnUiThread {
                 working = false
+                list.keepScreenOn = false
                 if (!isDestroyed) f(r)
             }
         }
@@ -345,7 +342,7 @@ class CacheCopiesActivity : VBActivity() {
             val r = Store.mergeInto(c.copy, c.original, c.offsetMs)
             if (r == null) { tell("Nothing was moved"); load(); return@off }
             if (delete && !r.copyNeeded) {
-                Toast.makeText(this, "Checking the original before the copy is deleted…", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Comparing the two before the copy is deleted. Keep this screen open…", Toast.LENGTH_LONG).show()
                 checkThenDelete(c, r)
             } else {
                 if (!r.copyNeeded) CopyPairs.put(app, (CopyPairs.find(app, c.copy.key, c.original.key) ?: entry(c)).copy(state = CopyPairs.State.MOVED))
@@ -399,26 +396,24 @@ class CacheCopiesActivity : VBActivity() {
     /**
      * 🗑 The copy's file goes, now that [ok] was said of the original. The last look at both files, and
      * [nothingNew] (nothing was saved on the copy since), come right before it, on the same thread. A
-     * public gallery video goes to Recently deleted, after Android's question if it asks one. Whatever is
-     * deleted for good VB Player deletes itself here: it never leaves that to a question that can stay
-     * open while the original changes.
+     * copy goes to Android's Recently deleted, after its question if it asks one, and nowhere else:
+     * what can't be brought back isn't deleted here ([CopyList.comesBack]).
      */
     private fun delete(c: CopyList.Card, ok: KeepCheck.Answer, more: String, nothingNew: () -> Boolean) {
         val app = applicationContext
-        val way = CopyList.way(c.copy)
         off({
             val why = when {
-                way == CopyList.Way.NOT_HERE || !holds(c) -> "something about the two changed"
+                !CopyList.comesBack(c.copy) || !holds(c) -> "something about the two changed"
                 !nothingNew() -> "something was saved for it just now"
                 else -> KeepCheck.still(app, c.original, c.copy, ok)
             }
-            val went = if (why != null) Went.NO else remove(app, c.copy, way)
+            val went = if (why != null) Went.NO else toTrash(app, c.copy)
             // Its file is gone: that is kept track of whatever has become of this screen.
-            if (went == Went.YES) gone(c.copy, c.original, if (c.kind == CopyList.Kind.LEAK) null else c.offsetMs, way == CopyList.Way.TRASH, ok.keep)
+            if (went == Went.YES) gone(c.copy, c.original, if (c.kind == CopyList.Kind.LEAK) null else c.offsetMs, ok.keep)
             went to why
         }) { (went, why) ->
             when (went) {
-                Went.YES -> tell((if (way == CopyList.Way.TRASH) "🗑 The copy is in Recently deleted for 30 days" else "🗑 The copy was deleted") + more)
+                Went.YES -> tell("🗑 The copy is in Recently deleted for $DAYS days" + more)
                 Went.NO -> tell("The copy wasn't deleted" + if (why != null) ": $why" else "")
                 Went.ASK -> askAndroid(c, ok)
             }
@@ -426,22 +421,12 @@ class CacheCopiesActivity : VBActivity() {
         }
     }
 
-    /** [Went.ASK]: only for one that goes to Recently deleted. */
-    private fun remove(app: Context, copy: VideoRef, way: CopyList.Way): Went {
-        val uri = Uri.parse(copy.uri)
-        return try {
-            val done = when {
-                way == CopyList.Way.TRASH -> Build.VERSION.SDK_INT >= 30 && Trash.setDirect(app, uri, true)
-                uri.scheme == "file" -> Vault.delete(app, copy) || File(uri.path!!).delete()
-                copy.uri.startsWith("content://media/") -> app.contentResolver.delete(uri, null, null) > 0
-                else -> DocumentsContract.deleteDocument(app.contentResolver, uri)
-            }
-            if (done) Went.YES else if (way == CopyList.Way.TRASH) Went.ASK else Went.NO
-        } catch (_: SecurityException) {
-            if (way == CopyList.Way.TRASH) Went.ASK else Went.NO
-        } catch (_: Exception) {
-            Went.NO
-        }
+    private fun toTrash(app: Context, copy: VideoRef): Went = try {
+        if (Build.VERSION.SDK_INT >= 30 && Trash.setDirect(app, Uri.parse(copy.uri), true)) Went.YES else Went.ASK
+    } catch (_: SecurityException) {
+        Went.ASK
+    } catch (_: Exception) {
+        Went.NO
     }
 
     private fun askAndroid(c: CopyList.Card, ok: KeepCheck.Answer) {
@@ -453,14 +438,14 @@ class CacheCopiesActivity : VBActivity() {
     }
 
     /** [copy]'s file is gone. What was saved on it since goes to [stays], [offsetMs] later (null: that is a private video, so nowhere). Then [stays] is looked at once more. Any thread. */
-    private fun gone(copy: VideoRef, stays: VideoRef, offsetMs: Long?, trashed: Boolean, stamp: String?) {
+    private fun gone(copy: VideoRef, stays: VideoRef, offsetMs: Long?, stamp: String?) {
         val app = applicationContext
-        Store.copyGone(copy, if (offsetMs == null) null else stays, offsetMs ?: 0, trashed)
+        Store.copyGone(copy, if (offsetMs == null) null else stays, offsetMs ?: 0)
         PlayQueue.drop(setOf(copy.key))
         val side = private
         fun look() {
             val why = KeepCheck.fileProblem(app, stays) ?: if (stamp != null && KeepCheck.stamp(app, stays) != stamp) "its file has changed" else return
-            warning = Warning(side, copy, stays, why, trashed)
+            warning = Warning(side, copy, stays, why)
             runOnUiThread { warn() }
         }
         if (Looper.myLooper() != Looper.getMainLooper()) look() else runCatching { io.execute(::look) }
@@ -474,7 +459,7 @@ class CacheCopiesActivity : VBActivity() {
         if (Store.isPrivateNow(w.stays) != (private) || (!private && Store.isPrivateNow(w.copy))) { warning = null; return }
         warned = AlertDialog.Builder(this).setTitle("Check the original")
             .setMessage("“${w.copy.name}” was deleted, but about “${w.stays.name}”, which was to stay: ${w.why}." +
-                if (!w.trash) "" else "\n\nThe copy waits in 🗑 Recently deleted: bring it back from there if you need it.")
+                "\n\nThe copy waits in 🗑 Recently deleted: bring it back from there if you need it.")
             .setPositiveButton("OK") { _, _ -> if (warning === w) warning = null }
             .setCancelable(false).show()
     }
@@ -486,13 +471,12 @@ class CacheCopiesActivity : VBActivity() {
             Store.marks(c.copy.key).size.takeIf { it > 0 }?.let { if (it == 1) "1 mark" else "$it marks" },
             Store.edits().count { e -> e.parts.any { it.video.key == c.copy.key } }.takeIf { it > 0 }?.let { if (it == 1) "parts in 1 timeline" else "parts in $it timelines" },
         )
-        val trash = CopyList.way(c.copy) == CopyList.Way.TRASH
         AlertDialog.Builder(this)
             .setTitle("Delete the public copy?")
             .setMessage(
-                "“${c.copy.name}” (${Format.size(c.copy.size)}) goes from your gallery; the private “${c.original.name}” stays. " +
+                "“${c.copy.name}” (${Format.size(c.copy.size)}) goes from your gallery to 🗑 Recently deleted; the private “${c.original.name}” stays. " +
                     (if (own.isEmpty()) "" else "⚠ The public one has ${own.joinToString(", ")} of its own, which go with it: they can't move to a private video. To keep them, hide the copy instead. ") +
-                    if (trash) "It waits in 🗑 Recently deleted for 30 days." else "That can't be undone.",
+                    "\n\n$NOT_NOTICED",
             )
             .setPositiveButton("Delete") { _, _ -> if (!working && holds(c)) deleteLeak(c) else load() }
             .setNegativeButton("Cancel", null)
@@ -504,7 +488,7 @@ class CacheCopiesActivity : VBActivity() {
     private fun deleteLeak(c: CopyList.Card) {
         val app = applicationContext
         val before = saved(c.copy.key)
-        Toast.makeText(this, "Checking the private one before the copy is deleted…", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Comparing the two before the copy is deleted. Keep this screen open…", Toast.LENGTH_LONG).show()
         off({ KeepCheck.look(app, c.original, c.copy, c.offsetMs) { isDestroyed } }) { ok ->
             if (ok.why == null && here(c)) { delete(c, ok, "") { saved(c.copy.key) == before }; return@off }
             if (ok.why != null) {
@@ -559,11 +543,17 @@ class CacheCopiesActivity : VBActivity() {
     companion object {
         const val TITLE = "🛩 Smaller copies of the same video"
         private const val EXTRA_PRIVATE = "private"
-        /** Said when a move can't be undone for a later one that isn't on this screen: never which, or why it isn't. */
         private const val NOT_WRITTEN = "the moved clips couldn't be written to the phone's storage"
+        /** 🗑 As long as Android keeps a video in Recently deleted. */
+        private const val DAYS = 30
+        /** Said before anything is deleted: what the comparison can miss, and how long there is to see it. */
+        private const val NOT_NOTICED = "First VB Player compares the two, which can take some minutes for a long video. " +
+            "It may not notice very quiet sound, very small or faint text, or something shown for less than two seconds, if only the copy has it. " +
+            "The copy stays in Recently deleted for $DAYS days, so you can still look at it and bring it back."
+        /** Said when a move can't be undone for a later one that isn't on this screen: never which, or why it isn't. */
         private const val LATER = "This can't be undone now: one of the two videos was changed again after it."
         /** 🛟 Not shown yet, or not answered: kept when the screen is turned or made anew. [private]: for the private side only. */
-        private class Warning(val private: Boolean, val copy: VideoRef, val stays: VideoRef, val why: String, val trash: Boolean)
+        private class Warning(val private: Boolean, val copy: VideoRef, val stays: VideoRef, val why: String)
         @Volatile private var warning: Warning? = null
         /**
          * 🗑 [copy] waiting for Android's OK to go to Recently deleted, and what [KeepCheck] said of
