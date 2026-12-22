@@ -173,6 +173,9 @@ class PrivacyDialogsTest {
         val owner = owner(private = false)
         Privacy.lock()
         var opened = 0
+        // The first dialog a test process draws takes seconds (fonts, themes): not what is timed here.
+        askPin(owner) { opened++ }
+        org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss()
         val t0 = System.currentTimeMillis()
         askPin(owner) { opened++ }
         typeInto("0000")
