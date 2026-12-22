@@ -267,7 +267,7 @@ class PcVaultActivity : VBActivity() {
                         finish()
                     } else {
                         // 🎭 Nothing private is ever picked under the decoy PIN.
-                        refs = if (decoy) emptyList() else selected.filter { Store.isPrivate(it.key) && !it.isRemote }
+                        refs = if (decoy) emptyList() else selected.filter { Store.isPrivate(it.key) && it.onPhone }
                         paint()
                         startFolderWhenReady()
                     }
@@ -275,7 +275,7 @@ class PcVaultActivity : VBActivity() {
             }.start()
         } else {
             @Suppress("DEPRECATION")
-            refs = if (decoy) emptyList() else (intent.getParcelableArrayListExtra<VideoRef>(EXTRA_REFS) ?: arrayListOf()).filter { Store.isPrivate(it.key) && !it.isRemote }
+            refs = if (decoy) emptyList() else (intent.getParcelableArrayListExtra<VideoRef>(EXTRA_REFS) ?: arrayListOf()).filter { Store.isPrivate(it.key) && it.onPhone }
         }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

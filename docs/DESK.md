@@ -1562,7 +1562,10 @@ Sending whole files to the store PC and checking its copy (ROADMAP-5 §1.5, `des
 `transfer/`). All three are served in `STORE_ONLY` too.
 
 - **`GET | HEAD /v1/sealed/{id}?store=backup|offload`:** a 256 MiB segment or a sealed records
-  file, built on the fly from `VaultCrypto` chunks and padding. A bad or missing `store`: 400. An
+  file, built on the fly from `VaultCrypto` chunks and padding. A segment is masked as a whole
+  (AES-256-CTR under `HKDF(K, segId, "vbv1 mask")`, counter = offset / 16; ROADMAP-5 §1.5.2), so it
+  looks like random bytes; every hash here is over the masked bytes. An id always gives the same
+  bytes, whether sent from 0, resumed or challenged. A bad or missing `store`: 400. An
   id the phone didn't hand to **this** device in a plan: `404 not_found`. `Range` only as
   `bytes=<n·1 MiB>-`, no further than the slices the phone recorded as sent, else `416` (the PC
   then pulls from 0). A segment whose own record on the phone is damaged: 404, and the phone marks
@@ -1620,14 +1623,30 @@ answers are the same under any PIN state.
   ```json
   {"setId":"T0pX…","created":1765800000000,"keep":7,
    "records":{"fileId":"<32 hex>","size":48211,"sha256":"<hex>"},
-   "sealedRecords":{"fileId":"<32 hex>","size":262144},
-   "chain":{"chainId":"Lm2…","segments":[{"segId":"<32 hex>","reuse":false}]}}
+   "sealedRecords":{"fileId":"<32 hex>","size":4194304},
+   "masks":true,
+   "chain":{"chainId":"Lm2…","segments":[{"segId":"<32 hex>","reuse":false,"masked":true}]}}
   ```
 
   The public part and the private chain go in separate plans, public first. A **chain-only plan**
   names the last committed set again, with its `records` and `sealedRecords`, which the PC already
   has. A long chain is committed in batches of about 8 segments (2 GiB). `chain` is absent when
-  there is nothing private to send.
+  there is nothing private to send. `sealedRecords` is always 4 MiB × 2ⁿ.
+  `masks` is in every plan of a phone that masks its segments, private area or not; `masked` is false
+  for a segment 4.22.0 sent. Without them (4.22.0) the PC takes everything as unmasked.
+- **A segment that is only named** (`reuse`, and the phone can't make it again) has no bytes to serve:
+  a GET of it is `404`, and tells the phone the PC has lost it.
+- **What makes a set:** one a night, one for each Back up now. "Back up the private area now" makes
+  one when it sent nothing private, under the decoy PIN too, and with new private videos ends with a
+  set that lists them (ROADMAP-5 §3.9, 14).
+- **Filler:** VB Desk's own segments are random bytes. All have invented clear headers while the phone
+  is on 4.22.0. In a folder where that was ever so, half of all segments go on showing headers for good
+  after the phone's update, with and without private video, up to 10 GiB of it. In any other folder
+  none do (ROADMAP-5 §3.9, 13).
+  **Limit:** `backup\index.bin.dpapi` lists the filler and each chain's segments, and any program run
+  as the owner's Windows user can open it. So someone in that signed-in session can tell filler from
+  real segments and get the total of private video in 256 MiB steps, below 20 GiB too; not the names,
+  the number of videos or their sizes.
 - **`GET /v1/backup/records?setId=<id>`:** the public records, `application/json`, at most 32 MiB,
   `Range` at any offset.
 - **`POST /v1/backup/commit`** (cap 4 KiB): `{"setId","part":"public"}` or

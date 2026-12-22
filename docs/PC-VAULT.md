@@ -129,7 +129,25 @@ Send `X-VBV-Time` as a 13-digit Unix timestamp in milliseconds and `X-VBV-Auth` 
 
 The PC publishes a master and mobile result together. Retrying a completed job with the same parameters returns the stored result. Changed parameters for that ID or a changed registered source return 409. A busy PC returns 503 and a missing source returns 404. A completed master can be opened from the desktop companion. The Android return imports the video file. Full project or cross-device timeline restoration is outside this version.
 
-## 5. Security notes
+## 5. Phone backups kept by VB Desk
+
+VB Desk keeps a phone's nightly backups in `<store>/<phone>/backup`. The private videos in them are
+`.vbv` files like those in section 2, laid end to end across segments of 256 MiB
+(`seg/<segId hex>.seg`) and masked. `vb_vault.py import-backup <store>/<phone>` puts them in the vault.
+One that is damaged is reported and the others still go in; the exit code is then not zero.
+
+1. `sets/set-*.json` lists the backups; `n` grows with each, and `sealedRecords` names its records.
+2. `sealed/<sealedRecords>.vbv` opens with `K` (meta `"kind":"vb-records"`) to JSON padded with spaces.
+   `videos` lists each private video: `{"id":"<fileId hex>","sealed":<length>,"p":[…]}`.
+3. Each piece in `p` is `[segId, offset, length, fileOffset, 1]`: `length` bytes at `offset` of that
+   segment are the `.vbv` from `fileOffset` on. A piece with only four numbers is in a segment VB
+   Player 4.22.0 sent, which isn't masked.
+4. The mask: XOR with AES-256-CTR under `HKDF-SHA256(K, salt = segId bytes, info = "vbv1 mask")`, 32
+   bytes. The initial counter block is 0 at the start of the segment, as a 16-byte big-endian number;
+   a piece at `offset` begins at block `offset / 16`, `offset mod 16` bytes in.
+5. The mask proves nothing. Check every video as in section 2 before it is used.
+
+## 6. Security notes
 
 - The phone's own vault is not encrypted at rest: it relies on Android's app-private storage and
   the PIN. Only what is sent to the PC is encrypted.

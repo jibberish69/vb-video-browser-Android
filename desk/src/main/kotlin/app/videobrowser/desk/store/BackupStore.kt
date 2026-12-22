@@ -37,8 +37,11 @@ class BackupPlan(
     val sealedId: String,
     val sealedSize: Long,
     val chain: Chain?,
+    /** The phone masks what it sends. VB Player 4.22.0 didn't, and doesn't say. */
+    val masks: Boolean = false,
 ) {
-    class Segment(val segId: String, val reuse: Boolean)
+    /** [masked]: nothing in it shows without the phone's key; else it has clear headers. */
+    class Segment(val segId: String, val reuse: Boolean, val masked: Boolean = false)
     class Chain(val chainId: String, val segments: List<Segment>)
 
     companion object {
@@ -63,14 +66,14 @@ class BackupPlan(
                 val segs = c.arr("segments").map { e ->
                     val x = e as? JsonObject ?: return null
                     if (!TransferMath.validId(x.str("segId"))) return null
-                    Segment(x.str("segId"), x.bool("reuse"))
+                    Segment(x.str("segId"), x.bool("reuse"), x.bool("masked"))
                 }
                 if (!validId(c.str("chainId")) || segs.map { it.segId }.toSet().size != segs.size) return null
                 Chain(c.str("chainId"), segs)
             }
             return BackupPlan(
                 setId, o.long("created"), o.int("keep", BackupStore.KEEP).coerceIn(1, MAX_KEEP),
-                r.str("fileId"), r.long("size"), r.str("sha256"), s.str("fileId"), s.long("size"), chain,
+                r.str("fileId"), r.long("size"), r.str("sha256"), s.str("fileId"), s.long("size"), chain, o.bool("masks"),
             )
         }
     }
@@ -89,13 +92,17 @@ class BackupPlan(
  * - `backup/index.bin`: the chains (which segments each lists), which chain each set needs, and
  *   which segments are filler. Sealed for this Windows user, always there from the first plan
  *   and of a rounded size, because a plain chain file would say what the filler is there to hide.
+ *   Whoever uses this Windows account can open it, and so tell filler from the phone's segments:
+ *   filler hides the total from others with this disk, not from them.
  *
  * **Filler (§3.5, the owner's decision):** from the first plan on there are always
  * [fillerSegments] segments (20 GiB) here. What the phone hasn't sent is made on this PC: AES-CTR
- * under a random key that is thrown away, with the clear headers a segment of the phone's shows
- * laid over it ([fakeHeads]). Each segment from the phone takes the place of one of
- * filler, and one that goes is replaced, so the folder's size is the same until private video
- * passes 20 GiB. Every segment has the same fixed file times, so those don't tell them apart.
+ * under a random key that is thrown away. A segment of the phone's is masked as a whole
+ * ([PackMath.mask]), so without the phone's key both are just random bytes. VB Player 4.22.0 didn't
+ * mask, and its segments show clear headers: in a folder that ever had such a phone, some or all of the
+ * filler has made-up ones ([headed]). Each segment from the phone takes the place of one of filler
+ * that looks like it, and one that goes is replaced, so the folder's size and look are the same
+ * until private video passes 20 GiB. Every segment has the same fixed file times, so those don't tell them apart.
  *
  * **Retention** ([gc]): the newest `keep` sets, the chains they need, the last committed chain,
  * and whatever isn't committed yet for up to [REAP_MS]; then only the segments those list. A
@@ -128,6 +135,17 @@ class BackupStore(
     private val openSets = LinkedHashMap<String, OpenSet>()
     private val setChains = HashMap<String, Set<String>>()
     private val filler = LinkedHashSet<String>()
+    /** Those of [filler] with made-up clear headers, like the ones segments from 4.22.0 show. */
+    private val headFiller = HashSet<String>()
+    /** Segments the phone said it masked. */
+    private val masked = HashSet<String>()
+    /** The phone's last plan said it masks (from VB Player 4.22.0 none does). */
+    private var masks = false
+    /**
+     * Clear headers may have been here once: a phone that didn't mask sent backups, or VB Desk 1.2.0
+     * made the filler, or that isn't known. It never goes back, as some segments may keep theirs for good.
+     */
+    private var mixed = false
     /** Segments that were here when the index was found lost: kept until no set from before is left ([orphanSets]). */
     private val orphans = HashSet<String>()
     private val orphanSets = HashSet<String>()
@@ -171,6 +189,8 @@ class BackupStore(
     @Synchronized fun begin(plan: BackupPlan) {
         Files.createDirectories(blob.path(DIR))
         val t = now()
+        masks = plan.masks
+        if (!masks || plan.chain?.segments.orEmpty().any { !it.masked }) mixed = true
         for (o in openSets.values.toList()) if (!o.asked && o.set.setId != plan.setId) dropOpen(o, plan)
         if (!committed(plan.setId)) {
             // Its sealed records list pieces of the chain the phone committed last: the last one
@@ -192,6 +212,7 @@ class BackupStore(
                 was.touched = t
             }
             filler -= ids.toSet()
+            masked += c.segments.filter { it.masked }.map { it.segId }
         }
         save()
     }
@@ -299,8 +320,41 @@ class BackupStore(
 
     private fun segments(): Set<String> = names(SEG).filter { it.endsWith(".seg") }.map { it.removeSuffix(".seg") }.toSet()
 
-    /** How many segments of filler are missing (0 before backups are set up). */
-    @Synchronized fun fillerMissing(): Int = if (!setUp || closed) 0 else (fillerSegments - segments().size).coerceAtLeast(0)
+    /** Segments here from the phone that may show clear headers: every one it didn't say it masked. */
+    private fun clear(have: Set<String>): Set<String> = have.filterTo(HashSet()) { it !in filler && it !in masked }
+
+    /**
+     * How many segments are to show clear headers. All, with a phone that doesn't mask: its own
+     * would stand out among others. None where there never were any. Else half, for good: a video
+     * that can't be read, or is only on this PC, keeps its unmasked segment, so if the others ever went
+     * the rest would give it away. Half is always right for either kind of the phone's
+     * segments up to half of all, however fast it masks the old ones, and as it is the same for
+     * everybody it says nothing.
+     */
+    private fun headed(): Int = if (!masks) fillerSegments else if (mixed) fillerSegments / 2 else 0
+
+    /** By how many too many (or, below 0, too few) segments of [have] show headers now. */
+    private fun headsOver(have: Set<String>): Int = clear(have).size + headFiller.count { it in filler && it in have } - headed()
+
+    /** How many of [have] show headers, as this knows. */
+    @Synchronized internal fun headsForTest(have: Set<String>): Int = clear(have).size + headFiller.count { it in filler && it in have }
+
+    /** The one of filler in [have] that goes first: of the look there is too much of. */
+    private fun spare(have: Set<String>): String? {
+        val here = filler.filter { it in have }
+        val heads = headsOver(have) > 0
+        return here.firstOrNull { (it in headFiller) == heads } ?: here.firstOrNull()
+    }
+
+    /** How many segments of filler are to be made (0 before backups are set up): those missing, and those to be replaced by some that look otherwise. */
+    @Synchronized fun fillerMissing(): Int {
+        if (!setUp || closed) return 0
+        val have = segments()
+        val missing = (fillerSegments - have.size).coerceAtLeast(0)
+        val heads = headFiller.count { it in filler && it in have }
+        val over = headsOver(have)
+        return missing + if (over >= 0) minOf(over, heads) else (minOf(-over, fillerSegments) - missing).coerceIn(0, filler.count { it in have } - heads)
+    }
 
     /** Over the fixed amount: filler goes, never anything else. */
     @Synchronized fun trimFiller() {
@@ -308,16 +362,16 @@ class BackupStore(
         var over = have.size - fillerSegments
         var changed = false
         for (id in filler.toList()) {
-            if (id !in have && !beingMade.contains(id)) { filler -= id; changed = true; continue }
-            if (over <= 0 || id !in have) continue
-            blob.delete(seg(id)); filler -= id; over--; changed = true
+            if (id !in have && !beingMade.contains(id)) { filler -= id; changed = true }
         }
+        val left = have.toMutableSet()
+        while (over-- > 0) { val id = spare(left) ?: break; blob.delete(seg(id)); filler -= id; left -= id; changed = true }
         if (changed) save()
     }
 
     /** The disk can't take a segment from the phone: one of filler makes room first. False when there's none. */
     @Synchronized fun giveUpFiller(): Boolean {
-        val id = filler.firstOrNull { hasSegment(it) } ?: return false
+        val id = spare(segments()) ?: return false
         blob.delete(seg(id)); filler -= id; save()
         return true
     }
@@ -331,11 +385,19 @@ class BackupStore(
     fun makeFiller(go: () -> Boolean = { true }): Boolean {
         if (fillerMissing() == 0) return false
         val id = TransferMath.hex(ByteArray(16).also(random::nextBytes))
-        // Written down as filler first, so a crash never leaves one that looks like the phone's.
-        synchronized(this) { filler += id; beingMade += id; save() }
+        val heads = synchronized(this) {
+            val have = segments()
+            // One of the other look goes first, so the disk never needs room for both.
+            val show = headsOver(have) < 0
+            if (have.size >= fillerSegments) filler.firstOrNull { it in have && (it in headFiller) != show }?.let { blob.delete(seg(it)); filler -= it }
+            // Written down as filler first, so a crash never leaves one that looks like the phone's.
+            filler += id; beingMade += id
+            if (show) headFiller += id
+            save()
+            if (show) fakeHeads() else emptyList()
+        }
         try {
             val key = ByteArray(32).also(random::nextBytes)
-            val heads = fakeHeads()
             blob.writer(seg(id), segment).use { w ->
                 try {
                     val buf = ByteArray(1 shl 20)
@@ -360,7 +422,7 @@ class BackupStore(
     }
 
     /**
-     * Where a made-up segment's `.vbv` files begin, with their headers. A segment from the phone is
+     * Where a made-up segment's `.vbv` files begin, with their headers. A segment from VB Player 4.22.0 is
      * whole `.vbv` files end to end, each with 28 clear bytes at its start (`VBV1`, its id, the
      * chunk size, its description's size); without them here, a search for those bytes would tell
      * the two apart. Laid out as the phone packs: a night's first segment starts with a file,
@@ -406,6 +468,8 @@ class BackupStore(
         if (lastChain == null) lastChain = from.lastChain
         orphans += from.orphans
         orphanSets += from.orphanSets
+        masked += from.masked
+        mixed = mixed || from.mixed
         for (s in theirs) setChains[s.setId] = from.setChains[s.setId].orEmpty() + listOfNotNull(from.lastChain)
         save()
         for (id in from.segments()) if (id !in from.filler) move(from, seg(id))
@@ -450,6 +514,8 @@ class BackupStore(
         val all = sets()
         for (s in all) openSets -= s.setId
         all.firstOrNull()?.let { if (blob.exists(next(it.recordsId))) promote(it.recordsId) }
+        // One that landed just before a crash still has the time it came.
+        for (id in segments()) plainTimes(seg(id))
         val waiting = openSets.values.map { "next-${it.set.recordsId}.json" }.toSet()
         for (n in names(RECORDS)) if (n.startsWith("next-") && n.removeSuffix(BlobStore.PART) !in waiting) Files.deleteIfExists(blob.path(RECORDS).resolve(n))
     }
@@ -475,6 +541,12 @@ class BackupStore(
         }
         o.obj("sets")?.let { m -> for (k in m.keys) setChains[k] = m.strings(k).toSet() }
         filler += o.strings("filler")
+        // All VB Desk 1.2.0 made had headers.
+        headFiller += if (o.int("fv") == FILLER_FORMAT) o.strings("heads") else o.strings("filler")
+        masks = o.bool("masks")
+        masked += o.strings("masked")
+        // Not said by an index from before: then as it looks.
+        mixed = if ("mixed" in o) o.bool("mixed") else !masks || headFiller.isNotEmpty()
         orphans += o.strings("orphans")
         orphanSets += o.strings("orphanSets")
         hold = o.bool("hold")
@@ -487,16 +559,21 @@ class BackupStore(
     private fun lost() {
         orphans += segments()
         orphanSets += sets().map { it.setId }
+        mixed = true
         save()
     }
 
     private fun save() {
+        headFiller.retainAll(filler)
+        val listed = chains.values.flatMapTo(HashSet()) { it.segs } + orphans
+        masked.retainAll(listed)
         val o = J.obj(
             "v" to 1, "last" to lastChain.orEmpty(), "hold" to hold,
             "chains" to chains.values.map { J.obj("id" to it.id, "segs" to it.segs, "touched" to it.touched, "state" to it.state.name) },
             "open" to openSets.values.map { J.obj("set" to setJson(it.set), "at" to it.at, "chains" to it.chains.toList(), "asked" to it.asked) },
             "sets" to JsonObject(setChains.mapValues { (_, v) -> J.obj("x" to v.toList())["x"]!! }),
-            "filler" to filler.toList(), "orphans" to orphans.toList(), "orphanSets" to orphanSets.toList(),
+            "filler" to filler.toList(), "fv" to FILLER_FORMAT, "heads" to headFiller.toList(), "masks" to masks, "masked" to masked.toList(),
+            "mixed" to mixed, "orphans" to orphans.toList(), "orphanSets" to orphanSets.toList(),
         ).toString().toByteArray(Charsets.UTF_8)
         // Padded with spaces to 1 MiB × 2ⁿ, so its size doesn't count the segments.
         var size = INDEX_BUCKET
@@ -554,6 +631,8 @@ class BackupStore(
         /** 20 GiB of 256 MiB segments, always (ROADMAP-5 §3.5). */
         const val FILLER_SEGMENTS = 80
         const val KEEP = 7
+        /** The index says which filler has made-up headers ("heads"). Without it all has: VB Desk 1.2.0 knew no other. */
+        private const val FILLER_FORMAT = 2
         /** What was never committed goes after 48 h without a plan that names it. */
         const val REAP_MS = 48L * 3_600_000
         const val OFFLOAD = "offload"

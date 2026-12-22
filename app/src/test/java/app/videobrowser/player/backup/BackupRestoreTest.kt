@@ -3,9 +3,15 @@ package app.videobrowser.player.backup
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.data.Clip
+import app.videobrowser.player.StoredStub
+import app.videobrowser.player.data.Prefs
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.StoredRepo
 import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.pcvault.PcVaultActivity
+import app.videobrowser.player.pcvault.PcVaultExport
 import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.pcvault.VaultKey
 import org.junit.After
@@ -191,5 +197,101 @@ class BackupRestoreTest {
         assertNull(BackupRestore.private)
         assertTrue(restore(pc.sets[0], private = true).ok)
         assertBack(was)
+    }
+
+    /* ---------- videos kept only on the PC (docs/ROADMAP-5.md §13.5) ---------- */
+
+    /** [v]'s file goes: the phone has only its record, under [id]. */
+    private fun store(v: VideoRef, id: String) {
+        BackupRig.file(v).delete()
+        Store.relocate(v, v.asStored(id), private = true)
+    }
+    private fun onPc(vararg ids: String) { StoredRepo.index = StoredRepo.Index { it in ids } }
+
+    @Test fun aVideoKeptOnlyOnThePcIsAlreadyHereAndIsntCopiedBack() = try {
+        val a = BackupRig.video(ctx, "stored.mp4", 50_000); val b = BackupRig.video(ctx, "gone.mp4", 3_000)
+        BackupRig.include(ctx)
+        night(); night()
+        store(a, StoredStub.ID); BackupRig.file(b).delete()
+        onPc(StoredStub.ID)
+        // Room for the small one alone.
+        BackupRestore.free = { BackupRestore.ROOM + 10_000 }
+        val o = restore(pc.sets[0], private = true)
+        assertTrue(o.text, o.ok)
+        assertEquals("Restored the private area: 1 video back, 1 already here", o.text)
+        assertEquals("its record still says where it is", StoredStub.ID, Store.get(a.key)!!.ref.storedId)
+        assertEquals(1, Vault.entries(ctx).size)
+    } finally { StoredRepo.resetForTest() }
+
+    @Test fun aStoredVideoThePcIsntKnownToHoldIsFetched() = try {
+        val a = BackupRig.video(ctx, "stored.mp4", 50_000); val was = BackupRig.file(a).readBytes()
+        BackupRig.include(ctx)
+        night(); night()
+        store(a, StoredStub.ID); onPc(StoredStub.ID2)
+        assertEquals("Restored the private area: 1 video back", restore(pc.sets[0], private = true).text)
+        val now = Store.get(a.key)!!.ref
+        assertTrue(now.onPhone)
+        assertArrayEquals(was, BackupRig.file(now).readBytes())
+    } finally { StoredRepo.resetForTest() }
+
+    @Test fun aStoredVideoWithNoCopyInTheBackupDoesntHoldUpTheDateOfTheLastOne() = try {
+        val a = BackupRig.video(ctx, "stored.mp4", 50_000); val b = BackupRig.video(ctx, "here.mp4", 3_000)
+        store(a, StoredStub.ID); onPc(StoredStub.ID)
+        BackupRig.include(ctx)
+        fun last() = PrivateState.read(ctx) { it.last }
+        night(); night()
+        assertTrue("the area is on the PC", last() > 0)
+        assertEquals(1, r.index.committed!!.files.size)
+        // One on the phone that isn't sent yet still does.
+        val before = last()
+        BackupRig.video(ctx, "new.mp4", 4_000)
+        r.wall += BackupStatus.NIGHT_MS
+        assertEquals(BackupHub.End.DONE, r.hub.backUp(true, false, urgent = false, stop = never)); pc.settle()
+        assertEquals(before, last())
+        assertTrue(BackupRig.file(b).exists())
+    } finally { StoredRepo.resetForTest() }
+
+    @Test fun aCopyTheBackupHasOfAStoredVideoStaysInIt() = try {
+        val a = BackupRig.video(ctx, "stored.mp4", 50_000); BackupRig.video(ctx, "here.mp4", 3_000)
+        BackupRig.include(ctx)
+        val was = BackupRig.file(a).readBytes()
+        night(); night()
+        store(a, StoredStub.ID); onPc(StoredStub.ID)
+        repeat(4) { BackupRig.video(ctx, "more $it.mp4", 4_000); night() }
+        assertEquals(6, r.index.committed!!.files.size)
+        assertEquals("all sent", PrivateState.read(ctx) { it.total }, PrivateState.read(ctx) { it.sent })
+        // Everything is lost, the list of what is stored too: it comes back from the backup.
+        wipe(); onPc()
+        val o = restore(pc.sets[0], private = true)
+        assertTrue(o.text, o.ok)
+        assertArrayEquals(was, BackupRig.file(Store.get(a.key)!!.ref).readBytes())
+    } finally { StoredRepo.resetForTest() }
+
+    @Test fun onlyVideosWithAFileHereAreSentToThePcVault() {
+        val here = BackupRig.video(ctx, "here.mp4", 3_000); val a = BackupRig.video(ctx, "stored.mp4", 50_000)
+        store(a, StoredStub.ID)
+        assertTrue(VaultKey.set(ctx, BackupRig.K))
+        val stored = Store.get(a.key)!!.ref
+        PcVaultExport.resetForTest()
+        try {
+            val job = PcVaultExport.start(ctx, listOf(stored), BackupRig.K.copyOf(), tree = android.net.Uri.parse("content://nowhere/tree/x"))!!
+            val until = System.currentTimeMillis() + 20_000
+            while (!job.finished && System.currentTimeMillis() < until) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); Thread.sleep(5) }
+            assertTrue(job.finished)
+            assertEquals("left out, not a failure", 1 to 0, job.skipped to job.failed.size)
+        } finally { PcVaultExport.resetForTest() }
+        Prefs.init(ctx)
+        for (by in listOf(PcVaultActivity.intent(ctx, listOf(here, stored)), android.content.Intent(ctx, PcVaultActivity::class.java).putParcelableArrayListExtra(PcVaultActivity.EXTRA_REFS, arrayListOf(here, stored)))) {
+            Privacy.resetForTest(); Privacy.unlock()
+            val c = org.robolectric.Robolectric.buildActivity(PcVaultActivity::class.java, by).setup()
+            try {
+                fun all(v: android.view.View): String = if (v is android.view.ViewGroup) (0 until v.childCount).joinToString("\n") { all(v.getChildAt(it)) } else (v as? android.widget.TextView)?.text?.toString().orEmpty()
+                val until = System.currentTimeMillis() + 5_000
+                while ("private video" !in all(c.get().window.decorView).replace("private videos in", "") && System.currentTimeMillis() < until) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); Thread.sleep(5) }
+                val text = all(c.get().window.decorView)
+                assertTrue(text, "1 private video ·" in text)
+            } finally { c.pause().stop().destroy() }
+        }
+        Privacy.resetForTest(); ctx.getSharedPreferences("prefs", 0).edit().clear().commit()
     }
 }

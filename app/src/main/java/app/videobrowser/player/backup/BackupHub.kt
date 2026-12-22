@@ -126,28 +126,64 @@ class BackupHub(
 
     /**
      * Backs up: the public part when [public], then the private chain when [chain]. [urgent] for
-     * the owner's own Back up now.
+     * the owner's own Back up now. 🎭 [decoy]: the chain is that of an area with nothing in it, and
+     * what is said of it goes to the decoy session; the real one is neither read nor sent.
      */
-    fun backUp(public: Boolean, chain: Boolean, urgent: Boolean, stop: () -> Boolean): End {
+    fun backUp(public: Boolean, chain: Boolean, urgent: Boolean, decoy: Boolean = false, stop: () -> Boolean): End {
         var met = false
-        val end = session(urgent, stop) { d, halt -> met = true; run(d, public, chain, halt) }
+        val end = session(urgent, stop) { d, halt -> met = true; run(d, public, chain, decoy, halt) }
         if (!met && end == End.UNREACHABLE) {
             if (public) BackupStatus.bad(c, BackupStatus.Failure.UNREACHABLE)
-            else PrivateState.edit(c) { it.failure = "unreachable" }
+            else if (decoy) BackupRestore.decoyFailed("unreachable") else PrivateState.edit(c) { it.failure = "unreachable" }
         }
         return end
     }
 
-    private fun run(d: DeskPairing.Device, public: Boolean, chain: Boolean, halt: () -> Boolean): End {
+    /** How many sets were committed in this process. */
+    private val setsMade = AtomicInteger()
+
+    /**
+     * 🔒 **Back up the private area now**: the whole chain, then a set that lists it, as what was
+     * sent can be restored from then on. With no backup on the PC the chain's session makes a set
+     * first; when nothing private came after it, that set says it all, and there is no second one.
+     *
+     * 🎭 [decoy]: the very same steps for an area with nothing in it, so one tap leaves one more
+     * backup in the PC's list, as it does there. It doesn't wait for a real chain on its way ([decoys]):
+     * such an area has none, and a long wait would say there is one.
+     */
+    fun backUpPrivate(decoy: Boolean, stop: () -> Boolean): End {
+        if (decoy) decoys.incrementAndGet()
+        try {
+            val before = setsMade.get()
+            val end = backUp(public = false, chain = true, urgent = false, decoy = decoy, stop = stop)
+            if (end != End.DONE) return end
+            if (setsMade.get() != before && (decoy || listed())) return end
+            return backUp(public = true, chain = false, urgent = false, stop = stop)
+        } finally { if (decoy) decoys.decrementAndGet() }
+    }
+
+    /** 🎭 A decoy session's Back up now is under way: the real chain stops at its next check, and goes on later. */
+    private val decoys = AtomicInteger()
+
+    /** Does the newest set list every private video that is on the PC? */
+    private fun listed(): Boolean {
+        val ix = index(pc() ?: return false) ?: return false
+        return synchronized(ix) {
+            val done = ix.committed ?: return true
+            done.files.isEmpty() || ix.lastSet?.let { ix.sets[it.setId] } == done.chain.id
+        }
+    }
+
+    private fun run(d: DeskPairing.Device, public: Boolean, chain: Boolean, decoy: Boolean, halt: () -> Boolean): End {
         // It can't be unlocked just now: nothing is sent as if there were none.
-        val ix = index(d) ?: return failedPublic(public).also { if (!public) state(d) { it.failure = "failed" } }
-        return try { run(d, ix, public, chain) { halt() || !ix.current() } } finally { BackupIndex.leave(c, ix) }
+        val ix = index(d) ?: return failedPublic(public).also { if (!public) { if (decoy) BackupRestore.decoyFailed("failed") else state(d) { it.failure = "failed" } } }
+        return try { run(d, ix, public, chain, decoy) { halt() || !ix.current() } } finally { BackupIndex.leave(c, ix) }
     }
 
     /** The index for [d], or null when it can't be read now. */
     private fun index(d: DeskPairing.Device): BackupIndex? = runCatching { BackupIndex.get(c, d.fp) }.getOrNull()
 
-    private fun run(d: DeskPairing.Device, ix: BackupIndex, public: Boolean, chain: Boolean, halt: () -> Boolean): End {
+    private fun run(d: DeskPairing.Device, ix: BackupIndex, public: Boolean, chain: Boolean, decoy: Boolean, halt: () -> Boolean): End {
         val hashes = BackupKeys.hashes(c) ?: return failedPublic(public)
         tidy(ix, hashes)
         // The PC lost (or was told to delete) the newest set: a new one, whatever the hour.
@@ -157,8 +193,10 @@ class BackupHub(
             if (end != End.DONE) { if (!chain || halt() || end == End.UNREACHABLE || ix.lastSet == null) return end }
         }
         if (!chain) return End.DONE
-        return try { privatePart(d, ix, hashes, halt) } catch (_: Halted) { End.STOPPED } catch (_: Exception) {
-            if (halt()) End.STOPPED else { state(d) { it.failure = "failed" }; End.FAILED }
+        if (decoy) return if (halt()) End.STOPPED else { BackupRestore.decoyFailed(null); End.DONE }
+        val off = { halt() || decoys.get() > 0 }
+        return try { privatePart(d, ix, hashes, off) } catch (_: Halted) { End.STOPPED } catch (_: Exception) {
+            if (off()) End.STOPPED else { state(d) { it.failure = "failed" }; End.FAILED }
         }
     }
 
@@ -201,7 +239,9 @@ class BackupHub(
             val videos = mine.mapNotNull { v ->
                 val h = DerivedKey.name(c, v.ref.key)
                 val sent = there[h]
-                if (sent == null || synchronized(ix) { ix.files[h]?.id } != sent.id) whole = false
+                // Nor does one whose copy on the PC failed a check count.
+                // One kept only on the PC can't be sent: it is there already. A copy the backup has stays listed.
+                if (!v.ref.isStored && (sent == null || h == null || !ix.copied(h))) whole = false
                 sent?.let { SealedRecords.Video(v.ref.key, it) }
             }
             Read(Store.backupText(withPrivate = false), if (withPrivate) Store.privateBackupText() else null, videos, BackupPrivacyStep.knownNow(c), whole)
@@ -223,6 +263,7 @@ class BackupHub(
             onPublic = {
                 ix.addSet(plan.lastSet(), keep())
                 ix.save(c)
+                setsMade.incrementAndGet()
                 BackupStatus.good(c, wall())
                 BackupNow.forgetEnd(BackupNow.Ask.Public)
                 PrivateState.edit(c) { s -> s.known = r.known; s.stale = (BackupPrivacyStep.knownNow(c) - r.known).isNotEmpty(); if (r.whole) s.last = now }
@@ -255,6 +296,8 @@ class BackupHub(
         var held: String? = null
         try {
             var again = 0
+            /** The PC had no room for moves: one segment at a time then, and none when that doesn't fit either. */
+            var tight = false; var enough = false
             // Each turn from what the owner has chosen by now, and with the key there now.
             while (true) {
                 if (halt()) return End.STOPPED
@@ -276,7 +319,7 @@ class BackupHub(
                     }
                     val seen = if (on) look() else emptyMap()
                     val files = HashMap<String, SealedSource.SealedFile>()
-                    val chain = nextChain(d, ix, hashes, seen, gen, files, stop)
+                    val chain = nextChain(d, ix, hashes, seen, gen, files, if (enough) 0L else if (tight) segment else batch * segment, stop)
                     // A choice made meanwhile stays marked as one still to be carried out.
                     state(d) { if (!turned()) it.pending = chain != null }
                     if (turned()) { if (++again > MAX_CHANGED) return End.FAILED; continue }
@@ -289,8 +332,9 @@ class BackupHub(
                     }
                     val can = ix.servable(seen.filterValues { it != null }.keys)
                     val fresh = ix.unverified()
+                    val moves = fresh.isNotEmpty() && ix.chores().containsAll(fresh)
                     val plan = BackupPlan(d.id, last.setId, last.created, keep(), null, last,
-                        BackupPlan.Chain(chain.id, chain.segs.map { BackupPlan.Segment(it, it !in fresh) }))
+                        BackupPlan.Chain(chain.id, chain.segs.map { BackupPlan.Segment(it, it !in fresh, masked = !ix.clear(it)) }))
                     val items = chain.segs.map { s ->
                         Item(offer(ix, hashes, s, s in can, files, key) { st ->
                             plan.touched = mono()
@@ -305,11 +349,19 @@ class BackupHub(
                     val end = drive(d, plan, items, stop)
                     val changed = items.firstNotNullOfOrNull { i -> sealed.state(d.id, STORE, i.offer.id)?.changed } ?: changedNow
                     if (changed != null) {
-                        lose(ix, changed, seen)
+                        lose(ix, changed)
                         if (++again > MAX_CHANGED) { state(d) { it.failure = "failed" }; return End.FAILED }
                         continue
                     }
+                    val gone = goneNow
+                    if (gone != null) { ix.lost(gone); ix.prune(); ix.save(c); continue }
                     if (!halt() && turned()) continue
+                    if (end == End.PC_FULL && moves) {
+                        // Every video is on the PC already. What landed is committed; the rest waits for room.
+                        ix.unverified().forEach(ix::unsend); ix.prune(); ix.save(c)
+                        enough = tight; tight = true
+                        continue
+                    }
                     if (end != End.DONE) {
                         state(d) { it.failure = when (end) { End.PC_FULL -> "pc_full"; End.UNREACHABLE -> "unreachable"; End.FAILED -> "failed"; else -> it.failure } }
                         return end
@@ -319,20 +371,22 @@ class BackupHub(
         } finally { key?.close() }
     }
 
-    private fun progress(d: DeskPairing.Device, ix: BackupIndex) { val n = ix.sentBytes(); state(d) { it.sent = minOf(n, it.total) } }
+    /** Videos kept only on the PC the backup has no good copy of: they aren't waited for. */
+    @Volatile private var never: Set<String> = emptySet()
+
+    private fun progress(d: DeskPairing.Device, ix: BackupIndex) { val n = ix.sentBytes(never); state(d) { it.sent = minOf(n, it.total) } }
 
     /** The file (or segment) [id] can't be sealed again under its id: what it was in is sent again. */
-    private fun lose(ix: BackupIndex, id: String, seen: Map<String, Seen?>) {
-        val readable = seen.filterValues { it != null }.keys
+    private fun lose(ix: BackupIndex, id: String) {
         synchronized(ix) {
             val h = ix.files.entries.firstOrNull { it.value.id == id }?.key
-            if (h != null) ix.drop(h, readable) else ix.breakSeg(id, readable, force = true)
+            if (h != null) ix.drop(h) else ix.doubt(id)
             ix.prune()
         }
         ix.save(c)
     }
 
-    /** Every private video on the phone by its hash; null for one that can't be read now. */
+    /** Every private video by its hash; null for one that can't be read now, or whose file is only on the PC: what the backup has of it stays. */
     private fun look(): Map<String, Seen?> {
         val out = LinkedHashMap<String, Seen?>()
         for (r in Store.all(Store.Viewer(private = true, decoy = false))) {
@@ -364,31 +418,39 @@ class BackupHub(
     /**
      * Brings [ix] in line with the private area ([seen]) and gives the chain to send, or null when
      * the PC has it all. [gen]: the name of the key it is sealed with (null: nothing private goes).
-     * [files] is filled with every video that may be sealed, by its file id.
+     * [files] is filled with every video that may be sealed, by its file id. What the PC doesn't have
+     * goes first; only without any do videos move to other segments, up to [most] bytes (0: none do).
      */
     private fun nextChain(d: DeskPairing.Device, ix: BackupIndex, hashes: ChunkHashes, seen: Map<String, Seen?>, gen: String?,
-                          files: MutableMap<String, SealedSource.SealedFile>, halt: () -> Boolean): BackupIndex.Chain? {
+                          files: MutableMap<String, SealedSource.SealedFile>, most: Long, halt: () -> Boolean): BackupIndex.Chain? {
         val readable = seen.filterValues { it != null }.keys.toMutableSet()
-        ix.reconcile(seen.keys, readable, gen)
+        ix.reconcile(seen.keys, gen)
         for ((h, f) in synchronized(ix) { ix.files.toMap() }) {
             val s = seen[h] ?: continue
             val id = TransferMath.unhex(f.id)!!
             val file = sealedFile(f, s)
             // Another size, or nothing left to compare it with: never sealed again under that id.
-            if (s.size != f.size || file == null || !hashes.has(id) || hashes.log(id).damaged) { ix.drop(h, readable); continue }
+            if (s.size != f.size || file == null || !hashes.has(id) || hashes.log(id).damaged) { ix.drop(h); continue }
             if (s.mod != f.mod) {
                 // Another time on the same size: the same video if every chunk still is (moved into the vault, say).
                 try { recorded(file, hashes, halt); f.mod = s.mod }
-                catch (_: ChunkHashes.Changed) { ix.drop(h, readable); continue }
+                catch (_: ChunkHashes.Changed) { ix.drop(h); continue }
                 catch (_: IOException) { readable -= h; continue }
             }
             files[f.id] = file
         }
-        val can = ix.servable(readable)
-        (ix.unverified() - can).forEach { ix.breakSeg(it, readable, force = true) }
+        // Begun unmasked by 4.22.0 and never finished: it can't go on under that id, so its videos go in new ones.
+        ix.unverified().filter(ix::clear).forEach(ix::unsend)
+        (ix.unverified() - ix.servable(readable)).forEach(ix::unsend)
+        // Segments under way make room for what matters more: a video the PC has no copy of, then one whose copy is damaged, then moves.
+        synchronized(ix) {
+            fun lacks(h: String) = ix.files[h].let { it == null || it.missing > 0 }
+            if (readable.any { lacks(it) && !ix.listed(it) }) ix.second().forEach(ix::unsend)
+            else if (readable.any(::lacks)) ix.chores().forEach(ix::unsend)
+        }
         ix.prune()
         if (gen != null && ix.unverified().isEmpty()) {
-            val todo = synchronized(ix) { ix.files.filter { (h, f) -> h in readable && f.missing > 0 }.entries.sortedBy { it.value.missing }.map { it.key } }.toMutableList()
+            val (again, todo) = synchronized(ix) { ix.files.filter { (h, f) -> h in readable && f.missing > 0 }.entries.sortedBy { it.value.missing }.map { it.key }.partition(ix::listed) }
             var bytes = 0L
             val take = ArrayList<String>()
             for (h in todo) { if (bytes >= batch * segment) break; take += h; bytes += ix.files.getValue(h).missing }
@@ -400,12 +462,18 @@ class BackupHub(
                 synchronized(ix) { ix.files[h] = f.first }
                 take += h; bytes += f.first.sealed
             }
-            if (!KeyDependents.whileInstalled(c, gen) { ix.lay(take, readable, gen, segment, batch * segment, BackupPlan::newId); ix.save(c) }) return null
+            // Copies that didn't hold: in a chain of their own, so on a full PC they don't keep a new video waiting.
+            if (take.isEmpty()) for (h in again) { if (bytes >= batch * segment) break; take += h; bytes += ix.files.getValue(h).missing }
+            if ((take.isNotEmpty() || most > 0) &&
+                !KeyDependents.whileInstalled(c, gen) { ix.lay(take, readable, gen, segment, most, BackupPlan::newId); ix.save(c) }) return null
         }
         val chain = ix.chain(BackupPlan::newSetId)
         ix.save(c)
-        val total = seen.entries.sumOf { (h, s) -> synchronized(ix) { ix.files[h]?.sealed } ?: s?.size ?: 0L }
-        state(d) { it.total = total; it.sent = minOf(ix.sentBytes(), total) }
+        // Half of a video that is kept only on the PC now is never finished, so it isn't waited for.
+        never = Store.all(Store.Viewer(private = true, decoy = false)).filter { it.ref.isStored }.mapNotNullTo(HashSet()) { DerivedKey.name(c, it.ref.key) }.filterTo(HashSet()) { !ix.copied(it) }
+        val total = seen.entries.sumOf { (h, s) -> synchronized(ix) { if (h in never) 0L else ix.files[h]?.sealed } ?: s?.size ?: 0L }
+        val damaged = seen.count { (h, s) -> s == null && ix.damaged(h) }
+        state(d) { it.total = total; it.sent = minOf(ix.sentBytes(never), total); it.damaged = damaged }
         return chain
     }
 
@@ -434,8 +502,9 @@ class BackupHub(
             val src = SealedSource.segment(id, pieces, files, key::copy, hashes, segment = segment)
             return DeskSealed.Offer(seg, STORE, segment, source = src, onChange = onChange)
         }
-        // A video in it can't be read now: what the PC has is only named, not sent or checked again.
-        val sha = hashes.log(id).sentSha(TransferMath.slices(segment)) ?: throw IOException("a segment with no record")
+        // It can't be made again now: what the PC has is only named, not sent or checked again. With its
+        // own record damaged, no hash the PC could tell is taken for the right one.
+        val sha = hashes.log(id).sentSha(TransferMath.slices(segment)) ?: "0".repeat(64)
         return DeskSealed.Offer(seg, STORE, segment, sha256 = sha, check = null, kind = DeskEvents.Kind.SEALED, onChange = onChange)
     }
 
@@ -468,8 +537,8 @@ class BackupHub(
                 val st = sealed.state(d.id, STORE, s) ?: continue
                 when {
                     st.verified -> { ix.verified(s, wall()); ix.save(c) }
-                    st.failure == "changed" -> { lose(ix, st.changed!!, seen); bad = true }
-                    st.failure == "challenge" -> { lose(ix, s, seen); bad = true }
+                    st.failure == "changed" -> { lose(ix, st.changed!!); bad = true }
+                    st.failure == "challenge" -> { synchronized(ix) { ix.failed(s); ix.prune() }; ix.save(c); bad = true }
                 }
             } finally { sealed.withdraw(d.id, STORE, s) }
         }
@@ -496,10 +565,12 @@ class BackupHub(
     @Volatile private var onChain: () -> Boolean = { false }
     /** The file that changed in place under the plan just driven, if one did. */
     private var changedNow: String? = null
+    /** The segment the PC asked for because it has it no more, and which can't be made again. */
+    private var goneNow: String? = null
 
     /** Offers [plan]'s files, tells the PC, and checks what it reports until every part is committed or can't be now. */
     private fun drive(d: DeskPairing.Device, plan: BackupPlan, items: List<Item>, halt: () -> Boolean): End {
-        changedNow = null
+        changedNow = null; goneNow = null
         plan.touched = mono()
         items.forEach { sealed.offer(d, it.offer) }
         current = plan to items
@@ -511,18 +582,23 @@ class BackupHub(
                 if (halt()) return End.STOPPED
                 val now = mono()
                 if (events.online(d.id)) away = 0L else if (away == 0L) away = now else if (now - away >= AWAY_MS) return End.UNREACHABLE
-                if (now - plan.touched >= idleMs) return End.FAILED
+                var full = false
+                /** One the PC has, whose check is still to end. */
+                var ending = false
+                if (now - plan.touched >= idleMs) return if (items.any { sealed.state(d.id, STORE, it.offer.id)?.failure == "pc_full" }) End.PC_FULL else End.FAILED
                 for (i in items) {
                     val st = sealed.state(d.id, STORE, i.offer.id) ?: continue
                     when (st.failure) {
                         null -> {}
                         "changed" -> { changedNow = st.changed; return End.FAILED }
-                        "pc_full" -> return End.PC_FULL
+                        "gone" -> { goneNow = i.offer.id; return End.FAILED }
+                        "pc_full" -> { full = true; continue }
                         // A wrong answer: the PC drops the file and sends for it again, a few times.
                         "challenge" -> { if (!i.wasWrong) { i.wasWrong = true; if (++i.wrong >= DeskSealed.MAX_TRIES) return End.FAILED }; continue }
                         else -> return End.FAILED
                     }
                     i.wasWrong = false
+                    if (st.stored && !st.verified) ending = true
                     if (st.stored && !st.verified && now >= i.asked) {
                         i.asked = now + DeskSealed.verifyMs(i.offer.size)
                         // It may take a while, sealing again up to 8 MiB; its state says how it went.
@@ -531,6 +607,8 @@ class BackupHub(
                     }
                     if (!st.stored || st.verified) i.asked = 0L
                 }
+                // What it did take counts, so it isn't sent again.
+                if (full && !ending) return End.PC_FULL
                 Thread.sleep(tickMs)
             }
         } finally {

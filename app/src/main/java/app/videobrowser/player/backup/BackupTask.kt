@@ -61,7 +61,7 @@ object BackupNow : NightTask {
         object List : Ask
         data class Restore(val setId: String, val private: Boolean, val decoy: Boolean = false) : Ask
         object Private : Ask
-        /** 🎭 [Private] as it is for an area with nothing in it: the public backup it ends with. */
+        /** 🎭 [Private] as it is for an area with nothing in it ([BackupHub.backUpPrivate]). */
         object Decoy : Ask
     }
 
@@ -149,6 +149,7 @@ object BackupNow : NightTask {
             stopped -> {}
             a == Ask.Public -> BackupStatus.bad(c, BackupStatus.Failure.UNREACHABLE)
             a == Ask.Private -> PrivateState.edit(c) { it.failure = "unreachable" }
+            a == Ask.Decoy -> BackupRestore.decoyFailed("unreachable")
         }
         tell()
     }
@@ -175,8 +176,8 @@ object BackupNow : NightTask {
                 Ask.Public -> hub.backUp(public = true, chain = false, urgent = true, stop = stop)
                 Ask.List -> hub.session(urgent = true, stop = stop) { d, h -> if (hub.ask(d, h)) BackupHub.End.DONE else BackupHub.End.UNREACHABLE }
                 is Ask.Restore -> BackupRestore.run(c, hub, a, halt)
-                Ask.Private -> private(c, hub, halt)
-                Ask.Decoy -> hub.backUp(public = true, chain = false, urgent = false, stop = halt)
+                Ask.Private -> hub.backUpPrivate(decoy = false, stop = halt)
+                Ask.Decoy -> hub.backUpPrivate(decoy = true, stop = halt)
             }
         } catch (_: Exception) { BackupHub.End.FAILED }
         val stopped = stop()
@@ -189,12 +190,6 @@ object BackupNow : NightTask {
         }
         tell()
         return synchronized(this) { asked.isNotEmpty() }
-    }
-
-    /** The whole chain, then a set that lists it (what was sent can be restored from then on). */
-    private fun private(c: Context, hub: BackupHub, halt: () -> Boolean): BackupHub.End {
-        val end = hub.backUp(public = false, chain = true, urgent = false, stop = halt)
-        return if (end != BackupHub.End.DONE) end else hub.backUp(public = true, chain = false, urgent = false, stop = halt)
     }
 
     private const val AGAIN_MS = 3_000L

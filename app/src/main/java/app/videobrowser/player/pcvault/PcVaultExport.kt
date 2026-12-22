@@ -251,7 +251,7 @@ object PcVaultExport {
                     if (job.cancelled) break
                     job.index = i; job.bytes = 0; tell()
                     // Only what is private right now leaves this way.
-                    if (!Store.isPrivate(r.key) || r.isRemote) { job.skipped++; continue }
+                    if (!Store.isPrivate(r.key) || !r.onPhone) { job.skipped++; continue }
                     try {
                         // A name/size match cannot verify either the bytes or the current clip metadata.
                         var last = 0L

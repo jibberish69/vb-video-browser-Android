@@ -5,6 +5,7 @@ import android.net.Uri
 import app.videobrowser.player.data.DecoyMemory
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.StoredRepo
 import app.videobrowser.player.data.Vault
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.desk.DeskEvents
@@ -13,6 +14,7 @@ import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.pcvault.DecoyKeyBox
 import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.pcvault.VaultKey
+import app.videobrowser.player.transfer.core.PackMath
 import app.videobrowser.player.transfer.core.TransferMath
 import app.videobrowser.player.ui.PrivateBackupDialog
 import org.json.JSONObject
@@ -82,6 +84,9 @@ object BackupRestore {
         DecoyMemory.update(MADE) { it + (setId to m) }
         if (m.included) DecoyMemory.update(PrivateBackupDialog.DECOY) { it.copy(last = at) }
     }
+
+    /** 🎭 Why a decoy session's Back up now failed, or null: said there as the real area's is. */
+    internal fun decoyFailed(why: String?) { DecoyMemory.update(PrivateBackupDialog.DECOY) { it.copy(failure = why) } }
 
     fun forget(private: Boolean) { if (private) this.private = null else public = null }
 
@@ -197,9 +202,10 @@ object BackupRestore {
         return if (bad == 0) Outcome(true, words) else Outcome(false, "$words, $bad couldn't be restored: their copy on the PC is damaged")
     }
 
-    /** Not on the phone (as its record says where it is), or not all of it. */
+    /** Not on the phone (as its record says where it is), or not all of it; for one kept only on the PC, that its copy there isn't known. */
     private fun missing(c: Context, v: SealedRecords.Video): Boolean {
         val ref = Store.get(v.key)?.ref ?: return true
+        if (ref.isStored) return ref.storedId?.let { StoredRepo.index.holds(it) } != true
         return Sources.measure(c, ref)?.first != v.sent.size
     }
 
@@ -211,7 +217,7 @@ object BackupRestore {
             check(folder.mkdirs())
             val part = File(folder, ".part")
             val hasher = Hashing(FileOutputStream(part))
-            val opened = hasher.use { out -> VaultCrypto.open(key, Pieces(pc, v.sent), out, maxChunkBytes = VaultCrypto.CHUNK).also { out.sync() } }
+            val opened = hasher.use { out -> Pieces(pc, v.sent, key).use { VaultCrypto.open(key, it, out, maxChunkBytes = VaultCrypto.CHUNK) }.also { out.sync() } }
             if (TransferMath.hex(opened.fileId) != v.sent.id || part.length() != v.sent.size || !TransferMath.sameHex(hasher.sha(), v.sent.sha)) throw IOException("not the video that was sent")
             val name = VideoFiles.safeName(old.name, null)
             val f = File(folder, name)
@@ -276,8 +282,9 @@ object BackupRestore {
         }
     }
 
-    /** A sealed video put together from its pieces, fetched as it's read. */
-    private class Pieces(private val pc: Pc, v: BackupIndex.Sent) : InputStream() {
+    /** A sealed video put together from its pieces, fetched as it's read, each unmasked with the vault key [key] when its segment went masked. */
+    private class Pieces(private val pc: Pc, v: BackupIndex.Sent, private val key: ByteArray) : InputStream() {
+        private var mask: ByteArray? = null
         private val pieces = v.pieces.sortedBy { it.fileOffset }
         private var i = 0
         private var at = 0L
@@ -298,14 +305,16 @@ object BackupRestore {
                 val p = pieces[i]
                 val n = minOf(TransferMath.CHUNK_REQ, p.length - at)
                 buf = pc.range(p.segId, p.offset + at, p.offset + at + n - 1, DeskEvents.Kind.SEALED)?.takeIf { it.size.toLong() == n } ?: throw IOException("a segment isn't there")
+                if (p.masked) PackMath.mask(mask ?: PackMath.maskKey(key, TransferMath.unhex(p.segId)!!).also { mask = it }, p.offset + at, buf)
                 pos = 0; at += n
-                if (at == p.length) { i++; at = 0 }
+                if (at == p.length) { i++; at = 0; close() }
             }
             val n = minOf(len, buf.size - pos)
             System.arraycopy(buf, pos, b, off, n)
             pos += n
             return n
         }
+        override fun close() { mask?.fill(0); mask = null }
     }
 
     private const val TRIES = 3

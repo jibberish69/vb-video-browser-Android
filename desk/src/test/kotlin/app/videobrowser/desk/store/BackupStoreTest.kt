@@ -52,19 +52,19 @@ class BackupStoreTest {
     private fun open(at: Path = root) = BackupStore(BlobStore.open(at, freeSpace = { free }), sealer, { clock }, seg, filler).also { open += it }
     private fun id() = TransferMath.hex(ByteArray(16).also { it[0] = (++ids).toByte(); it[1] = (ids shr 8).toByte(); it[15] = 1 })
 
-    private fun plan(setId: String, chain: BackupPlan.Chain? = null, keep: Int = 3) =
-        BackupPlan(setId, clock, keep, id(), 0, "", id(), 0, chain)
+    private fun plan(setId: String, chain: BackupPlan.Chain? = null, keep: Int = 3, masks: Boolean = true) =
+        BackupPlan(setId, clock, keep, id(), 0, "", id(), 0, chain, masks)
 
-    private fun chain(name: String, vararg segs: String) = BackupPlan.Chain(name, segs.map { BackupPlan.Segment(it, false) })
+    private fun chain(name: String, vararg segs: String) = BackupPlan.Chain(name, segs.map { BackupPlan.Segment(it, false, masked = true) })
 
     private fun put(s: BackupStore, rel: String, bytes: ByteArray) = s.blob.writer(rel, bytes.size.toLong()).use { it.write(bytes); it.commit() }
 
     private fun segment(s: BackupStore, id: String) { put(s, BackupStore.seg(id), ByteArray(seg.toInt()) { 9 }); s.landed(id) }
 
     /** One night's public part. */
-    private fun night(s: BackupStore, setId: String, chain: BackupPlan.Chain? = null, keep: Int = 3, records: String = """{"n":"$setId"}"""): BackupPlan {
+    private fun night(s: BackupStore, setId: String, chain: BackupPlan.Chain? = null, keep: Int = 3, records: String = """{"n":"$setId"}""", masks: Boolean = true): BackupPlan {
         clock += 24 * 3_600_000L
-        val p = plan(setId, chain, keep)
+        val p = plan(setId, chain, keep, masks)
         s.begin(p)
         put(s, BackupStore.sealed(p.sealedId), ByteArray(300) { 1 })
         put(s, BackupStore.next(p.recordsId), records.toByteArray())
@@ -235,51 +235,153 @@ class BackupStoreTest {
         }
     }
 
-    /** What anyone at the PC can read in a segment without a key: where `.vbv` files begin, their chunk and description sizes. */
-    private fun heads(b: ByteArray): List<Triple<Int, Int, Int>> = (0..b.size - 28).filter { at -> VaultCrypto.MAGIC.indices.all { b[at + it] == VaultCrypto.MAGIC[it] } }
-        .map { Triple(it, ByteBuffer.wrap(b).getInt(it + 20), ByteBuffer.wrap(b).getInt(it + 24)) }
+    /** What anyone at the PC can look for in a segment without a key: where `.vbv` files begin, and how far apart. */
+    private fun heads(b: ByteArray): List<Int> = (0..b.size - 28).filter { at -> VaultCrypto.MAGIC.indices.all { b[at + it] == VaultCrypto.MAGIC[it] } && ByteBuffer.wrap(b).getInt(at + 20) == VaultCrypto.CHUNK }
 
-    /** Everything a segment from the phone keeps to, seen from outside. */
-    private fun plausible(b: ByteArray): Boolean {
-        val h = heads(b)
-        return h.all { it.second == VaultCrypto.CHUNK && it.third in 100..2000 } && h.zipWithNext().all { (x, y) ->
-            // Exactly as long as sealing some video makes it.
-            val body = (y.first - x.first - 28 - x.third).toLong()
-            body > 16 && VaultCrypto.sealedSize(body - 16 * ((body + VaultCrypto.CHUNK + 15) / (VaultCrypto.CHUNK + 16)), x.third - 16) == (y.first - x.first).toLong()
+    @Test fun `filler shows no clear header`() {
+        val s = BackupStore(BlobStore.open(root), sealer, { clock }, seg, 20).also { open += it }
+        night(s, "setnumber1")
+        fill(s)
+        val made = Files.list(root.resolve("backup/seg")).use { l -> l.map { Files.readAllBytes(it) }.toList() }
+        assertEquals(20, made.size)
+        assertEquals(0, made.sumOf { heads(it).size })
+    }
+
+    /* ---------- filler beside segments with clear headers (VB Player 4.22.0) ---------- */
+
+    private val many = 20
+    private fun big() = BackupStore(BlobStore.open(root), sealer, { clock }, seg, many).also { open += it }
+
+    /** A segment from the phone that shows a header, or one of its random bytes. */
+    private fun real(s: BackupStore, id: String, clear: Boolean) {
+        val b = ByteArray(seg.toInt()).also { java.security.SecureRandom().nextBytes(it) }
+        if (clear) VaultCrypto.header(ByteArray(16) { 3 }, 200).copyInto(b)
+        put(s, BackupStore.seg(id), b); s.landed(id)
+    }
+
+    /** What someone with the disk sees: how many segments show headers, and how many don't. Never read by way of the index. */
+    private fun look(): Pair<Int, Int> {
+        val all = Files.list(root.resolve("backup/seg")).use { l -> l.map { Files.readAllBytes(it) }.toList() }
+        // One fifth of made-up ones or so may begin with a file from another segment and show none.
+        return all.count { heads(it).isNotEmpty() }.let { it to all.size - it }
+    }
+
+    /** A night of a phone from before the mask ([masks] false) or after it, then the filler. [segs] is its chain so far: id to clear. */
+    private fun window(s: BackupStore, n: Int, masks: Boolean, name: String? = null, segs: List<Pair<String, Boolean>> = emptyList(), then: List<Pair<String, Boolean>>? = null) {
+        val c = name?.let { BackupPlan.Chain(it, segs.map { (id, clear) -> BackupPlan.Segment(id, false, masked = masks && !clear) }) }
+        night(s, "setnumber$n", c, masks = masks)
+        if (c != null) { for ((id, clear) in segs) if (!s.hasSegment(id)) real(s, id, clear); s.commitPrivate(name) }
+        // The new copies are committed beside the old ones, and then without them.
+        if (then != null) { s.begin(plan("setnumber$n", BackupPlan.Chain("chain-then", then.map { BackupPlan.Segment(it.first, true, masked = !it.second) }))); s.commitPrivate("chain-then") }
+        fill(s)
+        assertEquals(maxOf(many, segs.size), files("seg").size)
+    }
+
+    /** The index as VB Desk 1.2.0 left it, which knew of no segment without headers. */
+    private fun as120() {
+        open.forEach { it.close() }
+        val f = root.resolve("backup/index.bin.sealed")
+        val o = String(sealer.open(Files.readAllBytes(f)))
+        assertTrue(o, "\"fv\":2" in o)
+        Files.write(f, sealer.seal(o.replace("\"fv\":2,", "").toByteArray()))
+    }
+
+    @Test fun `a new VB Desk with a phone on 4_22_0 keeps making filler that looks like its segments`() {
+        val a = List(3) { id() }.map { it to true }
+        var s = big()
+        window(s, 1, masks = false)
+        window(s, 2, masks = false, "chain-one", a)
+        as120(); s = big()
+        assertEquals("nothing is replaced as it starts", 0, s.fillerMissing())
+        repeat(10) { window(s, 3 + it, masks = false, "chain-one", a) }
+        val (with, _) = look()
+        assertTrue("$with with headers can't be only the phone's 3", with > 8)
+        // A segment of its own that comes, and one of filler made for it, look alike too.
+        assertEquals(many, files("seg").size)
+    }
+
+    /** How many segments show headers, and how many are here, each night: [chains] is what the phone's chain is from the night after it was updated (null: no private area). */
+    private fun nights(first: List<Pair<String, Boolean>>?, chains: (Int) -> List<Pair<String, Boolean>>?): List<Pair<Int, Int>> {
+        open.forEach { it.close() }; root.toFile().deleteRecursively()
+        var s = big()
+        repeat(4) { window(s, it, masks = false, first?.let { "chain-one" }, first.orEmpty()) }
+        as120(); s = big()
+        return (4..16).map { n ->
+            val c = chains(n - 4)
+            window(s, n, masks = true, c?.let { "chain-night$n" }, c.orEmpty())
+            if (n % 3 == 0) { s.close(); s = big() }
+            val all = files("seg").map { it.removeSuffix(".seg") }.toSet()
+            s.headsForTest(all) to all.size
         }
     }
 
-    @Test fun `a search for clear headers finds the same in filler as in the phone's segments`() {
-        val k = ByteArray(32) { 5 }
-        // The phone's: whole sealed videos packed end to end, the last segment padded.
-        val files = LinkedHashMap<String, ByteArray>()
-        for (n in listOf(3_000, 40_000, 9_000, 150_000, 1_000, 70_000)) {
-            val f = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
-            val meta = ("{\"name\":\"" + "x".repeat(120) + "\"}").toByteArray()
-            files[TransferMath.hex(f)] = ByteArrayOutputStream().also { VaultCrypto.seal(k, meta, ByteArrayInputStream(ByteArray(n)), it, f) }.toByteArray()
+    @Test fun `what shows after the phone's update is the same with and without private video, for good`() {
+        val empty = nights(null) { null }
+        assertTrue("$empty", empty.all { it.first in 1 until many })
+        val old = List(8) { id() }.map { it to true }; val new = List(10) { id() }.map { it to false }
+        // Its videos can't be read, or are only on the PC: they stay unmasked.
+        assertEquals(empty, nights(old) { old })
+        // Masked bit by bit, the old ones beside the new until the backups that need them are gone.
+        assertEquals(empty, nights(old) { n -> old.drop(n) + new.take(n) })
+        // All at once, and new videos after.
+        assertEquals(empty, nights(old.take(3)) { n -> if (n == 0) old.take(3) + new.take(3) else new.take(minOf(n + 3, 10)) })
+        // Nothing before, all since.
+        assertEquals(empty, nights(emptyList()) { n -> new.take(n) })
+    }
+
+    @Test fun `a folder whose filler had headers once has some with them still, and one whose phone always masked has none`() {
+        var s = big()
+        window(s, 1, masks = false)
+        repeat(8) { window(s, 2 + it, masks = true) }
+        val (with, without) = look()
+        assertTrue("$with, $without", with > 0 && without > 0)
+        assertEquals(0, s.fillerMissing())
+        s.close(); root.toFile().deleteRecursively(); s = big()
+        repeat(5) { window(s, 1 + it, masks = true) }
+        assertEquals(0 to many, look())
+    }
+
+    @Test fun `masked segments take the place of filler that looks like them, so neither kind changes in number`() {
+        repeat(5) {
+            root.toFile().deleteRecursively()
+            var s = big()
+            val old = List(2) { id() }.map { it to true }
+            window(s, 1, masks = false, "chain-one", old)
+            as120(); s = big()
+            window(s, 2, masks = true, "chain-one", old)
+            fun kinds() = Files.list(root.resolve("backup/seg")).use { l -> l.map { it.fileName.toString().removeSuffix(".seg") }.toList() }.let { all -> s.headsForTest(all.toSet()) }
+            val was = kinds()
+            window(s, 3, masks = true, "chain-two", old + listOf(id() to false, id() to false))
+            assertEquals(was, kinds())
         }
-        val packed = PackMath.pack(files.map { PackMath.Item(it.key, it.value.size.toLong()) }, ::id, seg)
-        val real = packed.segments.map { s ->
-            val out = ByteArrayOutputStream()
-            for (x in PackMath.layout(s.segId, packed.pieces, seg)) {
-                if (x.fileId == null) out.write(PackMath.padding(ByteArray(32) { 8 }, x.offset, x.length.toInt()))
-                else out.write(files.getValue(x.fileId!!), x.fileOffset.toInt(), x.length.toInt())
-            }
-            out.toByteArray()
-        }
-        val s = BackupStore(BlobStore.open(root), sealer, { clock }, seg, 60).also { open += it }
-        night(s, "setnumber1")
+    }
+
+    @Test fun `with a phone that masks from the start no filler has headers`() {
+        val s = big()
+        window(s, 1, masks = true)
+        window(s, 2, masks = true, "chain-one", List(3) { id() }.map { it to false })
+        assertEquals(0 to many, look())
+        assertEquals(0, s.fillerMissing())
+    }
+
+    @Test fun `a plan says what is masked, and 4_22_0's says nothing`() {
+        val a = id(); val f = id()
+        fun parse(top: String, seg: String) = BackupPlan.parse(J.parse("""{"setId":"setnumber1","created":1,"keep":3$top,"records":{"fileId":"$f","size":5,"sha256":""},"sealedRecords":{"fileId":"$f","size":5},"chain":{"chainId":"chain-one","segments":[{"segId":"$a","reuse":true$seg}]}}""")!!)!!
+        parse("", "").let { assertFalse(it.masks || it.chain!!.segments.single().masked) }
+        parse(""","masks":true""", ""","masked":true""").let { assertTrue(it.masks && it.chain!!.segments.single().masked) }
+        parse(""","masks":true""", ""","masked":false""").let { assertTrue(it.masks && !it.chain!!.segments.single().masked) }
+    }
+
+    @Test fun `a segment that came just before a crash keeps no time of its own`() {
+        val s = open()
+        val a = id()
+        night(s, "setnumber1", chain("chain-one", a))
         fill(s)
-        val fake = Files.list(root.resolve("backup/seg")).use { l -> l.map { Files.readAllBytes(it) }.toList() }
-        assertEquals(60, fake.size)
-        for (all in listOf(real, fake)) {
-            assertTrue(all.all(::plausible))
-            assertTrue("a packing starts with a file", all.any { b -> heads(b).firstOrNull()?.first == 0 })
-            assertTrue("others go on with one begun before", all.any { b -> heads(b).firstOrNull()?.first != 0 })
-            assertTrue("small files share one", all.any { b -> heads(b).size > 1 })
-        }
-        val ids = fake.flatMap { b -> heads(b).map { TransferMath.hex(b.copyOfRange(it.first + 4, it.first + 20)) } }
-        assertEquals("no file's id comes twice", ids.size, ids.toSet().size)
+        put(s, BackupStore.seg(a), ByteArray(seg.toInt()) { 9 })   // and never landed()
+        s.close()
+        open()
+        val times = Files.list(root.resolve("backup/seg")).use { l -> l.map { Files.getLastModifiedTime(it).toMillis() }.toList() }
+        assertEquals(1, times.toSet().size)
     }
 
     @Test fun `the index's size says nothing about how much there is`() {

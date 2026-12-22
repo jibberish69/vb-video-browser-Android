@@ -16,6 +16,7 @@ import app.videobrowser.player.desk.DeskPairing
 import app.videobrowser.player.desk.DeskSealed
 import app.videobrowser.player.desk.DeskUpload
 import app.videobrowser.player.pcvault.VaultKey
+import app.videobrowser.player.transfer.core.PackMath
 import app.videobrowser.player.transfer.core.TransferMath
 import org.json.JSONArray
 import org.json.JSONObject
@@ -116,6 +117,21 @@ class BackupPc(val r: BackupRig, val id: DeskIdentity = r.rig.desktop, val disk:
     /** Every event as it came. */
     val seen = CopyOnWriteArrayList<JSONObject>()
     @Volatile var full = false
+    /** How many segments its disk takes. */
+    @Volatile var room = Int.MAX_VALUE
+    /** Keeps only this many sets, and the segments they and the last chain need, as VB Desk does (0: everything stays). */
+    @Volatile var keeps = 0
+    private val segIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val needs = ConcurrentHashMap<String, List<String>>()
+    /** What it did, in order: what it asked for (by kind and size) and each commit. Its events are in [seen]. */
+    val log = CopyOnWriteArrayList<String>()
+
+    private fun gc() {
+        if (keeps == 0) return
+        while (sets.size > keeps) sets.removeAt(sets.size - 1)
+        val kept = chains.lastOrNull()?.second.orEmpty() + sets.flatMap { needs[it.setId].orEmpty() }
+        for (s in segIds.toList()) if (s !in kept) { segIds -= s; disk.remove(s) }
+    }
     /** Runs before a segment is pulled (the n-th asked for): false ends the window there. */
     @Volatile var before: (n: Int, seg: String) -> Boolean = { _, _ -> true }
     /** What the disk makes of a file it was given. */
@@ -164,14 +180,16 @@ class BackupPc(val r: BackupRig, val id: DeskIdentity = r.rig.desktop, val disk:
 
     private fun held(id: String) = disk[id] ?: adopted?.second?.disk?.get(id)
 
-    private fun pull(path: String, id: String): Boolean {
+    private fun pull(path: String, id: String, seg: Boolean = false): Boolean {
         disk[id]?.let { return stored(id, it) }
-        if (full) { post("/v1/stored", JSONObject().put("store", "backup").put("fileId", id).put("error", "pc_full")); return false }
+        if (full || seg && segIds.size >= room) { post("/v1/stored", JSONObject().put("store", "backup").put("fileId", id).put("error", "pc_full")); return false }
         repeat(3) {
             val a = request("GET", path)
             if (a.code != 200) return false
             if (a.body.size != a.headers["content-length"]!!.toInt()) return false
             pulled += id
+            log += "${if (seg) "segment" else path.substringBefore('?').substringBeforeLast('/')} ${a.body.size}"
+            if (seg) segIds += id
             disk[id] = rot(id, a.body)
             if (stored(id, disk.getValue(id))) return true
             disk.remove(id)
@@ -184,7 +202,7 @@ class BackupPc(val r: BackupRig, val id: DeskIdentity = r.rig.desktop, val disk:
     private fun commit(o: JSONObject): Boolean {
         val until = System.nanoTime() + 60_000_000_000
         while (going && System.nanoTime() < until) {
-            when (post("/v1/backup/commit", o).code) { 200 -> return true; 409 -> Thread.sleep(20); else -> return false }
+            when (post("/v1/backup/commit", o).code) { 200 -> { log += "commit ${o.getString("part")}"; return true } 409 -> Thread.sleep(20); else -> return false }
         }
         return false
     }
@@ -194,12 +212,15 @@ class BackupPc(val r: BackupRig, val id: DeskIdentity = r.rig.desktop, val disk:
         if (a.code != 200) return
         val p = a.json
         plans += p
+        log += "plan ${p.keys().asSequence().toList()}"
         if (sets.none { it.setId == setId }) {
             val s = p.getJSONObject("sealedRecords"); val rec = p.getJSONObject("records")
             if (pull("/v1/sealed/${s.getString("fileId")}?store=backup", s.getString("fileId")) &&
                 pull("/v1/backup/records?setId=$setId", rec.getString("fileId")) &&
                 commit(JSONObject().put("setId", setId).put("part", "public"))) {
                 sets.add(0, Set(setId, p.getLong("created"), rec, s.getString("fileId")))
+                needs[setId] = chains.lastOrNull()?.second.orEmpty()
+                gc()
                 inventory()
             }
         }
@@ -209,10 +230,11 @@ class BackupPc(val r: BackupRig, val id: DeskIdentity = r.rig.desktop, val disk:
             val seg = s.getString("segId")
             if (s.getBoolean("reuse") && seg in disk) continue
             if (!before(asked.incrementAndGet(), seg)) return
-            if (!pull("/v1/sealed/$seg?store=backup", seg)) return
+            if (!pull("/v1/sealed/$seg?store=backup", seg, seg = true)) return
         }
         if (commit(JSONObject().put("setId", setId).put("part", "private").put("chainId", c.getString("chainId")))) {
             chains += c.getString("chainId") to segs.map { it.getString("segId") }
+            gc()
             inventory()
         }
     }
@@ -226,9 +248,12 @@ class BackupPc(val r: BackupRig, val id: DeskIdentity = r.rig.desktop, val disk:
         adopted?.let { (label, o) -> check(post("/v1/backup/inventory", o.list().put("adopted", JSONObject().put("label", label).put("last", 1L))).code == 204) }
     }
 
-    /** The bytes of the sealed file [f], put together from the segments here. */
-    fun file(f: BackupIndex.Sent): ByteArray = f.pieces.sortedBy { it.fileOffset }
-        .fold(ByteArray(0)) { a, p -> a + disk.getValue(p.segId).copyOfRange(p.offset.toInt(), (p.offset + p.length).toInt()) }
+    /** The bytes of the sealed file [f], put together from the segments here, unmasked with [key]. */
+    fun file(f: BackupIndex.Sent, key: ByteArray = BackupRig.K): ByteArray = f.pieces.sortedBy { it.fileOffset }.fold(ByteArray(0)) { a, p ->
+        val b = disk.getValue(p.segId).copyOfRange(p.offset.toInt(), (p.offset + p.length).toInt())
+        if (p.masked) PackMath.mask(PackMath.maskKey(key, TransferMath.unhex(p.segId)!!), p.offset, b)
+        a + b
+    }
 }
 
 val String.isId get() = TransferMath.validId(this)

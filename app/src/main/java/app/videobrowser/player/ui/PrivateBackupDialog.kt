@@ -48,6 +48,8 @@ object PrivateBackupDialog {
         val failure: String?
         val sent: Long
         val total: Long
+        /** Videos whose copy on the PC is damaged and that can't be sent again now. */
+        val damaged: Int
         val ask: BackupNow.Ask
         fun restore(setId: String): BackupNow.Ask
         val restored: BackupRestore.Outcome?
@@ -66,6 +68,7 @@ object PrivateBackupDialog {
         override val failure get() = state { it.failure }
         override val sent get() = state { it.sent }
         override val total get() = state { it.total }
+        override val damaged get() = state { it.damaged }
         override val ask get() = BackupNow.Ask.Private
         override fun restore(setId: String) = BackupNow.Ask.Restore(setId, private = true)
         override val restored get() = BackupRestore.private
@@ -74,7 +77,7 @@ object PrivateBackupDialog {
         override fun giveUp() = BackupStatus.giveUpPrivate(c)
     }
 
-    /** 🎭 A decoy session's: on or off, its last backup ([BackupRestore.decoyMade]), and how its Back up now went. */
+    /** 🎭 A decoy session's: on or off, its last backup ([BackupRestore.decoyMade]), and how its Back up now went ([BackupRestore.decoyFailed]). */
     internal data class DecoyState(val included: Boolean = false, val last: Long = 0, val failure: String? = null)
     internal val DECOY = DecoyMemory.Slot("backupPrivate", { DecoyState() })
 
@@ -82,22 +85,12 @@ object PrivateBackupDialog {
         private val s get() = DecoyMemory.get(DECOY)
         override val included get() = s.included
         override fun include(on: Boolean) { DecoyMemory.update(DECOY) { it.copy(included = on) } }
-        private fun settle() {
-            val end = BackupNow.ended(BackupNow.Ask.Decoy) ?: return
-            BackupNow.forgetEnd(BackupNow.Ask.Decoy)
-            DecoyMemory.update(DECOY) {
-                when (end) {
-                    BackupHub.End.DONE -> it.copy(failure = null)
-                    BackupHub.End.UNREACHABLE -> it.copy(failure = "unreachable")
-                    else -> it
-                }
-            }
-        }
-        override val last: Long get() { settle(); return s.last }
+        override val last get() = s.last
         override val sentAt get() = 0L
-        override val failure: String? get() { settle(); return s.failure }
+        override val failure get() = s.failure
         override val sent get() = 0L
         override val total get() = 0L
+        override val damaged get() = 0
         override val ask get() = BackupNow.Ask.Decoy
         override fun restore(setId: String) = BackupNow.Ask.Restore(setId, private = true, decoy = true)
         override val restored get() = DecoyMemory.get(BackupRestore.DECOY).takeIf { it.text.isNotEmpty() }
@@ -106,6 +99,9 @@ object PrivateBackupDialog {
         override fun giveUp() {}
     }
 
+    /** The real area, for tests. */
+    internal fun realForTest(c: Context): Area = Real(c)
+
     /** What is said about the private backups now, a line each. */
     internal fun lines(c: Context, a: Area, busy: Boolean): List<String> {
         val pc = BackupStatus.storePc(c)
@@ -113,7 +109,8 @@ object PrivateBackupDialog {
             "Pick the PC that keeps the backups first: Settings, Backups to your PC.".takeIf { pc == null },
             if (!a.included) "The private area isn't in your PC backups." else if (a.last > 0) "Last private backup: ${BackupStatus.date(a.last)}" else "No private backup yet.",
             "${Format.size(a.sent)} of ${Format.size(a.total)} sent".takeIf { a.included && a.total > 0 && a.sent < a.total },
-            "Everything is on your PC. It can be restored from after the next backup.".takeIf { a.included && a.total > 0 && a.sent >= a.total && a.sentAt > a.last },
+            "Everything is on your PC. It can be restored from after the next backup.".takeIf { a.included && a.total > 0 && a.sent >= a.total && a.sentAt > a.last && a.damaged == 0 },
+            "The PC's copy of ${a.damaged} private ${if (a.damaged == 1) "video is" else "videos are"} damaged, and can't be replaced while the ${if (a.damaged == 1) "file isn't" else "files aren't"} on this phone or can't be read.".takeIf { a.included && a.damaged > 0 },
             "Working on it now…".takeIf { busy },
             when (a.failure.takeIf { a.included && !busy }) {
                 null -> null
@@ -179,7 +176,7 @@ object PrivateBackupDialog {
             }.named("pbackup:delete"), lp(WRAP, WRAP).apply { topMargin = activity.dp(6) })
             body.addView(activity.text(
                 "Private videos are locked with the PC-vault key before they leave the phone, and go only to the PC you picked, on your home Wi-Fi. Without that key nobody can open them, so keep its backup. " +
-                    "The PC shows no names, no counts and no sizes of them; only that more than 20 GB is kept, once there is.\n\n" +
+                    "The PC shows no names, no counts and no size of any video, and its folder shows only that more than 20 GB is kept, once there is. Someone signed in to your Windows account could work out about how much there is in total.\n\n" +
                     "Turned off, the next backups leave the private area out, and what is on the PC goes as older backups make way for new ones.",
                 13f, R.color.muted), lp(MATCH, WRAP).apply { topMargin = activity.dp(12) })
             if (waiting && !BackupNow.busy(BackupNow.Ask.List)) BackupNow.ended(BackupNow.Ask.List)?.let { end ->

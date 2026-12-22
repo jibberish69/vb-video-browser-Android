@@ -13,13 +13,21 @@ import javax.crypto.spec.SecretKeySpec
  * **padding**: AES-CTR under `HKDF(K, segId, "vbv1 pad")`, which looks like ciphertext and which
  * the phone can make again, byte for byte, to answer a challenge.
  *
+ * Each `.vbv` begins with 28 clear bytes, which would show how many files there are and how long
+ * each is. So a whole segment, padding and all, is **masked** before it leaves the phone ([mask]):
+ * nothing in it can be told from random bytes without the vault key.
+ *
  * Plain Kotlin and the JDK only: VB Desk compiles this very file.
  */
 object PackMath {
     /** A segment: exactly 256 MiB. */
     const val SEGMENT = 256L shl 20
-    /** The smallest size bucket of a sealed records file (§3.2): 256 KiB × 2ⁿ. */
-    const val BUCKET = 256L shl 10
+    /**
+     * The smallest size bucket of a sealed records file (§3.2): 4 MiB × 2ⁿ. Room for the records of
+     * some thousands of private videos, as the public records beside it are plain: a file bigger
+     * than those need would say that there is something private, and about how much.
+     */
+    const val BUCKET = 4L shl 20
 
     /** One sealed file to pack: its id (32 hex) and its whole `.vbv` size. */
     class Item(val fileId: String, val size: Long) {
@@ -28,9 +36,10 @@ object PackMath {
 
     /**
      * Part of a sealed file in a segment: [length] bytes of the file from [fileOffset] lie at
-     * [offset] in segment [segId].
+     * [offset] in segment [segId]. [masked]: that segment went masked ([mask]), as every one [pack]
+     * makes does; false for one VB Player 4.22.0 sent, whose bytes are the file's own.
      */
-    data class Piece(val segId: String, val offset: Long, val length: Long, val fileOffset: Long)
+    data class Piece(val segId: String, val offset: Long, val length: Long, val fileOffset: Long, val masked: Boolean = true)
 
     /** A segment made by [pack]: [used] bytes of files from its start, padding after them. */
     data class Segment(val segId: String, val used: Long)
@@ -97,7 +106,7 @@ object PackMath {
     /** Under half of it still in use: its live pieces go into new segments in a later window. */
     fun needsRepack(liveBytes: Long, segment: Long = SEGMENT): Boolean = liveBytes * 2 < segment
 
-    /** The size bucket of a sealed records file of [size] bytes: the smallest 256 KiB × 2ⁿ that holds it. */
+    /** The size bucket of a sealed records file of [size] bytes: the smallest 4 MiB × 2ⁿ that holds it. */
     fun bucket(size: Long): Long {
         require(size >= 0)
         var b = BUCKET
@@ -105,13 +114,51 @@ object PackMath {
         return b
     }
 
+    /* ---------- the mask ---------- */
+
+    /**
+     * The key segment [segId] is masked with: HKDF-SHA256(K, salt = segId, info = "vbv1 mask"). Of
+     * its own, so its keystream is never that of the padding, nor of any file or other segment.
+     */
+    fun maskKey(vaultKey: ByteArray, segId: ByteArray): ByteArray = segmentKey(vaultKey, segId, "vbv1 mask")
+
+    /**
+     * Masks, or unmasks (the same thing), [len] bytes of [bytes] from [off] that lie at [at] in the
+     * segment: XOR with the AES-256-CTR keystream of [maskKey] from that offset on. A counter that
+     * starts at 0 is safe because a key belongs to one segment id, and a segment id to one content
+     * for good: ids are random, a segment is never changed once laid out, and a file in it
+     * can't be sealed again with other bytes (§1.5.1). It only hides: every byte a restore uses
+     * is still proved by the `.vbv` inside.
+     */
+    fun mask(maskKey: ByteArray, at: Long, bytes: ByteArray, off: Int = 0, len: Int = bytes.size - off) {
+        require(maskKey.size == 32 && at >= 0 && len >= 0)
+        if (len == 0) return
+        val iv = ByteArray(16)
+        var v = at / 16
+        for (i in 15 downTo 8) { iv[i] = (v and 0xff).toByte(); v = v ushr 8 }
+        val c = Cipher.getInstance("AES/CTR/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(maskKey, "AES"), IvParameterSpec(iv))
+        val skip = (at % 16).toInt()
+        if (skip > 0) c.update(ByteArray(skip))
+        val out = ByteArray(minOf(len, 64 * 1024))
+        var done = 0
+        while (done < len) {
+            val n = minOf(out.size, len - done)
+            check(c.update(bytes, off + done, n, out, 0) == n)
+            System.arraycopy(out, 0, bytes, off + done, n)
+            done += n
+        }
+    }
+
     /* ---------- padding ---------- */
 
     /** The key segment [segId]'s padding is made with: HKDF-SHA256(K, salt = segId, info = "vbv1 pad"). */
-    fun padKey(vaultKey: ByteArray, segId: ByteArray): ByteArray {
+    fun padKey(vaultKey: ByteArray, segId: ByteArray): ByteArray = segmentKey(vaultKey, segId, "vbv1 pad")
+
+    private fun segmentKey(vaultKey: ByteArray, segId: ByteArray, info: String): ByteArray {
         require(vaultKey.size == 32 && segId.size == 16)
         val prk = hmac(segId, vaultKey)
-        return hmac(prk, "vbv1 pad".toByteArray(Charsets.UTF_8), byteArrayOf(1))
+        return hmac(prk, info.toByteArray(Charsets.UTF_8), byteArrayOf(1)).also { prk.fill(0) }
     }
 
     /**
@@ -120,24 +167,8 @@ object PackMath {
      * and offset.
      */
     fun padding(padKey: ByteArray, at: Long, out: ByteArray, off: Int = 0, len: Int = out.size - off) {
-        require(padKey.size == 32 && at >= 0 && len >= 0)
-        if (len == 0) return
-        val block = at / 16
-        val skip = (at % 16).toInt()
-        val iv = ByteArray(16)
-        var v = block
-        for (i in 15 downTo 8) { iv[i] = (v and 0xff).toByte(); v = v ushr 8 }
-        val c = Cipher.getInstance("AES/CTR/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(padKey, "AES"), IvParameterSpec(iv))
-        if (skip > 0) c.update(ByteArray(skip))
-        val zeros = ByteArray(minOf(len, 64 * 1024))
-        var done = 0
-        while (done < len) {
-            val n = minOf(zeros.size, len - done)
-            val k = c.update(zeros, 0, n, out, off + done)
-            check(k == n)
-            done += n
-        }
+        out.fill(0, off, off + len)
+        mask(padKey, at, out, off, len)
     }
 
     fun padding(padKey: ByteArray, at: Long, len: Int): ByteArray = ByteArray(len).also { padding(padKey, at, it) }

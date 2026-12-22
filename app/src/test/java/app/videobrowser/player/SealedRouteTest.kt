@@ -67,6 +67,7 @@ class SealedRouteTest {
         val src = SealedSource.segment(segId, p.pieces, files, { key.copyOf() }, hashes, segment = segBytes)
         val want = ByteArrayOutputStream().also { o -> vs.forEach { VaultCrypto.seal(key, it.meta, ByteArrayInputStream(it.plain), o, it.id.copyOf()) } }.toByteArray()
         val all = want + PackMath.padding(PackMath.padKey(key, segId), want.size.toLong(), (segBytes - want.size).toInt())
+        PackMath.mask(PackMath.maskKey(key, segId), 0, all)
         val o = DeskSealed.Offer(src.idHex, "backup", segBytes, source = src)
         sealed.offer(rig.device(), o)
         return o to all
@@ -96,7 +97,8 @@ class SealedRouteTest {
         assertEquals("$segBytes", head.headers["content-length"])
         // The first video taken out of the segment opens with K.
         val out = ByteArrayOutputStream()
-        VaultCrypto.open(key, ByteArrayInputStream(whole.body, 0, vs[0].file().size.toInt()), out)
+        val seg = whole.body.copyOf().also { PackMath.mask(PackMath.maskKey(key, TransferMath.unhex(o.id)!!), 0, it) }
+        VaultCrypto.open(key, ByteArrayInputStream(seg, 0, vs[0].file().size.toInt()), out)
         assertArrayEquals(vs[0].plain, out.toByteArray())
         assertFalse(c.closedByServer())
     }

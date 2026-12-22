@@ -118,7 +118,8 @@ class BackupPlanTest {
         BackupRig.file(a).writeBytes(ByteArray(3 * 1024 * 1024) { 7 }); BackupRig.file(a).setLastModified(1_700_000_199_000L)
         r.wall += BackupStatus.NIGHT_MS; night()
         assertNotEquals(first, r.index.files.values.single().id)
-        assertEquals(2, pc.chains.size)
+        assertEquals("one with the new copy beside the old, one without the old", 3, pc.chains.size)
+        assertTrue(pc.chains[1].second.containsAll(pc.chains[0].second) && pc.chains[2].second.none { it in pc.chains[0].second })
         assertArrayEquals(BackupRig.file(a).readBytes(), fromPc("a.mp4").first)
     }
 
@@ -162,7 +163,7 @@ class BackupPlanTest {
     private fun Privacy.removeDecoyForTest() { ctx.getSharedPreferences("prefs", 0).edit().clear().commit() }
 
     @Test fun everySealedRecordsFileIsExactlyABucket() {
-        for (n in listOf(0, 1, 262_000, 262_044, 262_045, 1_048_400, 1_048_576, 3_000_000, 4_194_100, 9_000_000)) {
+        for (n in listOf(0, 1, 262_000, 262_044, 262_045, 1_048_400, 1_048_576, 3_000_000, 4_194_100, 4_194_304, 9_000_000)) {
             val p = SealedRecords.plainFor(n.toLong())
             assertTrue("$n", p >= n)
             val s = VaultCrypto.sealedSize(p.toLong(), SealedRecords.META.size)
