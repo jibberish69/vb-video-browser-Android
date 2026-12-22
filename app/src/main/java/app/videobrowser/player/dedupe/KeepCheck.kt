@@ -1,0 +1,169 @@
+package app.videobrowser.player.dedupe
+
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.player.SceneMath
+import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+
+/**
+ * 🛟 Before a copy is deleted: is the file that stays really there, whole, and the same video?
+ * (docs/ROADMAP-5.md §7.) Asked last thing before each delete. Whatever can't be told counts as no:
+ * then nothing is deleted and the owner is told why. Off the main thread.
+ */
+internal object KeepCheck {
+    /** How much longer the copy may run at either end than the file that stays. */
+    const val EDGE_MS = 1_000L
+    /** Looked at besides the pictures along the video: this long before its end. */
+    private val NEAR_END_MS = listOf(2_000L, 1_000L, 500L, 200L)
+
+    /** For tests: whether the last of a video's own data can be read ([lastSampleRead]). */
+    @Volatile var tail: (Context, VideoRef) -> Boolean = ::lastSampleRead
+
+    /** Null when [v]'s file is there, not in the trash or half written, of the size it was, and can be read to its last byte. Quick. */
+    fun fileProblem(c: Context, v: VideoRef): String? = try {
+        val uri = Uri.parse(v.uri)
+        when {
+            !v.onPhone || v.size <= 0 -> "it isn't known to be on the phone"
+            uri.scheme == "file" -> File(uri.path!!).let { f ->
+                if (!f.isFile) "its file isn't there any more" else if (f.length() != v.size) CHANGED else lastByte(FileInputStream(f), v.size)
+            }
+            else -> (if (v.uri.startsWith("content://media/")) rowProblem(c, uri, v) else null)
+                ?: c.contentResolver.openFileDescriptor(uri, "r")!!.let { fd ->
+                    // (The stream closes it.)
+                    if (fd.statSize != v.size) { fd.close(); CHANGED } else lastByte(ParcelFileDescriptor.AutoCloseInputStream(fd), v.size)
+                }
+        }
+    } catch (_: Exception) {
+        "its file can't be opened"
+    }
+
+    private const val CHANGED = "its file has changed"
+
+    private fun lastByte(s: FileInputStream, size: Long): String? = s.use {
+        it.channel.position(size - 1)
+        if (it.read() < 0) "its file can't be read to the end" else null
+    }
+
+    /** What Android's media index says of it: asked for even if it is in the trash, which can still be opened by its address. */
+    private fun rowProblem(c: Context, uri: Uri, v: VideoRef): String? {
+        val cols = listOfNotNull(MediaStore.MediaColumns.SIZE,
+            if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.IS_PENDING else null,
+            if (Build.VERSION.SDK_INT >= 30) MediaStore.MediaColumns.IS_TRASHED else null).toTypedArray()
+        val cursor = if (Build.VERSION.SDK_INT >= 30) c.contentResolver.query(uri, cols, Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+        }, null) else c.contentResolver.query(uri, cols, null, null, null)
+        return (cursor ?: return UNSURE).use { r ->
+            if (!r.moveToFirst()) return "it isn't in the gallery any more"
+            fun n(col: String): Long? = r.getColumnIndex(col).let { if (it < 0 || r.isNull(it)) null else r.getLong(it) }
+            when {
+                n(MediaStore.MediaColumns.SIZE) != v.size -> CHANGED
+                Build.VERSION.SDK_INT >= 30 && n(MediaStore.MediaColumns.IS_TRASHED) != 0L -> if (n(MediaStore.MediaColumns.IS_TRASHED) == null) UNSURE else "it is in Recently deleted"
+                Build.VERSION.SDK_INT >= 29 && n(MediaStore.MediaColumns.IS_PENDING) != 0L -> if (n(MediaStore.MediaColumns.IS_PENDING) == null) UNSURE else "it is still being written"
+                else -> null
+            }
+        }
+    }
+
+    private const val UNSURE = "Android couldn't say whether it is there"
+
+    /**
+     * Null when [goes] can be deleted because [keep] has all of it: [fileProblem], then the pictures of
+     * both compared along the whole video and near its end ([keep] shows them [offsetMs] later), then
+     * [fileProblem] once more. Slow (some seconds). Otherwise why not, of [keep].
+     */
+    fun problem(c: Context, keep: VideoRef, goes: VideoRef, offsetMs: Long, stop: () -> Boolean = { false }): String? {
+        fileProblem(c, keep)?.let { return it }
+        val why = try {
+            // As the files say now, not as was once listed.
+            val k = CopiesTask.facts(c, keep)?.durationMs ?: 0
+            val g = CopiesTask.facts(c, goes)?.durationMs ?: 0
+            CopiesTask.frames(c, goes).use { small -> CopiesTask.frames(c, keep).use { large ->
+                pictures(k, g, offsetMs, { print(small, it) }, { print(large, it) }, stop)
+            } } ?: if (tail(c, keep)) null else END
+        } catch (_: Exception) {
+            "its pictures can't be read"
+        }
+        return why ?: if (stop()) "the check was stopped" else fileProblem(c, keep)
+    }
+
+    private const val END = "it can't be read near its end"
+
+    private fun print(f: app.videobrowser.player.clips.FrameSource, ms: Long) = f.at(ms, true)?.let { PHashMath.print(PHashMath.grey(it, SceneMath.W, SceneMath.H)) }
+
+    /**
+     * [goes] and [keep]: the picture of each at a moment of its own (null: can't be read). Null when
+     * the file that stays ([keepMs] long) shows all that the other ([goesMs]) does.
+     */
+    fun pictures(keepMs: Long, goesMs: Long, offsetMs: Long, goes: (Long) -> PHashMath.Print?, keep: (Long) -> PHashMath.Print?, stop: () -> Boolean = { false }): String? {
+        if (keepMs <= 0 || goesMs <= 0) return "its length can't be read"
+        if (offsetMs < -EDGE_MS || offsetMs + goesMs > keepMs + EDGE_MS) return "it is shorter"
+        fun inside(t: Long) = t + offsetMs in 0 until keepMs
+        fun two(t: Long) = PHashMath.Two(goes(t), if (inside(t)) keep(t + offsetMs) else null)
+        // One picture that is off can be a cut between two scenes that falls a moment apart; two in a row can't.
+        var off = 0
+        val all = ArrayList<PHashMath.Two>()
+        for (t in PHashMath.times(goesMs)) {
+            if (stop()) return "the check was stopped"
+            if (!inside(t)) continue
+            val p = two(t)
+            if (p.copy != null && p.original == null) return "parts of it can't be read"
+            off = if (far(p)) off + 1 else 0
+            if (off > 1) return DIFFERS
+            all += p
+        }
+        if (PHashMath.judge(all) != PHashMath.Verdict.SAME) return DIFFERS
+        val end = minOf(goesMs, keepMs - offsetMs)
+        var last: PHashMath.Two? = null
+        for (t in (listOf(end * 97 / 100) + NEAR_END_MS.map { end - it }).filter { it > end * 9 / 10 }.sorted()) {
+            if (stop()) return "the check was stopped"
+            val p = two(t)
+            if (p.copy == null) continue
+            if (p.original == null) return END
+            last = p
+        }
+        return if (last == null) "the end of the two can't be compared" else if (far(last)) END else null
+    }
+
+    private const val DIFFERS = "its pictures aren't the same all the way through"
+    private fun far(p: PHashMath.Two) = p.copy == null || p.original == null || (!(p.copy.weak && p.original.weak) && PHashMath.distance(p.copy, p.original) > PHashMath.SAME_BITS)
+
+    /** The picture track's data is there up to where the file says it ends: a download cut short still says its full length. */
+    private fun lastSampleRead(c: Context, v: VideoRef): Boolean {
+        val x = MediaExtractor()
+        try {
+            x.setDataSource(c, Uri.parse(v.uri), null)
+            val track = (0 until x.trackCount).firstOrNull { x.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true } ?: return false
+            val f = x.getTrackFormat(track)
+            val length = if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) else return false
+            x.selectTrack(track)
+            x.seekTo(length, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val most = if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 0
+            val buf = ByteBuffer.allocate(most.coerceIn(8 shl 20, 32 shl 20))
+            var last = -1L
+            while (x.sampleTime >= 0) {
+                val at = x.sampleTime
+                buf.clear()
+                if (x.readSampleData(buf, 0) <= 0) return false
+                last = maxOf(last, at)
+                if (!x.advance()) break
+            }
+            return last >= length - EDGE_MS * 1000
+        } catch (_: Exception) {
+            return false
+        } finally {
+            x.release()
+        }
+    }
+
+    fun resetForTest() { tail = ::lastSampleRead }
+}

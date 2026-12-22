@@ -44,7 +44,7 @@ internal object CopiesRig {
     }
 
     /** A video of film [seed]; what it shows at a moment is what the film shows [late] later. [dark]: nothing but black. */
-    class Film(val seed: Int, val late: Long = 0, val dark: Boolean = false, val broken: Boolean = false)
+    class Film(val seed: Int, val late: Long = 0, val dark: Boolean = false, val broken: Boolean = false, val readTo: Long = Long.MAX_VALUE, val frozenAt: Long = Long.MAX_VALUE)
 
     val films = HashMap<String, Film>()
     val opened = AtomicInteger()
@@ -54,7 +54,8 @@ internal object CopiesRig {
     class Frames(private val f: Film) : FrameSource {
         override fun at(ms: Long, exact: Boolean): IntArray? {
             onRead()
-            val at = (if (exact) ms else ms / 500 * 500) + f.late
+            if (ms >= f.readTo) return null
+            val at = minOf(if (exact) ms else ms / 500 * 500, f.frozenAt) + f.late
             return if (f.dark) IntArray(SceneMath.W * SceneMath.H * 3) { 4 } else picture(f.seed, at, SceneMath.W, SceneMath.H, noise = 3)
         }
     }
@@ -84,6 +85,8 @@ internal object CopiesRig {
         CopiesTask.allSeen = { true }
         CopiesTask.recorded = { _, _ -> null }
         CopiesTask.facts = { _, _ -> null }
+        CopiesTask.nowMs = { CopiesTask.WORK_MS }
+        KeepCheck.tail = { _, _ -> true }
         CopiesTask.frames = { _, r ->
             opened.incrementAndGet()
             val f = films.getValue(r.key)

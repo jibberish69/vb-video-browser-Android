@@ -109,6 +109,7 @@ object Store {
         val bin: Map<String, VideoRecord>,
         val storedLater: Map<String, String>,
         val merges: List<StoreMerge.Undo>,
+        val going: Map<String, StoreMerge.Going>,
     )
 
     private fun stage(text: String): StagedDocument = try {
@@ -126,7 +127,7 @@ object Store {
             )
         }
         StagedDocument(Codec.decode(text), Codec.decodePrivate(text), Codec.decodeEdits(text),
-            Codec.decodePlaylists(text), Codec.decodeDays(text), Codec.decodeBin(text), Codec.decodeStoredLater(text), Codec.decodeMerges(text))
+            Codec.decodePlaylists(text), Codec.decodeDays(text), Codec.decodeBin(text), Codec.decodeStoredLater(text), Codec.decodeMerges(text), Codec.decodeGoing(text))
     } catch (failure: PersistenceException) {
         throw failure
     } catch (_: Exception) {
@@ -167,6 +168,8 @@ object Store {
     @Synchronized
     fun init(context: Context) {
         if (file != null) return
+        val app = context.applicationContext ?: context
+        seesAll = { runCatching { MediaRepo.access(app) == MediaRepo.Access.ALL }.getOrDefault(false) }
         val f = File(context.filesDir, FILE)
         file = f
         if (f.isFile) {
@@ -194,6 +197,7 @@ object Store {
             days.putAll(staged.days)
             bin.putAll(staged.bin)
             merges.addAll(staged.merges)
+            going.putAll(staged.going)
             storedLater.putAll(staged.storedLater)
         }
         blockedProblem = null
@@ -299,18 +303,25 @@ object Store {
         val told = java.util.concurrent.CountDownLatch(1)
         var ok = false
         writeNow(sync = true) { ok = it; told.countDown() }
-        return told.await(20, java.util.concurrent.TimeUnit.SECONDS) && ok
+        return try {
+            told.await(20, java.util.concurrent.TimeUnit.SECONDS) && ok
+        } catch (_: InterruptedException) {
+            // Whoever asked is being stopped: not known to be written, so not said to be.
+            Thread.currentThread().interrupt()
+            false
+        }
     }
 
     private fun writeNow(sync: Boolean = false, done: (Boolean) -> Unit = {}) {
-        val snapshot = synchronized(this) {
+        // Queued with the Store still held: writes land in the order their snapshots were taken.
+        synchronized(this) {
             if (writeBlocked) return done(false)
             val target = file ?: return done(false)
             // 💾 A timeline whose video now measures shorter than its parts would stop every save: mend it first.
             healEdits()
-            merges.removeAll { !it.live(System.currentTimeMillis()) }
+            System.currentTimeMillis().let { now -> dropMerges { !it.live(now) }; going.values.removeAll { !it.live(now) } }
             val text = try {
-                Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin, storedLater, merges)
+                Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin, storedLater, merges, going)
             } catch (failure: PersistenceException) {
                 lastError = failure.problem
                 return done(false)
@@ -318,26 +329,41 @@ object Store {
                 lastError = PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "Saved data could not be encoded. The original file was kept.")
                 return done(false)
             }
-            Triple(target, text, writeGeneration)
+            val generation = writeGeneration
+            writer.execute { done(land(target, text, generation, sync)) }
         }
-        writer.execute {
-            var ok = false
-            synchronized(this) {
-                val (target, text, generation) = snapshot
-                if (writeBlocked || generation != writeGeneration || file != target) return@synchronized
-                runCatching {
-                    val tmp = File(target.parentFile, "$FILE.tmp")
-                    tmp.outputStream().use { it.write(text.toByteArray()); if (sync) it.fd.sync() }
-                    if (!tmp.renameTo(target)) {
-                        target.writeText(text)
-                        tmp.delete()
-                    }
-                    ok = true
-                }.onFailure {
-                    lastError = PersistenceProblem(ProblemKind.IO, "Saved data could not be written. Please check available storage.")
+    }
+
+    /**
+     * Puts [text] in place of [target]: written whole beside it first and on the disk before it takes
+     * its name, so whatever stops the phone, one whole document is there. [sync]: the name too is on
+     * the disk before this says true. On the writer's thread; the Store is held only for the rename.
+     */
+    private fun land(target: File, text: String, generation: Long, sync: Boolean): Boolean {
+        // (Asked under the Store's lock: a document loaded or restored since makes this one old.)
+        fun current() = !writeBlocked && generation == writeGeneration && file == target
+        if (!synchronized(this) { current() }) return false
+        val dir = target.parentFile
+        val tmp = File(dir, "$FILE.tmp")
+        val bytes = text.toByteArray()
+        fun put(f: File) = f.outputStream().use { it.write(bytes); it.flush(); it.fd.sync() }
+        return runCatching {
+            put(tmp)
+            val renamed = synchronized(this) {
+                if (!current()) { tmp.delete(); return false }
+                tmp.renameTo(target).also {
+                    // The name couldn't be taken: written in place, and the whole copy beside it goes only after.
+                    if (!it) { put(target); tmp.delete() }
                 }
             }
-            done(ok)
+            if (sync) {
+                if (renamed) java.nio.channels.FileChannel.open(dir!!.toPath(), java.nio.file.StandardOpenOption.READ).use { it.force(true) }
+                check(target.length() == bytes.size.toLong()) { "not all of it was written" }
+            }
+            true
+        }.getOrElse {
+            lastError = PersistenceProblem(ProblemKind.IO, "Saved data could not be written. Please check available storage.")
+            false
         }
     }
 
@@ -464,12 +490,24 @@ object Store {
      */
     private val storedLater = LinkedHashMap<String, String>()
 
-    /** 🖥 Whether [v]'s file is here: null when the library that would show it hasn't been read. */
+    /** Whether Android lists every video on the phone to VB Player (set by [init]). */
+    @Volatile private var seesAll: () -> Boolean = { false }
+
+    /** 🖥 Whether [v]'s file is here: null when that can't be told, and then nothing is changed. */
     private fun here(v: VideoRef, library: List<VideoRef>?): Boolean? {
         if (!v.onPhone) return false
-        if (v.uri.startsWith("file:")) runCatching { File(android.net.Uri.parse(v.uri).path!!).isFile }.getOrDefault(false).let { if (it) return true }
+        val f = if (v.uri.startsWith("file:")) runCatching { File(android.net.Uri.parse(v.uri).path!!) }.getOrNull() ?: return null else null
+        if (f?.isFile == true) return true
         if (library == null) return null
         if (library.any { it.key == v.key }) return true
+        when {
+            // A file in a folder that isn't there: a card taken out, perhaps.
+            f != null -> if (f.parentFile?.isDirectory != true) return null
+            // In a folder the owner picked, or handed over by another app: no library list says.
+            !v.uri.startsWith("content://media/") -> return null
+            // Android shows only the videos the owner picked: one not listed may well be there.
+            !seesAll() -> return null
+        }
         // An empty list may be one that couldn't be read, and the main library never lists private
         // videos (nor the private area ordinary ones).
         val private = v.key in privateKeys
@@ -812,8 +850,12 @@ object Store {
 
     /** Forgets deleted videos completely: history, favorites, clips, private mark, and their parts of edits. */
     fun forget(refs: Collection<VideoRef>) {
-        // 🛩 A copy gone for good can't have its clips back: they stay with the original.
-        synchronized(this) { reallyGone(refs).forEach { r -> merges.removeAll { it.from.key == r.key } } }
+        synchronized(this) {
+            sweep(refs)
+            // 🛩 A copy gone for good can't have its clips back: they stay with the original.
+            val gone = reallyGone(refs).mapTo(HashSet()) { it.key }
+            dropMerges { it.from.key in gone }
+        }
         letGo(refs)
     }
 
@@ -901,7 +943,7 @@ object Store {
     /** 🗑 [refs] went to Recently deleted: what was saved for them is set aside, and they're forgotten. */
     fun toBin(refs: Collection<VideoRef>) {
         val now = System.currentTimeMillis()
-        synchronized(this) { for (r in reallyGone(refs)) records[r.key]?.let { bin[r.key] = it; binAt[r.key] = now } }
+        synchronized(this) { sweep(refs); for (r in reallyGone(refs)) records[r.key]?.let { bin[r.key] = it; binAt[r.key] = now } }
         letGo(refs)
     }
 
@@ -1267,7 +1309,9 @@ object Store {
                 if (m.from.key == from.key) m.from = dest
                 if (m.to.key == from.key) m.to = dest
             }
-            merges.removeAll { it.from.key == it.to.key }
+            dropMerges { it.from.key == it.to.key }
+            if (from.key != to.key) going.remove(from.key)?.let { going[to.key] = it }
+            for (g in going.values) if (g.to.key == from.key) g.to = dest
             privateKeys.remove(from.key)
             if (private) privateKeys.add(to.key) else {
                 privateKeys.remove(to.key)
@@ -1356,6 +1400,51 @@ object Store {
     /** Moves that can still be undone, oldest first: saved in the same write as what they changed. */
     private val merges = ArrayList<StoreMerge.Undo>()
 
+    /** 🛩 Copies about to be deleted now that their data has moved ([copyGoes]), by key: what is saved on one until it's gone follows. */
+    private val going = LinkedHashMap<String, StoreMerge.Going>()
+
+    /**
+     * 🛩 Takes [gone] moves off the list: what they moved stays where it is. Older moves of the same
+     * videos go too, as taking one of those back would take away what the later one counted on.
+     */
+    private fun dropMerges(gone: (StoreMerge.Undo) -> Boolean) {
+        val held = HashSet<String>()
+        for (i in merges.indices.reversed()) {
+            val m = merges[i]
+            if (gone(m) || m.from.key in held || m.to.key in held) { held += m.from.key; held += m.to.key; merges.removeAt(i) }
+        }
+    }
+
+    /** 🛩 The later move that has to be taken back before [m] can be: it may rest on what [m] moved. */
+    private fun later(m: StoreMerge.Undo, now: Long): StoreMerge.Undo? = merges.subList(merges.indexOf(m) + 1, merges.size)
+        .firstOrNull { it.live(now) && (it.from.key == m.from.key || it.from.key == m.to.key || it.to.key == m.from.key || it.to.key == m.to.key) }
+
+    /**
+     * 🛩 [copy], whose data was moved to [original] ([offsetMs] later), is about to be deleted: whatever
+     * is still saved on it until its file is really gone (Android may ask first) moves as well.
+     */
+    internal fun copyGoes(copy: VideoRef, original: VideoRef, offsetMs: Long, now: Long = System.currentTimeMillis()) {
+        synchronized(this) { going[copy.key] = StoreMerge.Going(original, offsetMs, now) }
+        changed()
+    }
+
+    /** 🛩 The copy isn't deleted after all: what is saved on it from now on is its own again. */
+    internal fun copyStays(copy: VideoRef) {
+        val was = synchronized(this) { going.remove(copy.key) }
+        if (was != null) changed()
+    }
+
+    /** 🛩 The last of what was saved on copies among [refs], as their files are gone. */
+    private fun sweep(refs: Collection<VideoRef>) {
+        if (going.isEmpty()) return
+        val now = System.currentTimeMillis()
+        for (r in reallyGone(refs)) {
+            val g = going.remove(r.key)?.takeIf { it.live(now) } ?: continue
+            // The original not known any more: the copy's data stays the copy's.
+            if (r.key in records && g.to.key in records) mergeHeld(r, g.to, g.offset, now)
+        }
+    }
+
     /**
      * 🛩 What was saved for [from], a smaller copy of [to], moves to it, [offsetMs] later
      * (docs/ROADMAP-5.md §7.3): one change, with one undo kept for a day ([undoMerge]). The copy's
@@ -1364,46 +1453,55 @@ object Store {
      * couldn't be read.
      */
     internal fun mergeInto(from: VideoRef, to: VideoRef, offsetMs: Long, now: Long = System.currentTimeMillis()): StoreMerge.Result? {
-        val result = synchronized(this) {
-            if (writeBlocked || from.key == to.key || from.isRemote || to.isRemote || builtIn(from) || builtIn(to)) return null
-            if (offsetMs !in -StoreMerge.MAX_OFFSET_MS..StoreMerge.MAX_OFFSET_MS) return null
-            if ((from.key in privateKeys) != (to.key in privateKeys)) return null
-            val dst = touch(to)
-            // (Nothing saved for the copy itself: timelines and playlists may still use it.)
-            val src = records[from.key] ?: VideoRecord(from)
-            val (r, undo) = StoreMerge.move(UUID.randomUUID().toString(), now, src, dst, offsetMs, knownLength(dst.ref), edits, playlists, ::storable, ::newClipId)
-            if (undo == null) return r
-            merges.removeAll { !it.live(now) }
-            merges += undo
-            r
-        }
-        changed()
+        val result = synchronized(this) { mergeHeld(from, to, offsetMs, now) } ?: return null
+        if (result.undoId != null) changed()
         return result
+    }
+
+    private fun mergeHeld(from: VideoRef, to: VideoRef, offsetMs: Long, now: Long): StoreMerge.Result? {
+        if (writeBlocked || from.key == to.key || from.isRemote || to.isRemote || builtIn(from) || builtIn(to)) return null
+        if (offsetMs !in -StoreMerge.MAX_OFFSET_MS..StoreMerge.MAX_OFFSET_MS) return null
+        if ((from.key in privateKeys) != (to.key in privateKeys)) return null
+        // Either in Recently deleted: what was saved for it is set aside, and nothing is to be added to it.
+        if (from.key in bin || to.key in bin) return null
+        val dst = touch(to)
+        // (Nothing saved for the copy itself: timelines and playlists may still use it.)
+        val src = records[from.key] ?: VideoRecord(from)
+        val (r, undo) = StoreMerge.move(UUID.randomUUID().toString(), now, src, dst, offsetMs, knownLength(dst.ref), edits, playlists, ::storable, ::newClipId)
+        if (undo == null) return r
+        dropMerges { !it.live(now) }
+        merges += undo
+        return r
     }
 
     /** [e] as it may be saved, or null when it isn't valid. */
     private fun storable(e: Edit): Edit? = freezeEdit(reachLengths(e)).takeIf { editProblem(it) == null }
 
-    /** 🛩 A move that can be undone: [clips] went from [from] to [to]. */
-    internal class Merge(val id: String, val at: Long, val from: VideoRef, val to: VideoRef, val clips: Int)
+    /**
+     * 🛩 A move that can be undone: [clips] went from [from] to [to]. [after]: the video moved later that
+     * has to be moved back first; [originalBinned]: [to] is in Recently deleted, and has to be restored first.
+     */
+    internal class Merge(val id: String, val at: Long, val from: VideoRef, val to: VideoRef, val clips: Int, val after: VideoRef? = null, val originalBinned: Boolean = false)
 
     /** 🛩 The moves [v] may see and undo, newest first: of two videos that are both private, or both not. */
     @Synchronized
     internal fun merges(v: Viewer, now: Long = System.currentTimeMillis()): List<Merge> = if (v.private && v.decoy) emptyList() else
         merges.filter { it.live(now) && (it.from.key in privateKeys) == v.private && (it.to.key in privateKeys) == v.private }
-            .map { m -> Merge(m.id, m.at, records[m.from.key]?.ref ?: m.from, records[m.to.key]?.ref ?: m.to, m.clips.size) }.reversed()
+            .map { m -> Merge(m.id, m.at, records[m.from.key]?.ref ?: m.from, records[m.to.key]?.ref ?: m.to, m.clips.size, later(m, now)?.from, m.to.key in bin) }.reversed()
 
     /**
      * 🛩 Takes a move back: the copy has its clips, marks, timelines and playlists again. False,
-     * with nothing changed, when it can't be: too long ago, the copy is in Recently deleted (it has
-     * to be restored first), or one of the two has become private since.
+     * with nothing changed, when it can't be: too long ago, one of the two is in Recently deleted (it
+     * has to be restored first) or has become private since, or either was in a later move, which has
+     * to be taken back first: that one may rest on what this one moved.
      */
     fun undoMerge(id: String, now: Long = System.currentTimeMillis()): Boolean {
         synchronized(this) {
             val u = merges.firstOrNull { it.id == id && it.live(now) } ?: return false
-            if (writeBlocked || u.from.key in bin || (u.from.key in privateKeys) != (u.to.key in privateKeys)) return false
+            if (writeBlocked || u.from.key in bin || u.to.key in bin || later(u, now) != null || (u.from.key in privateKeys) != (u.to.key in privateKeys)) return false
             StoreMerge.undo(u, records[u.from.key] ?: touch(u.from), records[u.to.key], edits, playlists, ::storable, ::newClipId)
             merges.remove(u)
+            going.remove(u.from.key)
         }
         changed()
         return true
@@ -1606,6 +1704,8 @@ object Store {
         bin.clear()
         binAt.clear()
         merges.clear()
+        going.clear()
+        seesAll = { false }
         movedKeys.clear()
         movedUris.clear()
         measured.clear()
@@ -1659,6 +1759,7 @@ object Store {
             playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap(), bin: Map<String, VideoRecord> = emptyMap(),
             storedLater: Map<String, String> = emptyMap(),
             merges: List<StoreMerge.Undo> = emptyList(),
+            going: Map<String, StoreMerge.Going> = emptyMap(),
         ): String {
             // Validate the entire output document before constructing any per-part extension.
             for (edit in edits) editProblem(edit)?.let { throw PersistenceException(it) }
@@ -1699,16 +1800,23 @@ object Store {
                 .apply { if (bin.isNotEmpty()) put("bin", videosJson(bin)) }
                 .apply { if (storedLater.isNotEmpty()) put("storedLater", JSONObject(storedLater)) }
                 .apply {
-                    // One that can't be written is left out: it never stops a save.
-                    val kept = merges.mapNotNull { runCatching { StoreMerge.encode(it) }.getOrNull() }
+                    if (going.isNotEmpty()) put("mergesGoing", JSONObject().apply { going.forEach { (k, g) -> put(k, StoreMerge.encodeGoing(g)) } })
+                    // One that can't be written is left out, and those before it, which it may rest on: it never stops a save.
+                    val kept = merges.map { runCatching { StoreMerge.encode(it) }.getOrNull() }.let { l -> l.drop(l.lastIndexOf(null) + 1) }
                     if (kept.isNotEmpty()) put("merges", JSONArray(kept))
                 }.toString()
         }
 
-        /** 🛩 Moves that can be undone. What can't be read is left out, never a reason to refuse the document. */
+        /** 🛩 See [Store.going]. */
+        internal fun decodeGoing(text: String): Map<String, StoreMerge.Going> {
+            val o = JSONObject(text).optJSONObject("mergesGoing") ?: return emptyMap()
+            return o.keys().asSequence().mapNotNull { k -> runCatching { k to StoreMerge.decodeGoing(o.getJSONObject(k)) }.getOrNull() }.toMap()
+        }
+
+        /** 🛩 Moves that can be undone. One that can't be read is left out with those before it, never a reason to refuse the document. */
         internal fun decodeMerges(text: String): List<StoreMerge.Undo> {
             val a = JSONObject(text).optJSONArray("merges") ?: return emptyList()
-            return (0 until a.length()).mapNotNull { i -> runCatching { StoreMerge.decode(a.getJSONObject(i)) }.getOrNull() }
+            return (0 until a.length()).map { i -> runCatching { StoreMerge.decode(a.getJSONObject(i)) }.getOrNull() }.let { l -> l.drop(l.lastIndexOf(null) + 1) }.filterNotNull()
         }
 
         internal fun partJson(p: EditPart, editId: String, partIndex: Int): JSONObject {

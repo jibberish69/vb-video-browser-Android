@@ -7,6 +7,7 @@ import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.StoreMerge
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.player.ClipNames
@@ -183,14 +184,133 @@ class StoreMergeTest {
         assertEquals(4, Store.clips(original.key).size)
     }
 
-    @Test fun theOriginalsMainPartWins() {
-        Store.addClip(copy, clip("m", 1_000, 50_000, ClipNames.MAIN)); Store.addClip(original, clip("n", 2_000, 40_000, ClipNames.MAIN))
+    @Test fun theOriginalsMainPartWinsAndTheCopysIsAClip() {
+        Store.addClip(copy, clip("m", 1_000, 50_000, ClipNames.MAIN, 5)); Store.addClip(original, clip("n", 2_000, 40_000, ClipNames.MAIN))
         val r = merge()
-        assertTrue(r.mainLeft); assertFalse("it keeps no copy from going", r.copyNeeded)
-        assertEquals(listOf(2_000L to 40_000L), spans(original)); assertEquals(1, Store.clips(copy.key).size)
-        Store.deleteClip(original.key, "n")
+        assertTrue("and the owner is told", r.mainKept); assertFalse(r.copyNeeded)
+        assertTrue(Store.clips(copy.key).isEmpty())
+        assertEquals(listOf(2_000L to 40_000L), Store.clips(original.key).filter { it.name == ClipNames.MAIN }.map { it.start to it.end })
+        Store.clips(original.key).single { it.name != ClipNames.MAIN }.let { assertEquals(StoreMerge.COPY_MAIN, it.name); assertEquals(1_750L to 50_750L, it.start to it.end); assertEquals(5, it.rating) }
+        assertTrue(Store.undoMerge(r.undoId!!))
+        assertEquals(ClipNames.MAIN, Store.clips(copy.key).single().name)
+        assertEquals(listOf("n"), Store.clips(original.key).map { it.id })
+        // The same Main part on both is one; none on the original: the copy's is.
+        Store.updateClip(original.key, Store.clips(original.key).single().copy(start = 1_750, end = 50_700))
+        assertFalse(merge().mainKept)
+        assertEquals(1, Store.clips(original.key).size); assertEquals(5, Store.clips(original.key).single().rating)
+        Store.addClip(copy, clip("m2", 1_000, 50_000, ClipNames.MAIN))
+        Store.deleteClip(original.key, Store.clips(original.key).single().id)
         merge()
         assertEquals(ClipNames.MAIN, Store.clips(original.key).single().name)
+    }
+
+    /* ---------- several moves of the same videos ---------- */
+
+    private val second = VideoRef("content://media/external/video/media/4", "second.mp4", 2_000, 60_000, 1280, 720, "DJI Album", 6, 4)
+    private fun move(a: VideoRef, b: VideoRef) = Store.mergeInto(a, b, 0)!!.undoId!!
+
+    @Test fun anOlderMoveIsNotTakenBackWhileALaterOneRestsOnIt() {
+        for (v in listOf(copy, second)) { Store.addClip(v, clip("c" + v.size, 1_000, 5_000)); Store.addMark(v, 3_000); Store.setTags(v, listOf("sea")) }
+        val a = move(copy, original)
+        val b = move(second, original)
+        assertEquals("one clip, from both", 1, Store.clips(original.key).size)
+        Store.toBin(listOf(second))
+        assertFalse(Store.undoMerge(a))
+        assertEquals(1, Store.clips(original.key).size); assertEquals(listOf(3_000L), Store.marks(original.key)); assertEquals(listOf("sea"), Store.get(original.key)!!.tags)
+        assertEquals("and what to do is said", listOf(null, second.key), Store.merges(public).map { it.after?.key })
+        restart()
+        assertFalse(Store.undoMerge(a))
+        Store.fromBin(listOf(second))
+        assertTrue("newest first", Store.undoMerge(b)); assertTrue(Store.undoMerge(a))
+        for (v in listOf(copy, second)) { assertEquals(1, Store.clips(v.key).size); assertEquals(listOf(3_000L), Store.marks(v.key)) }
+        assertTrue(Store.clips(original.key).isEmpty())
+    }
+
+    @Test fun onceALaterCopyIsGoneForGoodTheOlderMoveStays() {
+        for (v in listOf(copy, second)) Store.addClip(v, clip("c" + v.size, 1_000, 5_000))
+        val a = move(copy, original)
+        move(second, original)
+        Store.forget(listOf(second))
+        assertFalse(Store.undoMerge(a)); assertTrue(Store.merges(public).isEmpty())
+        assertEquals("still there for the video that's gone", 1, Store.clips(original.key).size)
+    }
+
+    @Test fun aChainOfMovesIsTakenBackFromItsEnd() {
+        Store.addClip(copy, clip("c", 1_000, 5_000))
+        val one = move(copy, second)
+        val two = move(second, original)
+        assertFalse(Store.undoMerge(one))
+        assertEquals(listOf(0, 0, 1), listOf(copy, second, original).map { Store.clips(it.key).size })
+        assertTrue(Store.undoMerge(two)); assertTrue(Store.undoMerge(one))
+        assertEquals(listOf(1, 0, 0), listOf(copy, second, original).map { Store.clips(it.key).size })
+    }
+
+    @Test fun oneThatCantBeReadTakesTheOlderOnesWithIt() {
+        for (v in listOf(copy, second)) Store.addClip(v, clip("c" + v.size, 1_000, 5_000))
+        move(copy, original); move(second, original)
+        assertTrue(Store.saveNow())
+        val o = JSONObject(file.readText())
+        o.getJSONArray("merges").put(1, JSONObject())
+        Store.resetForTest(); file.writeText(o.toString()); Store.init(app)
+        assertNull(Store.lastError); assertTrue(Store.merges(public).isEmpty())
+    }
+
+    @Test fun noUndoWhileTheOriginalIsInRecentlyDeleted() {
+        fill()
+        val before = Store.clips(copy.key).toSet()
+        val id = merge().undoId!!
+        Store.toBin(listOf(original))
+        assertFalse(Store.undoMerge(id))
+        assertTrue(Store.merges(public).single().originalBinned)
+        assertTrue(Store.clips(copy.key).isEmpty())
+        assertNull("nor is anything moved to it there", Store.mergeInto(copy, original, 0))
+        Store.fromBin(listOf(original))
+        assertTrue(Store.undoMerge(id))
+        assertEquals(before, Store.clips(copy.key).toSet()); assertEquals(2, Store.clips(original.key).size)
+    }
+
+    /* ---------- the copy being deleted ---------- */
+
+    @Test fun whatIsSavedOnACopyWhileItIsDeletedFollows() {
+        Store.addClip(copy, clip("a", 1_000, 5_000))
+        for (good in listOf(false, true)) {
+            merge()
+            Store.copyGoes(copy, original, 750)
+            restart()
+            val n = Store.clips(original.key).size
+            Store.addClip(copy, clip("late$good", 20_000L + 1_000 * n, 23_000L + 1_000 * n)); Store.addMark(copy, 30_000)
+            Store.saveEdit(Edit("late$good", "Late", listOf(EditPart(copy, 7_000, 8_000))))
+            if (good) Store.forget(listOf(copy)) else Store.toBin(listOf(copy))
+            assertEquals(n + 1, Store.clips(original.key).size); assertTrue(30_750L in Store.marks(original.key))
+            assertEquals(original.key, Store.edit("late$good")!!.parts.single().video.key)
+            if (!good) Store.fromBin(listOf(copy))
+        }
+        // Not being deleted by VB Player's own copy screen: an ordinary video, with clips of its own.
+        Store.addClip(copy, clip("own", 40_000, 41_000))
+        val n = Store.clips(original.key).size
+        Store.toBin(listOf(copy))
+        assertEquals(n, Store.clips(original.key).size)
+    }
+
+    /* ---------- writing ---------- */
+
+    @Test fun beingStoppedWhileSavingIsNotAnError() {
+        Store.addMark(copy, 1_000)
+        var said: Boolean? = null
+        var thrown: Throwable? = null
+        val t = Thread { Thread.currentThread().interrupt(); said = Store.saveNow() }
+        t.setUncaughtExceptionHandler { _, e -> thrown = e }
+        t.start(); t.join(10_000)
+        assertNull(thrown); assertEquals("not known to be written", false, said)
+    }
+
+    @Test fun writesLandInTheOrderTheyWereTaken() {
+        val threads = (0 until 8).map { i -> Thread { repeat(25) { n -> synchronized(Store) { Store.addClip(copy, clip("t$i.$n", 100L * n, 100L * n + 50)) }; Store.flush() } } }
+        threads.forEach { it.start() }; threads.forEach { it.join() }
+        Store.awaitWritesForTest()
+        Store.resetForTest(); Store.init(app)
+        assertEquals("the last write is the newest", 200, Store.clips(copy.key).size)
+        assertFalse(File(app.filesDir, "videos.json.tmp").exists())
     }
 
     @Test fun neverAcrossThePrivateLine() {

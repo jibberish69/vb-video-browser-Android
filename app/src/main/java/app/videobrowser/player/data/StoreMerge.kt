@@ -26,6 +26,17 @@ internal object StoreMerge {
     /** Far more than any copy starts late or early by; anything over it is a mistake. */
     const val MAX_OFFSET_MS = 60_000L
 
+    /** 📏 The copy's Main part, when the original has another of its own: the original's stays the Main part, and nothing is lost. */
+    const val COPY_MAIN = "Main part of the copy"
+
+    /** A copy about to be deleted: anything saved on it until then moves to [to], [offset] later. */
+    class Going(var to: VideoRef, val offset: Long, val at: Long) {
+        fun live(now: Long) = now - at < KEEP_MS
+    }
+
+    fun encodeGoing(g: Going): JSONObject = JSONObject().put("to", Store.Codec.putRef(JSONObject(), g.to)).put("offset", g.offset).put("at", g.at)
+    fun decodeGoing(o: JSONObject) = Going(Store.Codec.refOf(o.getJSONObject("to")), o.getLong("offset"), o.getLong("at"))
+
     /** What a move did. [undoId]: null when there was nothing to move. */
     class Result(
         val undoId: String?,
@@ -37,8 +48,8 @@ internal object StoreMerge {
         /** Still on the copy: clips and removals with no place in the original, and timelines left using it. */
         val clipsLeft: Int,
         val editsLeft: Int,
-        /** The copy's Main part stayed with it, as the original has its own. */
-        val mainLeft: Boolean,
+        /** The original has its own Main part: the copy's is an ordinary clip there now, named [COPY_MAIN]. */
+        val mainKept: Boolean,
     ) {
         /** Something of the owner's still needs the copy: it must not be deleted along with the move. */
         val copyNeeded: Boolean get() = clipsLeft > 0 || editsLeft > 0
@@ -106,25 +117,24 @@ internal object StoreMerge {
         val moved = ArrayList<MovedClip>()
         // Only what the original had before: two clips over the same moments on the copy both move.
         val had = to.clips.filter { it.name != ClipNames.MAIN }.toMutableList()
-        var main = to.clips.any { it.name == ClipNames.MAIN }
-        var mainLeft = false
+        val main = to.clips.firstOrNull { it.name == ClipNames.MAIN }
+        var mainKept = false
         var clipsLeft = 0
         for (c in from.clips.toList()) {
             val isMain = c.name == ClipNames.MAIN
-            if (isMain && main) { mainLeft = true; continue }
             val r = place(c.start..c.end, offset, length) ?: run { clipsLeft++; null } ?: continue
-            val twin = if (isMain) null else had.firstOrNull { same(it.start..it.end, r) }
+            val twin = if (isMain) main?.takeIf { same(it.start..it.end, r) } else had.firstOrNull { same(it.start..it.end, r) }
             val joined = twin?.let { join(it, c) }
             if (twin != null && joined != null) {
                 to.clips[to.clips.indexOfFirst { it.id == twin.id }] = joined
-                had[had.indexOf(twin)] = joined
+                if (!isMain) had[had.indexOf(twin)] = joined
                 moved += MovedClip(c, joined, twin)
             } else {
-                val now = c.copy(id = if (c.id.isEmpty() || to.clips.any { it.id == c.id }) newId(to.clips) else c.id, start = r.first, end = r.last)
+                val now = c.copy(id = if (c.id.isEmpty() || to.clips.any { it.id == c.id }) newId(to.clips) else c.id, start = r.first, end = r.last,
+                    name = if (isMain && main != null) { mainKept = true; COPY_MAIN } else c.name)
                 to.clips += now
                 moved += MovedClip(c, now, null)
             }
-            if (isMain) main = true
             from.clips.remove(c)
         }
 
@@ -200,7 +210,7 @@ internal object StoreMerge {
             speed != 0f || subs.isNotEmpty() || history != null || movedEdits.isNotEmpty() || lists.isNotEmpty()
         val undo = if (!any) null else Undo(id, at, from.ref, to.ref, moved, marksWas, marksNow, removalsWas, removalsNow,
             tagsAdded, favAdded, speed, subs, shift, history, movedEdits, lists)
-        return Result(undo?.id, moved.size, marksWas.size, movedEdits.size, lists.size, clipsLeft, editsLeft, mainLeft) to undo
+        return Result(undo?.id, moved.size, marksWas.size, movedEdits.size, lists.size, clipsLeft, editsLeft, mainKept) to undo
     }
 
     private fun part(p: EditPart, to: VideoRef, offset: Long, length: Long): EditPart? {

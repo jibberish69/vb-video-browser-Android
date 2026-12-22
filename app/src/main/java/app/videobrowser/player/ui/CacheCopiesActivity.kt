@@ -27,6 +27,7 @@ import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.dedupe.CopiesTask
 import app.videobrowser.player.dedupe.CopyList
 import app.videobrowser.player.dedupe.CopyPairs
+import app.videobrowser.player.dedupe.KeepCheck
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
@@ -50,7 +51,7 @@ class CacheCopiesActivity : VBActivity() {
     private val guard = Privacy.Guard(this)
     private lateinit var list: LinearLayout
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-copies-ui").apply { isDaemon = true } }
-    private val actions = VideoActions(this, beforeSystemPrompt = { if (private) guard.expectReturn() }, onVaultChanged = { load() }) { load() }
+    private val actions = VideoActions(this, beforeSystemPrompt = { if (private) guard.expectReturn() }, onVaultChanged = { load() }) { gone -> deleted(gone); load() }
 
     /** Where a moved copy's file is, so its move can be undone: here, or in 🗑 Recently deleted (as that has it). */
     private class Back(val move: Store.Merge, val inTrash: VideoRef?)
@@ -58,6 +59,8 @@ class CacheCopiesActivity : VBActivity() {
     private var moves: List<Back> = emptyList()
     private var reading = 0
     private var working = false
+    /** 🛟 Copies this screen is deleting, by key, and the file that stays: looked at once more when they're gone. True: the copy waits in Recently deleted. */
+    private val keeping = HashMap<String, Pair<VideoRef, Boolean>>()
     /** ↩ Waiting for Android's OK to bring the copy back from Recently deleted. */
     private var undoing: Pair<String, VideoRef>? = null
 
@@ -119,7 +122,8 @@ class CacheCopiesActivity : VBActivity() {
     }
 
     override fun onDestroy() {
-        io.shutdownNow()
+        // What is under way ends by itself (each step sees that the screen is gone); nothing is cut off mid-write.
+        io.shutdown()
         super.onDestroy()
     }
 
@@ -223,12 +227,15 @@ class CacheCopiesActivity : VBActivity() {
                 }, lp(MATCH, WRAP))
                 fun button(label: String, name: String, main: Boolean = false, f: () -> Unit) =
                     addView(pill(label, primary = main) { if (!working) { if (holds(c)) f() else load() } }.named("$name$i"), lp(WRAP, WRAP).apply { topMargin = dp(8) })
+                fun note(s: String, name: String) = addView(text(s, 12f, R.color.muted).named(name), lp(MATCH, WRAP).apply { topMargin = dp(8) })
                 if (c.kind == CopyList.Kind.LEAK) {
                     button("🔒 Hide the copy too", "copies:hide", main = true) { actions.confirmHide(listOf(c.copy)) { load() } }
-                    button("🗑 Delete the copy", "copies:delete") { actions.confirmDelete(listOf(c.copy)) }
+                    if (c.canDelete) button("🗑 Delete the copy", "copies:delete") { askDeleteLeak(c) }
+                    else note("Only hiding is offered: the public file may be the better one, or VB Player couldn't read the private one all the way through.", "copies:why$i")
                 } else {
-                    button("✂ Move clips to the original and delete the copy", "copies:moveDelete", main = true) { askMoveAndDelete(c) }
-                    button("✂ Move clips only", "copies:move") { move(c, delete = false) }
+                    if (c.canDelete) button("✂ Move clips to the original and delete the copy", "copies:moveDelete", main = true) { askMoveAndDelete(c) }
+                    button("✂ Move clips only", "copies:move", main = !c.canDelete) { move(c, delete = false) }
+                    if (!c.canDelete) note("Deleting the copy isn't offered: VB Player couldn't read the original all the way through, or its file is smaller. Keep both.", "copies:why$i")
                 }
                 button("✕ Not the same", "copies:apart") { apart(c) }
             }, lp(MATCH, WRAP).apply { topMargin = dp(10) })
@@ -239,8 +246,18 @@ class CacheCopiesActivity : VBActivity() {
                 list.addView(card().apply {
                     val n = b.move.clips
                     addView(text("${if (n == 0) "What was saved" else if (n == 1) "1 clip" else "$n clips"} moved from “${b.move.from.name}” to “${b.move.to.name}”", 14f, R.color.text).named("copies:moved$i"))
-                    if (b.inTrash != null) addView(text("The copy is in Recently deleted. Undo brings it back too.", 12f, R.color.muted))
-                    addView(pill("↩ Undo") { if (!working) undo(b) }.named("copies:undo$i"), lp(WRAP, WRAP).apply { topMargin = dp(8) })
+                    val first = b.move.after
+                    val why = when {
+                        first != null && back.any { it.move.from.key == first.key } -> "“${first.name}” was moved after this, with one of the same videos. Undo that move first."
+                        first != null -> "This can't be undone any more: “${first.name}” was moved after it, with one of the same videos, and that move can't be undone."
+                        b.move.originalBinned -> "The original is in Recently deleted. Bring it back first, then this can be undone."
+                        else -> null
+                    }
+                    if (why != null) addView(text(why, 12f, R.color.muted).named("copies:wait$i"))
+                    else {
+                        if (b.inTrash != null) addView(text("The copy is in Recently deleted. Undo brings it back too.", 12f, R.color.muted))
+                        addView(pill("↩ Undo") { if (!working) undo(b) }.named("copies:undo$i"), lp(WRAP, WRAP).apply { topMargin = dp(8) })
+                    }
                 }, lp(MATCH, WRAP).apply { topMargin = dp(8) })
             }
         }
@@ -250,6 +267,8 @@ class CacheCopiesActivity : VBActivity() {
         val app = applicationContext
         fun say(s: CopyPairs.State) = CopyPairs.put(app, CopyPairs.Entry(c.copy.key, c.original.key, s, c.offsetMs))
         say(CopyPairs.State.APART)
+        // (Android's own question answered with no before this: the copy is still there, and is another video.)
+        Store.copyStays(c.copy); Store.copyStays(c.original)
         cards = cards?.minus(c)
         paint()
         load()
@@ -269,32 +288,48 @@ class CacheCopiesActivity : VBActivity() {
             .show()
     }
 
-    /**
-     * Moves the clips, and with [delete] the copy goes, in this order: the original is really there
-     * and can be read; the clips move; that is written to the phone's storage; only then is the
-     * copy's file deleted. Stopped anywhere on the way, both files or all the clips are there.
-     */
-    private fun move(c: CopyList.Card, delete: Boolean) {
+    /** [f] with what [work] found, back on this screen; not at all when it's gone. */
+    private fun <T> off(work: () -> T, f: (T) -> Unit) {
+        if (isDestroyed) return
         working = true
-        val app = applicationContext
         io.execute {
-            val ok = readable(app, c.original) && (delete || readable(app, c.copy))
+            val r = work()
             runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
                 working = false
-                if (!ok) { tell("Nothing was moved: the ${if (delete) "original" else "video"} can't be read right now"); load(); return@runOnUiThread }
-                // Hidden, or the private area locked, while it was being looked at.
-                if (!open() || !holds(c)) { load(); return@runOnUiThread }
-                val r = Store.mergeInto(c.copy, c.original, c.offsetMs)
-                if (r == null) { tell("Nothing was moved"); load(); return@runOnUiThread }
-                if (delete && !r.copyNeeded) saveThenDelete(c) else {
-                    if (!r.copyNeeded) CopyPairs.put(app, CopyPairs.Entry(c.copy.key, c.original.key, CopyPairs.State.MOVED, c.offsetMs))
-                    tell(said(r, delete))
-                    load()
-                }
+                if (!isDestroyed) f(r)
             }
         }
     }
+
+    /** The owner is still looking at this screen, and [c] is still what it was: nothing is deleted behind their back. */
+    private fun here(c: CopyList.Card) = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) && open() && holds(c)
+
+    /**
+     * Moves the clips, and with [delete] the copy goes, in this order: the original is there; the
+     * clips move; that is written to the phone's storage; the original is looked at again, all the way
+     * through ([KeepCheck]); only then is the copy's file deleted. Stopped anywhere on the way, or
+     * unsure of anything, both files are there.
+     */
+    private fun move(c: CopyList.Card, delete: Boolean) {
+        val app = applicationContext
+        off({ KeepCheck.fileProblem(app, c.original) }) { why ->
+            if (why != null) { tell("Nothing was moved. About the original: $why"); load(); return@off }
+            // Hidden, or the private area locked, while it was being looked at.
+            if (!open() || !holds(c)) { load(); return@off }
+            val r = Store.mergeInto(c.copy, c.original, c.offsetMs)
+            if (r == null) { tell("Nothing was moved"); load(); return@off }
+            if (delete && !r.copyNeeded) {
+                Toast.makeText(this, "Checking the original before the copy is deleted…", Toast.LENGTH_LONG).show()
+                checkThenDelete(c, r)
+            } else {
+                if (!r.copyNeeded) CopyPairs.put(app, (CopyPairs.find(app, c.copy.key, c.original.key) ?: entry(c)).copy(state = CopyPairs.State.MOVED))
+                tell(said(r, delete))
+                load()
+            }
+        }
+    }
+
+    private fun entry(c: CopyList.Card) = CopyPairs.Entry(c.copy.key, c.original.key, CopyPairs.State.SAME, c.offsetMs, whole = c.canDelete)
 
     private fun said(r: StoreMerge.Result, delete: Boolean): String {
         val left = listOfNotNull(
@@ -306,26 +341,101 @@ class CacheCopiesActivity : VBActivity() {
             r.undoId == null -> "The copy had nothing saved to move"
             r.clips > 0 -> "✂ ${if (r.clips == 1) "1 clip" else "${r.clips} clips"} moved to the original"
             else -> "Moved to the original"
+        } + main(r)
+    }
+
+    private fun main(r: StoreMerge.Result) = if (r.mainKept) ". The original has its own Main part, so the copy's is now a clip there: “${StoreMerge.COPY_MAIN}”" else ""
+
+    private fun checkThenDelete(c: CopyList.Card, first: StoreMerge.Result, turn: Int = 0) {
+        val app = applicationContext
+        // (Saved too: until its file is gone, whatever is added to the copy follows.)
+        Store.copyGoes(c.copy, c.original, c.offsetMs)
+        off({ if (!Store.saveNow()) "the moved clips couldn't be written to the phone's storage" else KeepCheck.problem(app, c.original, c.copy, c.offsetMs) { isDestroyed }?.let { "about the original, $it" } }) { why ->
+            if (why != null) { Store.copyStays(c.copy); tell("The clips were moved, but the copy wasn't deleted: $why"); load(); return@off }
+            if (!here(c)) { Store.copyStays(c.copy); tell("The clips were moved. The copy wasn't deleted, as the screen was left"); load(); return@off }
+            // Saved on the copy while all that was looked at: that goes to the original as well, and is written, before anything is deleted.
+            val more = Store.mergeInto(c.copy, c.original, c.offsetMs)
+            if (more == null || more.copyNeeded || (more.undoId != null && turn >= 3)) Store.copyStays(c.copy)
+            when {
+                more == null -> tell("The clips were moved, but the copy wasn't deleted: something about the two changed")
+                more.copyNeeded -> tell(said(more, delete = true))
+                more.undoId != null && turn < 3 -> { checkThenDelete(c, first, turn + 1); return@off }
+                more.undoId != null -> tell("The clips were moved, but the copy wasn't deleted: it is still being worked on")
+                else -> {
+                    if (first.mainKept) tell("✂ Moved" + main(first))
+                    delete(c)
+                }
+            }
+            load()
         }
     }
 
-    private fun saveThenDelete(c: CopyList.Card) {
-        working = true
-        io.execute {
-            val saved = Store.saveNow()
-            runOnUiThread {
-                working = false
-                if (isDestroyed) return@runOnUiThread
-                if (!saved) tell("The clips were moved, but couldn't be written to the phone's storage, so the copy wasn't deleted")
-                else if (open() && holds(c)) actions.deleteNow(listOf(c.copy))
-                load()
+    private fun delete(c: CopyList.Card) {
+        keeping[c.copy.key] = c.original to (Trash.supported() && c.copy.uri.startsWith("content://media/") && !Store.isPrivate(c.copy.key))
+        actions.deleteNow(listOf(c.copy))
+    }
+
+    /** Android may have asked first, for as long as the owner liked: is the file that stays still there? */
+    private fun deleted(gone: List<VideoRef>) {
+        val app = applicationContext
+        for (g in gone) {
+            val (stays, trash) = keeping.remove(g.key) ?: continue
+            if (isDestroyed) return
+            io.execute {
+                val why = KeepCheck.fileProblem(app, stays) ?: return@execute
+                runOnUiThread {
+                    if (isDestroyed || !open()) return@runOnUiThread
+                    AlertDialog.Builder(this).setTitle("Check the original")
+                        .setMessage("“${g.name}” was deleted, but about “${stays.name}”, which was to stay: $why." +
+                            if (!trash) "" else "\n\nThe copy waits in 🗑 Recently deleted: bring it back from there if you need it.")
+                        .setPositiveButton("OK", null).show()
+                }
             }
+        }
+    }
+
+    /** 🔒 The public copy of a private video: its own clips can't cross into the private area, so what goes with it is said. */
+    private fun askDeleteLeak(c: CopyList.Card) {
+        val own = listOfNotNull(
+            Store.clips(c.copy.key).size.takeIf { it > 0 }?.let { if (it == 1) "1 clip" else "$it clips" },
+            Store.marks(c.copy.key).size.takeIf { it > 0 }?.let { if (it == 1) "1 mark" else "$it marks" },
+            Store.edits().count { e -> e.parts.any { it.video.key == c.copy.key } }.takeIf { it > 0 }?.let { if (it == 1) "parts in 1 timeline" else "parts in $it timelines" },
+        )
+        val trash = Trash.supported() && c.copy.uri.startsWith("content://media/")
+        AlertDialog.Builder(this)
+            .setTitle("Delete the public copy?")
+            .setMessage(
+                "“${c.copy.name}” (${Format.size(c.copy.size)}) goes from your gallery; the private “${c.original.name}” stays. " +
+                    (if (own.isEmpty()) "" else "⚠ The public one has ${own.joinToString(", ")} of its own, which go with it: they can't move to a private video. To keep them, hide the copy instead. ") +
+                    if (trash) "It waits in 🗑 Recently deleted for 30 days." else "That can't be undone.",
+            )
+            .setPositiveButton("Delete") { _, _ -> if (!working && holds(c)) deleteLeak(c) else load() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun saved(key: String) = listOf(Store.clips(key), Store.marks(key), Store.removals(key), Store.edits().filter { e -> e.parts.any { it.video.key == key } }, Store.playlists().filter { p -> p.videos.any { it.key == key } })
+
+    private fun deleteLeak(c: CopyList.Card) {
+        val app = applicationContext
+        val before = saved(c.copy.key)
+        Toast.makeText(this, "Checking the private one before the copy is deleted…", Toast.LENGTH_LONG).show()
+        off({ KeepCheck.problem(app, c.original, c.copy, c.offsetMs) { isDestroyed } }) { why ->
+            when {
+                why != null -> tell("The copy wasn't deleted. About the private one: $why")
+                !here(c) -> Unit
+                saved(c.copy.key) != before -> tell("The copy wasn't deleted: something was saved for it just now")
+                else -> delete(c)
+            }
+            load()
         }
     }
 
     private fun undo(b: Back) {
         val t = b.inTrash
-        if (t == null) { undone(b.move.id); return }
+        // (Said why not, before the copy's file is brought back for nothing.)
+        val able = Store.merges(viewer()).any { it.id == b.move.id && it.after == null && !it.originalBinned }
+        if (t == null || !able) { undone(b.move.id); return }
         if (Build.VERSION.SDK_INT < 30) return
         if (runCatching { Trash.setDirect(this, Uri.parse(t.uri), false) }.getOrDefault(false)) { restored(b.move.id, t); return }
         val s = runCatching { Trash.request(this, listOf(Uri.parse(t.uri)), false) }.getOrNull() ?: run { tell("Not undone: Android didn't bring the copy back"); return }
@@ -340,7 +450,11 @@ class CacheCopiesActivity : VBActivity() {
 
     private fun undone(id: String) {
         val m = Store.merges(viewer()).firstOrNull { it.id == id }
-        if (m == null || !Store.undoMerge(id)) { tell("This can't be undone any more"); load(); return }
+        if (m == null || !Store.undoMerge(id)) { tell("Not undone: " + when {
+            m?.after != null -> "“${m.after.name}” was moved after it. Undo that move first"
+            m?.originalBinned == true -> "the original is in Recently deleted. Bring it back first"
+            else -> "it is too long ago, or one of the videos has changed"
+        }); load(); return }
         // Offered again, as before.
         val app = applicationContext
         CopyPairs.find(app, m.from.key, m.to.key)?.takeIf { it.state == CopyPairs.State.MOVED }?.let { CopyPairs.put(app, it.copy(state = CopyPairs.State.SAME)) }
@@ -357,13 +471,6 @@ class CacheCopiesActivity : VBActivity() {
     companion object {
         const val TITLE = "🛩 Smaller copies of the same video"
         private const val EXTRA_PRIVATE = "private"
-
-        /** Can this video's file be opened? (Tests put a stand-in here.) */
-        @Volatile internal var readable: (Context, VideoRef) -> Boolean = ::canRead
-
-        internal fun canRead(c: Context, v: VideoRef): Boolean = runCatching {
-            c.contentResolver.openFileDescriptor(Uri.parse(v.uri), "r")!!.use { it.statSize < 0 || it.statSize == v.size }
-        }.getOrDefault(false)
 
         /** From Settings → Clean up, or ([private]) from the private area, under either PIN. */
         fun intent(context: Context, private: Boolean = false): Intent = Intent(context, CacheCopiesActivity::class.java).putExtra(EXTRA_PRIVATE, private)

@@ -417,6 +417,31 @@ class StoredRefTest {
         assertEquals(stored.uri, Store.edit("edit0005")!!.parts[0].video.uri)
     }
 
+    @Test fun aRestoreChangesNothingWhenItCantTell() {
+        // A private video in a folder the owner picked: no library lists it, ever.
+        val picked = local.copy(uri = "content://com.android.externalstorage.documents/tree/x/document/y", mediaId = -1)
+        seed(); goToPc()
+        val text = Store.backupText(withPrivate = false)
+        fun old(v: VideoRef) { Store.resetForTest(); File(app.filesDir, "videos.json").delete(); Store.init(app); Store.addClip(v, 4_000, 5_000, 1, 0, null) }
+        old(picked); Store.setPrivate(listOf(picked, other), true)
+        assertNotNull(Store.restore(text))
+        Store.syncWithLibrary(listOf(other))
+        assertEquals(picked.uri, Store.get(local.key)!!.ref.uri)
+        // On a card that isn't in.
+        val card = local.copy(uri = "file:///storage/1234-5678/DCIM/x.mp4", mediaId = -1)
+        old(card); assertNotNull(Store.restore(text)); Store.syncWithLibrary(listOf(other))
+        assertEquals(card.uri, Store.get(local.key)!!.ref.uri)
+        // Android shows only the videos the owner chose.
+        old(local); assertNotNull(Store.restore(text))
+        shadowOf(app).denyPermissions(Manifest.permission.READ_MEDIA_VIDEO)
+        shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        Store.syncWithLibrary(listOf(other))
+        assertEquals(local.uri, Store.get(local.key)!!.ref.uri)
+        shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
+        Store.syncWithLibrary(listOf(other))
+        assertEquals("told once it can", stored.uri, Store.get(local.key)!!.ref.uri)
+    }
+
     /* ---------- the library ---------- */
 
     @Test fun theLibraryShowsItWithItsBadgeAndFilter() {

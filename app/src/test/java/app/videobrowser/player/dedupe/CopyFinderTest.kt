@@ -38,7 +38,7 @@ class CopyFinderTest {
     private fun show(vararg v: Pair<VideoRef, Film>) { v.forEach { (r, f) -> films[r.key] = f }; CopiesRig.library = v.map { it.first } }
     private fun run(stop: () -> Boolean = { false }) = CopiesTask.run(app, stop)
     private fun found(v: Store.Viewer = public) = CopyList.of(app, CopiesRig.library, v)
-    private fun candidates(vararg v: VideoRef, recorded: (VideoRef) -> String? = { null }) = CopyFinder.candidates(v.toList(), recorded, ZoneId.of("America/New_York"))
+    private fun candidates(vararg v: VideoRef, recorded: (VideoRef) -> String? = { null }) = CopyFinder.candidates(v.toList(), recorded, ZoneId.of("America/New_York")).toList()
 
     /* ---------- which are compared ---------- */
 
@@ -80,6 +80,45 @@ class CopyFinderTest {
         assertEquals(older to small, CopyFinder.ordered(small, older))
     }
 
+    @Test fun aBigLibraryIsGoneThroughAPairAtATimeAndCanBeStopped() {
+        // 8,000 clips of a minute, half 4K and half 720p: hundreds of thousands of pairs.
+        val many = List(8_000) { i -> if (i % 2 == 0) video(i, "b$i.mp4", 3840, 2160, ms = 60_000L + i % 600) else video(i, "s$i.mp4", 1280, 720, ms = 60_000L + i % 600) }
+        var asked = 0
+        val first = CopyFinder.candidates(many, { null }) { _, _ -> asked++; true }.take(50).toList()
+        assertEquals(50, first.size); assertTrue("$asked", asked <= 51)
+        assertTrue("the newest video, and those nearest its length", first.all { (it.copy.modified == many.last().modified || it.original.modified == many.last().modified) })
+        val apart = first.map { Math.abs(it.copy.durationMs - it.original.durationMs) }
+        assertEquals(apart.sorted(), apart)
+        var steps = 0
+        assertEquals("stopped though nothing was found", 0, CopyFinder.candidates(many, { null }, stop = { ++steps > 1_000 }) { _, _ -> false }.count())
+        assertEquals(1_001, steps)
+    }
+
+    @Test fun strangersOfOneLengthAreRuledOutByKeyFramesAlone() {
+        val many = List(12) { i -> video(i + 1, "v$i.mp4", if (i % 2 == 0) 3840 else 1280, if (i % 2 == 0) 2160 else 720) }
+        show(*many.mapIndexed { i, v -> v to Film(100 + i) }.toTypedArray())
+        assertFalse(run())
+        assertTrue("36 pairs, each video read once: ${CopiesRig.opened.get()}", CopiesRig.opened.get() <= 12 + 2 * 6)
+        assertTrue(CopyPairs.publicPairs(app).size <= 6)
+    }
+
+    @Test fun oneThatCantBeReadIsNotTriedForEachVideoOfItsLength() {
+        val many = List(10) { i -> video(i + 10, "v$i.mp4", 3840, 2160) }
+        show(small to Film(3, broken = true), *many.mapIndexed { i, v -> v to Film(100 + i) }.toTypedArray())
+        run()
+        assertEquals(1, CopyPairs.publicPairs(app).size)
+    }
+
+    @Test fun onTheBatteryAVideoJustHiddenIsLookedAtBrieflyOrNotAtAll() {
+        PrivacyShift.start(app); CopiesStep.start(app)
+        show(big to Film(3), small to Film(3))
+        CopiesTask.nowMs = { 0 }
+        Store.setPrivate(listOf(big), true); idle()
+        assertEquals(0, CopiesRig.opened.get()); assertTrue(found(real).isEmpty())
+        run()
+        assertEquals("the night finds it", 1, found(real).size)
+    }
+
     /* ---------- what is found ---------- */
 
     @Test fun findsACopyAndHowMuchLaterItStarts() {
@@ -87,11 +126,24 @@ class CopyFinderTest {
         assertFalse(run())
         val c = found().single()
         assertEquals(small.key, c.copy.key); assertEquals(big.key, c.original.key); assertEquals(750L, c.offsetMs); assertEquals(CopyList.Kind.PUBLIC, c.kind)
-        assertEquals(State.DIFFERENT, CopyPairs.find(app, big.key, video(5, "Other.mp4", 1280, 720).key)!!.state)
+        assertTrue("the other film isn't one, and isn't said to be", CopyPairs.publicPairs(app).none { it.state == State.SAME && it.has(setOf(video(5, "Other.mp4", 1280, 720).key)) })
         assertTrue("only found, nothing touched", Store.all().isEmpty())
         // All of it known: no file is opened again.
         val n = CopiesRig.opened.get()
         assertFalse(run()); assertEquals(n, CopiesRig.opened.get())
+    }
+
+    @Test fun deletingIsOfferedOnlyWhenTheOriginalWasReadAllThrough() {
+        show(big to Film(3), small to Film(3)); run()
+        assertTrue(found().single().canDelete)
+        for ((why, o, tail) in listOf(
+            Triple("can't be read from 83 % on", Film(3, readTo = 50_000), true), Triple("only its very end can't", Film(3, readTo = 59_000), true),
+            Triple("the same picture from 83 % on", Film(3, frozenAt = 50_000), true), Triple("cut short", Film(3), false),
+        )) {
+            CopyPairs.resetForTest(app); KeepCheck.tail = { _, _ -> tail }
+            show(big to o, small to Film(3)); run()
+            assertFalse(why, found().any { it.canDelete })
+        }
     }
 
     @Test fun aDarkVideoIsUnsureAndNeverOffered() {
@@ -167,11 +219,11 @@ class CopyFinderTest {
         assertTrue(CopyPairs.publicPairs(app).isEmpty())
         assertFalse(CopiesRig.publicText().contains("trip", ignoreCase = true))
         val c = found(real).single()
-        assertEquals(CopyList.Kind.LEAK, c.kind); assertEquals(small.key, c.copy.key); assertEquals(big.key, c.original.key)
+        assertEquals(CopyList.Kind.LEAK, c.kind); assertEquals(small.key, c.copy.key); assertEquals(big.key, c.original.key); assertTrue(c.canDelete); assertEquals(250L, c.offsetMs)
         assertTrue("nothing under the decoy PIN", found(Store.Viewer(true, true)).isEmpty())
         // The public one the larger: it's still the public one that is shown to everybody.
         Store.setPrivate(listOf(big), false); Store.setPrivate(listOf(small), true)
-        assertEquals(big.key, found(real).single().copy.key)
+        found(real).single().let { assertEquals(big.key, it.copy.key); assertFalse("never the better file", it.canDelete) }
         // Both private: an ordinary pair, in there.
         Store.setPrivate(listOf(big), true)
         found(real).single().let { assertEquals(CopyList.Kind.PRIVATE, it.kind); assertEquals(small.key, it.copy.key); assertEquals(250L, it.offsetMs) }

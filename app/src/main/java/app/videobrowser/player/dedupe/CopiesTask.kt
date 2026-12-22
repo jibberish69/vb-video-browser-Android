@@ -33,7 +33,11 @@ object CopiesTask : NightTask {
     const val WORK_MS = 8 * 60_000L
     /** A pair that couldn't be read this many times is given up on. */
     const val MAX_TRIES = 3
-    /** Lengths this close: compared properly, whatever the key frames say. */
+    /** At most this long for a video just hidden, on the battery (the night does the rest). */
+    const val NOW_MS = 60_000L
+    /** Below this much battery, or while the phone saves it, a video just hidden waits for the night too. */
+    private const val LOW_BATTERY = 20
+    /** Lengths this close: only ruled out by key frames that have nothing in common. */
     private const val CLOSE_MS = 250L
 
     /** What a file says of itself, for a private video whose record doesn't. */
@@ -47,6 +51,17 @@ object CopiesTask : NightTask {
     @Volatile internal var recorded: (Context, VideoRef) -> String? = ::recordedAt
     @Volatile internal var mono: () -> Long = SystemClock::elapsedRealtime
     @Volatile internal var pause: () -> Unit = { Thread.sleep(200) }
+
+    /** For tests: how long a video just hidden may be looked at for ([NOW_MS] on the battery, 0: not now). */
+    @Volatile internal var nowMs: (Context) -> Long = ::spare
+
+    private fun spare(c: Context): Long {
+        val b = c.getSystemService(android.os.BatteryManager::class.java)
+        if (b?.isCharging == true) return WORK_MS
+        if (c.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true) return 0
+        val left = b?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 0
+        return if (left in 1 until LOW_BATTERY) 0 else NOW_MS
+    }
 
     private fun phoneVideos(c: Context) = if (MediaRepo.access(c) == MediaRepo.Access.NONE) null else MediaRepo.loadOrNull(c)
 
@@ -82,8 +97,8 @@ object CopiesTask : NightTask {
         val app = c.applicationContext ?: c
         now.execute {
             runCatching {
-                val end = mono() + WORK_MS
-                look(app, keys) { mono() >= end }
+                val end = mono() + nowMs(app)
+                if (mono() < end) look(app, keys) { mono() >= end }
             }
         }
     }
@@ -114,15 +129,18 @@ object CopiesTask : NightTask {
             CopyPairs.privatePairs(c).filter(::settled).forEach { e -> known += setOf(names[e.copy] ?: return@forEach, names[e.original] ?: return@forEach) }
 
             val dates = HashMap<String, String?>()
-            val pairs = CopyFinder.candidates(public + private, { v -> dates.getOrPut(v.key) { recorded(c, v) } }) { a, b ->
+            val pairs = CopyFinder.candidates(public + private, { v -> dates.getOrPut(v.key) { recorded(c, v) } }, stop = halt) { a, b ->
                 (only == null || a.key in only || b.key in only) && setOf(a.key, b.key) !in known
             }
             val prints = HashMap<String, List<PHashMath.Print?>>()
+            // One that can't be read is tried once a night, not once for each video of its length.
+            val unread = HashSet<String>()
             for (p in pairs) {
                 if (halt()) return true
-                if (!compare(c, p, prints, halt)) return true
+                if (p.copy.key in unread || p.original.key in unread) continue
+                if (!compare(c, p, prints, unread, halt)) return true
             }
-            return false
+            return halt()
         } finally {
             turn.unlock()
         }
@@ -155,9 +173,13 @@ object CopiesTask : NightTask {
         return v.copy(durationMs = if (v.durationMs > 0) v.durationMs else p.durationMs, width = p.width, height = p.height)
     }
 
+    /** 🔒 [v] with the length and picture size its file gave when it was compared, if its record lacks them. Reads no video. */
+    internal fun known(c: Context, v: VideoRef): VideoRef = if (v.durationMs > 0 && v.width > 0 && v.height > 0) v else
+        PrintFiles.load(c, v.key)?.let { v.copy(durationMs = if (v.durationMs > 0) v.durationMs else it.durationMs, width = it.width, height = it.height) } ?: v
+
     /** False when stopped before the end. */
-    private fun compare(c: Context, p: CopyFinder.Candidate, prints: HashMap<String, List<PHashMath.Print?>>, halt: () -> Boolean): Boolean {
-        fun keep(state: CopyPairs.State, offset: Long = 0, tries: Int = 0) = CopyPairs.put(c, CopyPairs.Entry(p.copy.key, p.original.key, state, offset, tries))
+    private fun compare(c: Context, p: CopyFinder.Candidate, prints: HashMap<String, List<PHashMath.Print?>>, unread: MutableSet<String>, halt: () -> Boolean): Boolean {
+        fun keep(state: CopyPairs.State, offset: Long = 0, tries: Int = 0, whole: Boolean = false) = CopyPairs.put(c, CopyPairs.Entry(p.copy.key, p.original.key, state, offset, tries, whole))
         // 🎬 The owner's own scan has the phone's video reader to itself.
         while (SceneFinder.busy) { if (halt()) return false; pause() }
         val before = CopyPairs.find(c, p.copy.key, p.original.key)
@@ -165,11 +187,13 @@ object CopiesTask : NightTask {
         if (before != null && before.state != CopyPairs.State.UNREAD) return true
         val tries = before?.tries ?: 0
         try {
-            if (!p.named && abs(p.copy.durationMs - p.original.durationMs) > CLOSE_MS) {
-                val a = prints.getOrPut(p.copy.key) { keyFrames(c, p.copy, halt) ?: return false }
-                val b = prints.getOrPut(p.original.key) { keyFrames(c, p.original, halt) ?: return false }
+            if (!p.named) {
+                fun of(v: VideoRef) = prints[v.key] ?: try { keyFrames(c, v, halt)?.also { prints[v.key] = it } } catch (e: Exception) { unread += v.key; throw e }
+                val a = of(p.copy) ?: return false
+                val b = of(p.original) ?: return false
                 // Not kept: with the prints at hand it's quick to say again.
-                if (PHashMath.ruledOut(a.zip(b) { x, y -> PHashMath.Two(x, y) })) return true
+                val close = abs(p.copy.durationMs - p.original.durationMs) <= CLOSE_MS
+                if (PHashMath.ruledOut(a.zip(b) { x, y -> PHashMath.Two(x, y) }, if (close) PHashMath.QUICK_BITS_CLOSE else PHashMath.QUICK_BITS)) return true
             }
             // Counted before it starts: a pair that takes the app down with it is given up on too.
             keep(CopyPairs.State.UNREAD, tries = tries + 1)
@@ -177,11 +201,11 @@ object CopiesTask : NightTask {
             // Stopped, not failed: it doesn't count.
             if (found == null) { if (stillOpen(c, p)) keep(CopyPairs.State.UNREAD, tries = tries); return false }
             // The owner's own word, said while it was being compared, stands.
-            if (stillOpen(c, p)) keep(when (found.first) {
+            if (stillOpen(c, p)) keep(when (found.verdict) {
                 PHashMath.Verdict.SAME -> CopyPairs.State.SAME
                 PHashMath.Verdict.DIFFERENT -> CopyPairs.State.DIFFERENT
                 PHashMath.Verdict.UNSURE -> CopyPairs.State.UNSURE
-            }, found.second)
+            }, found.offsetMs, whole = found.whole)
         } catch (_: Exception) {
             // Left for another night, a few times.
             if (stillOpen(c, p)) keep(CopyPairs.State.UNREAD, tries = tries + 1)
@@ -205,7 +229,9 @@ object CopiesTask : NightTask {
     }
 
     /** What exact frames say, and how much later the original shows them. Null when stopped. */
-    private fun exact(c: Context, p: CopyFinder.Candidate, halt: () -> Boolean): Pair<PHashMath.Verdict, Long>? =
+    private class Found(val verdict: PHashMath.Verdict, val offsetMs: Long, val whole: Boolean)
+
+    private fun exact(c: Context, p: CopyFinder.Candidate, halt: () -> Boolean): Found? =
         frames(c, p.copy).use { small -> frames(c, p.original).use { large ->
             val length = if (p.copy.durationMs > 0) p.copy.durationMs else p.original.durationMs
             check(length > 0)
@@ -218,7 +244,13 @@ object CopiesTask : NightTask {
             val offset = PHashMath.offset(PHashMath.probes(mine).map { times[it] to mine[it]!! }, ::theirs, halt) ?: return null
             val two = times.indices.filter { inside(times[it] + offset) }.map { i -> if (halt()) return null; PHashMath.Two(mine[i], theirs(times[i] + offset)) }
             check(two.any { it.original != null }) { "the original can't be read" }
-            PHashMath.judge(two) to offset
+            val verdict = PHashMath.judge(two)
+            // The same pictures aren't enough to delete the copy: the original has to have all of them, to its end.
+            val had = times.indices.associate { times[it] to mine[it] }
+            val whole = verdict == PHashMath.Verdict.SAME && KeepCheck.pictures(p.original.durationMs, p.copy.durationMs, offset,
+                { t -> if (t in had) had[t] else print(small, t, true) }, ::theirs, halt) == null && KeepCheck.tail(c, p.original)
+            if (halt()) return null
+            Found(verdict, offset, whole)
         } }
 
     /** Waits for [lookNow] (tests). */
@@ -233,6 +265,8 @@ object CopiesTask : NightTask {
         recorded = ::recordedAt
         mono = SystemClock::elapsedRealtime
         pause = { Thread.sleep(200) }
+        nowMs = ::spare
+        KeepCheck.resetForTest()
     }
 }
 
@@ -247,7 +281,15 @@ object CopyList {
         LEAK,
     }
 
-    data class Card(val kind: Kind, val copy: VideoRef, val original: VideoRef, val offsetMs: Long)
+    data class Card(
+        val kind: Kind, val copy: VideoRef, val original: VideoRef, val offsetMs: Long,
+        /** Deleting [copy] may be offered: [original] was read all through and is the better file. ([KeepCheck.problem] still has the last word.) */
+        val canDelete: Boolean = false,
+    )
+
+    /** [keep] is no worse than [goes] in any way: only then may [goes] be deleted for it. */
+    internal fun better(keep: VideoRef, goes: VideoRef) = CopyFinder.ordered(goes, keep).first === keep &&
+        keep.width.toLong() * keep.height >= goes.width.toLong() * goes.height && keep.size >= goes.size
 
     private fun offered(e: CopyPairs.Entry, copy: String) = e.state == CopyPairs.State.SAME ||
         (e.state == CopyPairs.State.MOVED && (Store.clips(copy).isNotEmpty() || Store.marks(copy).isNotEmpty()))
@@ -260,11 +302,14 @@ object CopyList {
         if (v.private && v.decoy) return emptyList()
         val public = CopiesTask.publicOf(library).filter { it.onPhone }.associateBy { it.key }
         if (!v.private) return once(CopyPairs.publicPairs(c).mapNotNull { e ->
-            if (!offered(e, e.copy)) null else Card(Kind.PUBLIC, public[e.copy] ?: return@mapNotNull null, public[e.original] ?: return@mapNotNull null, e.offsetMs)
+            if (!offered(e, e.copy)) return@mapNotNull null
+            val copy = public[e.copy] ?: return@mapNotNull null
+            val original = public[e.original] ?: return@mapNotNull null
+            Card(Kind.PUBLIC, copy, original, e.offsetMs, e.whole && better(original, copy))
         })
         val pairs = CopyPairs.privatePairs(c)
         if (pairs.isEmpty()) return emptyList()
-        val private = CopiesTask.privateHere(library)
+        val private = CopiesTask.privateHere(library).map { CopiesTask.known(c, it) }
         val byName = HashMap<String, VideoRef>()
         (public.values + private).forEach { r -> CopyPairs.name(c, r.key)?.let { byName[it] = r } }
         val hidden = private.mapTo(HashSet()) { it.key }
@@ -272,10 +317,10 @@ object CopyList {
             val a = byName[e.copy] ?: return@mapNotNull null
             val b = byName[e.original] ?: return@mapNotNull null
             when {
-                a.key in hidden && b.key in hidden -> if (offered(e, a.key)) Card(Kind.PRIVATE, a, b, e.offsetMs) else null
+                a.key in hidden && b.key in hidden -> if (offered(e, a.key)) Card(Kind.PRIVATE, a, b, e.offsetMs, e.whole && better(b, a)) else null
                 // Whichever is the smaller: the public one is what everybody sees.
                 a.key in hidden || b.key in hidden -> if (e.state != CopyPairs.State.SAME && e.state != CopyPairs.State.MOVED) null
-                    else if (a.key in hidden) Card(Kind.LEAK, b, a, 0) else Card(Kind.LEAK, a, b, 0)
+                    else if (a.key in hidden) Card(Kind.LEAK, b, a, -e.offsetMs) else Card(Kind.LEAK, a, b, e.offsetMs, e.whole && better(b, a))
                 else -> null
             }
         })

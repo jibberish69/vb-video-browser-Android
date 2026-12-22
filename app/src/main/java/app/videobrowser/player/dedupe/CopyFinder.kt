@@ -76,32 +76,47 @@ object CopyFinder {
     }
 
     /**
-     * Every pair of [videos] (files on the phone) worth comparing: those paired by name first, then
-     * the newest. [wanted] leaves out pairs nobody needs.
+     * The pairs of [videos] (files on the phone) worth comparing, one by one as they are asked for:
+     * those paired by name first, then the newest videos', the closest in length first. [wanted] leaves
+     * out pairs nobody needs. In a big library there can be hundreds of thousands: never gathered in a
+     * list, and none come once [stop] says so.
      */
     fun candidates(
-        videos: List<VideoRef>, recorded: (VideoRef) -> String?, zone: ZoneId = ZoneId.systemDefault(), wanted: (VideoRef, VideoRef) -> Boolean = { _, _ -> true },
-    ): List<Candidate> {
+        videos: List<VideoRef>, recorded: (VideoRef) -> String?, zone: ZoneId = ZoneId.systemDefault(), stop: () -> Boolean = { false },
+        wanted: (VideoRef, VideoRef) -> Boolean = { _, _ -> true },
+    ): Sequence<Candidate> = sequence {
         val all = videos.filter { it.onPhone && it.size > 0 && !it.uri.startsWith("android.resource:") }.distinctBy { it.key }
-        val out = LinkedHashMap<Set<String>, Candidate>()
-        fun add(a: VideoRef, b: VideoRef, named: Boolean) {
-            if (sameFile(a, b) || !wanted(a, b)) return
-            val (original, copy) = ordered(a, b)
-            out.putIfAbsent(setOf(a.key, b.key), Candidate(copy, original, named))
-        }
+        fun pair(a: VideoRef, b: VideoRef, named: Boolean) = ordered(a, b).let { (original, copy) -> Candidate(copy, original, named) }
+        val named = HashSet<Set<String>>()
+        // By their number: each album save is only held against originals that can be its own.
+        val originals = HashMap<Long, MutableList<VideoRef>>()
         val albums = all.filter { ALBUM.matches(it.name) }
-        if (albums.isNotEmpty()) {
-            val originals = all.filter { DATED.matches(it.name) || PLAIN.matches(it.name) }
-            for (a in albums) for (o in originals) if (named(a, o, recorded, zone)) add(a, o, true)
+        if (albums.isNotEmpty()) for (o in all) {
+            val n = (DATED.find(o.name)?.groupValues?.get(2) ?: PLAIN.find(o.name)?.groupValues?.get(1))?.toLongOrNull() ?: continue
+            originals.getOrPut(n) { ArrayList() } += o
+        }
+        for (a in albums) for (o in originals[ALBUM.find(a.name)!!.groupValues[3].toLongOrNull()].orEmpty()) {
+            if (stop()) return@sequence
+            if (!sameFile(a, o) && wanted(a, o) && named(a, o, recorded, zone) && named.add(setOf(a.key, o.key))) yield(pair(a, o, true))
         }
         val byLength = all.filter { it.durationMs > 0 }.sortedBy { it.durationMs }
-        val rest = ArrayList<Pair<VideoRef, VideoRef>>()
-        for (i in byLength.indices) for (j in i + 1 until byLength.size) {
-            if (byLength[j].durationMs - byLength[i].durationMs > tolerance(byLength[j].durationMs)) break
-            if (alike(byLength[i], byLength[j])) rest += byLength[i] to byLength[j]
+        val place = HashMap<String, Int>().apply { byLength.forEachIndexed { i, v -> put(v.key, i) } }
+        val rank = HashMap<String, Int>()
+        val newest = byLength.sortedByDescending { it.modified }
+        newest.forEachIndexed { i, v -> rank[v.key] = i }
+        for ((r, a) in newest.withIndex()) {
+            // Outwards from its own length, down and up, whichever is closer; a pair is the newer one's.
+            var down = place.getValue(a.key) - 1
+            var up = down + 2
+            while (true) {
+                if (stop()) return@sequence
+                val x = byLength.getOrNull(down)?.takeIf { a.durationMs - it.durationMs <= tolerance(a.durationMs) }
+                val y = byLength.getOrNull(up)?.takeIf { it.durationMs - a.durationMs <= tolerance(it.durationMs) }
+                val b = if (x == null && y == null) break
+                    else if (y == null || (x != null && a.durationMs - x.durationMs <= y.durationMs - a.durationMs)) { down--; x!! } else { up++; y }
+                if (rank.getValue(b.key) > r && alike(a, b) && !sameFile(a, b) && (named.isEmpty() || setOf(a.key, b.key) !in named) && wanted(a, b)) yield(pair(a, b, false))
+            }
         }
-        rest.sortedByDescending { (a, b) -> maxOf(a.modified, b.modified) }.forEach { (a, b) -> add(a, b, false) }
-        return out.values.toList()
     }
 }
 
@@ -127,10 +142,23 @@ object CopyPairs {
     }
 
     /** [copy] and [original]: keys, or in the private list the names [DerivedKey.name] gives them. */
-    data class Entry(val copy: String, val original: String, val state: State, val offsetMs: Long = 0, val tries: Int = 0) {
+    data class Entry(
+        val copy: String, val original: String, val state: State, val offsetMs: Long = 0, val tries: Int = 0,
+        /** The original was read all the way through and shows all that the copy does ([KeepCheck.pictures]): only then is deleting the copy offered. */
+        val whole: Boolean = false,
+    ) {
         fun of(a: String, b: String) = (copy == a && original == b) || (copy == b && original == a)
         fun has(keys: Set<String>) = copy in keys || original in keys
         internal fun map(f: (String) -> String) = copy(copy = f(copy), original = f(original))
+    }
+
+    /** Of pairs found not to be the same, this many are remembered (the newest found): the rest are looked at again some night. */
+    internal const val MOST = 3_000
+    private fun few(l: List<Entry>): List<Entry> {
+        val over = l.count { it.state == State.DIFFERENT || it.state == State.UNSURE } - MOST
+        if (over <= 0) return l
+        var n = 0
+        return l.filterNot { (it.state == State.DIFFERENT || it.state == State.UNSURE) && n++ < over }
     }
 
     private const val PAIRS = "pairs"
@@ -157,8 +185,8 @@ object CopyPairs {
         if (!p.contains(PAIRS) || p.getString(DK, null) != DerivedKey.id(c)) emptyList() else read(p)
     }
 
-    private fun savePublic(c: Context, l: List<Entry>) { public(c).edit().putString(PAIRS, encode(l)).commit() }
-    private fun savePrivate(c: Context, l: List<Entry>) { private(c).edit().putString(PAIRS, encode(l)).putString(DK, DerivedKey.id(c)).commit() }
+    private fun savePublic(c: Context, l: List<Entry>) { public(c).edit().putString(PAIRS, encode(few(l))).commit() }
+    private fun savePrivate(c: Context, l: List<Entry>) { private(c).edit().putString(PAIRS, encode(few(l))).putString(DK, DerivedKey.id(c)).commit() }
 
     /** What is known of these two videos (by their keys), wherever it's kept. */
     fun find(c: Context, a: String, b: String): Entry? = synchronized(lock) {
@@ -248,14 +276,14 @@ object CopyPairs {
     } }
 
     private fun encode(l: List<Entry>) = JSONArray().apply {
-        l.forEach { e -> put(JSONObject().put("c", e.copy).put("o", e.original).put("s", e.state.name).put("d", e.offsetMs).put("t", e.tries)) }
+        l.forEach { e -> put(JSONObject().put("c", e.copy).put("o", e.original).put("s", e.state.name).put("d", e.offsetMs).put("t", e.tries).put("w", e.whole)) }
     }.toString()
 
     /** What can't be read is left out. */
     private fun read(p: SharedPreferences): List<Entry> {
         val a = runCatching { JSONArray(p.getString(PAIRS, "[]")) }.getOrNull() ?: return emptyList()
         return (0 until a.length()).mapNotNull { i ->
-            runCatching { a.getJSONObject(i).let { Entry(it.getString("c"), it.getString("o"), State.valueOf(it.getString("s")), it.optLong("d"), it.optInt("t")) } }.getOrNull()
+            runCatching { a.getJSONObject(i).let { Entry(it.getString("c"), it.getString("o"), State.valueOf(it.getString("s")), it.optLong("d"), it.optInt("t"), it.optBoolean("w")) } }.getOrNull()
         }
     }
 

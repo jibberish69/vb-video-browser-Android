@@ -21,6 +21,8 @@ object PHashMath {
     const val STRONG_FRAMES = 10
     /** Key frames, taken at slightly different moments, further apart than this on average: not the same video. */
     const val QUICK_BITS = 24.0
+    /** The same for two videos of one length, which are compared more carefully: strangers are about 32 apart. */
+    const val QUICK_BITS_CLOSE = 27.0
     const val OFFSET_MS = 2_000L
     const val STEP_MS = 250L
     /** Darkest to brightest less than this (of 255): a black screen, an empty sky. */
@@ -83,7 +85,7 @@ object PHashMath {
     private fun mean(l: List<Int>) = if (l.isEmpty()) 0.0 else l.sum().toDouble() / l.size
 
     /** From key frames alone: can't be the same video. */
-    fun ruledOut(l: List<Two>): Boolean = telling(l).let { it.size >= STRONG_FRAMES && mean(it) > QUICK_BITS }
+    fun ruledOut(l: List<Two>, limit: Double = QUICK_BITS): Boolean = telling(l).let { it.size >= STRONG_FRAMES && mean(it) > limit }
 
     /** What [l] (the [FRAMES] at the best offset, ones outside either video left out) says. */
     fun judge(l: List<Two>): Verdict {
