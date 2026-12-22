@@ -44,6 +44,7 @@ class DeskImportTest {
     private fun staging() = files(DeskImport.stagingDir(rig.ctx))
 
     private fun ask(id: String, area: String) = JSONObject().put("fileId", id).put("store", "render").put("area", area)
+    private fun status(id: String, area: String) = rig.post("/v1/jobs/import/status", ask(id, area))
     private fun import(id: String, area: String) = rig.post("/v1/jobs/import", ask(id, area))
 
     /** A file key as VB Desk asks for one: the id and the key. */
@@ -225,6 +226,9 @@ class DeskImportTest {
         assertEquals(1, files(movies).size)
     }
 
+    private fun booked(id: String, vararg made: File) = rig.ctx.getSharedPreferences("desk_imports", 0).edit()
+        .putString(id, JSONObject().put("size", ordinary.size).put("at", System.currentTimeMillis()).put("made", org.json.JSONArray(made.map { it.path })).toString()).commit()
+
     @Test fun vbPlayerClosedInTheMiddleLeavesNoHalfFileAndMakesNoSecondOne() {
         rig.send("GET", "/v1/jobs")
         DeskImport.stagingDir(rig.ctx).mkdirs()
@@ -232,18 +236,137 @@ class DeskImportTest {
         // Closed right after the file was put in place, before that was written down.
         val id = id()
         movies.mkdirs(); File(movies, "Trip.mp4").writeBytes(ordinary)
-        rig.ctx.getSharedPreferences("desk_imports", 0).edit()
-            .putString(id, JSONObject().put("name", "Trip.mp4").put("size", ordinary.size).put("at", System.currentTimeMillis()).toString()).commit()
+        booked(id, File(movies, ".vb-a.part"), File(movies, "Trip.mp4"))
         import(id, "public"); serve(mapOf(id to ordinary))
         assertEquals(listOf("Trip.mp4"), files(movies).map { it.name })
         assertEquals(1, deleted().size)
         assertTrue("the half file is gone", staging().isEmpty())
         // Closed just before: it's fetched again.
         val id2 = id()
-        rig.ctx.getSharedPreferences("desk_imports", 0).edit()
-            .putString(id2, JSONObject().put("name", "Other.mp4").put("size", ordinary.size).put("at", System.currentTimeMillis()).toString()).commit()
+        val half = File(movies, ".vb-b.part").apply { writeText("half") }
+        val others = File(movies, ".vb-c.part").apply { writeText("another import's or export's, still being made") }
+        booked(id2, half, File(movies, "Other.mp4"))
         import(id2, "public"); serve(mapOf(id2 to ordinary))
+        assertFalse("what was left half made is gone", half.exists())
+        assertTrue("and only that", others.delete())
         assertEquals(2, files(movies).size)
         assertFalse(File(movies, "Other.mp4").exists())
+    }
+
+    @Test fun whatWasHalfPutInMoviesGoesAtTheNextStart() {
+        rig.send("GET", "/v1/jobs")
+        movies.mkdirs()
+        val half = File(movies, ".vb-b.part").apply { writeText("half") }
+        val other = File(movies, ".vb-c.part").apply { writeText("not an import's") }
+        val whole = File(movies, "Whole.mp4").apply { writeBytes(ordinary) }
+        booked(id(), half, File(movies, "Other.mp4")); booked(id(), File(movies, ".vb-d.part"), whole)
+        DeskImport.discardInterrupted(rig.ctx)
+        assertEquals(listOf(other, whole), files(movies))
+    }
+
+    /** A sealed file whose description is [meta], whatever it says. */
+    private fun described(id: String, meta: ByteArray, key: ByteArray = k) =
+        ByteArrayOutputStream().also { VaultCrypto.seal(key, meta, video.inputStream(), it, VaultCrypto.unhex(id)!!) }.toByteArray()
+
+    @Test fun aFileMadeToBreakTheReaderEndsItsOwnImportAlone() {
+        val deep = ("[".repeat(200_000)).toByteArray()
+        val inPlace = ("{\"size\":${video.size},\"name\":" + "[".repeat(3000) + "]".repeat(900)).toByteArray()
+        fun once(kind: PinKind): List<Any> {
+            rig.open(kind)
+            val key = if (kind == PinKind.REAL) k else app.videobrowser.player.desk.DecoyKey.get(rig.ctx)
+            val out = listOf(deep, inPlace, " ".toByteArray(), "{\"size\":${video.size}}".padEnd(5000).toByteArray()).map { meta ->
+                val (id, _) = fileKey()
+                import(id, "private"); serve(mapOf(id to described(id, meta, key)))
+                status(id, "private").seen
+            } + run {
+                // Unauthenticated: a header that asks for 64 MiB at a time.
+                val (id, y) = fileKey()
+                val b = sealed(id, y); java.nio.ByteBuffer.wrap(b).putInt(20, 64 shl 20)
+                import(id, "private"); serve(mapOf(id to b))
+                status(id, "private").seen
+            }
+            assertTrue(files(inside).isEmpty() && staging().isEmpty() && deleted().isEmpty())
+            rig.lock()
+            return out
+        }
+        val real = once(PinKind.REAL)
+        assertTrue("$real", real.all { "\"failed\"" in it.toString() && "\"bad\"" in it.toString() })
+        assertEquals(real, once(PinKind.DECOY))
+        // The next one is as ever.
+        rig.open(PinKind.REAL)
+        val (id, key) = fileKey()
+        import(id, "private"); serve(mapOf(id to sealed(id, key)))
+        assertEquals(1, files(inside).size)
+    }
+
+    @Test fun thePcMayDeleteItsCopyOnlyOnceThePhonesIsSaved() {
+        rig.open(PinKind.REAL)
+        val (id, key) = fileKey()
+        // Nothing can be saved: a folder where the new saved data would be written.
+        val inTheWay = File(rig.ctx.filesDir, "videos.json.tmp").apply { delete(); assertTrue(mkdirs()); File(this, "x").writeText("x") }
+        import(id, "private"); serve(mapOf(id to sealed(id, key)))
+        assertEquals("the video stays", 1, files(inside).size)
+        assertTrue("the PC keeps its own", deleted().isEmpty())
+        assertEquals("""{"state":"failed","reason":"failed"}""", status(id, "private").text)
+        val was = fetches
+        import(id, "private"); serve(emptyMap())
+        assertTrue(deleted().isEmpty())
+        inTheWay.deleteRecursively()
+        import(id, "private"); serve(emptyMap())
+        assertEquals("nothing is fetched again", was, fetches)
+        assertEquals(1, files(inside).size)
+        assertEquals(1, deleted().size)
+        assertTrue("Our trip.mp4" in File(rig.ctx.filesDir, "videos.json").readText())
+    }
+
+    @Test fun namesLongerThanADiskTakesAreShortenedBetweenCharacters() {
+        // (A computer set to plain ASCII can't have such a file at all.)
+        org.junit.Assume.assumeTrue(java.nio.charset.Charset.forName(System.getProperty("sun.jnu.encoding")!!).newEncoder().canEncode('\u65c5'))
+        rig.open(PinKind.REAL)
+        val names = listOf("\u65c5".repeat(100), "\uD83C\uDFD6".repeat(60), "e".repeat(300))
+        for (n in names) repeat(2) {
+            val (id, key) = fileKey()
+            import(id, "private"); serve(mapOf(id to sealed(id, key, name = "$n.mp4")))
+        }
+        val got = files(inside).map { it.name }
+        assertEquals("$got", 6, got.size)
+        for (g in got) {
+            assertTrue(g, g.endsWith(".mp4") && g.toByteArray().size <= 230)
+            assertFalse(g, "\uFFFD" in String(g.toByteArray()) || "?" in String(g.toByteArray()))
+        }
+        assertEquals(3, got.count { it.endsWith(" (2).mp4") })
+    }
+
+    @Test fun thePcIsToldHowItWentAndNobodyElse() {
+        rig.send("GET", "/v1/jobs")
+        val id = id()
+        assertEquals("""{"state":"unknown"}""", status(id, "public").text)
+        import(id, "public")
+        assertEquals("""{"state":"fetching"}""", status(id, "public").text)
+        serve(emptyMap())
+        assertEquals("""{"state":"failed","reason":"gone"}""", status(id, "public").text)
+        import(id, "public"); serve(mapOf(id to ordinary.copyOf(ordinary.size - 100)))
+        assertEquals("""{"state":"failed","reason":"bad"}""", status(id, "public").text)
+        import(id, "public"); serve(mapOf(id to ordinary), cut = 99)
+        assertEquals("""{"state":"failed","reason":"unreachable"}""", status(id, "public").text)
+        val trip = ask(id, "public").put("name", "Trip to Rome.mp4")
+        assertEquals(204, rig.post("/v1/jobs/import", trip).code)
+        serve(mapOf(id to ordinary))
+        assertEquals("""{"state":"done"}""", status(id, "public").text)
+        assertEquals(listOf("Trip to Rome.mp4"), files(movies).map { it.name })
+        rig.send("GET", "/v1/jobs", id = rig.second)
+        // Private: an id that may not be imported may not be asked about.
+        assertEquals(rig.unknown(), status(id, "private").seen)
+        rig.open(PinKind.REAL)
+        assertEquals(rig.unknown(), status(id(), "private").seen)
+        val (mine, _) = fileKey()
+        import(mine, "private"); serve(emptyMap())
+        val real = status(mine, "private").seen
+        rig.lock()
+        assertEquals(rig.unknown(), status(mine, "private").seen)
+        rig.open(PinKind.DECOY)
+        val (theirs, _) = fileKey()
+        import(theirs, "private"); serve(emptyMap())
+        assertEquals(real, status(theirs, "private").seen)
     }
 }

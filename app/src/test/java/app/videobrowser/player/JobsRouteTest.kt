@@ -310,4 +310,52 @@ class JobsRouteTest {
         assertEquals("", edits.getValue("musicedt").getString("music"))
         assertFalse(edits.getValue("pubedit1").getBoolean("hasMusic"))
     }
+
+    @Test fun anEditChangedSinceIsNotTheOneBeingSaved() {
+        val id = started(edit("pubedit1"))
+        // The same content saved again, or a video's length learned: still that one.
+        Store.edit("pubedit1")!!.let { Store.saveEdit(it.copy(updated = it.updated + 5)) }
+        assertEquals(id, started(edit("pubedit1")))
+        val was = Store.edit("pubedit1")!!
+        val changes = listOf<(Edit) -> Edit>(
+            { it.copy(parts = listOf(it.parts[0].copy(end = 4000), it.parts[1])) },
+            { it.copy(parts = it.parts.reversed()) },
+            { it.copy(name = "Better bits") },
+            { it.copy(layers = TimelineLayers(music = "content://media/external/audio/media/77")) },
+        )
+        for (c in changes) {
+            Store.saveEdit(c(was))
+            assertEquals(409, start(edit("pubedit1")).code)
+            Store.saveEdit(was)
+            assertEquals(id, started(edit("pubedit1")))
+        }
+        // How a video in it is shown is part of the picture.
+        Store.setLook(a, app.videobrowser.player.data.Look(turn = 90))
+        assertEquals(409, start(edit("pubedit1")).code)
+        assertEquals(1, Exports.active())
+    }
+
+    @Test fun aRenderIsFoundThoughItsVideoWasRenamedBeforeItWasHidden() {
+        rig.send("GET", "/v1/jobs")
+        val old = rig.mid(a)
+        val mid = a.copy(name = "a renamed.mp4"); val now = a.copy(name = "a renamed twice.mp4")
+        fun move(from: VideoRef, to: VideoRef) { Store.relocate(from, to, private = false); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); rig.past.idle() }
+        move(a, mid); move(mid, now)
+        fun check(): String { rig.open(PinKind.REAL); return rig.post("/v1/renders/check", JSONObject().put("mids", JSONArray(listOf(old, rig.mid(b))))).json.getJSONArray("private").toString().also { rig.lock() } }
+        assertEquals("not hidden", "[]", check())
+        Store.setPrivate(listOf(now), true)
+        assertEquals("[\"$old\"]", check())
+        rig.reopenPast()
+        assertEquals("after VB Player was closed too", "[\"$old\"]", check())
+        val kept = String(rig.pastFile.readBytes(), Charsets.ISO_8859_1).let { it + it.reversed() }
+        assertFalse("no earlier name is kept", "a.mp4" in kept)
+        assertFalse("nor a later one that isn't its name now", "a renamed.mp4" in kept)
+        // Another PC never knew it by that name.
+        rig.open(PinKind.REAL, rig.second)
+        assertEquals(0, rig.post("/v1/renders/check", JSONObject().put("mids", JSONArray(listOf(old))), rig.second).json.getJSONArray("private").length())
+        // Forgotten: its line goes.
+        Store.forget(listOf(now))
+        rig.until { rig.past.idle(); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100)); now.name !in String(rig.pastFile.readBytes()).reversed() }
+        assertEquals("[]", check())
+    }
 }

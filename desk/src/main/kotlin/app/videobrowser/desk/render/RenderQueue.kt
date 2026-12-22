@@ -2,6 +2,7 @@ package app.videobrowser.desk.render
 
 import app.videobrowser.desk.DeskVideo
 import app.videobrowser.desk.J
+import app.videobrowser.desk.J.str
 import app.videobrowser.desk.LoopbackProxy
 import app.videobrowser.desk.PhoneClient
 import app.videobrowser.desk.PrivateArea
@@ -111,6 +112,8 @@ class RenderQueue(
         @Volatile var totalUs = 0L
         /** The sealed file (hex id) or public file this job left behind. */
         @Volatile var made: String? = null
+        /** The phone said it couldn't take the finished video in: trying again sends it, and makes nothing new. */
+        @Volatile var refused = false
 
         val mids: List<String> get() = ask.videos.map { it.mid }
 
@@ -146,6 +149,8 @@ class RenderQueue(
 
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vbdesk-render").apply { isDaemon = true } }
     private val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "vbdesk-render-tick").apply { isDaemon = true } }
+    /** Asks the phone about what it is fetching, and sends again: never behind a render. */
+    private val sender = Executors.newSingleThreadExecutor { r -> Thread(r, "vbdesk-render-send").apply { isDaemon = true } }
     private val public = ConcurrentHashMap<Long, Job>()
     @Volatile private var now: Job? = null
     private val ids = java.util.concurrent.atomic.AtomicLong()
@@ -164,6 +169,7 @@ class RenderQueue(
             val r = j.run ?: return@scheduleWithFixedDelay
             if (j.totalUs > 0) (r.progressUs * 100 / j.totalUs).toInt().coerceIn(0, 99).let { p -> j.show { if (it.state == State.WORKING && it.progress != p) it.copy(progress = p) else it } }
         }, 500, 500, TimeUnit.MILLISECONDS)
+        ticker.scheduleWithFixedDelay({ runCatching { sender.execute { runCatching { askPhone() } } } }, ASK_MS, ASK_MS, TimeUnit.MILLISECONDS)
         worker.execute { runCatching { log.tidy() } }
     }
 
@@ -416,7 +422,9 @@ class RenderQueue(
         val hex = if (j.pc != null) j.made else offerPublic(j)
         val o = hex?.let { offered[it] } ?: return NOT_HERE
         if (o.told && mono() - o.heard < RESEND_MS) return "The phone was asked just now. If nothing comes, try again in a minute."
-        val body = J.obj("fileId" to hex, "store" to DIR, "area" to if (j.pc != null) "private" else "public").toString().toByteArray()
+        // A private one's name stays sealed inside it.
+        val named = if (j.pc == null) arrayOf<Pair<String, Any?>>("name" to fileName(j.ask.name)) else emptyArray()
+        val body = J.obj("fileId" to hex, "store" to DIR, "area" to if (j.pc != null) "private" else "public", *named).toString().toByteArray()
         val before = o.told
         o.told = true
         val status = try {
@@ -432,8 +440,51 @@ class RenderQueue(
         }
         o.heard = mono()
         // The phone may have had it all by now.
-        if (offered[hex] === o) j.show { it.copy(state = State.SENDING) }
+        if (offered[hex] === o) { j.refused = false; j.show { it.copy(state = State.SENDING, message = "") } }
         return null
+    }
+
+    /**
+     * Asks the phone how it goes with each video it was told of and hasn't asked for a part of just
+     * now. One it couldn't take in is shown as failed, with why, and can be sent again ([again]).
+     * An older VB Player doesn't answer this: the row stays as it is.
+     */
+    internal fun askPhone() {
+        for ((hex, o) in offered) {
+            val j = o.job
+            fun waiting() = offered[hex] === o && j.rows.value.any { it.id == j.id && it.state == State.SENDING }
+            if (!waiting() || mono() - o.heard < ASK_MS) continue
+            runCatching {
+                val body = J.obj("fileId" to hex, "store" to DIR, "area" to if (j.pc != null) "private" else "public").toString().toByteArray()
+                val (status, text) = if (j.pc != null) j.pc.call("POST", IMPORT_STATUS, body, background = true, goneOn404 = false).let { it.status to it.body }
+                else (client() ?: return).call("POST", IMPORT_STATUS, body).let { it.status to it.body }
+                val a = (if (status == 200) J.parse(String(text, Charsets.UTF_8)) else null) ?: return@runCatching
+                synchronized(j) {
+                    if (!waiting()) return@synchronized
+                    when (a.str("state")) {
+                        // It has it: its own word that the copy may go was lost on the way.
+                        "done" -> deleted(hex)
+                        "failed" -> refused(j, o, said(a.str("reason")))
+                        "unknown" -> refused(j, o, "VB Player was closed before it had the video.")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refused(j: Job, o: Offer, why: String) {
+        j.refused = true
+        // It isn't fetching: it can be told again at once.
+        o.heard = mono() - RESEND_MS
+        j.show { it.copy(state = State.FAILED, message = why) }
+    }
+
+    private fun said(reason: String?): String = when (reason) {
+        "gone" -> "The phone couldn't get it from VB Desk."
+        "unreachable" -> "The phone lost the connection to this PC."
+        "room" -> "The phone doesn't have enough free space."
+        "bad" -> "The phone couldn't read the video it got."
+        else -> "The phone couldn't save it."
     }
 
     /** A public render under an id of its own in the store folder, where the phone's fetches read (a second name for it, or a copy). */
@@ -570,9 +621,14 @@ class RenderQueue(
         public.remove(id)
     }
 
-    /** Asks again for a render that failed; [evenHdr]: also from HDR videos. */
+    /** Asks again for a render that failed (one the phone couldn't take in is only sent again); [evenHdr]: also from HDR videos. */
     fun again(id: Long, evenHdr: Boolean = false) {
         val j = public[id] ?: privateJob(id) ?: return
+        if (j.refused) {
+            // It is made: only the phone doesn't have it.
+            runCatching { sender.execute { toPhone(id)?.let { why -> if (j.refused) j.show { it.copy(message = why) } } } }
+            return
+        }
         val ask = if (evenHdr) j.ask.withHdr() else j.ask
         cancel(id)
         j.rows.update { l -> l.filter { it.id != id } }
@@ -602,6 +658,7 @@ class RenderQueue(
         for (j in public.values) j.stop()
         now?.stop()
         ticker.shutdownNow()
+        sender.shutdownNow()
         worker.shutdown()
         runCatching { worker.awaitTermination(3, TimeUnit.SECONDS) }
         for (hex in offered.keys.toList()) withdraw(hex)
@@ -616,6 +673,9 @@ class RenderQueue(
         private const val MAX_HW = 8
         /** How long after the phone last asked for a file it may be told of it again. */
         internal const val RESEND_MS = 60_000L
+        /** How often the phone is asked about what it doesn't ask for by itself. */
+        internal const val ASK_MS = 5_000L
+        private const val IMPORT_STATUS = "/v1/jobs/import/status"
         private const val WIPE_MS = 1_500L
         private val KEY = PrivateMirror.Key<PrivateRenders>("renders")
         private val OURS = Regex("^[0-9a-f]{32}\\.(vbv|vbv\\.part|mp4)$")

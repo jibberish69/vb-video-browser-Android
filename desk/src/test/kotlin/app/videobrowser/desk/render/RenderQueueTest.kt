@@ -511,6 +511,83 @@ class RenderQueueTest {
         assertEquals(listOf(hex, hex, hex), imports())
     }
 
+    /** What the phone says when asked how an import goes; null: an older VB Player, which doesn't know the question. */
+    @Volatile private var goes: String? = null
+    private fun asked() = phone.calls.filter { it.path == "/v1/jobs/import/status" }
+    private fun answering() = phone.extra.add(0) { c -> if (c.path == "/v1/jobs/import/status") goes?.let { StubPhone.Reply.json(200, it) } ?: StubPhone.Reply.error(404, "not_found") else null }
+
+    @Test fun `what the phone couldn't take in is said, and sent again without being made again`() {
+        answering()
+        val q = queue(own = false)
+        val r = saved(q, "Trip")
+        assertNull(q.toPhone(r.id))
+        val hex = imports().single()
+        assertEquals("a public one is named", "Trip.mp4", J.parse(phone.calls.last { it.path == "/v1/jobs/import" }.text)!!.str("name"))
+        q.askPhone()
+        assertEquals("not while it was heard of just now", 0, asked().size)
+        clock += RenderQueue.ASK_MS
+        q.askPhone() // an older VB Player
+        goes = """{"state":"fetching"}"""; q.askPhone()
+        assertEquals(RenderQueue.State.SENDING, q.rows.value.single().state)
+        val made = rec.argv.size
+        for ((said, shown) in listOf(
+            """{"state":"failed","reason":"room"}""" to "free space", """{"state":"failed","reason":"gone"}""" to "VB Desk", """{"state":"failed","reason":"unreachable"}""" to "connection",
+            """{"state":"failed","reason":"bad"}""" to "read", """{"state":"failed","reason":"QQnew"}""" to "couldn't save", """{"state":"unknown"}""" to "closed",
+        )) {
+            goes = said
+            q.askPhone()
+            val x = q.rows.value.single()
+            assertEquals(RenderQueue.State.FAILED, x.state)
+            assertTrue(x.message, shown in x.message && "QQ" !in x.message)
+            assertEquals("the saved video is still shown", r.file, x.file)
+            q.again(x.id)
+            waitFor("sent again") { q.rows.value.single().state == RenderQueue.State.SENDING }
+            assertEquals("", q.rows.value.single().message)
+            clock += RenderQueue.ASK_MS
+        }
+        assertEquals("the same id each time", List(7) { hex }, imports())
+        assertEquals("nothing is made again", made, rec.argv.size)
+        // The phone refuses: the row says so and can still be tried.
+        goes = """{"state":"failed","reason":"room"}"""; q.askPhone()
+        val no: (StubPhone.Call) -> StubPhone.Reply? = { c -> if (c.path == "/v1/jobs/import") StubPhone.Reply.error(503, "busy") else null }
+        phone.extra.add(0, no)
+        q.again(r.id)
+        waitFor("said") { "take it again" in q.rows.value.single().message }
+        assertEquals(RenderQueue.State.FAILED, q.rows.value.single().state)
+        phone.extra.remove(no)
+        q.again(r.id)
+        waitFor("sent") { q.rows.value.single().state == RenderQueue.State.SENDING }
+        // It has it, and its word that the copy may go got lost.
+        clock += RenderQueue.ASK_MS
+        goes = """{"state":"done"}"""; q.askPhone()
+        assertEquals(RenderQueue.State.SENT, q.rows.value.single().state)
+        assertNull(q.locate(hex))
+        assertTrue(Files.exists(r.file!!))
+    }
+
+    @Test fun `a private one is asked about inside only, in the background, with no name`() {
+        answering()
+        val q = queue()
+        open()
+        onMain { q.startPrivate(ask("QQname")) }
+        val rows = onMain { q.privateRenders()!!.rows }
+        waitFor("made ${rows.value}") { row(rows.value).state == RenderQueue.State.DONE }
+        assertNull(onMain { row(rows.value).id }.let { q.toPhone(it) })
+        clock += RenderQueue.ASK_MS
+        goes = """{"state":"failed","reason":"bad"}"""; q.askPhone()
+        assertEquals(RenderQueue.State.FAILED, row(rows.value).state)
+        assertEquals("1", asked().single().req.header("X-VB-Bg"))
+        for (c in phone.calls.filter { it.path.startsWith("/v1/jobs/import") }) { assertEquals(setOf("fileId", "store", "area"), J.parse(c.text)!!.keys); assertEquals("private", J.parse(c.text)!!.str("area")) }
+        val n = ids.size
+        q.again(row(rows.value).id)
+        waitFor("again") { row(rows.value).state == RenderQueue.State.SENDING }
+        assertEquals("no new key", n, ids.size)
+        onMain { area.dropClient(client, "lock") }
+        clock += RenderQueue.ASK_MS
+        q.askPhone()
+        assertEquals("locked: nothing is asked", 1, asked().size)
+    }
+
     @Test fun `sealed copies kept here are listed in an area that holds a video, and never under the decoy PIN`() {
         val x = "ab".repeat(16)
         Files.write(store.resolve("render/kept").also(Files::createDirectories).resolve("$x.vbv"), ByteArray(2_000_000))

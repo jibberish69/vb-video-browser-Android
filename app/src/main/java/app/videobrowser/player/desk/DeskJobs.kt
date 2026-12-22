@@ -235,8 +235,9 @@ class DeskJobs(private val env: Env, private val events: DeskEvents) : DeskPerDe
             when (val s = Exports.startJob(env.context, asked.target, options.toExport(), open)) {
                 is Exports.Started.Refused -> ({ call.error(422, "op_failed") })
                 is Exports.Started.Already -> {
-                    // Asked for twice (an answer that never arrived): the same one.
-                    val e = mine(device.id).firstOrNull { it.job === s.job && s.job.options == options.toExport() && it.private == private }
+                    // Asked for twice (an answer that never arrived): the same one. Changed since: the older
+                    // version is never given out as the new one.
+                    val e = mine(device.id).firstOrNull { s.same && it.job === s.job && s.job.options == options.toExport() && it.private == private }
                     if (e != null) ({ made(call, e.id) }) else ({ call.error(409, "conflict") })
                 }
                 is Exports.Started.Queued -> {

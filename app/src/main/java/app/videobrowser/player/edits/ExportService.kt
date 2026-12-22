@@ -362,7 +362,7 @@ class ExportService : Service() {
         if (Exports.current === job) Exports.current = null
         Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif, original = job.original, made = job.made, source = job.source)
         Exports.changed()
-        post(NOTE_DONE, doneNote(job, video, error, gif))
+        done(job, video, error, gif)
         startNext()
     }
 
@@ -377,7 +377,7 @@ class ExportService : Service() {
         if (Exports.current === job) Exports.current = null
         Exports.last = Exports.Done(job.editId, job.name, job.private, null, error)
         Exports.changed()
-        post(NOTE_DONE, doneNote(job, null, error))
+        done(job, null, error)
         startNext()
     }
 
@@ -453,11 +453,13 @@ class ExportService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val p = job?.progress ?: -1
+        val secret = job?.private == true && job.openThere == null
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_cut)
             .setContentTitle(
                 when {
-                    job == null -> "Saving edits as videos"
+                    // 🖥 From a PC's private area: nothing on the phone says so, whichever PIN it is under.
+                    job == null || job.openThere != null -> "Saving edits as videos"
                     job.private -> "Saving a private video"
                     else -> "Saving “${job.name}” as a video"
                 },
@@ -466,10 +468,15 @@ class ExportService : Service() {
             .setProgress(100, p.coerceAtLeast(0), p < 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(if (job?.private == true) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
-            .setContentIntent(pending(openList(job?.private == true), 2))
+            .setVisibility(if (secret) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(pending(openList(secret), 2))
             .apply { if (job != null) addAction(0, "Cancel", cancel) }
             .build()
+    }
+
+    /** How it went, unless a PC's private area asked for it: that PC is told, and the phone says nothing. */
+    private fun done(job: Exports.Job, video: VideoRef?, error: String?, gif: Boolean = false) {
+        if (job.openThere == null) post(NOTE_DONE, doneNote(job, video, error, gif))
     }
 
     private fun doneNote(job: Exports.Job, video: VideoRef?, error: String?, gif: Boolean = false): Notification {

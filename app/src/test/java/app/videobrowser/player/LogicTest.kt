@@ -1369,4 +1369,19 @@ class LogicTest {
         // Two videos keep their own split.
         assertEquals(TM.layout(2, 1080, 2340, 0.5f, 0, false), TM.layoutPaired(listOf(tall, tall), 1080, 2340, 0.5f, 0, false))
     }
+
+    @Test fun aLongNameIsCutBetweenCharactersToWhatADiskTakes() {
+        val hands = "\uD83D\uDC69\u200D\uD83D\uDE80"
+        for (n in listOf("\u65c5".repeat(100), "\uD83C\uDFD6".repeat(100), hands.repeat(40), "\u00e9".repeat(300), "x" + "\uD83C\uDFD6".repeat(100))) {
+            for (f in listOf(ExportPlan.fileName(n), app.videobrowser.player.edits.VideoFiles.safeName("$n.mp4", null))) {
+                // Room is left for Android's ".pending-1234567890-" in front and " (2)" behind.
+                assertTrue(f, f.toByteArray().size + 25 <= 255 && f.length > 40)
+                assertEquals("no half character", f, String(f.toByteArray()))
+                assertTrue(f, f.endsWith(".mp4") && !f.removeSuffix(".mp4").endsWith("\u200d"))
+            }
+        }
+        assertEquals("\u65c5\u884c \uD83C\uDFD6.mp4", ExportPlan.fileName("\u65c5\u884c \uD83C\uDFD6"))
+        assertEquals("y".repeat(100) + ".mp4", ExportPlan.fileName("y".repeat(150)))
+        assertEquals("half a character is left out", "ab.mp4", ExportPlan.fileName("a\uD83Cb"))
+    }
 }

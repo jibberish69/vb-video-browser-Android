@@ -1,10 +1,9 @@
 package app.videobrowser.player.desk
 
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 
 /**
  * 🎞 An MP4 that came from the PC, looked over before it joins the library (docs/ROADMAP-5.md §9.3).
@@ -16,6 +15,10 @@ import java.nio.ByteBuffer
  * of one big `mdat` that covers everything between. No picture or sound byte is read or moved, and
  * no second copy of a private video is ever made.
  *
+ * What the file says is never trusted with memory: its index is read where it is, and what is kept
+ * of it is bounded for all tracks together ([MAX_SAMPLES], [MAX_INDEX], [MAX_BOXES]) and by the
+ * file's own size. Ten hours of video at 60 frames a second, or six at 120, both with sound, fit.
+ *
  * Plain Java, tested on the computer against ffmpeg's own files.
  */
 object Mp4Index {
@@ -23,144 +26,207 @@ object Mp4Index {
     class Info(val durationMs: Long, val width: Int, val height: Int)
 
     /**
-     * Checks [f] and, when it's fragmented, gives it one index. Null: not a whole MP4 with a picture
-     * (cut short, or with samples outside the file). A whole one that can't be given an index for
-     * some reason stays as it came. Only for a file nobody else has open.
+     * Checks [f] and, when it's fragmented, gives it one index. Null: it is not a whole MP4 with a
+     * picture, or not one this can look through; it is then as it came. The only whole files that
+     * stay without an index are the ones [Unindexed] names. Throws an [java.io.IOException] when it
+     * can't be read or written (no room, say). Only for a file nobody else has open.
      */
-    fun finish(f: File): Info? = RandomAccessFile(f, "rw").use { r ->
-        val before = runCatching { read(r) }.getOrNull() ?: return null
+    fun finish(f: File): Info? = try {
+        RandomAccessFile(f, "rw").use(::finish)
+    } catch (e: java.io.IOException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    } catch (_: OutOfMemoryError) {
+        null
+    }
+
+    private fun finish(r: RandomAccessFile): Info {
+        val before = read(r)
         if (!before.fragmented) return before.info()
-        val made = runCatching { index(r, before) }.getOrNull() ?: return before.info()
+        // Every sample is looked at here: anything wrong with one, and the file is refused.
+        val samples = samples(r, before)
         val end = r.length()
         try {
-            r.seek(end); r.write(made); r.fd.sync()
+            Out(r, end).run { movie(before, samples); flush() }
+            r.fd.sync()
             r.seek(before.moov.start)
             r.write(ByteBuffer.allocate(16).putInt(1).putInt(MDAT).putLong(end - before.moov.start).array())
             r.fd.sync()
-            runCatching { read(r) }.getOrNull()?.takeIf { !it.fragmented }?.let { return it.info() }
-        } catch (_: java.io.IOException) {
-            // Full, most likely: put back below.
+            val after = read(r)
+            need(!after.fragmented, "still in pieces")
+            return after.info()
+        } catch (e: Throwable) {
+            // As it was: the old header, and nothing after the old end.
+            r.seek(before.moov.start); r.write(before.head)
+            r.setLength(end); r.fd.sync()
+            if (e is Unindexed) return before.info(samples)
+            throw e
         }
-        // As it was: the old header, and nothing after the old end.
-        r.seek(before.moov.start); r.write(before.head)
-        r.setLength(end); r.fd.sync()
-        before.info()
     }
+
+    /* ---------- the limits ---------- */
+
+    /** Samples of all tracks together. */
+    internal const val MAX_SAMPLES = 4_000_000
+    /** Bytes of index read, the first one's and the fragments' together. */
+    private const val MAX_INDEX = 128L shl 20
+    /** One fragment's index (a few seconds of video). */
+    private const val MAX_FRAGMENT = 16L shl 20
+    /** Boxes looked at, at every depth. */
+    private const val MAX_BOXES = 2_000_000
+    /** Boxes directly inside one other: they are held as a list. */
+    private const val MAX_INSIDE = 20_000
+    private const val MAX_TRACKS = 64
+
+    /** What may still be looked at of one file. */
+    private class Left { var boxes = MAX_BOXES; var index = MAX_INDEX; var samples = MAX_SAMPLES; var media = 0L }
 
     /* ---------- reading ---------- */
 
-    private const val MDAT = 0x6d646174
-    /** An index over this is not one of a video a phone could play. */
-    private const val MAX_MOOV = 256L shl 20
+    private fun type(s: String) = (s[0].code shl 24) or (s[1].code shl 16) or (s[2].code shl 8) or s[3].code
+    private val MDAT = type("mdat"); private val MOOV = type("moov"); private val MOOF = type("moof")
+    private val VIDE = type("vide"); private val SOUN = type("soun")
 
-    private class Box(val type: String, val start: Long, val body: Long, val end: Long)
+    private class Box(val type: Int, val start: Long, val body: Long, val end: Long)
 
-    private class Track(val id: Int, val kind: String, val timescale: Long, val duration: Long, val width: Int, val height: Int)
+    private class Track(val box: Box, val id: Int, val kind: Int, val timescale: Long, val duration: Long, val width: Int, val height: Int)
 
-    private class Read(val top: List<Box>, val moov: Box, val bytes: ByteArray, val head: ByteArray, val fragmented: Boolean, val tracks: List<Track>, val movieMs: Long) {
-        fun info(): Info = tracks.first { it.kind == "vide" }.let { v ->
-            Info(if (v.duration > 0 && v.timescale > 0) maxOf(v.duration * 1000 / v.timescale, movieMs) else movieMs, v.width, v.height)
+    /** [b]: the `moov` where it is in the file; its first 16 bytes are [head]. */
+    private class Read(val moov: Box, val b: ByteBuffer, val inside: List<Box>, val head: ByteArray, val moofs: Longs, val fragmented: Boolean, val tracks: List<Track>, val movieMs: Long, val left: Left) {
+        fun info(samples: Map<Int, Samples>? = null): Info = tracks.first { it.kind == VIDE }.let { v ->
+            val units = samples?.get(v.id)?.next ?: v.duration
+            Info(if (units > 0 && v.timescale > 0) maxOf(ms(units, v.timescale), movieMs) else movieMs, v.width, v.height)
         }
     }
 
     private class Bad(why: String) : Exception(why, null, false, false)
-    private fun need(ok: Boolean, why: String) { if (!ok) throw Bad(why) }
 
-    /** The boxes of the whole file: each inside it, the last ending exactly at its end. */
-    private fun topBoxes(r: RandomAccessFile): List<Box> {
-        val len = r.length()
-        val out = ArrayList<Box>()
+    /** Why a whole file, every sample of which was found, has no place for one index: it plays from its start, as it came. */
+    internal enum class Why { STARTS_TOO_LATE, TOO_LONG_FOR_ITS_HEADER }
+    private class Unindexed(why: Why) : Exception(why.name, null, false, false)
+
+    private fun need(ok: Boolean, why: String) { if (!ok) throw Bad(why) }
+    private fun ms(units: Long, scale: Long) = units / scale * 1000 + units % scale * 1000 / scale
+
+    /** The headers of a file, a page at a time. */
+    private class Pages(val r: RandomAccessFile, val length: Long) {
+        private val page = ByteArray(4096)
+        private val b = ByteBuffer.wrap(page)
+        private var from = 0L
+        private var have = 0
+        /** Where in the buffer the [n] bytes at [at] are. */
+        fun at(at: Long, n: Int): Int {
+            need(length - at >= n, "cut short")
+            if (at < from || at + n > from + have) {
+                have = minOf(page.size.toLong(), length - at).toInt()
+                from = at
+                r.seek(at); r.readFully(page, 0, have)
+            }
+            return (at - from).toInt()
+        }
+        fun int(i: Int) = b.getInt(i)
+        fun long(i: Int) = b.getLong(i)
+    }
+
+    private fun read(r: RandomAccessFile): Read {
+        val left = Left()
+        val length = r.length()
+        var moov: Box? = null
+        var media = false
+        val moofs = Longs()
+        // The boxes of the whole file: each inside it, the last ending exactly at its end.
+        val pages = Pages(r, length)
         var at = 0L
-        while (at < len) {
-            need(len - at >= 8, "cut short")
-            r.seek(at)
-            val size32 = r.readInt().toLong() and 0xFFFFFFFFL
-            val type = ByteArray(4).also { r.readFully(it) }.toString(Charsets.ISO_8859_1)
-            val (size, head) = when (size32) { 1L -> { need(len - at >= 16, "cut short"); r.readLong() to 16 }; 0L -> (len - at) to 8; else -> size32 to 8 }
-            need(size >= head && size <= len - at, "cut short")
-            out += Box(type, at, at + head, at + size)
+        while (at < length) {
+            need(--left.boxes >= 0, "too many boxes")
+            val h = pages.at(at, 8)
+            val size32 = pages.int(h).toLong() and 0xFFFFFFFFL
+            val type = pages.int(h + 4)
+            val head = if (size32 == 1L) 16 else 8
+            val size = when (size32) { 1L -> pages.long(pages.at(at, 16) + 8); 0L -> length - at; else -> size32 }
+            need(size >= head && size <= length - at, "cut short")
+            when (type) {
+                MOOV -> { need(moov == null, "two indexes"); moov = Box(type, at, at + head, at + size) }
+                MOOF -> { moofs.add(at); moofs.add(at + head); moofs.add(at + size) }
+                MDAT -> media = true
+            }
             at += size
         }
-        return out
+        val m = moov ?: throw Bad("no moov")
+        val n = m.end - m.start
+        left.index -= n
+        need(n >= 16 && left.index >= 0, "an index too big")
+        val b = r.channel.map(FileChannel.MapMode.READ_ONLY, m.start, n)
+        val inside = boxes(b, (m.body - m.start).toInt(), n.toInt(), left)
+        val fragmented = inside.any { it.type == type("mvex") } && moofs.n > 0
+        val mvhd = inside.one("mvhd")
+        val v = mvhd.body.toInt()
+        val (scale, movie) = if (version(b, mvhd) == 1) u32(b, v + 20) to b.getLong(v + 24) else u32(b, v + 12) to u32(b, v + 16)
+        val traks = inside.filter { it.type == type("trak") }
+        need(traks.size <= MAX_TRACKS, "too many tracks")
+        val tracks = traks.map { track(b, it, fragmented, length, left) }
+        need(tracks.any { it.kind == VIDE }, "no picture")
+        need(fragmented || media, "no pictures")
+        return Read(m, b, inside, ByteArray(16) { b.get(it) }, moofs, fragmented, tracks, if (scale > 0 && movie in 0 until (1L shl 50)) ms(movie, scale) else 0, left)
     }
 
     /** The boxes inside [b] from [from] to [to]. */
-    private fun boxes(b: ByteBuffer, from: Int, to: Int): List<Box> {
+    private fun boxes(b: ByteBuffer, from: Int, to: Int, left: Left): List<Box> {
         val out = ArrayList<Box>()
         var at = from
         while (at < to) {
             // Some writers end a container with four zero bytes.
             if (to - at < 8) break
-            val size = b.getInt(at).toLong() and 0xFFFFFFFFL
-            val type = String(ByteArray(4) { b.get(at + 4 + it) }, Charsets.ISO_8859_1)
+            need(--left.boxes >= 0 && out.size < MAX_INSIDE, "too many boxes")
+            val size = u32(b, at)
             val (n, head) = if (size == 1L) { need(to - at >= 16, "bad box"); b.getLong(at + 8) to 16 } else (if (size == 0L) (to - at).toLong() else size) to 8
             need(n >= head && n <= to - at, "bad box")
-            out += Box(type, at.toLong(), (at + head).toLong(), at + n)
+            out += Box(b.getInt(at + 4), at.toLong(), (at + head).toLong(), at + n)
             at += n.toInt()
         }
         return out
     }
-    private fun boxes(b: ByteBuffer, box: Box) = boxes(b, box.body.toInt(), box.end.toInt())
-    private fun List<Box>.one(type: String): Box = firstOrNull { it.type == type } ?: throw Bad("no $type")
+    private fun boxes(b: ByteBuffer, box: Box, left: Left) = boxes(b, box.body.toInt(), box.end.toInt(), left)
+    private fun List<Box>.maybe(name: String): Box? = type(name).let { t -> firstOrNull { it.type == t } }
+    private fun List<Box>.one(name: String): Box = maybe(name) ?: throw Bad("no $name")
     private fun version(b: ByteBuffer, box: Box) = b.get(box.body.toInt()).toInt() and 0xFF
     private fun u32(b: ByteBuffer, at: Int) = b.getInt(at).toLong() and 0xFFFFFFFFL
 
-    private fun load(r: RandomAccessFile, box: Box): ByteArray {
-        val n = box.end - box.start
-        need(n in 8..MAX_MOOV, "an index too big")
-        return ByteArray(n.toInt()).also { r.seek(box.start); r.readFully(it) }
-    }
-
-    private fun read(r: RandomAccessFile): Read {
-        val top = topBoxes(r)
-        val moov = top.singleOrNull { it.type == "moov" } ?: throw Bad("no moov")
-        need(moov.end - moov.start >= 16, "no index")
-        val bytes = load(r, moov)
-        val b = ByteBuffer.wrap(bytes)
-        val inside = boxes(b, (moov.body - moov.start).toInt(), bytes.size)
-        val fragmented = inside.any { it.type == "mvex" } && top.any { it.type == "moof" }
-        val mvhd = inside.one("mvhd")
-        val at = mvhd.body.toInt()
-        val (movieScale, movieLength) = if (version(b, mvhd) == 1) u32(b, at + 20) to b.getLong(at + 24) else u32(b, at + 12) to u32(b, at + 16)
-        val tracks = inside.filter { it.type == "trak" }.map { track(b, it, if (fragmented) null else r.length()) }
-        need(tracks.any { it.kind == "vide" }, "no picture")
-        need(fragmented || top.any { it.type == "mdat" }, "no pictures")
-        val head = bytes.copyOf(16)
-        return Read(top, moov, bytes, head, fragmented, tracks, if (movieScale > 0 && movieLength in 0 until (1L shl 50)) movieLength * 1000 / movieScale else 0)
-    }
-
-    /** One track; [fileLength] given: its samples must all lie inside the file (and there must be some). */
-    private fun track(b: ByteBuffer, trak: Box, fileLength: Long?): Track {
-        val kids = boxes(b, trak)
+    /** One track of a file [length] bytes long: not [fragmented], its samples must all lie inside it (and there must be some). */
+    private fun track(b: ByteBuffer, trak: Box, fragmented: Boolean, length: Long, left: Left): Track {
+        val kids = boxes(b, trak, left)
         val tkhd = kids.one("tkhd")
         val t = tkhd.body.toInt()
         val id = b.getInt(t + if (version(b, tkhd) == 1) 20 else 12)
         val dims = tkhd.end.toInt() - 8
+        need(dims - 36 >= t, "bad track")
         var w = b.getInt(dims) ushr 16; var h = b.getInt(dims + 4) ushr 16
         // The matrix turns the picture on its side.
         if (b.getInt(dims - 36) == 0 && b.getInt(dims - 32) != 0) { val x = w; w = h; h = x }
-        val mdia = boxes(b, kids.one("mdia"))
+        val mdia = boxes(b, kids.one("mdia"), left)
         val mdhd = mdia.one("mdhd")
         val m = mdhd.body.toInt()
         val (scale, duration) = if (version(b, mdhd) == 1) u32(b, m + 20) to b.getLong(m + 24) else u32(b, m + 12) to u32(b, m + 16)
-        val hdlr = mdia.one("hdlr").body.toInt()
-        val kind = String(ByteArray(4) { b.get(hdlr + 8 + it) }, Charsets.ISO_8859_1)
-        val stbl = boxes(b, boxes(b, mdia.one("minf")).one("stbl"))
+        val kind = b.getInt(mdia.one("hdlr").body.toInt() + 8)
+        val stbl = boxes(b, boxes(b, mdia.one("minf"), left).one("stbl"), left)
         stbl.one("stsd")
-        if (fileLength != null && (kind == "vide" || kind == "soun")) inside(b, stbl, fileLength, kind == "vide")
-        return Track(id, kind, scale, if (duration in 1 until (1L shl 50) && duration != 0xFFFFFFFFL) duration else 0, w, h)
+        // Pictures both here and in fragments: VB Desk never writes such a file, and one index would lose some.
+        if (fragmented) need(stbl.maybe("stsz")?.let { b.getInt(it.body.toInt() + 8) } ?: 0 == 0, "two kinds in one")
+        else if (kind == VIDE || kind == SOUN) inside(b, stbl, length, kind == VIDE)
+        return Track(trak, id, kind, scale, if (duration in 1 until (1L shl 50) && duration != 0xFFFFFFFFL) duration else 0, w, h)
     }
 
     /** Every sample of a track is inside a file [length] bytes long. */
     private fun inside(b: ByteBuffer, stbl: List<Box>, length: Long, some: Boolean) {
-        val stsz = stbl.one("stsz").body.toInt()
+        val sizes = stbl.one("stsz"); val stsz = sizes.body.toInt()
         val fixed = u32(b, stsz + 4); val count = b.getInt(stsz + 8)
         need(count >= 0 && (count > 0 || !some), "no samples")
         val stsc = stbl.one("stsc"); val runs = b.getInt(stsc.body.toInt() + 4)
-        val wide = stbl.any { it.type == "co64" }
+        val wide = stbl.maybe("co64") != null
         val stco = stbl.one(if (wide) "co64" else "stco"); val chunks = b.getInt(stco.body.toInt() + 4)
-        need(runs >= 0 && chunks >= 0 && runs * 12L <= stsc.end - stsc.body - 8 && chunks.toLong() * (if (wide) 8 else 4) <= stco.end - stco.body - 8, "bad table")
-        need(fixed != 0L || count * 4L <= stbl.one("stsz").let { it.end - it.body } - 12, "bad table")
+        need(runs >= 0 && chunks in 0 until Int.MAX_VALUE && runs * 12L <= stsc.end - stsc.body - 8 && chunks.toLong() * (if (wide) 8 else 4) <= stco.end - stco.body - 8, "bad table")
+        need(fixed != 0L || count * 4L <= sizes.end - sizes.body - 12, "bad table")
         var sample = 0L
         for (i in 0 until runs) {
             val at = stsc.body.toInt() + 8 + i * 12
@@ -169,154 +235,232 @@ object Mp4Index {
             need(first >= 1 && until >= first && until <= chunks + 1 && per > 0, "bad table")
             for (c in first until until) {
                 val o = stco.body.toInt() + 8 + (c - 1) * if (wide) 8 else 4
-                var pos = if (wide) b.getLong(o) else u32(b, o)
-                need(pos >= 0 && sample + per <= count, "bad table")
-                pos += if (fixed != 0L) fixed * per else { var n = 0L; for (s in 0 until per) n += u32(b, stsz + 12 + (sample.toInt() + s) * 4); n }
-                need(pos <= length, "cut short")
+                val pos = if (wide) b.getLong(o) else u32(b, o)
+                need(pos in 0..length && sample + per <= count, "bad table")
+                val n = if (fixed != 0L) fixed * per else { var n = 0L; for (s in 0 until per) n += u32(b, stsz + 12 + (sample.toInt() + s) * 4); n }
+                need(n <= length - pos, "cut short")
                 sample += per
             }
         }
         need(sample == count.toLong(), "bad table")
     }
 
-    /* ---------- one index for a fragmented file ---------- */
+    /* ---------- the samples of a fragmented file ---------- */
 
-    private class Ints { var a = IntArray(1024); var n = 0; fun add(v: Int) { if (n == a.size) a = a.copyOf(n * 2); a[n++] = v } }
-    private class Longs { var a = LongArray(256); var n = 0; fun add(v: Long) { if (n == a.size) a = a.copyOf(n * 2); a[n++] = v } }
+    /** A long list of numbers, never copied while it grows. */
+    private class Ints {
+        private val blocks = ArrayList<IntArray>(); var n = 0; private set
+        fun add(v: Int) { if (n % BLOCK == 0) blocks.add(IntArray(BLOCK)); blocks[n / BLOCK][n % BLOCK] = v; n++ }
+        operator fun get(i: Int) = blocks[i / BLOCK][i % BLOCK]
+        operator fun set(i: Int, v: Int) { blocks[i / BLOCK][i % BLOCK] = v }
+    }
+    private class Longs {
+        private val high = Ints(); private val low = Ints(); val n get() = low.n
+        fun add(v: Long) { high.add((v ushr 32).toInt()); low.add(v.toInt()) }
+        operator fun get(i: Int) = (high[i].toLong() shl 32) or (low[i].toLong() and 0xFFFFFFFFL)
+    }
+    private const val BLOCK = 2048
 
     /** What the fragments say of one track, put end to end. */
     private class Samples(val description: Int, val duration: Long, val size: Long, val flags: Int) {
-        val sizes = Ints(); val durations = Ints(); val shifts = Ints(); val sync = Ints()
+        val durations = Ints()
+        /** Each one's size, with [ALONE] when it can be shown without another. */
+        private val sizes = Ints()
+        val n get() = sizes.n
+        /** Offsets from its time: none are kept while every one is 0. */
+        private val shifts = Ints()
+        /** Samples that need another one. */
+        var leaning = 0; private set
         /** One chunk per run: where it is, how many samples, which description. */
         val chunks = Longs(); val per = Ints(); val described = Ints()
         /** When its first sample starts, and where the next one would. */
         var first = -1L; var next = 0L
         /** Samples with an offset before their time (version 1 tables). */
-        var negative = false
-    }
+        var negative = false; private set
 
-    private fun index(r: RandomAccessFile, f: Read): ByteArray {
-        val moov = ByteBuffer.wrap(f.bytes)
-        val inside = boxes(moov, (f.moov.body - f.moov.start).toInt(), f.bytes.size)
+        fun add(duration: Int, size: Int, alone: Boolean, shift: Int) {
+            if (shift != 0) { while (shifts.n < n) shifts.add(0); shifts.add(shift); if (shift < 0) negative = true } else if (shifts.n > 0) shifts.add(0)
+            durations.add(duration); sizes.add(if (alone) size or ALONE else size)
+            if (!alone) leaning++
+            next += duration
+        }
+        fun size(i: Int) = sizes[i] and ALONE.inv()
+        fun alone(i: Int) = sizes[i] < 0
+        fun shift(i: Int) = if (shifts.n == 0) 0 else shifts[i]
+        val shifted get() = shifts.n > 0
+    }
+    private const val ALONE = Int.MIN_VALUE
+
+    private fun samples(r: RandomAccessFile, f: Read): Map<Int, Samples> {
+        need(f.tracks.distinctBy { it.id }.size == f.tracks.size, "two tracks with one name")
         val tracks = HashMap<Int, Samples>()
-        for (x in boxes(moov, inside.one("mvex")).filter { it.type == "trex" }) {
+        for (x in boxes(f.b, f.inside.one("mvex"), f.left).filter { it.type == type("trex") }) {
             val a = x.body.toInt() + 4
-            tracks[moov.getInt(a)] = Samples(moov.getInt(a + 4), u32(moov, a + 8), u32(moov, a + 12), moov.getInt(a + 16))
+            tracks[f.b.getInt(a)] = Samples(f.b.getInt(a + 4), u32(f.b, a + 8), u32(f.b, a + 12), f.b.getInt(a + 16))
+            need(tracks.size <= MAX_TRACKS, "too many tracks")
         }
         val length = r.length()
-        for (m in f.top.filter { it.type == "moof" }) {
-            val b = ByteBuffer.wrap(load(r, m))
-            boxes(b, (m.body - m.start).toInt(), b.capacity()).filter { it.type == "traf" }.forEachIndexed { i, traf -> fragment(b, traf, m.start, i == 0, tracks, length) }
+        var bytes = ByteArray(0)
+        for (i in 0 until f.moofs.n step 3) {
+            val start = f.moofs[i]
+            val n = f.moofs[i + 2] - start
+            f.left.index -= n
+            need(n <= MAX_FRAGMENT && f.left.index >= 0, "an index too big")
+            if (bytes.size < n) bytes = ByteArray(maxOf(n.toInt(), minOf(bytes.size * 2, MAX_FRAGMENT.toInt())))
+            r.seek(start); r.readFully(bytes, 0, n.toInt())
+            val b = ByteBuffer.wrap(bytes, 0, n.toInt())
+            boxes(b, (f.moofs[i + 1] - start).toInt(), n.toInt(), f.left).filter { it.type == type("traf") }.forEachIndexed { k, traf -> fragment(b, traf, start, k == 0, tracks, length, f.left) }
         }
-        return moovWith(moov, inside, tracks)
+        for (t in f.tracks) need((tracks[t.id] ?: throw Bad("a track with no defaults")).n > 0 || t.kind != VIDE, "no pictures")
+        return tracks
     }
 
-    private fun fragment(b: ByteBuffer, traf: Box, moof: Long, firstTrack: Boolean, tracks: Map<Int, Samples>, length: Long) {
-        val kids = boxes(b, traf)
+    private fun fragment(b: ByteBuffer, traf: Box, moof: Long, firstTrack: Boolean, tracks: Map<Int, Samples>, length: Long, left: Left) {
+        val kids = boxes(b, traf, left)
         val h = kids.one("tfhd").body.toInt()
         val flags = b.getInt(h) and 0xFFFFFF
         val t = tracks[b.getInt(h + 4)] ?: throw Bad("an unknown track")
         var at = h + 8
         val base = if (flags and 0x1 != 0) b.getLong(at).also { at += 8 } else { need(flags and 0x20000 != 0 || firstTrack, "no start"); moof }
+        need(base in 0..length, "cut short")
         val described = if (flags and 0x2 != 0) b.getInt(at).also { at += 4 } else t.description
         val duration = if (flags and 0x8 != 0) u32(b, at).also { at += 4 } else t.duration
         val size = if (flags and 0x10 != 0) u32(b, at).also { at += 4 } else t.size
         val usual = if (flags and 0x20 != 0) b.getInt(at).also { at += 4 } else t.flags
-        kids.firstOrNull { it.type == "tfdt" }?.let { d ->
+        kids.maybe("tfdt")?.let { d ->
             val a = d.body.toInt()
             val start = if (version(b, d) == 1) b.getLong(a + 4) else u32(b, a + 4)
-            need(start >= 0, "bad time")
+            need(start in 0 until (1L shl 50), "bad time")
             if (t.first < 0) { t.first = start; t.next = start }
             else if (start != t.next) {
+                need(t.n > 0, "times out of order")
                 // The last sample before it lasts until this one: a gap, or a length guessed a little off.
-                val last = t.durations.a[t.durations.n - 1] + (start - t.next)
+                val last = t.durations[t.n - 1] + (start - t.next)
                 need(last in 0..Int.MAX_VALUE, "times out of order")
-                t.durations.a[t.durations.n - 1] = last.toInt()
+                t.durations[t.n - 1] = last.toInt()
                 t.next = start
             }
         }
         if (t.first < 0) t.first = 0
         var pos = -1L
-        for (run in kids.filter { it.type == "trun" }) {
+        for (run in kids) {
+            if (run.type != type("trun")) continue
             var a = run.body.toInt()
             val rf = b.getInt(a) and 0xFFFFFF
             val signed = version(b, run) == 1
             val count = b.getInt(a + 4)
             a += 8
             if (rf and 0x1 != 0) { pos = base + b.getInt(a); a += 4 }
-            need(pos >= 0 && count >= 0, "no start")
+            need(pos in 0..length && count >= 0, "no start")
             val first = if (rf and 0x4 != 0) b.getInt(a).also { a += 4 } else null
             val each = (if (rf and 0x100 != 0) 4 else 0) + (if (rf and 0x200 != 0) 4 else 0) + (if (rf and 0x400 != 0) 4 else 0) + (if (rf and 0x800 != 0) 4 else 0)
             need(count.toLong() * each <= run.end - a, "bad table")
             if (count == 0) continue
-            need(t.sizes.n.toLong() + count < 50_000_000, "too long")
+            // A run that names no sizes says how many in four bytes: never more than the file has bytes for.
+            need(rf and 0x200 != 0 || (size > 0 && count <= (length - pos) / size), "cut short")
+            left.samples -= count
+            need(left.samples >= 0, "too long")
             t.chunks.add(pos); t.per.add(count); t.described.add(described)
+            val was = pos
             for (i in 0 until count) {
                 val d = if (rf and 0x100 != 0) u32(b, a).also { a += 4 } else duration
                 val n = if (rf and 0x200 != 0) u32(b, a).also { a += 4 } else size
                 val fl = if (rf and 0x400 != 0) b.getInt(a).also { a += 4 } else if (i == 0 && first != null) first else usual
                 val shift = if (rf and 0x800 != 0) b.getInt(a).also { a += 4 } else 0
                 need(d <= Int.MAX_VALUE && n <= Int.MAX_VALUE && (signed || shift >= 0), "bad sample")
-                t.durations.add(d.toInt()); t.sizes.add(n.toInt()); t.shifts.add(shift)
-                if (shift < 0) t.negative = true
-                if (fl and 0x10000 == 0) t.sync.add(t.sizes.n)
-                t.next += d; pos += n
+                t.add(d.toInt(), n.toInt(), fl and 0x10000 == 0, shift)
+                pos += n
             }
             need(pos <= length, "cut short")
+            // No byte is two samples': together they are never more than the file.
+            left.media += pos - was
+            need(left.media <= length, "samples twice")
         }
     }
 
-    private class Out {
-        val bytes = ByteArrayOutputStream()
-        val o = DataOutputStream(bytes)
-        fun box(type: String, body: Out.() -> Unit) {
-            val inner = Out().apply(body)
-            o.writeInt(inner.bytes.size() + 8); o.write(type.toByteArray(Charsets.ISO_8859_1)); inner.bytes.writeTo(o)
+    /* ---------- one index for it ---------- */
+
+    /** Boxes written from [start] on, a box's size put in once it is known; nothing is held but one buffer. */
+    private class Out(private val r: RandomAccessFile, start: Long) {
+        private val buf = ByteBuffer.allocate(64 * 1024)
+        private var from = start
+        val at get() = from + buf.position()
+        private fun room(n: Int) { if (buf.remaining() < n) flush() }
+        fun int(v: Int) { room(4); buf.putInt(v) }
+        fun long(v: Long) { room(8); buf.putLong(v) }
+        fun flush() { r.seek(from); r.write(buf.array(), 0, buf.position()); from += buf.position(); buf.clear() }
+        fun patch(where: Long, v: ByteArray) { flush(); r.seek(where); r.write(v) }
+        fun patch(where: Long, v: Int) = patch(where, ByteBuffer.allocate(4).putInt(v).array())
+        inline fun box(name: String, body: Out.() -> Unit) {
+            val start = at
+            int(0); int(type(name))
+            body()
+            need(at - start <= Int.MAX_VALUE, "an index too big")
+            patch(start, (at - start).toInt())
         }
-        fun raw(b: ByteBuffer, box: Box) = o.write(b.array(), box.start.toInt(), (box.end - box.start).toInt())
+        fun raw(b: ByteBuffer, box: Box) {
+            var i = box.start.toInt()
+            while (i < box.end) { room(1); val n = minOf(buf.remaining(), box.end.toInt() - i); for (k in 0 until n) buf.put(b.get(i + k)); i += n }
+        }
         /** A whole box with its duration, at [v0] (32 bits) or [v1] (64) into its body, set to [length]. */
         fun timed(b: ByteBuffer, box: Box, v0: Int, v1: Int, length: Long) {
-            val copy = ByteBuffer.wrap(b.array().copyOfRange(box.start.toInt(), box.end.toInt()))
-            val body = (box.body - box.start).toInt()
-            if (version(b, box) == 1) copy.putLong(body + v1, length)
-            else { need(length < 0xFFFFFFFFL, "too long"); copy.putInt(body + v0, length.toInt()) }
-            o.write(copy.array())
+            val wide = version(b, box) == 1
+            val into = box.body - box.start + if (wide) v1 else v0
+            need(into + (if (wide) 8 else 4) <= box.end - box.start, "bad box")
+            if (!wide && length >= 0xFFFFFFFFL) throw Unindexed(Why.TOO_LONG_FOR_ITS_HEADER)
+            val start = at
+            raw(b, box)
+            patch(start + into, if (wide) ByteBuffer.allocate(8).putLong(length).array() else ByteBuffer.allocate(4).putInt(length.toInt()).array())
         }
-        fun table(type: String, count: Int, flags: Int = 0, rows: DataOutputStream.() -> Unit) = box(type) { o.writeInt(flags); o.writeInt(count); o.rows() }
+        /** A table whose [rows] say how many they are. */
+        inline fun table(name: String, flags: Int = 0, rows: Out.() -> Int) = box(name) {
+            int(flags)
+            val count = at
+            int(0)
+            patch(count, rows())
+        }
+        /** The first [n] values [of] gives, as (how many in a row, which). */
+        inline fun runs(n: Int, of: (Int) -> Int): Int {
+            var rows = 0; var many = 0; var value = 0
+            for (i in 0 until n) {
+                val v = of(i)
+                if (many > 0 && v == value) { many++; continue }
+                if (many > 0) { int(many); int(value); rows++ }
+                many = 1; value = v
+            }
+            if (many > 0) { int(many); int(value); rows++ }
+            return rows
+        }
     }
 
-    private fun moovWith(b: ByteBuffer, inside: List<Box>, tracks: Map<Int, Samples>): ByteArray {
-        val mvhd = inside.one("mvhd")
-        val movieScale = u32(b, mvhd.body.toInt() + if (version(b, mvhd) == 1) 20 else 12)
-        need(movieScale > 0, "no clock")
-        fun movie(s: Samples, scale: Long) = if (scale > 0) (s.next * movieScale + scale - 1) / scale else 0L
-        val scales = inside.filter { it.type == "trak" }.associateWith { track(b, it, null) }
-        val longest = scales.values.maxOf { t -> tracks[t.id]?.let { movie(it, t.timescale) } ?: 0L }
-        val out = Out()
-        out.box("moov") {
-            for (x in inside) when (x.type) {
-                "mvex" -> {}
-                "mvhd" -> timed(b, x, 16, 24, longest)
-                "trak" -> {
-                    val t = scales.getValue(x)
-                    val s = tracks[t.id] ?: throw Bad("a track with no defaults")
-                    need(s.sizes.n > 0 || t.kind != "vide", "no pictures")
-                    box("trak") { trak(b, x, s, movie(s, t.timescale)) }
-                }
+    private fun Out.movie(f: Read, samples: Map<Int, Samples>) {
+        val b = f.b
+        val mvhd = f.inside.one("mvhd")
+        val scale = u32(b, mvhd.body.toInt() + if (version(b, mvhd) == 1) 20 else 12)
+        need(scale > 0, "no clock")
+        fun length(t: Track) = samples.getValue(t.id).let { s -> if (t.timescale > 0) s.next / t.timescale * scale + (s.next % t.timescale * scale + t.timescale - 1) / t.timescale else 0L }
+        box("moov") {
+            for (x in f.inside) when (x.type) {
+                type("mvex") -> {}
+                type("mvhd") -> timed(b, x, 16, 24, f.tracks.maxOf(::length))
+                type("trak") -> f.tracks.first { it.box === x }.let { t -> box("trak") { trak(f, x, samples.getValue(t.id), length(t)) } }
                 else -> raw(b, x)
             }
         }
-        return out.bytes.toByteArray()
     }
 
-    private fun Out.trak(b: ByteBuffer, trak: Box, s: Samples, movieLength: Long) {
-        for (x in boxes(b, trak)) when (x.type) {
-            "tkhd" -> timed(b, x, 20, 28, movieLength)
-            "mdia" -> box("mdia") {
-                for (y in boxes(b, x)) when (y.type) {
-                    "mdhd" -> timed(b, y, 16, 24, s.next)
-                    "minf" -> box("minf") {
-                        for (z in boxes(b, y)) if (z.type != "stbl") raw(b, z) else box("stbl") { stbl(b, z, s) }
+    private fun Out.trak(f: Read, trak: Box, s: Samples, movieLength: Long) {
+        val b = f.b
+        for (x in boxes(b, trak, f.left)) when (x.type) {
+            type("tkhd") -> timed(b, x, 20, 28, movieLength)
+            type("mdia") -> box("mdia") {
+                for (y in boxes(b, x, f.left)) when (y.type) {
+                    type("mdhd") -> timed(b, y, 16, 24, s.next)
+                    type("minf") -> box("minf") {
+                        for (z in boxes(b, y, f.left)) if (z.type != type("stbl")) raw(b, z) else box("stbl") {
+                            for (o in boxes(b, z, f.left)) if (o.type !in OWN) raw(b, o)
+                            tables(s)
+                        }
                     }
                     else -> raw(b, y)
                 }
@@ -325,31 +469,22 @@ object Mp4Index {
         }
     }
 
-    private val OWN = setOf("stts", "ctts", "stss", "stsc", "stsz", "stz2", "stco", "co64")
+    private val OWN = setOf("stts", "ctts", "stss", "stsc", "stsz", "stz2", "stco", "co64").mapTo(HashSet(), ::type)
 
-    private fun Out.stbl(b: ByteBuffer, old: Box, s: Samples) {
-        for (x in boxes(b, old)) if (x.type !in OWN) raw(b, x)
-        val n = s.sizes.n
-        runs(s.durations.a, n).let { (count, value) -> table("stts", count.n) { for (i in 0 until count.n) { writeInt(count.a[i]); writeInt(value.a[i]) } } }
+    private fun Out.tables(s: Samples) {
+        val n = s.n
+        table("stts") { runs(n) { s.durations[it] } }
         // A track that starts late (the sound's lead-in): its samples are shown that much later, as before.
-        need(s.first <= Int.MAX_VALUE / 2, "starts too late")
+        if (s.first > Int.MAX_VALUE / 2) throw Unindexed(Why.STARTS_TOO_LATE)
         val late = maxOf(s.first, 0).toInt()
-        if (late > 0 || (0 until n).any { s.shifts.a[it] != 0 }) {
-            val shown = IntArray(n) { s.shifts.a[it] + late }
-            runs(shown, n).let { (count, value) -> table("ctts", count.n, if (s.negative) 1 shl 24 else 0) { for (i in 0 until count.n) { writeInt(count.a[i]); writeInt(value.a[i]) } } }
+        if (late > 0 || s.shifted) table("ctts", if (s.negative) 1 shl 24 else 0) { runs(n) { Math.addExact(s.shift(it), late) } }
+        if (s.leaning > 0) table("stss") { for (i in 0 until n) if (s.alone(i)) int(i + 1); n - s.leaning }
+        table("stsc") {
+            var rows = 0
+            for (i in 0 until s.chunks.n) if (i == 0 || s.per[i] != s.per[i - 1] || s.described[i] != s.described[i - 1]) { int(i + 1); int(s.per[i]); int(s.described[i]); rows++ }
+            rows
         }
-        if (s.sync.n < n) table("stss", s.sync.n) { for (i in 0 until s.sync.n) writeInt(s.sync.a[i]) }
-        val first = Ints(); val per = Ints(); val described = Ints()
-        for (i in 0 until s.chunks.n) if (i == 0 || s.per.a[i] != s.per.a[i - 1] || s.described.a[i] != s.described.a[i - 1]) { first.add(i + 1); per.add(s.per.a[i]); described.add(s.described.a[i]) }
-        table("stsc", first.n) { for (i in 0 until first.n) { writeInt(first.a[i]); writeInt(per.a[i]); writeInt(described.a[i]) } }
-        box("stsz") { o.writeInt(0); o.writeInt(0); o.writeInt(n); for (i in 0 until n) o.writeInt(s.sizes.a[i]) }
-        table("co64", s.chunks.n) { for (i in 0 until s.chunks.n) writeLong(s.chunks.a[i]) }
-    }
-
-    /** [a]'s first [n] values as (how many in a row, which). */
-    private fun runs(a: IntArray, n: Int): Pair<Ints, Ints> {
-        val count = Ints(); val value = Ints()
-        for (i in 0 until n) if (i > 0 && a[i] == a[i - 1]) count.a[count.n - 1]++ else { count.add(1); value.add(a[i]) }
-        return count to value
+        box("stsz") { int(0); int(0); int(n); for (i in 0 until n) int(s.size(i)) }
+        table("co64") { for (i in 0 until s.chunks.n) long(s.chunks[i]); s.chunks.n }
     }
 }

@@ -22,6 +22,7 @@ import app.videobrowser.player.desk.DeskSnapshot
 import app.videobrowser.player.desk.DeskUpload
 import app.videobrowser.player.desk.EndReason
 import app.videobrowser.player.desk.RenderIds
+import app.videobrowser.player.desk.PastNames
 import app.videobrowser.player.desk.RendersCheck
 import app.videobrowser.player.edits.Exports
 import app.videobrowser.player.net.HttpCore
@@ -100,6 +101,11 @@ class JobsRig(dir: File, val videos: MutableList<VideoRef> = ArrayList()) {
     val jobs = DeskJobs(env, events)
     val fileKey = DeskFileKey({ ctx }, ids, { clock })
     val import = DeskImport({ ctx }, events, upload, ids, takeMs = 3_000)
+    val pastFile = File(dir, "past-${System.nanoTime()}.bin")
+    /** Read anew from its file by [reopenPast], as after VB Player was closed. */
+    var past: PastNames
+    private fun newPast() = PastNames(pastFile, back, sureMs = 50) { pairing.devices() }.also { it.start() }
+    fun reopenPast() { past.idle(); past.stop(); past = newPast() }
     val server: DeskServer
     private val pool = Executors.newCachedThreadPool()
 
@@ -108,14 +114,15 @@ class JobsRig(dir: File, val videos: MutableList<VideoRef> = ArrayList()) {
         Store.resetForTest(); Store.init(ctx)
         VaultKey.wrap = back; DecoyKey.wrap = backDecoy
         pairing = DeskPairing(File(dir, "devices-${System.nanoTime()}.bin"), back)
+        past = newPast()
         server = DeskServer(phone, pairing, Library(), mono = mono, scopes = scopes,
-            routes = listOf(events, upload, import, fileKey, RendersCheck()) + jobs.all)
+            routes = listOf(events, upload, import, fileKey, RendersCheck { past }) + jobs.all)
         server.peerCheck = { _, _ -> true }
         server.start(InetAddress.getByName("127.0.0.1"), 0)
     }
 
     fun stop() {
-        server.stop(); pool.shutdownNow()
+        past.stop(); server.stop(); pool.shutdownNow()
         VaultKey.wrap = VaultKey.Keystore; DecoyKey.wrap = DecoyKey.Keystore; DecoyKey.resetForTest()
         ctx.getSharedPreferences("pcvault", 0).edit().clear().commit()
         ctx.getSharedPreferences("desk_imports", 0).edit().clear().commit()

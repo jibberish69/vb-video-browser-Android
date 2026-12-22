@@ -715,8 +715,33 @@ object ExportPlan {
     /** A file name from the edit's name: without characters file systems reject, ending in .mp4. */
     fun fileName(name: String): String {
         val clean = name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), " ").replace(Regex("\\s+"), " ").trim().trimStart('.')
-        val base = clean.take(100).ifBlank { "Edit" }
+        val base = fit(clean, 100, 220).ifBlank { "Edit" }
         return "$base.mp4"
+    }
+
+    /**
+     * [name] cut to at most [chars] characters and [bytes] bytes, as disks count a file name (at most
+     * 255 bytes, three or four for one character of Chinese, Japanese or emoji): between characters,
+     * never inside one. Leave room for the extension, " (2)" and the like, and Android's own mark on a
+     * file being written.
+     */
+    fun fit(name: String, chars: Int, bytes: Int): String {
+        var i = 0
+        var used = 0
+        val out = StringBuilder()
+        while (i < name.length) {
+            val c = name.codePointAt(i)
+            val n = Character.charCount(c)
+            i += n
+            // Half of a character stands for nothing, and no disk takes it.
+            if (c in 0xD800..0xDFFF) continue
+            used += if (c < 0x80) 1 else if (c < 0x800) 2 else if (c < 0x10000) 3 else 4
+            if (out.length + n > chars || used > bytes) break
+            out.appendCodePoint(c)
+        }
+        // Left over from an emoji made of several: a joiner with nothing after it.
+        while (out.endsWith("\u200d")) out.setLength(out.length - 1)
+        return out.toString()
     }
 
     /**

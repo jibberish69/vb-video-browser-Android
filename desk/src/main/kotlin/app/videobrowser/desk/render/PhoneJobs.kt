@@ -55,6 +55,7 @@ class PhoneJobs(private val client: () -> PhoneClient?) {
         return when (a.status) {
             200, 201 -> null
             404 -> "The phone doesn't have it any more"
+            409 -> "The phone is already saving it another way, or as it was before. Try again when that's done."
             429, 503 -> "The phone is busy. Try again in a moment."
             else -> "The phone couldn't start it"
         }

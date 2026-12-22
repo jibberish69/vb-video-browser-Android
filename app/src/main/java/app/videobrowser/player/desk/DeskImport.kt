@@ -2,10 +2,6 @@ package app.videobrowser.player.desk
 
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
-import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.edits.VideoFiles
@@ -13,6 +9,7 @@ import app.videobrowser.player.pcvault.VaultCrypto
 import app.videobrowser.player.pcvault.VaultKey
 import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.transfer.core.TransferMath
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -38,8 +35,13 @@ import java.util.concurrent.Executors
  * It answers `204` at once and works on its own thread, one at a time. A file is fetched into
  * VB Player's own storage under a name nothing lists, checked whole, and only then moved into place
  * under a name nothing has: an interruption leaves nothing behind, and asking again never makes a
- * second one. Once it is in place, `store.delete` tells the PC that its copy may go. Nothing about a
- * private one is written down or logged.
+ * second one. Once it is on the phone's disk, and what the phone knows of it is saved too,
+ * `store.delete` tells the PC that its copy may go. Nothing about a private one is written down or
+ * logged.
+ *
+ * `POST /v1/jobs/import/status` with the same body says how it goes: `{"state":"fetching"}`, `done`,
+ * `failed` with a `reason` (see [Why]; the same words for a real file and a decoy's), or `unknown`
+ * when VB Player was closed since. Whoever may not import an id may not ask about it either.
  */
 class DeskImport(
     private val context: () -> Context,
@@ -52,7 +54,7 @@ class DeskImport(
     override val feature = "jobs"
     override val bodyCap = DeskCall.SMALL_BODY
     override val storeOnly = false
-    override fun matches(method: String, path: String) = method == "POST" && path == PATH
+    override fun matches(method: String, path: String) = method == "POST" && (path == PATH || path == STATUS)
 
     private class Task(val device: DeskPairing.Device, val fileId: String, val name: String?, val scopes: DeskScopes, val state: ScopeState, val epoch: Long) {
         val private get() = state != ScopeState.NONE
@@ -64,11 +66,25 @@ class DeskImport(
     }
 
     private class Stopped : IOException("stopped")
-    private class Failed(why: String) : IOException(why)
+    private class Failed(val why: Why) : IOException(why.word)
+
+    /** Why a file didn't come in, for the PC that made it: nothing of what is in it, and nothing of the phone. */
+    internal enum class Why(val word: String) {
+        /** The PC says it has no such file. */ GONE("gone"),
+        /** The PC didn't send it, however often it was asked. */ UNREACHABLE("unreachable"),
+        /** The phone has too little free space. */ ROOM("room"),
+        /** What came isn't the whole video it should be. */ BAD("bad"),
+        /** Anything else; it may work another time. */ FAILED("failed"),
+    }
+
+    /** A private one in its place, not known to be on the disk with what the phone knows of it. */
+    private class Placed(val file: File, val size: Long)
 
     /** Under its own lock: what is under way or waiting, and what is in place already. */
     private val active = LinkedHashMap<String, Task>()
     private val finished = LinkedHashSet<String>()
+    private val failed = LinkedHashMap<String, Why>()
+    private val placed = java.util.concurrent.ConcurrentHashMap<String, Placed>()
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-desk-import").apply { isDaemon = true } }
     private val watched = Collections.newSetFromMap(WeakHashMap<DeskScopes, Boolean>())
     private var cleaned = false
@@ -104,6 +120,7 @@ class DeskImport(
             if (scope == null || !good || !ids.live(call.scopes, device, scope.epoch, id!!)) return unknown()
             call.scopes.touch(device.fp, DeskScopes.background(call.header(DeskScopes.BG_HEADER)))
         } else if (!good) return call.error(400, "bad_request")
+        if (call.path == STATUS) return status(call, device.id + "|" + id!!, id, private)
         val name = (o["name"] as? String)?.takeIf { !private && it.isNotBlank() }
         val t = Task(device, id!!, name, call.scopes, scope?.state ?: ScopeState.NONE, scope?.epoch ?: 0L)
         val done = synchronized(active) {
@@ -113,6 +130,7 @@ class DeskImport(
                 if (t.key !in active) {
                     if (active.values.count { it.device.id == device.id } >= MAX_WAITING) return call.error(503, "busy", listOf("Retry-After" to "30"))
                     active[t.key] = t
+                    failed.remove(t.key)
                     worker.execute { run(t) }
                 }
                 false
@@ -123,6 +141,13 @@ class DeskImport(
         return call.send(204)
     }
 
+    private fun status(call: DeskCall, key: String, id: String, private: Boolean): Boolean {
+        var why: Why? = null
+        val state = synchronized(active) { why = failed[key]; if (key in active) "fetching" else if (key in finished) "done" else if (why != null) "failed" else null }
+            ?: if (!private && isNoted(context(), id)) "done" else "unknown"
+        return call.json(200, JSONObject().put("state", state).apply { if (state == "failed") put("reason", why!!.word) })
+    }
+
     private fun tellDone(t: Task) {
         events.post(t.device, "store.delete", JSONObject().put("fileId", t.fileId).put("store", STORE), DeskEvents.Kind.SEALED, sticky = true, key = "delete:$STORE:${t.fileId}")
     }
@@ -130,20 +155,28 @@ class DeskImport(
     /* ---------- one import, on the worker ---------- */
 
     private fun run(t: Task) {
-        val ok = try {
+        var ok = false
+        var why: Why? = Why.FAILED
+        try {
             if (!cleaned) { discardInterrupted(context()); cleaned = true }
             if (!t.going()) throw Stopped()
             if (t.private) sealed(t) else public(t)
-            true
-        } catch (_: Exception) {
-            // Nothing is in place. The PC still has it, and may ask again.
-            false
+            ok = true
+        } catch (_: Stopped) {
+            why = null
+        } catch (e: Failed) {
+            why = e.why
+        } catch (_: Throwable) {
+            // Whatever a file does to the one that reads it (no memory, say) ends that import alone.
+            // Nothing is said to be here: the PC still has it, and may ask again.
+        } finally {
+            synchronized(active) {
+                active.remove(t.key)
+                if (ok) { finished += t.key; while (finished.size > REMEMBERED) finished.remove(finished.first()) }
+                else why?.let { failed[t.key] = it; while (failed.size > REMEMBERED) failed.remove(failed.keys.first()) }
+            }
         }
-        synchronized(active) {
-            active.remove(t.key)
-            if (ok) { finished += t.key; while (finished.size > REMEMBERED) finished.remove(finished.first()) }
-        }
-        if (ok) tellDone(t)
+        if (ok) runCatching { tellDone(t) }
     }
 
     /** The whole file on the PC, fetched as it's read; a piece that didn't come whole goes on from where it stopped. */
@@ -174,7 +207,7 @@ class DeskImport(
         private fun failed() {
             t.fetch?.giveUp(); t.fetch = null; body = null
             if (!t.going()) throw Stopped()
-            if (++failures >= TRIES) throw Failed("the PC can't be reached")
+            if (++failures >= TRIES) throw Failed(Why.UNREACHABLE)
         }
 
         private fun next(): InputStream? {
@@ -184,12 +217,12 @@ class DeskImport(
                 if (t.private) DeskEvents.Kind.SEALED else DeskEvents.Kind.PUBLIC) ?: run { failed(); return null }
             t.fetch = f
             val s = if (t.going()) f.take(takeMs) else null
-            if (f.failure == "missing") throw Failed("not on the PC any more")
+            if (f.failure == "missing") throw Failed(Why.GONE)
             if (s == null) { failed(); return null }
             if (total < 0) {
-                if (f.total <= 0 || !room(f.total)) throw Failed("no room")
+                if (f.total <= 0 || !room(f.total)) throw Failed(if (f.total <= 0) Why.BAD else Why.ROOM)
                 total = f.total
-            } else if (f.total != total) throw Failed("it changed on the PC")
+            } else if (f.total != total) throw Failed(Why.BAD)
             body = s; left = f.length
             return s
         }
@@ -207,11 +240,12 @@ class DeskImport(
 
     private fun public(t: Task) {
         val ctx = context()
-        val book = ctx.getSharedPreferences(BOOK, 0)
-        book.getString(t.fileId, null)?.let { said ->
-            // In place before VB Player was closed, or closed just as it was being put there: looked for, never made twice.
-            val p = runCatching { JSONObject(said) }.getOrNull() ?: return@let
-            if (p.optBoolean("done") || isThere(ctx, p.optString("name"), p.optLong("size"), p.optLong("at"))) { note(ctx, t.fileId, null); return }
+        if (isNoted(ctx, t.fileId)) return
+        noted(ctx, t.fileId)?.let { p ->
+            // Put in place before (VB Player was closed just then, or it couldn't be made sure of): never made twice.
+            val at = made(p).firstOrNull { VideoFiles.look(ctx, it, p.optLong("size")) == VideoFiles.Left.WHOLE }
+            if (at != null) { VideoFiles.settle(ctx, if (at.startsWith("content:")) at else Uri.fromFile(File(at)).toString(), p.optLong("size")); note(ctx, t.fileId, null); return }
+            made(p).forEach { VideoFiles.discard(ctx, it) }
         }
         val part = staged(ctx)
         try {
@@ -222,48 +256,41 @@ class DeskImport(
                     while (true) { val n = src.read(b); if (n < 0) break; out.write(b, 0, n); want.update(b, 0, n) }
                     out.fd.sync()
                 }
-                if (part.length() != src.total) throw Failed("not whole")
+                if (part.length() != src.total) throw Failed(Why.BAD)
             }
-            if (!sha(part).contentEquals(want.digest())) throw Failed("not written whole")
-            val info = Mp4Index.finish(part) ?: throw Failed("not a whole video")
+            if (!sha(part).contentEquals(want.digest())) throw Failed(Why.FAILED)
+            val info = Mp4Index.finish(part) ?: throw Failed(Why.BAD)
             val name = VideoFiles.safeName(t.name ?: ("VB Desk " + java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.US).format(java.util.Date())), "video/mp4").substringBeforeLast('.') + ".mp4"
             if (!t.going()) throw Stopped()
-            note(ctx, t.fileId, JSONObject().put("name", name).put("size", part.length()).put("at", System.currentTimeMillis()))
-            // Whatever goes wrong here, the note stays: asked for again, the file is looked for first.
-            VideoFiles.publish(ctx, part, name, info.durationMs, info.width, info.height, cancelled = { t.stopped })
+            // Every address it is given is written down first. Whatever goes wrong here, that stays:
+            // asked for again, the video is looked for there before anything is fetched.
+            val size = part.length()
+            val made = JSONArray()
+            val ref = VideoFiles.publish(ctx, part, name, info.durationMs, info.width, info.height, cancelled = { t.stopped }) { at ->
+                note(ctx, t.fileId, JSONObject().put("size", size).put("at", System.currentTimeMillis()).put("made", made.put(at)))
+            }
+            VideoFiles.settle(ctx, ref.uri, size)
             note(ctx, t.fileId, null)
         } finally { part.delete() }
     }
 
-    /** Written before a public file is put in place ([publishing]) and after (null: it's there). Public ids and names only. */
+    /** Written before a public file is put in place ([publishing]) and after (null: it's there). Public ids and places only. Throws when it isn't kept. */
     private fun note(ctx: Context, id: String, publishing: JSONObject?) {
         val sp = ctx.getSharedPreferences(BOOK, 0)
         val now = System.currentTimeMillis()
         val e = sp.edit().putString(id, (publishing ?: JSONObject().put("done", true).put("at", now)).toString())
-        sp.all.mapNotNull { (k, v) -> runCatching { k to JSONObject(v as String).optLong("at") }.getOrNull() }.sortedByDescending { it.second }.drop(REMEMBERED).forEach { e.remove(it.first) }
-        e.commit()
+        // Only what is done is ever let go of: a half made file is still to be taken away.
+        sp.all.mapNotNull { (k, v) -> runCatching { JSONObject(v as String) }.getOrNull()?.takeIf { it.optBoolean("done") }?.let { k to it.optLong("at") } }
+            .sortedByDescending { it.second }.drop(REMEMBERED).forEach { e.remove(it.first) }
+        if (!e.commit()) throw Failed(Why.FAILED)
     }
-
-    /** Is a video VB Player put in its folder since [since], called [name] (or "name (1)") and [size] bytes long, there? */
-    private fun isThere(ctx: Context, name: String, size: Long, since: Long): Boolean = runCatching {
-        val stem = name.substringBeforeLast('.')
-        fun mine(n: String) = n == name || (n.startsWith("$stem (") && n.endsWith(").mp4"))
-        if (Build.VERSION.SDK_INT >= 29) {
-            ctx.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media.DISPLAY_NAME),
-                "${MediaStore.Video.Media.SIZE}=? AND ${MediaStore.Video.Media.DATE_ADDED}>=? AND ${MediaStore.Video.Media.RELATIVE_PATH}=?",
-                arrayOf("$size", "${since / 1000 - 5}", Environment.DIRECTORY_MOVIES + "/" + VideoFiles.FOLDER + "/"), null)
-                ?.use { c -> generateSequence { if (c.moveToNext()) c.getString(0) else null }.any(::mine) } == true
-        } else @Suppress("DEPRECATION") {
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), VideoFiles.FOLDER)
-                .listFiles { f -> f.length() == size && mine(f.name) }?.isNotEmpty() == true
-        }
-    }.getOrDefault(false)
 
     /** A sealed one: into the private area, or (the decoy's) nowhere, by the same steps. */
     private fun sealed(t: Task) {
         val ctx = context()
         val real = t.state == ScopeState.REAL
-        val key = if (real) VaultKey.get(ctx) ?: throw Failed("no key") else DecoyKey.get(ctx)
+        placed[t.key]?.let { secure(it); placed.remove(t.key); return }
+        val key = if (real) VaultKey.get(ctx) ?: throw Failed(Why.FAILED) else DecoyKey.get(ctx)
         // The decoy's is staged and looked over too: whatever is wrong with a file goes wrong the same way.
         val part = staged(ctx)
         try {
@@ -275,40 +302,58 @@ class DeskImport(
                     override fun write(b: ByteArray, off: Int, len: Int) { if (!t.going()) throw Stopped(); file.write(b, off, len); size += len }
                 }
                 // Every chunk is checked by its key, and the last is known to be the last: a cut or changed file never gets past this.
-                val r = try { VaultCrypto.open(key, src, counted).also { file.fd?.sync() } } finally { file.close() }
-                if (VaultCrypto.hex(r.fileId) != t.fileId || VaultCrypto.sealedSize(size, r.meta.size) != src.total) throw Failed("another file")
+                val r = try { opening { VaultCrypto.open(key, src, counted, maxChunkBytes = VaultCrypto.CHUNK).also { file.fd.sync() } } } finally { file.close() }
+                if (VaultCrypto.hex(r.fileId) != t.fileId || VaultCrypto.sealedSize(size, r.meta.size) != src.total) throw Failed(Why.BAD)
                 r
             }
-            val meta = JSONObject(String(opened.meta, Charsets.UTF_8))
-            if (size <= 0 || meta.getLong("size") != size) throw Failed("not whole")
-            val info = Mp4Index.finish(part) ?: throw Failed("not a whole video")
+            // A PC keeps a fixed place for the description. It is read strictly, and never deeper than it can be.
+            val meta = opened.meta.takeIf { it.size <= VaultCrypto.RESERVED_META }?.let { DeskJson.read(it.inputStream()) } ?: throw Failed(Why.BAD)
+            if (size <= 0 || (meta["size"] as? DeskJson.Num)?.text != size.toString()) throw Failed(Why.BAD)
+            val info = Mp4Index.finish(part) ?: throw Failed(Why.BAD)
             if (!real) return
             keep(ctx, t, part, meta, info)
         } finally { key.fill(0); part.delete() }
     }
 
-    private fun keep(ctx: Context, t: Task, part: File, meta: JSONObject, info: Mp4Index.Info) {
+    /** A file that can't be opened is a bad one; what stops the reading or the writing says so itself. */
+    private inline fun <T> opening(f: () -> T): T = try { f() } catch (_: VaultCrypto.Damaged) { throw Failed(Why.BAD) } catch (_: VaultCrypto.UnsupportedChunkSize) { throw Failed(Why.BAD) }
+
+    private fun keep(ctx: Context, t: Task, part: File, meta: Map<String, Any?>, info: Mp4Index.Info) {
         val dir = VideoFiles.fromAppsDir(ctx).apply { mkdirs() }
-        val shown = VideoFiles.safeName(meta.optString("name"), "video/mp4")
+        val shown = VideoFiles.safeName(meta["name"] as? String, "video/mp4")
         val file = synchronized(VideoFiles) {
             if (!t.going()) throw Stopped()
             // Every writer of this folder holds this lock while it picks a name.
             File(dir, ExportPlan.unique(shown) { File(dir, it).exists() }).also { Files.move(part.toPath(), it.toPath(), StandardCopyOption.ATOMIC_MOVE) }
         }
-        fun either(a: Int, name: String) = if (a > 0) a else meta.optInt(name).coerceAtLeast(0)
+        fun number(name: String) = (meta[name] as? DeskJson.Num)?.text?.toLongOrNull()?.coerceAtLeast(0) ?: 0
+        fun either(a: Int, name: String) = if (a > 0) a else number(name).coerceAtMost(100_000).toInt()
         val ref = VideoRef(uri = Uri.fromFile(file).toString(), name = file.name, size = file.length(),
-            durationMs = info.durationMs.takeIf { it > 0 } ?: meta.optLong("durationMs").coerceAtLeast(0),
+            durationMs = info.durationMs.takeIf { it > 0 } ?: number("durationMs"),
             width = either(info.width, "width"), height = either(info.height, "height"), folder = "Saved from other apps", modified = file.lastModified())
-        val kept = runCatching {
-            DeskMain.run {
+        var kept: Boolean? = null
+        try {
+            // (Null: the phone's screen is too busy to answer. The video waits for it.)
+            while (kept == null) kept = DeskMain.run {
                 // The private area was locked there meanwhile: as if it had never come.
                 val still = t.going() && t.scopes.isReal(t.device.fp, t.epoch)
                 if (still) Store.setPrivate(listOf(ref), true)
                 still
             }
-        }.getOrNull()
-        if (kept != true) { file.delete(); throw Stopped() }
-        runCatching { Store.flush() }
+        } finally { if (kept != true) file.delete() }
+        if (kept != true) throw Stopped()
+        val p = Placed(file, ref.size)
+        // From here on the video stays, whatever happens: asked for again, it's only made sure of.
+        placed[t.key] = p
+        secure(p)
+        placed.remove(t.key)
+    }
+
+    /** The video, its name and the phone's record of it are on the disk. Throws while they can't be said to be. */
+    private fun secure(p: Placed) {
+        // Moved or deleted by the owner since: the record says the rest.
+        if (p.file.exists()) VideoFiles.settle(p.file, p.size)
+        if (!Store.saveNow()) throw Failed(Why.FAILED)
     }
 
     /** For tests: everything asked for so far is over. */
@@ -316,6 +361,7 @@ class DeskImport(
 
     companion object {
         const val PATH = "/v1/jobs/import"
+        const val STATUS = "/v1/jobs/import/status"
         private const val STORE = "render"
         private const val PREFIX = ".vb-import-"
         private const val BOOK = "desk_imports"
@@ -328,10 +374,20 @@ class DeskImport(
 
         internal fun stagingDir(context: Context) = File(context.noBackupFilesDir, "desk-import")
 
-        /** What an import left when VB Player was closed. Called before any import starts. */
+        /** What an import left when VB Player was closed: half-fetched files, and what was half put in Movies. Called before any import starts. */
         fun discardInterrupted(context: Context) {
             stagingDir(context).listFiles()?.filter { it.name.startsWith(PREFIX) }?.forEach { it.delete() }
+            for (id in context.getSharedPreferences(BOOK, 0).all.keys) noted(context, id)?.takeIf { !it.optBoolean("done") }?.let { p ->
+                made(p).forEach { runCatching { VideoFiles.discard(context, it) } }
+            }
         }
+
+        /** What was written down of the public import [id]. */
+        private fun noted(context: Context, id: String): JSONObject? =
+            runCatching { context.getSharedPreferences(BOOK, 0).getString(id, null)?.let(::JSONObject) }.getOrNull()
+        private fun isNoted(context: Context, id: String) = noted(context, id)?.optBoolean("done") == true
+        /** Where it was to be: exactly what [VideoFiles.publish] said it created. */
+        private fun made(p: JSONObject): List<String> = p.optJSONArray("made")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty()
 
         /** The phone's one, for the registry (docs/ROADMAP-5.md §1.1). */
         val shared: DeskImport by lazy { DeskImport({ DeskRoutes.appContext }, DeskEvents.shared, DeskUpload.shared, RenderIds.shared) }

@@ -384,8 +384,8 @@ object Exports {
     /** 🖥 What came of [startJob]. */
     sealed class Started {
         class Queued(val job: Job) : Started()
-        /** The same edit is being saved already. */
-        class Already(val job: Job) : Started()
+        /** The same edit is being saved already; not [same]: as it was before it was changed. */
+        class Already(val job: Job, val same: Boolean) : Started()
         /** It can't be saved as it is; [why] is for the phone's own screens only. */
         class Refused(val why: String) : Started()
     }
@@ -410,7 +410,7 @@ object Exports {
                     }
                     is Target.OfGrid -> error("not an edit")
                 }
-                job(e.id)?.let { return Started.Already(it) }
+                job(e.id)?.let { j -> return Started.Already(j, runCatching { sameContent(j, AcceptedRender.capture(Store.mendLengths(e))) }.getOrDefault(false)) }
                 if (e.parts.isEmpty()) return Started.Refused("Add a clip before exporting.")
                 if (options.gif && e.hasLayers) return Started.Refused("Choose MP4 to include titles, captions and music.")
                 val captured = runCatching { AcceptedRender.capture(Store.mendLengths(e)) }.getOrElse { return Started.Refused("Cannot queue this edit.") }
@@ -434,6 +434,20 @@ object Exports {
         changed()
         if (!paused && current == null) wake(context)
         return Started.Queued(job)
+    }
+
+    /**
+     * 🖥 Whether [j] makes what [now] would: the same videos, cuts, framing, captions, music and
+     * looks under the same name. A video's address and its listed length say nothing of that (a link
+     * to a PC is renewed, a length is learned), nor does when the edit was last saved.
+     */
+    private fun sameContent(j: Job, now: AcceptedRender): Boolean {
+        val was = j.render ?: return false
+        fun same(a: EditPart, b: EditPart) = a.video.key == b.video.key && a.copy(video = b.video) == b
+        fun rest(e: Edit) = e.copy(parts = emptyList(), created = 0, updated = 0)
+        return rest(was.edit) == rest(now.edit) && was.edit.parts.size == now.edit.parts.size &&
+            was.edit.parts.zip(now.edit.parts).all { (a, b) -> same(a, b) } &&
+            now.edit.parts.all { (was.looks[it.video.key] ?: app.videobrowser.player.data.Look()) == (now.looks[it.video.key] ?: app.videobrowser.player.data.Look()) }
     }
 
     /** More than any PC keeps a list of. */
