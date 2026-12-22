@@ -824,7 +824,7 @@ class LibraryPanel(
         shown = list
         // 🗂 In sections (not the watch lists, which are in the order watched, nor playlists, in theirs).
         val group = if (ownOrder) "none" else Prefs.libraryGroup
-        rows = LibraryMath.rows(list, group, System.currentTimeMillis(), oldestFirst = Prefs.sort == "oldest")
+        rows = LibraryMath.rows(list, group, System.currentTimeMillis(), oldestFirst = sortNow() == "oldest")
         paintShelves(byKey, readable)
         // 🔍 Recent searches too (watch history may have been cleared meanwhile, in Settings).
         paintRecents()
@@ -836,7 +836,22 @@ class LibraryPanel(
         paintSelection()
     }
 
-    private fun sorted(list: List<VideoRef>): List<VideoRef> = when (Prefs.sort) {
+    /** 📁 The folder showing's own order, if one was chosen in it. */
+    private fun folderSort(): String? = FolderSort.key(filter, privateMode)?.let { FolderSort.get(Prefs.folderSorts, it) }
+
+    /** The order in use: the folder's own, else the library's. */
+    private fun sortNow(): String = folderSort() ?: Prefs.sort
+
+    /** Sorts by [id]: in a folder, that folder only (null: as the library again); anywhere else, the library. */
+    private fun chooseSort(id: String?) {
+        val folder = FolderSort.key(filter, privateMode)
+        if (folder != null) Prefs.folderSorts = FolderSort.set(Prefs.folderSorts, folder, id)
+        else if (id != null) Prefs.sort = id
+        shuffleSeed = System.nanoTime()
+        refresh()
+    }
+
+    private fun sorted(list: List<VideoRef>): List<VideoRef> = when (sortNow()) {
         "oldest" -> list.sortedBy { it.modified }
         "name" -> list.sortedBy { it.name.lowercase() }
         "largest" -> list.sortedByDescending { it.size }
@@ -881,26 +896,28 @@ class LibraryPanel(
             .show()
     }
 
-    private fun showSort(anchor: View) {
+    internal fun showSort(anchor: View): PopupMenu {
         val opts = listOf(
             "newest" to "Newest first", "oldest" to "Oldest first", "name" to "Name", "largest" to "Largest", "smallest" to "Smallest",
             "longest" to "Longest", "shortest" to "Shortest", "views" to "Most viewed", "shuffle" to "Shuffle",
         )
         val groups = listOf("none" to "No sections", "date" to "🗂 Sections by date", "folder" to "🗂 Sections by folder")
         val views = listOf(false to "▦ Pictures", true to "☰ List")
-        PopupMenu(context, anchor).apply {
-            opts.forEachIndexed { i, (id, label) -> menu.add(1, i, i, (if (Prefs.sort == id) "✓ " else "") + label) }
+        val folder = if (FolderSort.key(filter, privateMode) != null) filter.substringAfter(':') else null
+        val sort = sortNow()
+        return PopupMenu(context, anchor).apply {
+            // 📁 In a folder the order is that folder's own: said at the top, with a way back.
+            if (folder != null) menu.add(1, 300, 0, "📁 Order for “$folder” only").isEnabled = false
+            opts.forEachIndexed { i, (id, label) -> menu.add(1, i, 1 + i, (if (sort == id) "✓ " else "") + label) }
+            if (folderSort() != null) menu.add(1, 301, 50, if (privateMode) "↩ Same as All private" else "↩ Same as All videos")
             groups.forEachIndexed { i, (id, label) -> menu.add(2, 100 + i, 100 + i, (if (Prefs.libraryGroup == id) "✓ " else "") + label) }
             views.forEachIndexed { i, (list, label) -> menu.add(3, 200 + i, 200 + i, (if (Prefs.libraryList == list) "✓ " else "") + label) }
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     in 200..299 -> setListView(views[item.itemId - 200].first)
                     in 100..199 -> { Prefs.libraryGroup = groups[item.itemId - 100].first; refresh() }
-                    else -> {
-                        Prefs.sort = opts[item.itemId].first
-                        shuffleSeed = System.nanoTime()
-                        refresh()
-                    }
+                    301 -> chooseSort(null)
+                    in opts.indices -> chooseSort(opts[item.itemId].first)
                 }
                 true
             }
