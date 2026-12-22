@@ -229,9 +229,8 @@ class DeskImport(
             val name = VideoFiles.safeName(t.name ?: ("VB Desk " + java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.US).format(java.util.Date())), "video/mp4").substringBeforeLast('.') + ".mp4"
             if (!t.going()) throw Stopped()
             note(ctx, t.fileId, JSONObject().put("name", name).put("size", part.length()).put("at", System.currentTimeMillis()))
-            try {
-                VideoFiles.publish(ctx, part, name, info.durationMs, info.width, info.height, cancelled = { t.stopped })
-            } catch (e: Exception) { forget(ctx, t.fileId); throw e }
+            // Whatever goes wrong here, the note stays: asked for again, the file is looked for first.
+            VideoFiles.publish(ctx, part, name, info.durationMs, info.width, info.height, cancelled = { t.stopped })
             note(ctx, t.fileId, null)
         } finally { part.delete() }
     }
@@ -244,7 +243,6 @@ class DeskImport(
         sp.all.mapNotNull { (k, v) -> runCatching { k to JSONObject(v as String).optLong("at") }.getOrNull() }.sortedByDescending { it.second }.drop(REMEMBERED).forEach { e.remove(it.first) }
         e.commit()
     }
-    private fun forget(ctx: Context, id: String) { ctx.getSharedPreferences(BOOK, 0).edit().remove(id).commit() }
 
     /** Is a video VB Player put in its folder since [since], called [name] (or "name (1)") and [size] bytes long, there? */
     private fun isThere(ctx: Context, name: String, size: Long, since: Long): Boolean = runCatching {
