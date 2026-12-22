@@ -346,11 +346,17 @@ class RemoteLinkTest {
         val home = home(p)
         p.stallMedia = false
         p.send("remote.play", play(a, listOf(item(pub, 0, 0), item(pub, 0, 0))))
-        opened(home)
+        val osd = opened(home).get().findViewById<android.widget.TextView>(R.id.osd)
         waitStateInTime(p, "decode") { it.getString("state") == "error" && it.getString("error") == "decode" && it.tile(0).getInt("item") == 0 }
         p.first = { r -> if (r.path.startsWith("/v1/media/")) FakePhone.Response(404, "{}") else null }
         p.send("remote.ctl", ctl(a, "next"))
         waitStateInTime(p, "gone from the phone") { it.getString("error") == "missing" && it.tile(0).getInt("item") == 1 }
+        assertTrue(osd.text.toString(), osd.text.startsWith("This video can't play here"))
+        p.first = null
+        p.stallMedia = true
+        p.send("remote.ctl", ctl(a, "prev"))
+        waitState(p, "playing again") { it.getString("state") == "playing" && it.tile(0).getInt("item") == 0 }
+        assertEquals("the error is gone from the screen", "holiday.mp4", osd.text.toString())
     }
 
     /* ---------- 📬 when it listens ---------- */

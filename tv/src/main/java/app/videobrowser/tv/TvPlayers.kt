@@ -129,6 +129,8 @@ class RemoteTile(
         if (error.isEmpty()) return
         error = ""
         player.prepare()
+        // Nothing else says so until the video is loaded.
+        changed()
     }
 
     fun state(): RemoteTileState {

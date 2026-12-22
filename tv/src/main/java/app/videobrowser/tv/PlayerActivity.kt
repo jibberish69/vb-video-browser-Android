@@ -85,11 +85,13 @@ class PlayerActivity : SecureActivity(), PrivateScreen, RemoteScreen {
         player = p
         p.setVideoSurfaceView(findViewById<SurfaceView>(R.id.surface))
         var shown = ""
+        // Each video's name as it starts, and again once an error (which stays on the screen) is over.
         fun name() {
-            val now = tile?.item?.mid ?: return
+            val t = tile ?: return
+            val now = if (t.error.isEmpty()) t.item.mid else ""
             if (now == shown) return
             shown = now
-            show(RemoteLink.video(now)?.name.orEmpty())
+            if (now.isNotEmpty()) show(RemoteLink.video(now)?.name.orEmpty())
         }
         val t = RemoteTile(0, p, s.play.items, wrap = false, changed = { name(); RemoteLink.changed(s) }, ended = { RemoteLink.end(s) }, failed = ::failed)
         tile = t
