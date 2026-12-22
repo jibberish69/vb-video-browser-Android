@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -6,6 +7,7 @@ from pathlib import Path
 import secrets
 import tempfile
 import unittest
+from unittest import mock
 
 from pcvault_backup import SegmentedVideo, import_backup, mask, mask_key, private_videos
 from pcvault_crypto import VaultError, open_container, seal_container
@@ -83,7 +85,7 @@ class BackupTest(unittest.TestCase):
             self.assertNotIn(b"VBV1", data)
         folder = backup_folder(self.root, [{"videos": VIDEOS}], self.segments)
         store = VaultStore(self.root / "vault", KEY)
-        self.assertEqual([v["id"] for v in VIDEOS], import_backup(store, folder))
+        self.assertEqual([(v["id"], v["id"], None) for v in VIDEOS], list(import_backup(store, folder)))
         for i, video in enumerate(VIDEOS):
             out = io.BytesIO()
             with (self.root / "vault" / "objects" / (video["id"] + ".vbv")).open("rb") as source:
@@ -108,7 +110,7 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(b"VBV1", segments[first][:4])
         bare = [{**v, "p": [p[:4] if p[0] == first else p for p in v["p"]]} for v in VIDEOS]
         store = VaultStore(self.root / "vault", KEY)
-        self.assertEqual(2, len(import_backup(store, backup_folder(self.root, [{"videos": bare}], segments))))
+        self.assertEqual([None, None], [error for _, _, error in import_backup(store, backup_folder(self.root, [{"videos": bare}], segments))])
 
     def test_newest_or_named_backup_and_the_command(self):
         folder = backup_folder(self.root, [{"videos": VIDEOS[:1]}, {"videos": VIDEOS}, {}], self.segments)
@@ -121,16 +123,46 @@ class BackupTest(unittest.TestCase):
         args = vb_vault.parser().parse_args(["import-backup", str(folder), "--set", "set-2"])
         self.assertEqual((folder, "set-2"), (args.folder, args.set))
 
+    def test_a_damaged_video_doesnt_keep_the_others_back_and_is_reported(self):
+        damaged = dict(self.segments)
+        first = "a0" * 16
+        damaged[first] = damaged[first][:100] + bytes([damaged[first][100] ^ 1]) + damaged[first][101:]
+        # The first video is damaged, the second is fine, the third is in a segment that is gone, the last is no record at all.
+        gone = {"id": "c2" * 16, "size": 1, "sealed": 89, "p": [["c2" * 16, 0, 89, 0, 1]]}
+        folder = backup_folder(self.root, [{"videos": [*VIDEOS, gone, "nonsense"]}], damaged)
+        command = ["--root", str(self.root / "vault"), "--backup", "key", "import-backup", str(folder)]
+        for _ in range(2):  # The same again: nothing is skipped the second time either.
+            out = io.StringIO()
+            with (mock.patch.object(vb_vault, "restore_key_file", return_value=KEY), mock.patch("getpass.getpass", return_value=""),
+                  contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as end):
+                vb_vault.main(command)
+            lines = out.getvalue().splitlines()
+            self.assertEqual(4, len(lines))
+            self.assertEqual(VIDEOS[1]["id"], lines[1])
+            for line, name in ((lines[0], VIDEOS[0]["id"]), (lines[2], gone["id"]), (lines[3], "video 4")):
+                self.assertTrue(line.startswith(f"FAILED {name}: "), line)
+            self.assertNotIn(end.exception.code, (None, 0))
+            for name in (VIDEOS[0]["id"], gone["id"], "video 4"):
+                self.assertIn(name, str(end.exception.code))
+            self.assertEqual([VIDEOS[1]["id"]], list(VaultStore(self.root / "vault", KEY).ids()))
+
+    def test_a_whole_backup_ends_without_an_error(self):
+        folder = backup_folder(self.root, [{"videos": VIDEOS}], self.segments)
+        out = io.StringIO()
+        with (mock.patch.object(vb_vault, "restore_key_file", return_value=KEY), mock.patch("getpass.getpass", return_value=""),
+              contextlib.redirect_stdout(out)):
+            vb_vault.main(["--root", str(self.root / "vault"), "--backup", "key", "import-backup", str(folder)])
+        self.assertEqual([v["id"] for v in VIDEOS], out.getvalue().split())
+
     def test_damage_and_bad_records_are_refused(self):
         damaged = dict(self.segments)
         last = "b1" * 16
         damaged[last] = damaged[last][:100] + bytes([damaged[last][100] ^ 1]) + damaged[last][101:]
         store = VaultStore(self.root / "vault", KEY)
-        with self.assertRaises(VaultError):
-            import_backup(store, backup_folder(self.root / "a", [{"videos": VIDEOS[1:]}], damaged))
-        short = {**self.segments, last: self.segments[last][:50]}
-        with self.assertRaises(VaultError):
-            import_backup(store, backup_folder(self.root / "b", [{"videos": VIDEOS[1:]}], short))
+        for name, segments in (("a", damaged), ("b", {**self.segments, last: self.segments[last][:50]})):
+            [(video, asset, error)] = import_backup(store, backup_folder(self.root / name, [{"videos": VIDEOS[1:]}], segments))
+            self.assertEqual((VIDEOS[1]["id"], None), (video, asset))
+            self.assertTrue(error)
         self.assertEqual([], list(store.ids()))
         for pieces in ([["../../x", 0, 588, 0, 1]], [["a0" * 16, 0, 500, 0, 1]], [["a0" * 16, 0, 588, 5, 1]], [["a0" * 16]], None):
             with self.assertRaises(VaultError):

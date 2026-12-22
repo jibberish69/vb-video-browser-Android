@@ -134,6 +134,7 @@ The PC publishes a master and mobile result together. Retrying a completed job w
 VB Desk keeps a phone's nightly backups in `<store>/<phone>/backup`. The private videos in them are
 `.vbv` files like those in section 2, laid end to end across segments of 256 MiB
 (`seg/<segId hex>.seg`) and masked. `vb_vault.py import-backup <store>/<phone>` puts them in the vault.
+One that is damaged is reported and the others still go in; the exit code is then not zero.
 
 1. `sets/set-*.json` lists the backups; `n` grows with each, and `sealedRecords` names its records.
 2. `sealed/<sealedRecords>.vbv` opens with `K` (meta `"kind":"vb-records"`) to JSON padded with spaces.

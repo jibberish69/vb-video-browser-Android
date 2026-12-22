@@ -119,8 +119,13 @@ def main(argv=None):
         for source in args.files:
             print(store.import_file(source))
     elif args.action == "import-backup":
-        for asset in import_backup(store, args.folder, args.set):
-            print(asset)
+        failed = []
+        for name, asset, error in import_backup(store, args.folder, args.set):
+            print(asset if error is None else f"FAILED {name}: {error}", flush=True)
+            if error is not None:
+                failed.append(name)
+        if failed:
+            raise SystemExit(f"Vault: {len(failed)} not imported: {', '.join(failed)}")
     elif args.action == "list":
         for asset in store.ids():
             print(asset)

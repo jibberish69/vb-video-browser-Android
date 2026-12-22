@@ -132,10 +132,23 @@ def open_video(key: bytes, folder: Path | str, video: dict) -> SegmentedVideo:
     return SegmentedVideo(key, Path(folder) / "backup" / "seg", video)
 
 
-def import_backup(store, folder: Path | str, set_id: str | None = None) -> list[str]:
-    """Copy every private video of a backup into the vault, each verified in full. Gives their asset IDs."""
-    imported = []
-    for video in private_videos(store.key, folder, set_id):
-        with open_video(store.key, folder, video) as source:
-            imported.append(store.receive(source, source.length, expected_id=video["id"]))
-    return imported
+def import_backup(store, folder: Path | str, set_id: str | None = None):
+    """Copy every private video of a backup into the vault, each verified in full.
+
+    Gives (ID, asset ID, None) for each as it is done, or (ID, None, why) for one that can't be
+    imported: the others still are.
+    """
+    for number, video in enumerate(private_videos(store.key, folder, set_id), 1):
+        name = f"video {number}"
+        try:
+            if not isinstance(video, dict) or not _ID.fullmatch(str(video.get("id"))):
+                raise VaultError("Invalid private video in the backup")
+            name = video["id"]
+            with open_video(store.key, folder, video) as source:
+                asset = store.receive(source, source.length, expected_id=name)
+        except FileNotFoundError:
+            yield name, None, "A segment of the backup is missing"
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            yield name, None, str(error) or type(error).__name__
+        else:
+            yield name, asset, None
