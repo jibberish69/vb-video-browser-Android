@@ -327,6 +327,48 @@ class ScreensTest {
         panel.setListView(false)
     }
 
+    @Test fun aFolderKeepsItsOwnSortOrder() {
+        grant()
+        Prefs.libraryGroup = "none"; Prefs.sort = "newest"; Prefs.folderSorts = ""
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(60)
+        val panel = findView(home.window.decorView, LibraryPanel::class.java)!!
+        fun menu() = panel.showSort(panel).menu
+        fun titles() = menu().let { m -> (0 until m.size()).map { m.getItem(it).title.toString() } }
+        fun pick(label: String) {
+            val m = menu()
+            val item = (0 until m.size()).map { m.getItem(it) }.first { it.title.toString().removePrefix("✓ ") == label }
+            m.performIdentifierAction(item.itemId, 0); idle()
+        }
+        fun names() = panel.shownForTest().map { it.name }
+        assertTrue("not in a folder", titles().none { it.startsWith("📁") || it.startsWith("↩") })
+        val newest = names()
+        // Chosen in Camera: Camera only.
+        panel.chooseForTest("folder:Camera"); idle()
+        val cameraNewest = names()
+        assertTrue(cameraNewest.size > 1)
+        assertTrue("${titles()}", titles().first().contains("Camera") && titles().none { it.startsWith("↩") })
+        pick("Name")
+        val byName = cameraNewest.sortedBy { it.lowercase() }
+        assertTrue("a different order", byName != cameraNewest)
+        assertEquals(byName, names())
+        panel.chooseForTest("all"); idle()
+        assertEquals("All videos as they were", newest, names())
+        assertEquals("newest", Prefs.sort)
+        // The library's order changed: a folder without its own follows, Camera keeps its own.
+        pick("Smallest")
+        panel.chooseForTest("folder:Movies"); idle()
+        assertEquals(panel.shownForTest().map { it.size }.sorted(), panel.shownForTest().map { it.size })
+        assertTrue(titles().contains("✓ Smallest"))
+        panel.chooseForTest("folder:Camera"); idle()
+        assertEquals(byName, names())
+        // And back to following the library.
+        pick("↩ Same as All videos")
+        assertEquals(panel.shownForTest().map { it.size }.sorted(), panel.shownForTest().map { it.size })
+        assertEquals("", Prefs.folderSorts)
+        home.finish()
+    }
+
     @Test fun draggingAcrossALibraryTileFlipsThroughItsPicturesWithoutOpeningIt() {
         grant()
         val home = open(Robolectric.buildActivity(MainActivity::class.java))

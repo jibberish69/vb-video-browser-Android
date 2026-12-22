@@ -76,6 +76,11 @@ object Prefs {
         get() = sp.getString("sort", "newest") ?: "newest"
         set(v) = sp.edit().putString("sort", v).apply()
 
+    /** 📁 Folders with a sort order of their own (FolderSort). */
+    var folderSorts: String
+        get() = sp.getString("folderSorts", "") ?: ""
+        set(v) = sp.edit().putString("folderSorts", v).apply()
+
     var columns: Int
         get() = sp.getInt("columns", 2)
         set(v) = sp.edit().putInt("columns", v).apply()
