@@ -141,7 +141,7 @@ class RenderQueue(
     private val ids = java.util.concurrent.atomic.AtomicLong()
     /** The files the phone may fetch from `render\`, by id: this run's only. */
     private val offered = ConcurrentHashMap<String, Offer>()
-    private class Offer(val rel: String, val keep: Boolean, val job: Job)
+    private class Offer(val rel: String, val file: Path, val keep: Boolean, val job: Job)
 
     init {
         ticker.scheduleWithFixedDelay({
@@ -149,9 +149,14 @@ class RenderQueue(
             val r = j.run ?: return@scheduleWithFixedDelay
             if (j.totalUs > 0) (r.progressUs * 100 / j.totalUs).toInt().coerceIn(0, 99).let { p -> j.show { if (it.state == State.WORKING && it.progress != p) it.copy(progress = p) else it } }
         }, 500, 500, TimeUnit.MILLISECONDS)
-        // What an earlier run left half done or waiting: sealed, and no use to anyone now.
-        worker.execute { runCatching { sweep() }; runCatching { log.tidy() } }
+        worker.execute { runCatching { log.tidy() } }
     }
+
+    /**
+     * The store folder of a phone can be used now (called whenever that changes): what an earlier
+     * run left there half done or waiting goes. It is sealed, and no use to anyone now.
+     */
+    fun start() = worker.execute { runCatching { sweep() } }
 
     /** What makes a public video here now ("your NVIDIA graphics card"); null when there is no ffmpeg. File work. */
     fun maker(private: Boolean = false): String? = tools.find(private)?.can?.best?.said
@@ -316,13 +321,15 @@ class RenderQueue(
             val file = w.finish { size -> meta(j.ask, size, plan) }
             val hex = VaultCrypto.hex(id)
             var rel = "$DIR/$hex.vbv"
+            var at = file
             if (j.ask.keepSealed) {
                 val kept = dir.resolve(KEPT).resolve("$hex.vbv")
                 Files.createDirectories(kept.parent)
                 Files.move(file, kept)
                 rel = "$DIR/$KEPT/$hex.vbv"
+                at = kept
             }
-            offered[hex] = Offer(rel, j.ask.keepSealed, j)
+            offered[hex] = Offer(rel, at, j.ask.keepSealed, j)
             j.made = hex
             // Locked while the file was being finished: [wiped] ran before it was on offer.
             if (j.stopped) { withdraw(hex); throw Stop(CANCELLED) }
@@ -391,7 +398,7 @@ class RenderQueue(
         val at = root.resolve(DIR).resolve("$hex.mp4")
         Files.createDirectories(at.parent)
         runCatching { Files.createLink(at, file) }.getOrElse { Files.copy(file, at) }
-        offered[hex] = Offer("$DIR/$hex.mp4", false, j)
+        offered[hex] = Offer("$DIR/$hex.mp4", at, false, j)
         j.made = hex
         return hex
     }
@@ -408,7 +415,8 @@ class RenderQueue(
 
     private fun withdraw(hex: String) {
         val o = offered.remove(hex) ?: return
-        if (!o.keep) store()?.let { runCatching { Files.deleteIfExists(it.resolve(o.rel)) } }
+        // By its own place: the phone, and with it the store folder, may be another one by now.
+        if (!o.keep) runCatching { Files.deleteIfExists(o.file) }
     }
 
     /* ---------- ending ---------- */

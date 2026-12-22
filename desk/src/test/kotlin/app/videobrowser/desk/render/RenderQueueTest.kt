@@ -82,6 +82,8 @@ class RenderQueueTest {
     @Volatile private var act: (List<String>) -> Process? = { null }
     private val rec = Recorder { a, env, out -> act(a)?.also { env(HashMap()) } ?: Ffmpeg.Launcher.Real.start(a, env, out) }
     private var queue: RenderQueue? = null
+    /** The phone was let go of: its folder can't be asked for any more. */
+    @Volatile private var noStore = false
     private lateinit var library: String
 
     @Before fun setUp() {
@@ -128,7 +130,7 @@ class RenderQueueTest {
         return FfmpegTools(home, pin, if (own) "" else TestFfmpeg.exe!!.parent.toString(), rec, "")
     }
     private fun queue(own: Boolean = true, local: (DeskVideo) -> Path? = { null }) =
-        RenderQueue(tools(own), log, { client }, { area }, { phone.features }, { store }, local).also { queue = it }
+        RenderQueue(tools(own), log, { client }, { area }, { phone.features }, { if (noStore) null else store }, local).also { queue = it }
 
     private fun video(): DeskVideo = DeskLibrary.parse(library.replace("\"private\"", "\"public\""))!!.videos.single()
     private fun ask(name: String = "QQname", keep: Boolean = false): RenderQueue.Ask {
@@ -242,6 +244,7 @@ class RenderQueueTest {
         val rows = onMain { q.privateRenders()!!.rows }
         waitFor("made") { rows.value.all { it.state == RenderQueue.State.DONE } }
         assertEquals(2, files(store).size)
+        noStore = true
         onMain { area.lock("test") }
         assertEquals(listOf("render/kept/${ids[1]}.vbv"), files(store))
         assertNull(q.locate(ids[1]))
@@ -330,7 +333,10 @@ class RenderQueueTest {
         val d = store.resolve("render/kept").also(Files::createDirectories).parent
         val x = "ab".repeat(16)
         for (n in listOf("$x.vbv", "$x.vbv.part", "$x.mp4", "kept/$x.vbv", "note.txt")) Files.write(d.resolve(n), byteArrayOf(1))
-        queue(own = false)
+        val q = queue(own = false)
+        // The phone, and with it its folder, is known only later.
+        assertEquals(5, files(store).size)
+        q.start()
         waitFor("swept") { runCatching { files(store) }.getOrNull() == listOf("render/kept/$x.vbv", "render/note.txt") }
     }
 
