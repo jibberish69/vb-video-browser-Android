@@ -1,34 +1,28 @@
 package app.videobrowser.player.map
 
 import android.content.Context
-import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
-import android.os.OperationCanceledException
 import android.provider.OpenableColumns
 import android.util.LruCache
+import app.videobrowser.player.reel.Waiting
 import java.io.Closeable
 import java.io.File
-import java.io.InputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 
 /**
- * 🖼 A map background the owner picked: an `.mbtiles` file (a SQLite database of PNG or JPEG squares),
- * read with Android's own SQLite. The file is anyone's, so it is only ever read, every question has a
- * time limit and an upper size, a database that could work things out by itself (functions, endless
- * views) is turned down, and a damaged one only means no picture. Nothing about it, nor which squares are
- * looked at, is logged. One thread at a time, never the main one.
+ * 🖼 A map background the owner picked: an `.mbtiles` file (a SQLite database of PNG or JPEG squares). The file is
+ * anyone's, so SQLite never sees it: [SqliteReader] looks its squares up, with a time limit and an upper size for
+ * everything, and what a file may be is only what map packs are: a table of squares, or a view that joins
+ * two tables so that equal ones are kept once. A damaged file only means no picture. Nothing about it, nor which
+ * squares are looked at, is logged. One thread at a time, never the main one.
  */
-class Mbtiles private constructor(private val db: SQLiteDatabase) : Closeable {
+class Mbtiles private constructor(private val db: SqliteReader) : Closeable {
     /** In plain words for the owner. */
     class Unusable(message: String) : Exception(message)
     /** A question took longer than it may. */
@@ -42,110 +36,208 @@ class Mbtiles private constructor(private val db: SQLiteDatabase) : Closeable {
     /** What part of the world it covers, if it says so. */
     var box: MercatorMath.Box? = null; private set
 
-    private fun <T> ask(sql: String, args: Array<String> = emptyArray(), limitMs: Long = timeLimitMs, f: (Cursor) -> T): T {
-        val signal = CancellationSignal()
-        val late = watch.schedule({ signal.cancel() }, limitMs, TimeUnit.MILLISECONDS)
-        try { return db.rawQuery(sql, args, signal).use(f) }
-        catch (_: OperationCanceledException) { throw Slow() }
-        finally { late.cancel(false) }
+    private class Part(val type: String, val table: String, val root: Int, val sql: String?)
+
+    private fun <T> ask(f: () -> T): T = try { db.ask(f) } catch (_: SqliteReader.Slow) { throw Slow() }
+
+    /** Column [c] of [t]'s row [r]: a table without row numbers keeps those of its key first. */
+    private fun value(t: MapSchema.Table, r: SqliteReader.Row, c: Int, most: Int): Any? {
+        if (c == t.rowId) return r.id
+        val k = t.key ?: return r.value(c, most)
+        val i = k.indexOf(c)
+        return r.value(if (i >= 0) i else k.size + t.columns.indices.count { it < c && it !in k }, most)
     }
 
-    private fun check() {
-        runCatching { ask("PRAGMA trusted_schema=OFF") { it.moveToFirst() } }
-        runCatching { ask("PRAGMA mmap_size=0") { it.moveToFirst() } }
-        var tiles = false
-        ask("SELECT type, lower(name), length(sql), substr(sql, 1, $MAX_SQL) FROM sqlite_master LIMIT ${MAX_PARTS + 1}") { c ->
-            var n = 0
-            while (c.moveToNext()) {
-                if (++n > MAX_PARTS || c.getLong(2) > MAX_SQL) throw Unusable(ODD)
-                val sql = c.getString(3) ?: continue
-                if (!plain(c.getString(0) ?: "", sql)) throw Unusable(ODD)
-                if (c.getString(1) == "tiles") tiles = true
+    /** Finds a row of one table by some of its columns, the quickest way there is. */
+    private inner class Finder(val root: Int, val table: MapSchema.Table, by: List<Int>, indexes: List<Pair<List<Int>, Int>>) {
+        /** Page, and for each of its first columns which of the asked ones it is. */
+        private val index: Pair<Int, List<Int>>?
+        private val own: List<Int>?
+        private val id = table.rowId >= 0 && by == listOf(table.rowId)
+        /** No index: which row each key is in, for a small map only. */
+        private val listed: Map<List<Any?>, Any>?
+        val byZoom: Int?
+
+        init {
+            fun order(c: List<Int>) = if (c.size >= by.size && c.take(by.size).toSet() == by.toSet()) c.take(by.size).map(by::indexOf) else null
+            own = table.key?.let(::order)
+            // (Without row numbers an index leads to the table's key instead: no map pack has that, so it isn't read.)
+            index = if (id || own != null || table.key != null) null else indexes.firstNotNullOfOrNull { (c, page) -> order(c)?.let { page to it } }
+            byZoom = if (by.size == 3) (if (own?.first() == 0) root else index?.takeIf { it.second.first() == 0 }?.first) else null
+            listed = if (id || own != null || index != null) null else HashMap<List<Any?>, Any>().also { m ->
+                if (table.key != null) throw Slow()
+                var long = 0L
+                ask { db.each(root, true) { r ->
+                    val k = by.map { word(value(r, it)) }
+                    long += k.sumOf { (it as? String)?.length ?: 0 }
+                    if (m.size >= MAX_LISTED || long > MAX_WORDS) throw Slow()
+                    m.putIfAbsent(k, r.id); true
+                } }
             }
         }
-        if (!tiles) throw Unusable(NOT_A_MAP)
-        val meta = HashMap<String, String>()
-        runCatching {
-            ask("SELECT substr(name, 1, 40), substr(value, 1, 500) FROM metadata WHERE length(value) < 100000 LIMIT 100") { c ->
-                while (c.moveToNext()) meta[(c.getString(0) ?: continue).lowercase()] = c.getString(1) ?: continue
+
+        fun find(key: List<Any?>): SqliteReader.Row? = when {
+            key.any { it == null || it === SqliteReader.TOO_LONG } -> null
+            id -> (key[0] as? Long)?.let { db.byId(root, it) }
+            own != null -> db.byKey(root, own.map { key[it] })
+            index != null -> db.byKey(index.first, index.second.map { key[it] })?.let { e -> (e.value(e.columns - 1) as? Long)?.let { db.byId(root, it) } }
+            else -> (listed!![key.map(::word)] as? Long)?.let { db.byId(root, it) }
+        }
+
+        fun value(r: SqliteReader.Row, c: Int, most: Int = SqliteReader.MAX_KEY): Any? = value(table, r, c, most)
+        fun some() = db.edge(root, table.key == null)
+        private fun word(v: Any?): Any? = when (v) { is SqliteReader.Text -> "t" + String(v.b, Charsets.ISO_8859_1); is ByteArray -> "b" + String(v, Charsets.ISO_8859_1); else -> v }
+    }
+
+    /** Where the squares' numbers are (zoom, column, row), and where the pictures: the same table, or another with an equal column. */
+    private lateinit var places: Finder
+    private lateinit var numbers: List<Int>
+    private var pictures: Finder? = null
+    private var link = 0
+    private var data = 0
+
+    private fun check() {
+        val parts = HashMap<String, Part>(); val indexes = ArrayList<Part>()
+        ask {
+            var n = 0
+            db.each(1, true) { r ->
+                if (++n > MAX_PARTS) throw Unusable(ODD)
+                val name = r.text(1)?.lowercase()
+                if (name != null) {
+                    val p = Part(r.text(0) ?: "", r.text(2)?.lowercase() ?: "", (r.value(3) as? Long)?.toInt() ?: 0, r.text(4, MAX_SQL))
+                    if (p.type == "index") { if (p.sql != null || r.value(4) == null) indexes += p } else parts[name] = p
+                }
+                true
             }
-        }.onFailure { if (it is Slow) throw it }
+        }
+        /** Table [name], with its indexes. */
+        fun table(name: String): Pair<Part, MapSchema.Table> {
+            val p = parts[name]?.takeIf { it.type == "table" } ?: throw Unusable(ODD)
+            return p to (p.sql?.let(MapSchema::table) ?: throw Unusable(ODD))
+        }
+        fun finder(name: String, by: List<String>): Finder {
+            val (p, t) = table(name)
+            fun col(c: String) = t.columns.indexOf(c).also { if (it < 0) throw Unusable(ODD) }
+            // Those SQLite made by itself have no text: they are the table's PRIMARY KEY and UNIQUE ones, in order.
+            val unnamed = indexes.filter { it.table == name && it.sql == null }.map { it.root }
+            val l = (if (unnamed.size == t.unique.size) t.unique.zip(unnamed) else emptyList()) +
+                indexes.filter { it.table == name && it.sql != null }.mapNotNull { i -> MapSchema.index(i.sql!!)?.map(t.columns::indexOf)?.let { it to i.root } }
+            return Finder(p.root, t, by.map(::col), l)
+        }
+        val tiles = parts["tiles"] ?: throw Unusable(NOT_A_MAP)
+        val picture: Finder
+        if (tiles.type == "view") {
+            val v = tiles.sql?.let(MapSchema::view) ?: throw Unusable(ODD)
+            val has = v.tables.map { table(it).second.columns }
+            fun source(c: String): Pair<Int, String> {
+                val (t, n) = v.from[c] ?: throw Unusable(ODD)
+                return (t ?: has.indices.singleOrNull { n in has[it] } ?: throw Unusable(ODD)) to n
+            }
+            val at = ASKED.map(::source)
+            val first = at[0].first
+            if (at.any { it.first != first }) throw Unusable(ODD)
+            places = finder(v.tables[first], at.map { it.second })
+            numbers = at.map { places.table.columns.indexOf(it.second) }
+            val d = source("tile_data")
+            if (d.first != first) {
+                val (a, b) = v.join ?: throw Unusable(ODD)
+                link = places.table.columns.indexOf(if (first == 0) a else b)
+                pictures = finder(v.tables[d.first], listOf(if (first == 0) b else a))
+            }
+            picture = pictures ?: places
+            data = picture.table.columns.indexOf(d.second)
+        } else {
+            places = finder("tiles", ASKED)
+            numbers = ASKED.map(places.table.columns::indexOf)
+            picture = places
+            data = picture.table.columns.indexOf("tile_data")
+        }
+        if (link < 0 || data < 0) throw Unusable(ODD)
+
+        val meta = HashMap<String, String>()
+        try {
+            table("metadata").let { (p, t) ->
+                val k = t.columns.indexOf("name"); val v = t.columns.indexOf("value")
+                if (k >= 0 && v >= 0) ask {
+                    var n = 0
+                    db.each(p.root, t.key == null) { r ->
+                        val key = words(string(value(t, r, k, SqliteReader.MAX_KEY)), 40).lowercase()
+                        if (key in KNOWN) string(value(t, r, v, 4_000))?.let { meta[key] = it }
+                        ++n < 200
+                    }
+                }
+            }
+        } catch (_: Unusable) { } catch (_: SqliteReader.Bad) { }
         name = words(meta["name"], 60)
         credit = words(meta["attribution"], 120)
         // One square, to see that there are pictures in it.
-        val (zoom, head, long) = ask("SELECT zoom_level, substr(tile_data, 1, 16), length(tile_data) FROM tiles LIMIT 1") { c ->
-            if (!c.moveToFirst()) throw Unusable("There is no map in that file.")
-            Triple(c.getInt(0), c.getBlob(1) ?: ByteArray(0), c.getLong(2))
+        val (zoom, one) = ask {
+            val r = places.some() ?: throw Unusable("There is no map in that file.")
+            places.value(r, numbers[0]) to bytes(r)
         }
-        if (!picture(head)) throw Unusable(if (long > 0 && meta["format"]?.lowercase() in setOf("png", "jpg", "jpeg")) DAMAGED else "That map isn't made of PNG or JPEG pictures. Pick a raster map (not a vector one).")
+        if (one == null || !picture(one)) throw Unusable(if (meta["format"]?.lowercase() in setOf("png", "jpg", "jpeg")) DAMAGED else "That map isn't made of PNG or JPEG pictures. Pick a raster map (not a vector one).")
         fun level(s: String?) = s?.trim()?.toIntOrNull()?.takeIf { it in 0..MAX_LEVEL }
         val a = level(meta["minzoom"]); val b = level(meta["maxzoom"])
-        if (a != null && b != null && a <= b && zoom in a..b) { minZoom = a; maxZoom = b }
-        else ask("SELECT min(zoom_level), max(zoom_level) FROM tiles") { c ->
-            c.moveToFirst()
-            minZoom = c.getInt(0).coerceIn(0, MAX_LEVEL); maxZoom = c.getInt(1).coerceIn(minZoom, MAX_LEVEL)
+        if (a != null && b != null && a <= b && zoom is Long && zoom in a..b) { minZoom = a; maxZoom = b }
+        else ask {
+            var low: Any? = null; var high: Any? = null
+            val by = places.byZoom
+            if (by != null) { low = db.edge(by, false)?.value(0); high = db.edge(by, false, last = true)?.value(0) }
+            else db.each(places.root, places.table.key == null) { r ->
+                (places.value(r, numbers[0]) as? Long)?.let { z -> low = minOf(z, low as Long? ?: z); high = maxOf(z, high as Long? ?: z) }
+                true
+            }
+            minZoom = ((low as? Long) ?: 0L).coerceIn(0L, MAX_LEVEL.toLong()).toInt()
+            maxZoom = ((high as? Long) ?: 0L).coerceIn(minZoom.toLong(), MAX_LEVEL.toLong()).toInt()
         }
         box = meta["bounds"]?.split(',')?.mapNotNull { it.trim().toDoubleOrNull()?.takeIf(Double::isFinite) }?.takeIf { it.size == 4 }?.let { (w, s, e, n) ->
             if (w !in -180.0..180.0 || e !in -180.0..180.0 || s !in -90.0..90.0 || n !in -90.0..90.0 || s >= n || w == e) null
             else MercatorMath.x(w).let { MercatorMath.Box(it, MercatorMath.y(n), MercatorMath.x(e).let { r -> if (r < it) r + 1 else r }, MercatorMath.y(s)) }
         }
     }
+    private fun string(v: Any?): String? = when (v) { is SqliteReader.Text -> String(v.b, db.charset); is Long, is Double -> v.toString(); else -> null }
+
+    /** The picture of [r], a row of [places]. */
+    private fun bytes(r: SqliteReader.Row): ByteArray? {
+        val p = pictures ?: return places.value(r, data, MAX_TILE) as? ByteArray
+        return p.find(listOf(places.value(r, link)))?.let { p.value(it, data, MAX_TILE) } as? ByteArray
+    }
 
     /** Square [x], [y] (counted from the north) at zoom [z] as its file has it, or null when it has none that is sane. */
     fun tile(z: Int, x: Int, y: Int): ByteArray? {
         if (z !in minZoom..maxZoom || x !in 0 until (1 shl z) || y !in 0 until (1 shl z)) return null
-        // The rows are counted from the south. The numbers go apart from the text, which is all that Android may log.
-        val at = arrayOf(z.toString(), x.toString(), ((1 shl z) - 1 - y).toString())
-        return ask("SELECT tile_data FROM tiles WHERE zoom_level = CAST(? AS INTEGER) AND tile_column = CAST(? AS INTEGER) AND tile_row = CAST(? AS INTEGER) AND length(tile_data) <= $MAX_TILE LIMIT 1", at) { c ->
-            if (c.moveToFirst()) c.getBlob(0)?.takeIf { it.size <= MAX_TILE && picture(it) } else null
-        }
+        // The rows are counted from the south.
+        return ask { places.find(listOf(z.toLong(), x.toLong(), ((1 shl z) - 1 - y).toLong()))?.let(::bytes) }?.takeIf(::picture)
     }
 
-    override fun close() { runCatching { db.close() } }
+    override fun close() = db.close()
 
     companion object {
-        /** More than Android hands over from a database at once. */
+        /** No map's square is bigger. */
         const val MAX_TILE = 1024 * 1024
         const val MAX_LEVEL = 24
         const val MAX_SIDE = 2048
         @Volatile internal var timeLimitMs = 2_000L
         private const val MAX_PARTS = 200
-        private const val MAX_SQL = 4_000
+        private const val MAX_SQL = 8_000
+        /** A map without an index: more squares than this aren't gone through. */
+        private const val MAX_LISTED = 50_000
+        private const val MAX_WORDS = 8L * 1024 * 1024
+        private val ASKED = listOf("zoom_level", "tile_column", "tile_row")
+        private val KNOWN = setOf("name", "attribution", "format", "minzoom", "maxzoom", "bounds")
         internal const val NOT_A_MAP = "That isn't an .mbtiles map."
         internal const val DAMAGED = "That map file is damaged."
-        internal const val ODD = "That file has more in it than a map, so VB Player doesn't open it."
-        private val MAGIC = "SQLite format 3\u0000".toByteArray()
-
-        private val watch: ScheduledExecutorService by lazy { Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "vb-map-watch").apply { isDaemon = true } } }
+        internal const val ODD = "That file isn't made the way map files are, so VB Player doesn't open it."
 
         /** Throws [Unusable]. */
         fun open(f: File): Mbtiles {
-            val head = ByteArray(MAGIC.size)
-            val whole = runCatching { RandomAccessFile(f, "r").use { it.readFully(head) } }.isSuccess
-            if (!whole || !head.contentEquals(MAGIC)) throw Unusable(NOT_A_MAP)
-            // (Android's own way with a damaged database is to delete it. This one leaves it.)
-            val db = try { SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS) { } }
-                catch (_: Exception) { throw Unusable(DAMAGED) }
-            val m = Mbtiles(db)
-            try { m.check(); return m }
-            catch (e: Unusable) { m.close(); throw e }
-            catch (_: Slow) { m.close(); throw Unusable("That map file is too slow to read. It may have no index.") }
-            catch (_: Throwable) { m.close(); throw Unusable(DAMAGED) }
-        }
-
-        private val WORD = Regex("\\b(with|recursive|generated|virtual|trigger)\\b", RegexOption.IGNORE_CASE)
-        private val CALL = Regex("([A-Za-z0-9_]+)[\\s\"'`\\]]*\\(")
-        private val WORKED_OUT = Regex("\\bas[\\s\"'`\\]]*\\(", RegexOption.IGNORE_CASE)
-        private val MAY = setOf("as", "on", "and", "or", "in", "select", "using", "from", "join", "where", "by", "tiles", "not")
-
-        /**
-         * Nothing in it is worked out by a function or without end: a table of plain columns, an index, or a view that
-         * joins tables. (A view that calls something, or adds texts up, could fill the memory in one step, which no time limit stops.)
-         */
-        internal fun plain(type: String, sql: String): Boolean = when (type) {
-            "trigger" -> true // Only writing sets one off.
-            "view" -> "||" !in sql && "/*" !in sql && "--" !in sql && !WORD.containsMatchIn(sql) && CALL.findAll(sql).all { it.groupValues[1].lowercase() in MAY }
-            else -> "/*" !in sql && "--" !in sql && !Regex("\\b(generated|virtual)\\b", RegexOption.IGNORE_CASE).containsMatchIn(sql) && !WORKED_OUT.containsMatchIn(sql)
+            val head = ByteArray(16)
+            if (runCatching { RandomAccessFile(f, "r").use { it.readFully(head) } }.isFailure || !SqliteReader.isDatabase(head)) throw Unusable(NOT_A_MAP)
+            val db = try { SqliteReader(f) { timeLimitMs } } catch (_: Exception) { throw Unusable(DAMAGED) }
+            try { return Mbtiles(db).also { it.check() } }
+            catch (e: Unusable) { db.close(); throw e }
+            catch (_: Slow) { db.close(); throw Unusable("That map file is too slow to read. It may have no index.") }
+            catch (_: Throwable) { db.close(); throw Unusable(DAMAGED) }
         }
 
         private fun picture(b: ByteArray) = b.size > 8 &&
@@ -227,8 +319,8 @@ class TileLoader(val pack: Mbtiles, private val onReady: () -> Unit, private val
 }
 
 /**
- * 🖼 The owner's map background: one file, copied into VB Player's own storage (Android's SQLite needs a file it
- * can reach) after a look at what it is. It is picked from the phone; nothing is ever downloaded.
+ * 🖼 The owner's map background: one file, copied into VB Player's own storage (the one picked may be
+ * gone tomorrow) and looked at before it is used. It is picked from the phone; nothing is ever downloaded.
  */
 object MapBackground {
     /** Copying: how much of how much (0: not known). */
@@ -240,6 +332,9 @@ object MapBackground {
     /** Told on the main thread when any of this changes. */
     val listeners = CopyOnWriteArrayList<() -> Unit>()
 
+    /** Goes up when the map there is becomes another, or none: a screen that was away can tell. */
+    @Volatile var version = 0; private set
+
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "vb-map-copy").apply { isDaemon = true } }
     @Volatile private var stop = false
@@ -249,17 +344,17 @@ object MapBackground {
 
     private fun dir(c: Context) = File(c.filesDir, "maps")
     fun file(c: Context) = File(dir(c), "background.mbtiles")
-    private fun part(c: Context) = File(dir(c), "incoming.part")
     fun has(c: Context) = file(c).isFile
 
     /** The background, or null (none, or it can't be read any more). Off the main thread. */
     fun open(c: Context): Mbtiles? = if (!has(c)) null else runCatching { Mbtiles.open(file(c)) }.getOrNull()
 
-    /** What a copy that was cut short (VB Player closed meanwhile) left behind goes. */
+    /** What a copy that was cut short (VB Player closed meanwhile) left behind goes. As the app starts: it may be GBs. */
     fun tidy(c: Context) {
         val app = c.applicationContext ?: c
-        io.execute { if (copying == null) part(app).delete() }
+        if (dir(app).isDirectory) io.execute { if (copying == null) clean(app) }
     }
+    private fun clean(c: Context) { dir(c).listFiles()?.forEach { if (it.name.startsWith("incoming")) it.delete() } }
 
     private fun tell() { main.post { listeners.forEach { it() } } }
 
@@ -268,7 +363,7 @@ object MapBackground {
         if (copying != null) return
         stop = false; problem = null; copying = Copying(0, 0); tell()
         io.execute {
-            val said = runCatching { bring(app, uri) }.getOrElse { "That file couldn't be read." }
+            val said = runCatching { bring(app, uri) }.getOrElse { UNREAD }
             problem = said.ifEmpty { null }; copying = null
             tell()
         }
@@ -278,62 +373,62 @@ object MapBackground {
     /** The map goes back to a plain grid. */
     fun remove(c: Context) {
         val app = c.applicationContext ?: c
-        io.execute { file(app).delete(); problem = null; tell() }
+        io.execute { file(app).delete(); version++; problem = null; tell() }
     }
 
     /** What to say when it didn't work; empty when it did, or was stopped. What was there before stays until the new one is seen to be good. */
     private fun bring(c: Context, uri: Uri): String {
-        val part = part(c)
-        dir(c).mkdirs(); part.delete()
+        dir(c).mkdirs(); clean(c)
+        // (A name of its own: a read that never came back may still hold the one before.)
+        val part = File(dir(c), "incoming-${System.nanoTime()}.part")
         try {
-            val size = runCatching {
-                c.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
-            }.getOrNull()?.takeIf { it > 0 } ?: 0L
-            val room = free(dir(c)) - spare
-            if (size > maxBytes) return BIG
-            if (size > room) return FULL
-            val s = c.contentResolver.openInputStream(uri) ?: return "That file couldn't be read."
-            copy(s, part, size, minOf(maxBytes, room))?.let { return it }
+            // Another app hands the file over, and may never answer: ⏹ and a long silence end it all the same.
+            Waiting.run(uri.toString(), { stop }) { w -> copy(c, uri, part, w) }?.ifEmpty { null }?.let { return it }
             if (stop) return ""
-            settle(part)
             Mbtiles.open(part).close()
             if (stop) return ""
-            return if (part.renameTo(file(c))) "" else "The map couldn't be saved."
+            if (!part.renameTo(file(c))) return "The map couldn't be saved."
+            version++
+            return ""
         } catch (e: Mbtiles.Unusable) { return e.message ?: Mbtiles.DAMAGED }
-        finally { part.delete(); File(part.path + "-wal").delete(); File(part.path + "-shm").delete(); File(part.path + "-journal").delete() }
+        finally { part.delete() }
     }
     private const val BIG = "That map is too big."
     private const val FULL = "There isn't enough free space on the phone for that map."
+    private const val UNREAD = "That file couldn't be read."
 
-    private fun copy(from: InputStream, to: File, size: Long, most: Long): String? = from.use { i ->
-        to.outputStream().use { o ->
-            val b = ByteArray(1 shl 16)
-            var done = 0L; var told = 0L
-            while (!stop) {
-                val n = i.read(b)
-                if (n < 0) break
-                done += n
-                if (done > most) return if (most == maxBytes) BIG else FULL
-                // Not a database at all: seen at once, not after some GB.
-                if (done - n == 0L && n >= 16 && !String(b, 0, 15, Charsets.ISO_8859_1).startsWith("SQLite format 3")) return Mbtiles.NOT_A_MAP
-                o.write(b, 0, n)
-                if (done - told >= 8L * 1024 * 1024) { told = done; copying = Copying(done, size); tell() }
+    /** Empty: copied whole (or stopped). */
+    private fun copy(c: Context, uri: Uri, to: File, w: Waiting.Work): String {
+        val size = runCatching {
+            c.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null, w.signal)?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+        }.getOrNull()?.takeIf { it > 0 } ?: 0L
+        val room = free(to.parentFile!!) - spare; val most = minOf(maxBytes, room)
+        if (size > maxBytes) return BIG
+        if (size > room) return FULL
+        if (w.stopped()) return ""
+        (c.contentResolver.openInputStream(uri) ?: return UNREAD).use { i ->
+            if (w.stopped()) return ""
+            to.outputStream().use { o ->
+                val b = ByteArray(1 shl 16)
+                var done = 0L; var told = 0L
+                while (true) {
+                    val n = i.read(b)
+                    if (w.stopped() || n < 0) break
+                    done += n
+                    if (done > most) return if (most == maxBytes) BIG else FULL
+                    // Not a database at all: seen at once, not after some GB.
+                    if (done - n == 0L && n >= 16 && !SqliteReader.isDatabase(b)) return Mbtiles.NOT_A_MAP
+                    o.write(b, 0, n)
+                    if (done - told >= 8L * 1024 * 1024) { told = done; copying = Copying(done, size); tell() }
+                }
             }
-            null
         }
-    }
-
-    /** A database last written with a write-ahead log can't be opened for reading only: this copy says it has none (and none came along). */
-    private fun settle(f: File) = runCatching {
-        RandomAccessFile(f, "rw").use { r ->
-            r.seek(18)
-            if (r.read() == 2 && r.read() == 2) { r.seek(18); r.write(1); r.write(1) }
-        }
+        return ""
     }
 
     internal fun awaitForTest() { io.submit {}.get() }
     internal fun resetForTest(c: Context) {
-        awaitForTest(); dir(c).deleteRecursively(); problem = null; copying = null; stop = false; listeners.clear()
+        awaitForTest(); dir(c).deleteRecursively(); problem = null; copying = null; stop = false; listeners.clear(); Waiting.resetForTest()
         maxBytes = 32L * 1024 * 1024 * 1024; spare = 500L * 1024 * 1024; free = { it.usableSpace }
     }
 }

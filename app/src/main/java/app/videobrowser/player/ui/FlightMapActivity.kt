@@ -105,12 +105,17 @@ class FlightMapActivity : VBActivity() {
     private var focus: String? = null
     private var aboutBackground = false
     private var unreadable = false
+    /** What the panel asks about, and how much of it is listed. */
+    private var asked: List<FlightMapView.Hit> = emptyList()
+    private var listed = 0
+    /** Which map file was opened last ([MapBackground.version]). */
+    private var opened = -1
 
     private val askPlaces = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) FlightTask.now(applicationContext) { if (!isDestroyed) load() }
         paint()
     }
-    private val pickMap = registerForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) MapBackground.pick(this, it) }
+    private val pickMap = registerForActivityResult(MapFile()) { if (it != null) MapBackground.pick(this, it) }
 
     /** 🔒 Locked: what the private map showed goes at once, wherever this screen is. (Opened again it may be for the decoy PIN.) */
     private val locked: (LockCause) -> Unit = { cause -> if (cause != LockCause.PIN_CHANGED) { reading++; runOnUiThread { drop(); finish() } } }
@@ -120,7 +125,7 @@ class FlightMapActivity : VBActivity() {
         Prefs.init(this)
         Store.init(this)
         if (private) { guard.create(); hideFromRecents(); Privacy.lockHooks += locked } else Secure.apply(this)
-        focus = if (savedInstanceState == null) intent.getStringExtra(EXTRA_VIDEO) else null
+        focus = if (savedInstanceState == null) intent.getStringExtra(EXTRA_VIDEO)?.let(Pointer::take) else null
         aboutBackground = !private && savedInstanceState == null && intent.getBooleanExtra(EXTRA_BACKGROUND, false)
 
         map = FlightMapView(this).apply { named("map:map"); onMoved = { place.text = MercatorMath.place(midX, midY) }; onTap = ::tapped }
@@ -132,7 +137,10 @@ class FlightMapActivity : VBActivity() {
         }
         note = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(8)) }
         panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(14)) }
-        scroll = ScrollView(this).apply { setBackgroundColor(color(R.color.surface)); addView(panel); visibility = View.GONE }
+        // (However much is in it, the map stays in sight above.)
+        scroll = object : ScrollView(this) {
+            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(resources.displayMetrics.heightPixels * 45 / 100, View.MeasureSpec.AT_MOST))
+        }.apply { setBackgroundColor(color(R.color.surface)); addView(panel); visibility = View.GONE }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(color(R.color.bg))
@@ -169,7 +177,6 @@ class FlightMapActivity : VBActivity() {
         }
         val back = onBackPressedDispatcher.addCallback(this, enabled = false) { closePanel() }
         scroll.viewTreeObserver.addOnGlobalLayoutListener { back.isEnabled = scroll.visibility == View.VISIBLE }
-        MapBackground.tidy(this)
         openBackground()
         if (aboutBackground) showBackground()
         paint()
@@ -186,6 +193,10 @@ class FlightMapActivity : VBActivity() {
         if (!private) Secure.apply(this)
         Store.addListener(changed)
         MapBackground.listeners += backgroundChanged
+        // 🔒 What was hidden, or copied, while this was away: nobody told it.
+        prune()
+        if (aboutBackground) showBackground()
+        if (opened != MapBackground.version && MapBackground.copying == null) openBackground()
         load()
     }
 
@@ -215,17 +226,21 @@ class FlightMapActivity : VBActivity() {
     /** 🔒 A video changed sides, was deleted or got a clip: it goes from the map at once, and all is read again a little later. */
     private val changed: () -> Unit = { runOnUiThread {
         if (!isDestroyed) {
-            val left = MapFlights.still(map.flights, viewer())
-            // The place shown was worked out from the one that went, too.
-            if (left.size < map.flights.size) { map.show(left, anew = true); if (!aboutBackground) closePanel(); paint() }
+            prune()
             map.removeCallbacks(again); map.postDelayed(again, 300)
         }
     } }
 
+    /** What isn't on this side of the private area any more goes: its line, the place worked out from it, and its name in the panel. */
+    private fun prune() {
+        val left = MapFlights.still(map.flights, viewer())
+        if (left.size < map.flights.size) show(left)
+    }
+
     private fun load() {
         if (isDestroyed || !open()) return
         val v = viewer(); val n = ++reading; val app = applicationContext
-        if (!DronePrefs.on(this)) { loaded = true; map.show(emptyList(), anew = true); paint(); return }
+        if (!DronePrefs.on(this)) { loaded = true; show(emptyList()); return }
         paint()
         runCatching {
             io.execute {
@@ -243,6 +258,9 @@ class FlightMapActivity : VBActivity() {
     private fun show(l: List<MapFlight>) {
         val now = l.mapTo(HashSet()) { it.video.key }
         map.show(l, anew = map.flights.any { it.video.key !in now })
+        // The panel names videos and clips: only while all of them are there.
+        val clips = l.flatMapTo(HashSet()) { f -> f.pins.map { it.clip.id } }
+        if (!aboutBackground && asked.any { it.flight.video.key !in now || it.clip != null && it.clip.id !in clips }) closePanel()
         focus?.let { k -> focus = null; l.firstOrNull { it.video.key == k }?.let(map::goTo) }
         paint()
     }
@@ -273,27 +291,39 @@ class FlightMapActivity : VBActivity() {
     private fun tapped(hits: List<FlightMapView.Hit>) {
         if (hits.size == 1) { play(hits[0]); return }
         aboutBackground = false
+        asked = hits; listed = 0
         panel.removeAllViews()
-        panel.addView(text(if (hits[0].clip != null) "${hits.size} clips here" else "${hits.size} flights here", 15f, R.color.text, bold = true))
-        hits.take(ROWS).forEachIndexed { i, h ->
+        val clips = hits.count { it.clip != null }; val flights = hits.size - clips
+        val what = listOfNotNull(if (clips > 0) "$clips clip${if (clips == 1) "" else "s"}" else null, if (flights > 0) "$flights flight${if (flights == 1) "" else "s"}" else null)
+        panel.addView(text(what.joinToString(" and ") + " here", 15f, R.color.text, bold = true).named("map:hits"))
+        listMore()
+        scroll.visibility = View.VISIBLE
+        scroll.scrollTo(0, 0)
+    }
+
+    /** All of them can be reached, however many begin at one place: some at a time. */
+    private fun listMore() {
+        val to = minOf(asked.size, listed + ROWS)
+        for (i in listed until to) {
+            val h = asked[i]
             val what = h.clip?.let { "▶ ${Format.clipTitle(it)} · ${h.flight.video.name}" } ?: "▶ ${h.flight.video.name} at ${Format.dur(h.atMs)}"
             panel.addView(pill(what) { play(h) }.apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }.named("map:hit$i"), lp(MATCH, WRAP).apply { topMargin = dp(6) })
         }
-        if (hits.size > ROWS) panel.addView(text("And ${hits.size - ROWS} more. Zoom in to tell them apart.", 12f, R.color.muted).apply { setPadding(0, dp(6), 0, 0) })
-        scroll.visibility = View.VISIBLE
+        listed = to
+        if (to < asked.size) panel.addView(pill("Show more (${asked.size - to} left)") { panel.removeViewAt(panel.childCount - 1); listMore() }.named("map:more"), lp(MATCH, WRAP).apply { topMargin = dp(6) })
     }
 
     /** A clip plays round; a flight's video opens at the moment tapped. */
     private fun play(h: FlightMapView.Hit) {
         val v = viewer()
         // Hidden, or the private area locked, since the map was drawn.
-        if (!open() || MapFlights.still(listOf(h.flight), v).isEmpty()) return
+        if (!open() || MapFlights.still(listOf(h.flight), v).isEmpty()) { closePanel(); prune(); return }
         val i = h.clip?.let { PlayerActivity.clipIntent(this, app.videobrowser.player.data.ClipRef(h.flight.video, it), -1) }
             ?: PlayerActivity.intent(this, listOf(h.flight.video)).putExtra(EXTRA_AT, h.atMs)
         startActivity(i.apply { if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) })
     }
 
-    private fun closePanel() { aboutBackground = false; panel.removeAllViews(); scroll.visibility = View.GONE }
+    private fun closePanel() { aboutBackground = false; asked = emptyList(); panel.removeAllViews(); scroll.visibility = View.GONE }
 
     /* ---------- the background ---------- */
 
@@ -307,6 +337,7 @@ class FlightMapActivity : VBActivity() {
     /** Opens the owner's map file, if there is one, instead of the one shown. */
     private fun openBackground() {
         val n = ++opening; val app = applicationContext
+        opened = MapBackground.version
         runCatching {
             io.execute {
                 val pack = MapBackground.open(app)
@@ -326,6 +357,7 @@ class FlightMapActivity : VBActivity() {
 
     private fun showBackground() {
         aboutBackground = true
+        asked = emptyList()
         panel.removeAllViews()
         fun line(s: String, tag: String = "") = panel.addView(text(s, 13f, R.color.muted).apply { setPadding(0, dp(4), 0, dp(4)) }.named(tag))
         panel.addView(text("🖼 Map background", 15f, R.color.text, bold = true))
@@ -346,12 +378,31 @@ class FlightMapActivity : VBActivity() {
         scroll.visibility = View.VISIBLE
     }
 
+    /** Only files on the phone: one of a cloud app would be downloaded, and it is GBs. (An app may offer its own all the same: [MapBackground] can be stopped.) */
+    private class MapFile : ActivityResultContracts.OpenDocument() {
+        override fun createIntent(context: Context, input: Array<String>): Intent = super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+    }
+
+    /** 🔒 Which video an [EXTRA_VIDEO] is for. Android keeps an intent, so that has only a random word in it; what it stands for is here, in memory, until used or until the private area locks. */
+    private object Pointer {
+        private const val MOST = 8
+        private val videos = LinkedHashMap<String, String>()
+        private var listening = false
+        @Synchronized fun put(key: String): String {
+            if (!listening) { listening = true; Privacy.lockHooks += { drop() } }
+            if (videos.size >= MOST) videos.remove(videos.keys.first())
+            return java.util.UUID.randomUUID().toString().also { videos[it] = key }
+        }
+        @Synchronized fun take(word: String): String? = videos.remove(word)
+        @Synchronized private fun drop() = videos.clear()
+    }
+
     companion object {
         /** For [PlayerActivity]: open the one video at this many milliseconds. */
         const val EXTRA_AT = "startAt"
         private const val EXTRA_VIDEO = "mapVideo"
         private const val EXTRA_BACKGROUND = "mapBackground"
-        private const val ROWS = 5
+        private const val ROWS = 20
 
         fun intent(c: Context, private: Boolean = false): Intent = Intent(c, FlightMapActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, private)
 
@@ -367,7 +418,7 @@ class FlightMapActivity : VBActivity() {
             val private = Store.isPrivate(video.key) || Store.isPrivateNow(video)
             if (private && !(Privacy.unlocked && !Privacy.decoy)) return null
             if (FlightStore.flight(c, video, Store.Viewer(private, false))?.any { it.hasFix } != true) return null
-            return intent(c, private).putExtra(EXTRA_VIDEO, video.key)
+            return intent(c, private).putExtra(EXTRA_VIDEO, Pointer.put(video.key))
         }
     }
 }

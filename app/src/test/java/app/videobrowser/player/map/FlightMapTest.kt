@@ -166,6 +166,96 @@ class FlightMapTest {
         assertFalse("and the map isn't left where it was", text(a, "map:place")!!.contains("151"))
     }
 
+    /** 🔒 Nobody tells a map that isn't showing: it looks for itself, before it is drawn again. */
+    @Test fun hiddenWhileItIsAway() {
+        val v = flown("DJI_0042", 47.0, 8.0); val p = flown("DJI_0050", -33.0, 151.0)
+        DroneRig.run()
+        val c = start(); val a = c.get()
+        a.map.goTo(a.map.flights.first { it.video == p })
+        a.map.onTap(a.map.flights.sortedBy { it.video != p }.map { FlightMapView.Hit(it, null, 5) })
+        assertTrue(shown(a).any { "DJI_0050" in "$it" })
+        c.pause().stop()
+        Store.setPrivate(listOf(p), true); shadowOf(Looper.getMainLooper()).idle()
+        c.restart().start().resume()
+        assertEquals("at once", listOf(v), a.map.flights.map { it.video })
+        for (later in listOf(false, true)) {
+            if (later) idle()
+            assertTrue("${shown(a)}", shown(a).none { "DJI_0050" in "$it" || "151" in "$it" })
+        }
+    }
+
+    /** Tapped before the map has heard: nothing opens, and its name goes. */
+    @Test fun aTapOnOneHiddenMeanwhileTakesItAway() {
+        flown("DJI_0042", 47.0, 8.0); val p = flown("DJI_0050", -33.0, 151.0)
+        DroneRig.run()
+        val a = start().get()
+        a.map.onTap(a.map.flights.sortedBy { it.video != p }.map { FlightMapView.Hit(it, null, 5) })
+        val row = a.window.decorView.findNamed("map:hit0")!!
+        Thread { Store.setPrivate(listOf(p), true) }.apply { start(); join() }
+        row.performClick()
+        assertNull(shadowOf(a).nextStartedActivity)
+        assertTrue("${shown(a)}", shown(a).none { "DJI_0050" in "$it" })
+    }
+
+    /** ℹ️ Android keeps the intent that opens a map: no name, no address in it. */
+    @Test fun theIntentForAVideoDoesNotSayWhich() {
+        val p = flown("DJI_0050", -33.0, 151.0); DroneRig.hide(flown("DJI_0051", -34.0, 152.0)); DroneRig.hide(p); DroneRig.run(); DroneRig.unlock()
+        val i = FlightMapActivity.forVideo(app, p)!!
+        val said = i.extras!!.let { b -> b.keySet().map { "${b.get(it)}" } } + "${i.data}"
+        assertTrue("$said", said.none { "DJI" in it || "content" in it || p.key in it })
+        assertTrue("shown first", text(start(i = i).get(), "map:place")!!.contains("151."))
+        // Locked, it stands for nothing.
+        val late = FlightMapActivity.forVideo(app, p)!!
+        Privacy.lock(LockCause.MANUAL); DroneRig.unlock()
+        assertEquals(shown(start(private = true).get()), shown(start(i = late).get()))
+    }
+
+    /** 🖼 */
+    @Test fun aCopyThatEndsWhileTheMapIsAwayIsSeenOnReturn() {
+        val go = java.util.concurrent.CountDownLatch(1)
+        val bytes = MbtilesTest.make(File(app.cacheDir, "c.mbtiles")).readBytes()
+        val u = android.net.Uri.parse("content://files/slow")
+        shadowOf(app.contentResolver).registerInputStream(u, object : java.io.FilterInputStream(java.io.ByteArrayInputStream(bytes)) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int { go.await(); return super.read(b, off, len) }
+        })
+        val c = start(i = FlightMapActivity.backgroundIntent(app)); val a = c.get()
+        try {
+            MapBackground.pick(app, u); idle()
+            assertNotNull(a.window.decorView.findNamed("map:stop"))
+            c.pause().stop()
+        } finally { go.countDown() }
+        MapBackground.awaitForTest(); idle()
+        c.restart().start().resume(); idle()
+        assertNull(a.window.decorView.findNamed("map:stop")); assertNotNull(a.window.decorView.findNamed("map:now"))
+        assertNotNull("and it is behind the flights", a.map.tiles)
+    }
+
+    @Test fun onlyFilesOnThePhoneAreOffered() {
+        val a = start(i = FlightMapActivity.backgroundIntent(app)).get()
+        a.window.decorView.findNamed("map:pick")!!.performClick()
+        assertTrue(shadowOf(a).nextStartedActivityForResult.intent.getBooleanExtra(android.content.Intent.EXTRA_LOCAL_ONLY, false))
+    }
+
+    /** Filmed from one place: every clip begins there, and the whole video is there as well. */
+    @Test fun allThatIsAtOnePlaceCanBeReached() {
+        val v = DroneRig.video("DJI_0042.MP4")
+        DroneRig.srt("DJI_0042.SRT", text = DroneKit.srt(90_000) { DroneKit.At(47.0, 8.0, 30.0) })
+        repeat(45) { Store.addClip(v, 1_000L * it, 1_000L * it + 900, 1, 0, null) }
+        DroneRig.run()
+        val a = start().get(); val m = a.map
+        val hits = at(m, m.flights.single().line.x[0], m.flights.single().line.y[0]).let { (x, y) -> m.under(x, y) }
+        assertEquals(45, hits.count { it.clip != null }); assertEquals(1, hits.count { it.clip == null })
+        m.onTap(hits)
+        repeat(10) { a.window.decorView.findNamed("map:more")?.performClick() }
+        val opened = hits.indices.map { n -> a.window.decorView.findNamed("map:hit$n")!!.performClick(); shadowOf(a).nextStartedActivity }
+        assertEquals(45, opened.map { it.getLongExtra(PlayerActivity.EXTRA_LOOP_START, -1) }.filter { it >= 0 }.distinct().size)
+        assertEquals(1, opened.count { it.hasExtra(FlightMapActivity.EXTRA_AT) })
+        // One clip alone, on a flight that is no wider than its pin: asked, or the video couldn't be opened.
+        Store.clips(v.key).drop(1).forEach { Store.deleteClip(v.key, it.id) }
+        val one = start().get().map
+        assertEquals(2, at(one, one.midX, one.midY).let { (x, y) -> one.under(x, y) }.size)
+    }
+
     @Test fun turnedOffNothingIsRead() {
         flown("DJI_0042", 47.0, 8.0); DroneRig.run()
         DronePrefs.setOn(app, false)
@@ -285,7 +375,7 @@ class FlightMapTest {
     @Test fun nothingHereCanAskTheInternet() {
         val src = File("src/main/java/app/videobrowser/player").takeIf { it.isDirectory } ?: File("app/src/main/java/app/videobrowser/player")
         val files = File(src, "map").listFiles()!!.toList() + File(src, "ui/FlightMapActivity.kt")
-        assertEquals(4, files.size)
+        assertEquals(5, files.size)
         for (f in files) f.readText().let { t ->
             for (w in listOf("java.net", "http://", "https://", "openConnection", "WebView", "okhttp", "Log.", "CrashLog", "println", "Notification")) assertFalse("$w in ${f.name}", w in t)
         }

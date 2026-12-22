@@ -279,7 +279,10 @@ class FlightMapView(context: Context) : View(context) {
 
     /* ---------- fingers ---------- */
 
-    /** What is within reach of (x, y): the pins there, else the flights, the nearest first and each once. */
+    /**
+     * What is within reach of (x, y), the nearest first and each once: the pins there, then the flights. A pin
+     * alone is meant by itself, as its flight can be tapped anywhere else, unless all of that is in reach too.
+     */
     internal fun under(x: Float, y: Float): List<Hit> {
         val v = view(px(REACH).toDouble()); val reach = px(REACH).toDouble()
         val pins = ArrayList<Pair<Double, Hit>>(); val lines = ArrayList<Pair<Double, Hit>>()
@@ -298,7 +301,10 @@ class FlightMapView(context: Context) : View(context) {
             }
             if (best <= reach) lines += best to Hit(f, null, at)
         }
-        return (pins.ifEmpty { lines }).sortedBy { it.first }.map { it.second }.distinctBy { it.flight.video.key to it.clip?.id }
+        fun List<Pair<Double, Hit>>.near() = sortedBy { it.first }.map { it.second }.distinctBy { it.flight.video.key to it.clip?.id }
+        val near = pins.near()
+        val alone = near.singleOrNull()?.flight?.line?.box?.let { b -> maxOf(b.maxX - b.minX, b.maxY - b.minY) * world > 3 * reach } == true
+        return if (alone) near else near + lines.near()
     }
 
     private val scroller = OverScroller(context)
