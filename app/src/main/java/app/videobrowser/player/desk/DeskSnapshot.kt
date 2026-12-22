@@ -74,8 +74,11 @@ object DeskSnapshot {
         }
     }
 
-    /** Only the phone's own files: not PC or shared-folder links, not built-in samples. */
-    private fun local(ref: VideoRef) = !ref.isRemote && (ref.uri.startsWith("content://") || ref.uri.startsWith("file:"))
+    /**
+     * The phone's own videos: not PC or shared-folder links, not built-in samples. 🖥 One kept only
+     * on the store PC is still the phone's: its record, clips and edits are here.
+     */
+    private fun local(ref: VideoRef) = ref.isStored || !ref.isRemote && (ref.uri.startsWith("content://") || ref.uri.startsWith("file:"))
 
     /**
      * The public view, from the library's [candidates] and the Store's local videos. Reads the
@@ -128,14 +131,14 @@ object DeskSnapshot {
      * Store answers with nothing). Its videos are the private records that are on this phone and
      * can be read now: a vault or app file that's there at its size ([fileThere]), or a gallery
      * video still in the media library ([candidates]) — which is how videos hidden in place get in.
-     * Not remote ones, not ones in 🗑 Recently deleted. Never reads the phone's own lock.
+     * One kept only on the PC counts as there. Not remote ones, not ones in 🗑 Recently deleted. Never reads the phone's own lock.
      */
     fun collectPrivate(viewer: Store.Viewer, candidates: List<VideoRef>, fileThere: (VideoRef) -> Boolean = ::fileThere): Private {
         require(viewer.private)
         val inLibrary = candidates.mapTo(HashSet()) { it.uri }
         val videos = Store.all(viewer).filter { rec ->
             val r = rec.ref
-            local(r) && !Store.inBin(r.key) && (if (r.uri.startsWith("file:")) fileThere(r) else r.uri in inLibrary)
+            local(r) && !Store.inBin(r.key) && (r.isStored || if (r.uri.startsWith("file:")) fileThere(r) else r.uri in inLibrary)
         }.sortedBy { it.ref.key }.map { video(it.ref, it.vaultFolder) }
         val edits = Store.edits(viewer).sortedBy { it.id }
         val playlists = Store.playlists(viewer).sortedBy { it.id }
@@ -163,9 +166,12 @@ object DeskSnapshot {
 
     private fun zoom(z: Zoom?): Any = z?.let { JSONObject().put("s", it.s.toDouble()).put("x", it.x.toDouble()).put("y", it.y.toDouble()) } ?: JSONObject.NULL
 
-    /** The JSON for one PC, whose media ids come from [midKey]. */
-    fun encode(pub: Public, midKey: ByteArray, now: Long = System.currentTimeMillis()): Snapshot {
-        val (mids, parts) = parts(pub.videos, pub.playlists, pub.edits, midKey, withFolder = false)
+    /**
+     * The JSON for one PC, whose media ids come from [midKey]. A video kept only on the store PC says
+     * `"stored":true`, and to that PC alone ([storePc]) which file of its store it is (`storeId`).
+     */
+    fun encode(pub: Public, midKey: ByteArray, now: Long = System.currentTimeMillis(), storePc: Boolean = false): Snapshot {
+        val (mids, parts) = parts(pub.videos, pub.playlists, pub.edits, midKey, withFolder = false, storePc)
         val (v, p, ed) = parts
         val rev = DeskMath.rev(midKey, v + p + ed)
         val body = "{\"area\":\"public\",\"rev\":\"$rev\",\"generated\":$now,\"videos\":$v,\"playlists\":$p,\"edits\":$ed}"
@@ -177,8 +183,8 @@ object DeskSnapshot {
      * `vaultFolder`, and the area's `folders`. An empty area (a real one, or the decoy's) is the same
      * bytes but for `generated`, with the same rev.
      */
-    fun encodePrivate(priv: Private, midKey: ByteArray, now: Long = System.currentTimeMillis()): Snapshot {
-        val (mids, parts) = parts(priv.videos, priv.playlists, priv.edits, midKey, withFolder = true)
+    fun encodePrivate(priv: Private, midKey: ByteArray, now: Long = System.currentTimeMillis(), storePc: Boolean = false): Snapshot {
+        val (mids, parts) = parts(priv.videos, priv.playlists, priv.edits, midKey, withFolder = true, storePc)
         val (v, p, ed) = parts
         val f = JSONArray(priv.folders).toString()
         val rev = DeskMath.rev(midKey, v + p + ed + f, DeskMath.REV_PRIVATE)
@@ -187,7 +193,7 @@ object DeskSnapshot {
     }
 
     private fun parts(
-        list: List<Video>, lists: List<Playlist>, edList: List<Edit>, midKey: ByteArray, withFolder: Boolean,
+        list: List<Video>, lists: List<Playlist>, edList: List<Edit>, midKey: ByteArray, withFolder: Boolean, storePc: Boolean,
     ): Pair<Map<String, VideoRef>, Triple<String, String, String>> {
         val mids = LinkedHashMap<String, VideoRef>()
         fun mid(r: VideoRef) = DeskMath.mid(midKey, r.key)
@@ -205,6 +211,11 @@ object DeskSnapshot {
                 .put("marks", JSONArray(v.marks))
                 .put("removals", JSONArray(v.removals.map { JSONArray(listOf(it.first, it.last)) }))
             if (withFolder) o.put("vaultFolder", v.vaultFolder)
+            // Only when it is so: every other video's bytes (and the rev) are as they always were.
+            if (v.ref.isStored) {
+                o.put("stored", true)
+                if (storePc) v.ref.storedId?.let { o.put("storeId", it) }
+            }
             videos.put(o)
         }
         val playlists = JSONArray()

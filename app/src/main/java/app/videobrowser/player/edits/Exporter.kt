@@ -398,7 +398,9 @@ class Exporter(private val context: Context) : Maker {
         @Volatile internal var playedLengthMs: (Context, String) -> Long = ::readPlayedLength
 
         private fun readPlayedLength(context: Context, uri: String): Long = try {
-            MetadataRetriever.Builder(context, MediaItem.fromUri(uri)).build().use { r ->
+            MetadataRetriever.Builder(context, MediaItem.fromUri(uri)).apply {
+                if (uri.startsWith(app.videobrowser.player.data.VideoRef.STORED_SCHEME)) setMediaSourceFactory(app.videobrowser.player.data.MediaOpener.mediaSourceFactory(context))
+            }.build().use { r ->
                 val us = r.retrieveDurationUs().get(PLAYED_LENGTH_WAIT_S, TimeUnit.SECONDS)
                 if (us == C.TIME_UNSET || us <= 0) 0L else us / 1000
             }
@@ -440,8 +442,7 @@ class Exporter(private val context: Context) : Maker {
         private fun readSource(context: Context, uri: String): SourceInfo {
             val r = MediaMetadataRetriever()
             return try {
-                val u = Uri.parse(uri)
-                if (u.scheme == "http" || u.scheme == "https") r.setDataSource(uri, HashMap()) else r.setDataSource(context, u)
+                app.videobrowser.player.data.MediaOpener.setSource(r, context, uri)
                 val duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
                 val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                 val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0

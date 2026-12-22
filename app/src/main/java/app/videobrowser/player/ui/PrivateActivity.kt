@@ -226,7 +226,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
         preparingPcSelection = true
         // 🎭 The decoy session opens the same screen, as a real area with nothing in it does.
         val decoy = Privacy.decoy
-        val selected = if (decoy) emptyList() else refs.filterNot { it.isRemote }
+        val selected = if (decoy) emptyList() else refs.filter { it.onPhone }
         Thread({
             val result = runCatching { PcVaultActivity.intent(applicationContext, selected) }
             runOnUiThread {

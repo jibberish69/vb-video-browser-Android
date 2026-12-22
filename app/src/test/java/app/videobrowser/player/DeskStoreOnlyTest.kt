@@ -211,6 +211,22 @@ class DeskStoreOnlyTest {
         listOf(store, other, nobody).forEach { it.close() }
     }
 
+    @Test fun onlyTheStorePcIsToldWhichOfItsFilesAStoredVideoIs() {
+        val s = setUp(DeskServer.Mode.FULL)
+        Lib.pub = pub.asStored("0123456789abcdef0123456789abcdef")
+        val store = Client(s, storePc)
+        val other = Client(s, otherPc)
+        fun video(c: Client) = c.request("GET", "/v1/library?area=public").json.getJSONArray("videos").getJSONObject(0)
+        assertEquals("0123456789abcdef0123456789abcdef", video(store).getString("storeId"))
+        assertTrue(video(other).getBoolean("stored"))
+        assertFalse(video(other).has("storeId"))
+        // Another PC keeps them from now on: what was kept for each PC's answer isn't used again.
+        storeId = pairing.byFingerprint(otherPc.fingerprintHex)!!.id
+        assertFalse(video(store).has("storeId"))
+        assertTrue(video(other).has("storeId"))
+        listOf(store, other).forEach { it.close() }
+    }
+
     @Test fun withNoStorePcPickedNobodyIsServed() {
         val s = setUp(DeskServer.Mode.STORE_ONLY)
         storeId = null

@@ -49,7 +49,7 @@ object SuggestTask : NightTask {
     /** The videos to look at, newest first: the phone's own, public, long enough, not looked at yet. */
     fun pick(videos: List<VideoRef>, looked: (String) -> Boolean, private: (VideoRef) -> Boolean): List<VideoRef> =
         videos.asSequence()
-            .filter { it.durationMs >= SuggestMath.MIN_VIDEO_MS && !it.isRemote && !builtIn(it) }
+            .filter { it.durationMs >= SuggestMath.MIN_VIDEO_MS && it.onPhone && !builtIn(it) }
             .distinctBy { it.key }
             .filter { !private(it) && !looked(it.key) }
             .sortedByDescending { it.modified }.toList()

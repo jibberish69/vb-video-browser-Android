@@ -576,7 +576,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         val t = tile
         if (t != null && t.mode == VideoTile.Mode.NORMAL && t.ref != null) {
-            actions += (if (t.ref?.isRemote == true) "Where it really starts and ends (Main part)…" else "Where it really starts and ends: ✂ Trim the video or keep the Main part…") to { askMainPart(keepMarks = true) }
+            actions += (if (t.ref?.onPhone == false) "Where it really starts and ends (Main part)…" else "Where it really starts and ends: ✂ Trim the video or keep the Main part…") to { askMainPart(keepMarks = true) }
         }
         actions += "Selection tools…" to { selectionTools() }
         app.videobrowser.player.ui.PrivacyDialogs.protect(AlertDialog.Builder(context)
@@ -1200,7 +1200,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         mainCount.visibility = if (MainBatch.active) VISIBLE else GONE
         mainBox.visibility = VISIBLE
         // A video on the PC can only be clipped, not changed.
-        mainTrim.visibility = if (t.ref?.isRemote == true) GONE else VISIBLE
+        mainTrim.visibility = if (t.ref?.onPhone == false) GONE else VISIBLE
         // ✨ Its scenes are known already: A and B start at the likely intro's end and credits' start.
         if (!marked) t.ref?.let { r -> SceneFinder.known(r.uri, d) }?.let { cuts ->
             val (sa, sb) = app.videobrowser.player.player.MainPartMath.suggest(cuts, d)
@@ -1386,6 +1386,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             .setNeutralButton("🎬 Only skip") { _, _ -> if (activity.cutAsEdit(t, gone)) removals = emptyList() }
             .setNegativeButton("Cancel", null)
         if (ref.isRemote) b2.setMessage("🎬 Only skip: the video plays on without ${if (gone.size == 1) "that stretch" else "those stretches"}, as an edit. (A video on the PC can't be changed from here.)")
+        else if (ref.isStored) b2.setMessage("🎬 Only skip: the video plays on without ${if (gone.size == 1) "that stretch" else "those stretches"}, as an edit. (This video is only on your PC. Bring it back to the phone to change the file.)")
         else b2.setMessage("✂ From the file: one new file without ${if (gone.size == 1) "that stretch" else "those stretches"}, made anew at the video's own size and quality so the cuts are exact (slower than a trim), takes the original's place" +
                 (if (recoverable) " (the full video waits 30 days in 🗑 Recently deleted)" else " (the full video is then deleted for good)") +
                 ". Clips and marks outside ${if (gone.size == 1) "it" else "them"} go with it.\n\n🎬 Only skip: the file stays as it is, and the video plays on without ${if (gone.size == 1) "it" else "them"}, as an edit.")
@@ -1448,6 +1449,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         val scan = sceneScan
         if (scan != null && !scan.done && !scan.cancelled) { SceneFinder.cancel(); sceneLabel.text = "Stopped"; sceneButton.text = "🎬 Find scenes"; return }
         if (ref.isRemote) { Toast.makeText(context, "Scenes are found in videos on the phone", Toast.LENGTH_SHORT).show(); return }
+        if (ref.isStored) { sceneLabel.text = STORED_FRAMES; return }
         if (d <= 0) return
         sceneScan = SceneFinder.find(context, ref.uri, d) { paintScenes(it) }
     }
@@ -1687,7 +1689,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             menu.add(0, 5, 1, "✏ Edit start and end times…")
             menu.add(0, 6, 2, "⬇ Save this clip as a video file…")
             menu.add(0, 7, 2, "🎬 Edit this clip: cut, keep or split parts…")
-            if (tile?.ref?.let { !it.isRemote } == true) menu.add(0, 8, 2, "✂ Trim the video file to this clip…")
+            if (tile?.ref?.onPhone == true) menu.add(0, 8, 2, "✂ Trim the video file to this clip…")
             menu.add(0, 3, 3, "Use the current zoom")
             menu.add(0, 4, 4, "🗑 Delete")
             setOnMenuItemClickListener {
@@ -1727,6 +1729,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
     private companion object {
         const val PREVIEW_MS = 3_000L
+        /** 🖥 Its frames can't be read a hundred at a time over the network. */
+        const val STORED_FRAMES = "Bring it back to change the clip's frames"
         val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
         val VOLUMES = listOf(0f, 0.25f, 0.5f, 0.75f, 1f, 1.5f, 2f)
     }

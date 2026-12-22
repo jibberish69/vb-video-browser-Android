@@ -72,7 +72,11 @@ object CatalogUi {
      * they are), then what was found in all of them, with their close-ups to save as clips.
      */
     fun scanAll(a: Activity, refs: List<VideoRef>, onDone: () -> Unit = {}) {
-        val videos = refs.filter { it.durationMs > 0 }.distinctBy { it.key }
+        // 🖥 Only on the PC: not looked through, but what was found before is still listed.
+        val videos = refs.filter { it.durationMs > 0 && (!it.isStored || Catalog.looks(a, it.key) != null) }.distinctBy { it.key }
+        if (videos.isEmpty() && refs.isNotEmpty() && refs.all { it.isStored }) {
+            Toast.makeText(a, "These videos are only on your PC. Bring them back to the phone to look through them.", Toast.LENGTH_LONG).show(); return
+        }
         if (videos.isEmpty()) { Toast.makeText(a, "Play them for a moment first, so VB Player knows how long they are", Toast.LENGTH_LONG).show(); return }
         val todo = videos.filter { Catalog.looks(a, it.key) == null }
         if (todo.isEmpty()) { summary(a, videos, 0); onDone(); return }

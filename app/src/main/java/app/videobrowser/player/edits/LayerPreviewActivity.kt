@@ -173,6 +173,8 @@ class LayerPreviewActivity : VBActivity(), Looks.AlwaysDark {
                 .setAudioAttributes(AudioAttributes.DEFAULT, true)
                 .apply {
                     if (blended) setVideoGraphFactory(MultipleInputVideoGraph.Factory())
+                    // 🖥 A part whose video is only on the PC plays from there.
+                    if (e.parts.any { it.video.isStored }) setMediaSourceFactory(app.videobrowser.player.data.MediaOpener.mediaSourceFactory(this@LayerPreviewActivity))
                 }.build()
             player = p
             video.player = p

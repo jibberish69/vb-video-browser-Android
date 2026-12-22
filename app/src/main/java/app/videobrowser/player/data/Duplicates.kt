@@ -18,7 +18,7 @@ object Duplicates {
      * different video that happens to start and end alike is never offered for deleting.
      */
     fun find(refs: List<VideoRef>, fingerprint: (VideoRef) -> String?, whole: (VideoRef) -> String? = fingerprint): List<List<VideoRef>> =
-        refs.filter { !it.isRemote && it.size > 0 }
+        refs.filter { it.onPhone && it.size > 0 }
             .groupBy { it.size }.values.filter { it.size > 1 }
             .flatMap { same -> same.groupBy { fingerprint(it) }.filterKeys { it != null }.values.filter { it.size > 1 } }
             .flatMap { maybe -> maybe.groupBy { whole(it) }.filterKeys { it != null }.values.filter { it.size > 1 } }

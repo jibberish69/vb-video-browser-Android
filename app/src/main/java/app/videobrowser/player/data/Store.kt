@@ -340,7 +340,11 @@ object Store {
             // the newest length is taken, and what the player measured of the other one goes.
             val same = sameLength(ref, r.ref)
             if (!same) r.played = 0
-            r.ref = ref.copy(
+            // 🖥 Kept only on the PC, or not: that changes when the file really moves ([relocate], or
+            // the library finding it here again), never because a screen still holds the old address.
+            val at = if (ref.isStored == r.ref.isStored) ref
+                else ref.copy(uri = r.ref.uri, mediaId = r.ref.mediaId, folder = r.ref.folder, modified = r.ref.modified)
+            r.ref = at.copy(
                 durationMs = if (same) maxOf(ref.durationMs, r.ref.durationMs) else if (ref.durationMs > 0) ref.durationMs else r.ref.durationMs,
                 width = if (ref.width > 0) ref.width else r.ref.width,
                 height = if (ref.height > 0) ref.height else r.ref.height,
@@ -353,6 +357,10 @@ object Store {
      * After the phone's library loads: a video that was moved or re-imported keeps its name and
      * size (its key) but gets a new address. Point saved records at the new one so My clips,
      * the clip wall and the lists still play it.
+     *
+     * 🖥 A video kept only on the PC stays so while VB Player knows its copy there
+     * ([StoredRepo.index]): a list read just before its phone copy went must not point it back at a
+     * file that's gone. Without one (a backup restored on a new phone), its file here is taken.
      */
     fun syncWithLibrary(videos: List<VideoRef>) {
         lastLibrary = videos
@@ -360,7 +368,7 @@ object Store {
         synchronized(this) {
             val byKey = videos.associateBy { it.key }
             for (r in records.values) {
-                if (r.ref.isRemote) continue
+                if (r.ref.isRemote || staysStored(r.ref)) continue
                 val now = byKey[r.ref.key] ?: continue
                 if (now.uri != r.ref.uri) {
                     r.ref = r.ref.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified)
@@ -372,7 +380,7 @@ object Store {
                 var moved = false
                 val parts = e.parts.map { p ->
                     val now = byKey[p.video.key]
-                    if (now == null || p.video.isRemote || now.uri == p.video.uri) p
+                    if (now == null || p.video.isRemote || keptStored(p.video) || now.uri == p.video.uri) p
                     else { moved = true; p.copy(video = p.video.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified)) }
                 }
                 if (moved) { edits[id] = e.copy(parts = parts); any = true }
@@ -382,13 +390,49 @@ object Store {
                 var moved = false
                 val vids = p.videos.map { v ->
                     val now = byKey[v.key]
-                    if (now == null || v.isRemote || now.uri == v.uri) v
+                    if (now == null || v.isRemote || keptStored(v) || now.uri == v.uri) v
                     else { moved = true; v.copy(uri = now.uri, mediaId = now.mediaId, folder = now.folder, modified = now.modified) }
                 }
                 if (moved) { playlists[id] = p.copy(videos = vids); any = true }
             }
         }
         if (any) changed()
+    }
+
+    /** 🖥 A stored video, and whether it's private now. */
+    internal class StoredAt(val ref: VideoRef, val private: Boolean)
+
+    /** 🖥 The saved video at this `vbstore:` address, or null when none is (an address made up, or brought back since). */
+    @Synchronized
+    internal fun storedAt(uri: String): StoredAt? =
+        records.values.firstOrNull { it.ref.uri == uri && it.ref.storedId != null }?.let { StoredAt(it.ref, it.ref.key in privateKeys) }
+
+    /** 🖥 Did the file at [uri] go to the PC since VB Player started (a list read before that still has it)? */
+    @Synchronized
+    fun wentToPc(uri: String): Boolean = movedUris[uri]?.let { to -> to.startsWith(VideoRef.STORED_SCHEME) && records.values.any { it.ref.uri == to } } == true
+
+    /** 🖥 A stored video whose copy on the PC is known: its address is not taken from a library list. */
+    private fun staysStored(v: VideoRef) = v.isStored && v.storedId?.let { StoredRepo.index.holds(it) } == true
+
+    /** 🖥 [v] (a timeline's or playlist's copy) belongs to a record that [staysStored]. */
+    private fun keptStored(v: VideoRef) = staysStored(records[v.key]?.ref ?: v)
+
+    /**
+     * 🖥 Timelines and playlists follow a video their record says is only on the PC: their own copy
+     * of its address can come from a backup made while its file was still on the phone.
+     */
+    private fun followStored() {
+        fun at(v: VideoRef): VideoRef {
+            val r = records[v.key]?.ref ?: return v
+            return if (v.size > 0 && v.onPhone && r.isStored) v.copy(uri = r.uri, mediaId = r.mediaId) else v
+        }
+        if (records.values.none { it.ref.isStored }) return
+        for ((id, e) in edits.entries.toList()) {
+            if (e.parts.any { at(it.video) != it.video }) edits[id] = e.copy(parts = e.parts.map { it.copy(video = at(it.video)) })
+        }
+        for ((id, p) in playlists.entries.toList()) {
+            if (p.videos.any { at(it) != it }) playlists[id] = p.copy(videos = p.videos.map(::at))
+        }
     }
 
     /** The library as last read: what a restored backup's videos are matched against (by name and size). */
@@ -706,9 +750,14 @@ object Store {
         changed()
     }
 
+    /** 🖥 [refs] without those that are only a copy here of a video the PC keeps: what's saved for it stays with it. */
+    private fun reallyGone(refs: Collection<VideoRef>): List<VideoRef> = synchronized(this) {
+        refs.filter { it.isStored || records[it.key]?.ref?.isStored != true }
+    }
+
     /** Forgets deleted videos completely: history, favorites, clips, private mark, and their parts of edits. */
     fun forget(refs: Collection<VideoRef>) {
-        val gone = refs.mapTo(HashSet()) { it.key }
+        val gone = reallyGone(refs).mapTo(HashSet()) { it.key }
         // 🔎 Which were private: once their mark is gone, what was kept of them elsewhere has to go with it.
         val wasPrivate = synchronized(this) { gone.filterTo(HashSet()) { it in privateKeys } }
         if (wasPrivate.isNotEmpty()) forgetHook?.let { h -> main.post { runCatching { h(wasPrivate) } } }
@@ -790,7 +839,7 @@ object Store {
     /** 🗑 [refs] went to Recently deleted: what was saved for them is set aside, and they're forgotten. */
     fun toBin(refs: Collection<VideoRef>) {
         val now = System.currentTimeMillis()
-        synchronized(this) { for (r in refs) records[r.key]?.let { bin[r.key] = it; binAt[r.key] = now } }
+        synchronized(this) { for (r in reallyGone(refs)) records[r.key]?.let { bin[r.key] = it; binAt[r.key] = now } }
         forget(refs)
     }
 
@@ -1341,6 +1390,7 @@ object Store {
         }
         // From another phone or install: the same videos have other addresses here.
         lastLibrary?.let { syncWithLibrary(it) }
+        synchronized(this) { followStored() }
         changed()
         privacyChanged()
         return BackupCount(recs.size, e, p)
@@ -1355,7 +1405,9 @@ object Store {
                 val r = it.next()
                 r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0
                 // 🏷 ⏱ Tags, a chosen speed and the file's history aren't watch history: their records stay.
-                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.removals.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.tags.isEmpty() && r.speed == 0f && r.log.isEmpty() && r.ref.key !in privateKeys) it.remove()
+                if (!r.fav && r.clips.isEmpty() && r.marks.isEmpty() && r.removals.isEmpty() && r.subs.isEmpty() && r.look.isPlain && r.sound == 0 && r.tags.isEmpty() && r.speed == 0f && r.log.isEmpty() && r.ref.key !in privateKeys &&
+                    // 🖥 Only on the PC: its record is all that says the video exists.
+                    !r.ref.isStored) it.remove()
             }
             // 🗑 And the videos waiting in Recently deleted: restoring one doesn't bring its history back.
             for (r in bin.values) { r.pos = 0; r.last = 0; r.views = 0; r.playMs = 0; r.done = 0 }
