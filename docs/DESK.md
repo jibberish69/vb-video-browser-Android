@@ -559,6 +559,12 @@ replaced by a **`mid`**.
 - `name`, `durationMs`, `width`, `height`, `size`, `modified` and `folder` come from `VideoRef`.
   `marks` comes from `Store.marks(key)`, `clips` from `Store.clips(key)`, and `removals` from
   `Store.removals(key)` as `[first, last]` pairs.
+- `stored` is `true` on a video whose file is kept only on the store PC (docs/ROADMAP-5.md §13.5),
+  and absent on every other video. The phone still has its clips, edits and picture; `/v1/media` for
+  it is passed on from the store PC, and answers 404 while that PC can't be asked. Its `/v1/thumb`
+  without `atMs` is the picture kept before the file went; with `atMs` it's `422 no_frame`.
+- `storeId` (hex) is the id of that file in the store. Only the store PC gets it, only on a `stored`
+  video; the same holds in the private area's answer (§8.10.1). The `rev` a PC gets covers both.
 - `speed`, `vol` and `volume` are JSON floats.
 - A part with `clipCaptions` carries `ClipCaptionCodec.FIELD` exactly as Codec writes it.
 - A playlist entry or edit part whose video is not in `videos` (deleted, or not on the phone)
@@ -568,7 +574,8 @@ replaced by a **`mid`**.
 the JSON is encoded off that thread.
 
 1. Candidates are `MediaRepo.loadOrNull(context)`, plus local refs in `Store.all(false)`. Remote
-   refs (`VideoRef.isRemote`: PC and share links) are left out in v1. When the media library
+   refs (`VideoRef.isRemote`: PC and share links) are left out in v1. Stored ones
+   (`VideoRef.isStored`) are in, from their records. When the media library
    can't be read (`null`, not an empty list), there's no new snapshot: `503 busy`, and each PC's
    last one stays, so its media ids keep working.
 2. A video is dropped when **any** of these hold:

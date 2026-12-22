@@ -2283,6 +2283,26 @@ of the playback (§1.6.2).
 - **PC:** `offload\<fileId>.mp4` (public, plain) and `offload\seg\<segId>.seg` (private), names
   opaque for both.
 
+**As built (step 3.0):**
+
+- The library's stored refs come from the **saved records** (`StoredRepo.list(viewer)`), not from
+  `index.bin`: a record is what a backup restores, and the index names no videos. The index is
+  asked one thing through `StoredRepo.index` (3A sets it): `holds(fileId)`. A stored record keeps
+  its address when the media library lists a file of the same name and size, as long as the index
+  holds it; without that (a backup restored on a new phone) the file on the phone is taken.
+- `Store` never loses a stored record on its own: a screen holding the old address, clearing the
+  history, or deleting the phone copy leaves it. Only `forget` with the stored ref itself drops it.
+- `MediaOpener.stored` is the source of the bytes (3A sets it). It is asked only for the address of a
+  saved video, told whether that video is private, and must give a file of the recorded size.
+- Pictures of public stored videos are files, `offload/posters/<SHA-256 of the key>.jpg`
+  (`ThumbLoader`'s own cache is memory only). `StoredRepo.keepPoster` is called before the phone
+  copy goes; it refuses private videos, and a `PrivacyShift` step deletes the picture of one that
+  becomes private.
+- Saving anything from a stored video is refused with "Bring it back to the phone, then save"; 3A
+  and 3G put their buttons there. So `Transformer` never reads one: `Exporter`, `Copier` and
+  `GridMaker` keep Media3's own loader. Hiding and unhiding a stored video are refused too, until
+  the sealed re-pull (§13.6) exists.
+
 ### 13.6 Privacy
 
 - Private videos go to the PC only sealed with `K`, packed in segments, and are set up only in the
