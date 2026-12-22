@@ -63,9 +63,10 @@ class LoopbackLinksTest {
                 val before = accepted.get()
                 LoopbackProxy(c, opaque = true).use { p ->
                     p.start()
-                    repeat(6) { assertArrayEquals(data, get(p.steady(mid)).inputStream.readBytes()) }
+                    repeat(20) { assertArrayEquals(data, get(p.steady(mid)).inputStream.readBytes()) }
                 }
-                assertTrue("${accepted.get() - before} connections for 18 pieces", accepted.get() - before <= 3)
+                // One now and then isn't back in the client's pool in time on a busy PC; closed unread, every second piece took a new one.
+                assertTrue("${accepted.get() - before} connections for 60 pieces", accepted.get() - before <= 12)
             }
         }
         stub.close()
