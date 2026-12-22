@@ -104,18 +104,22 @@ object Inbox {
         return list.filter { now - it.made < KEEP_MS && !Store.isPrivate(it.key) }
     }
 
+    /** 🙈 In a folder the owner left out of the library. */
+    internal fun leftOut(v: VideoRef): Boolean = v.folder.isNotEmpty() && v.folder in Prefs.hiddenFolders
+
     /** A suggestion with its video. */
     data class Item(val video: VideoRef, val s: Suggestion)
 
     /**
      * What to show, given the phone's [library]: only videos in it (a deleted one's suggestions
-     * wait for the next night to go), none private now, none already covered by a clip.
+     * wait for the next night to go) and not in a folder left out of it (those wait for it to be
+     * shown again), none private now, none already covered by a clip.
      */
     fun shown(c: Context, library: Collection<VideoRef>, now: Long = System.currentTimeMillis()): List<Item> {
         val list = all(c, now)
         if (list.isEmpty()) return emptyList()
         val keys = list.mapTo(HashSet()) { it.key }
-        val byKey = library.filter { it.key in keys && !it.isRemote }.associateBy { it.key }
+        val byKey = library.filter { it.key in keys && !it.isRemote && !leftOut(it) }.associateBy { it.key }
         val private = Store.privateIndex()
         return list.mapNotNull { s ->
             val v = byKey[s.key] ?: return@mapNotNull null

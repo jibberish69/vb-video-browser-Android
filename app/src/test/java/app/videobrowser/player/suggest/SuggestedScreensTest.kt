@@ -8,6 +8,7 @@ import android.widget.TextView
 import androidx.recyclerview.widget.ItemTouchHelper
 import app.videobrowser.player.R
 import app.videobrowser.player.ScreensTest
+import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
@@ -125,6 +126,20 @@ class SuggestedScreensTest {
         Store.setPrivate(listOf(v), true)
         SuggestRig.idle()
         assertEquals(listOf(w.key), a.shownForTest().map { it.s.key })
+    }
+
+    @Test fun videosInFoldersLeftOutOfTheLibraryAreOnNeither() {
+        val left = v.copy(folder = "Work"); val seen = w.copy(folder = "Camera")
+        Prefs.hiddenFolders = setOf("Work")
+        val a = screen(left, seen)
+        assertEquals(listOf(w.key), a.shownForTest().map { it.s.key })
+        val sh = SuggestedShelf(a).apply { refresh(listOf(left, seen)) }
+        assertEquals("the shelf and the screen agree", a.shownForTest().size, sh.count)
+        // Shown again: they were only waiting.
+        Prefs.hiddenFolders = emptySet()
+        a.refresh(); sh.refresh(listOf(left, seen))
+        assertEquals(3, a.shownForTest().size)
+        assertEquals(3, sh.count)
     }
 
     @Test fun itNeverOpensForThePrivateArea() {

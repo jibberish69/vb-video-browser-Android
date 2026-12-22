@@ -69,9 +69,11 @@ object SuggestTask : NightTask {
         Inbox.prune(c, if (whole) public else null, System.currentTimeMillis())
         if (whole) files.keepOnly(public)
         val done = files.done()
-        for (ref in pick(list, { files.name(it) in done }, { it.key !in public })) {
+        // 🙈 Folders left out of the library aren't looked at; what was found there stays, for when they're shown again.
+        for (ref in pick(list.filterNot(Inbox::leftOut), { files.name(it) in done }, { it.key !in public })) {
             if (halt()) return true
             if (!SuggestGate.on(c)) return false
+            if (Inbox.leftOut(ref)) continue
             if (!private(ref) && !look(c, files, ref, halt)) return true
         }
         return false

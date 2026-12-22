@@ -2,6 +2,7 @@ package app.videobrowser.player.suggest
 
 import app.videobrowser.player.clips.FakeFrames
 import app.videobrowser.player.clips.SceneFinder
+import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.PrivacyShift
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
@@ -73,6 +74,32 @@ class SuggestTaskTest {
         assertFalse(SuggestRig.run())
         assertEquals(listOf("video7.mp4"), read)
         assertFalse(files.doneFile(hidden.key).exists() || files.partFile(hidden.key).exists())
+    }
+
+    @Test fun videosInFoldersLeftOutOfTheLibraryAreNotLookedAtAndLoseNothing() {
+        val left = SuggestRig.video(1).copy(folder = "Work"); val v = SuggestRig.video(2).copy(folder = "Camera"); val none = SuggestRig.video(3)
+        val later = SuggestRig.video(4).copy(folder = "Camera")
+        phone(left)
+        assertFalse(SuggestRig.run())
+        val had = Inbox.all(app)
+        assertTrue(had.isNotEmpty())
+        read.clear()
+        // Left out now: what it had stays for when it's shown again, and new ones there aren't looked at.
+        Prefs.hiddenFolders = setOf("Work")
+        val new = SuggestRig.video(0).copy(folder = "Work")
+        // Left out while the run is on: not looked at either.
+        SuggestTask.frames = { _, r -> read += r.name; if (r.key == none.key) Prefs.hiddenFolders = setOf("Work", "Camera"); FakeFrames(level = scenes) }
+        phone(left, new, v, none, later)
+        assertFalse(SuggestRig.run())
+        assertEquals(listOf(v.name, none.name), read)
+        assertTrue(Inbox.all(app).containsAll(had))
+        assertNotNull(files.found(left.key))
+        assertFalse(files.doneFile(new.key).exists() || files.partFile(new.key).exists())
+        // Shown again: looked at after all.
+        read.clear()
+        Prefs.hiddenFolders = emptySet()
+        assertFalse(SuggestRig.run())
+        assertEquals(listOf(new.name, later.name), read)
     }
 
     @Test fun offOrBelowTheGateItDoesNothing() {
