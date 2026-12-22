@@ -100,4 +100,15 @@ class PublicMarksTest {
         onMain { app.priv.lock("idle") }
         waitFor("follows again itself") { polls().drop(n).any { "open=0" in it } }
     }
+
+    @Test fun `a slow public library still lands while the private area is open`() {
+        phone.tapAfterMs = 20
+        follow()
+        onMain { app.priv.openPad(); phone.realPin.forEach { app.priv.pad.press(it) }; app.priv.submit() }
+        waitFor("open") { app.priv.isOpen }
+        // The area's own watch asks every second or so: it must not start the read again each time.
+        phone.extra += { call -> if (call.path == "/v1/library") Thread.sleep(3_500); null }
+        model.phoneEdit(model.pub) { video.marks += 7_000L }; model.publish(phone)
+        waitFor("the change shows", 15_000) { app.library.byMid[mid]!!.marks == listOf(7_000L) }
+    }
 }

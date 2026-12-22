@@ -52,6 +52,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.isTraySupported
 import androidx.compose.ui.window.rememberWindowState
 import app.videobrowser.desk.background.Autostart
+import app.videobrowser.desk.background.BackupWorker
 import app.videobrowser.desk.background.Background
 import app.videobrowser.desk.background.BackgroundSettings
 import app.videobrowser.desk.background.DeskTray
@@ -60,6 +61,7 @@ import app.videobrowser.desk.background.HomeNetwork
 import app.videobrowser.desk.background.NetworkId
 import app.videobrowser.desk.background.OwnRequests
 import app.videobrowser.desk.background.TrayRules
+import app.videobrowser.desk.screens.BackupScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -128,8 +130,10 @@ private fun desk(args: Array<String>) = application {
     val autostart = remember { Autostart.forThisPc() }
     val tray = remember { isTraySupported }
     var shown by remember { mutableStateOf(!TrayRules.startHidden(args, settings.values, tray)) }
-    val bg = remember { backgroundFor(app, home) }
+    val bg = remember { backgroundFor(app, home).also(app::useBackground) }
     val requests = remember { OwnRequests(bg).also { it.shown = shown; own[0] = it } }
+    // 💾 The phone's backups on this PC (null: VB Desk's folder can't be used).
+    val backups = remember { home?.let { h -> BackupWorker(h, client = { app.client }, phone = { app.phone }).also { it.register(bg) } } }
     // Shown: the window's requests may go (and say "Away from home" when they can't reach it).
     // Hidden: the gate shuts once the owner's lock has had its time (what's queued, then the lock).
     LaunchedEffect(shown) {
@@ -138,15 +142,15 @@ private fun desk(args: Array<String>) = application {
     }
     var status by remember { mutableStateOf(Background.Status.IDLE) }
     LaunchedEffect(Unit) {
-        bg.onStatus = { s -> app.scope.launch { status = s } }
+        bg.onStatus = { s -> if (s == Background.Status.CONNECTED) backups?.connected(); app.scope.launch { status = s } }
         bg.start()
         // A Run value left by an older copy in another folder is put right (or removed).
         withContext(Dispatchers.IO) { autostart.apply(settings.values.startWithWindows) }
         Vlc.warmUp(); app.start()
     }
     // Follows the phone VB Desk talks to (paired, moved, forgotten).
-    LaunchedEffect(app.phone) { bg.attach(app.client, app.phone) }
-    val quitAll = { bg.stop(); app.quit(); Vlc.shutdown(); exitApplication() }
+    LaunchedEffect(app.phone) { bg.attach(app.client, app.phone); backups?.start() }
+    val quitAll = { bg.stop(); app.quit(); backups?.close(); Vlc.shutdown(); exitApplication() }
     val ui = BackgroundUi(
         values, status, autostart.supported, tray,
         setKeepInTray = { on -> values = settings.update { it.copy(keepInTray = on) }; if (!on) shown = true },
@@ -156,7 +160,7 @@ private fun desk(args: Array<String>) = application {
         },
     )
     if (TrayRules.showTray(values, tray)) DeskTray(status.text, onOpen = { shown = true }, onQuit = quitAll)
-    val chrome = WindowChrome(ui, shown, onClose = {
+    val chrome = WindowChrome(ui, backups, shown, onClose = {
         when (TrayRules.onClose(values, tray)) {
             // To the tray: the owner's own lock (what's queued goes first), and the player stops;
             // the window's content leaves the composition, so the wall's tiles stop too.
@@ -171,8 +175,8 @@ private fun desk(args: Array<String>) = application {
 /** How long the window's requests may still go after it is hidden: the owner's lock sends what's queued (2 s), then locks (2 tries of 5 s). */
 internal const val HIDE_GRACE_MS = 15_000L
 
-/** What the window takes from the application around it: the ⋯ menu's background rows, shown or in the tray, and closing. */
-internal class WindowChrome(val ui: BackgroundUi, val shown: Boolean, val onClose: () -> Unit)
+/** What the window takes from the application around it: the ⋯ menu's background rows, the backups, shown or in the tray, and closing. */
+internal class WindowChrome(val ui: BackgroundUi, val backups: BackupWorker?, val shown: Boolean, val onClose: () -> Unit)
 
 private val LocalWindowChrome = compositionLocalOf<WindowChrome> { error("no window chrome") }
 
@@ -213,14 +217,14 @@ private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp)
                 // In the tray nothing is composed: a hidden window keeps its content, so the wall's
                 // tiles would go on streaming the phone's clips. Leaving the composition releases
                 // every tile (each screen's DisposableEffect lets its players go).
-                if (shown) Shell(app, ui)
+                if (shown) Shell(app, ui, chrome.backups)
             }
         }
     }
 }
 
 @Composable
-private fun Shell(app: DeskApp, ui: BackgroundUi) {
+private fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?) {
     val id = app.identity
     when {
         app.identityTrouble != null -> Message(app.identityTrouble!!) {
@@ -238,6 +242,7 @@ private fun Shell(app: DeskApp, ui: BackgroundUi) {
                 DeskApp.Tab.VIDEOS -> VideosScreen(app)
                 DeskApp.Tab.WALL -> WallScreen(app)
                 DeskApp.Tab.PRIVATE -> PrivateScreen(app)
+                DeskApp.Tab.BACKUPS -> if (backups != null) BackupScreen(backups) else Message("VB Desk can't use its folder on this PC.")
             }
         }
     }
@@ -247,10 +252,11 @@ private fun Shell(app: DeskApp, ui: BackgroundUi) {
 private fun TopBar(app: DeskApp, ui: BackgroundUi) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(440.dp)) {
+        TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(580.dp)) {
             Tab(app.tab == DeskApp.Tab.VIDEOS, onClick = { app.tab = DeskApp.Tab.VIDEOS }, text = { Text("🎞 Videos") })
             Tab(app.tab == DeskApp.Tab.WALL, onClick = { app.tab = DeskApp.Tab.WALL }, text = { Text("▦ Wall") })
             Tab(app.tab == DeskApp.Tab.PRIVATE, onClick = { app.tab = DeskApp.Tab.PRIVATE }, text = { Text("🔒 Private") })
+            Tab(app.tab == DeskApp.Tab.BACKUPS, onClick = { app.tab = DeskApp.Tab.BACKUPS }, text = { Text("💾 Backups") })
         }
         Spacer(Modifier.weight(1f))
         LockButton(app)

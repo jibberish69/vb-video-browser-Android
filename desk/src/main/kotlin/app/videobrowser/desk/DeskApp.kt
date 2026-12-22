@@ -52,7 +52,7 @@ class DeskApp(
     privateCapMs: Long = DeskMath.SCOPE_CAP_MS,
     private val clientFor: (DesktopIdentity, PairedPhone) -> PhoneClient = { id, p -> PhoneClient(id, p) },
 ) : Players {
-    enum class Tab { VIDEOS, WALL, PRIVATE }
+    enum class Tab { VIDEOS, WALL, PRIVATE, BACKUPS }
 
     val scope = CoroutineScope(SupervisorJob() + main)
     private var sealer: Sealer = sealerFor()
@@ -108,7 +108,8 @@ class DeskApp(
     /** 🔒 The private area. */
     val priv = PrivateArea(
         scope, io, client = { client }, features = { features }, publicRev = { library.rev },
-        publicChanged = { refreshNow() }, guard = guard, decode = decode, art = art, capMs = privateCapMs,
+        // Asked again every second or so while the area is open: a read under way is let finish.
+        publicChanged = { if (!loading) refreshNow() }, guard = guard, decode = decode, art = art, capMs = privateCapMs,
     )
     /** Windows locking, a user switch, sleep, sign-out: the private area locks. */
     val session = SessionWatch(sessionPlatform, onLock = { reason -> priv.lockFromAnyThread(reason) })
