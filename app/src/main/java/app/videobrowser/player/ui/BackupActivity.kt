@@ -116,7 +116,7 @@ class BackupActivity : VBActivity() {
         head("How it works")
         note("At night, while charging on your home Wi-Fi, VB Player opens for this PC for a few minutes and VB Desk fetches a backup of your clips, marks, favourites, history, edits and playlists. VB Desk must be running on the PC (it stays by the clock). Videos in the phone's gallery are not copied.")
         note("The newest backup on the PC opens without any key. Older ones open on this phone, or with the PC-vault key on a new one.")
-        note("VB Desk keeps a fixed 20 GB for backups on the PC, however much is in them. Nothing goes to the internet.")
+        note("VB Desk always takes at least 20 GB for backups on the PC, whatever is in them. Nothing goes to the internet.")
         note("If nights are missed, let VB Player run in the background: Android settings, Apps, VB Player, Battery, Unrestricted.")
         if (waiting && !BackupNow.busy(BackupNow.Ask.List)) BackupNow.ended(BackupNow.Ask.List)?.let { end ->
             waiting = false
