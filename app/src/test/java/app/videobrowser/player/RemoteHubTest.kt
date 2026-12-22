@@ -42,6 +42,8 @@ class RemoteHubTest {
     private val now = AtomicLong(1_000_000)
     private val events = DeskEvents(clock = { now.get() }).apply { waitMs = 50 }
     private val kinds = HashMap<String, Kind>()
+    /** How often the library was asked. */
+    private var asked = 0
     private var phoneReal = false
     private lateinit var rig: DeskRig
     private lateinit var hub: RemoteHub
@@ -56,7 +58,10 @@ class RemoteHubTest {
 
     private fun start() {
         kinds[secret.key] = Kind.PRIVATE
-        val library = object : RemoteHub.Library { override fun kinds(refs: List<VideoRef>) = refs.map { this@RemoteHubTest.kinds[it.key] ?: Kind.PUBLIC } }
+        val library = object : RemoteHub.Library {
+            override fun kinds(refs: List<VideoRef>): List<Kind> { asked++; return refs.map { this@RemoteHubTest.kinds[it.key] ?: Kind.PUBLIC } }
+            override fun changes() = this@RemoteHubTest.kinds.hashCode().toLong()
+        }
         lateinit var h: RemoteHub
         rig = DeskRig(tmp.root, listOf(events, RemoteStateRoute({ now.get() }) { h }))
         h = RemoteHub(events, { rig.pairing.devices() }, library, { phoneReal }, { now.get() })
@@ -167,6 +172,51 @@ class RemoteHubTest {
         assertEquals(RemoteHub.NOT_HERE, refusal(listOf(RemoteItem.of(goal))))
         started(listOf(RemoteItem.of(goal), RemoteItem.of(beach)))
         assertEquals(1, poll().single().getJSONObject("body").getJSONArray("items").length())
+    }
+
+    @Test fun theWallHasNoMoreTilesThanVideosThatCanPlay() {
+        start(); poll()
+        val link = beach.copy(uri = "http://pc/a.mp4", name = "PC a.mp4"); val other = beach.copy(uri = "http://pc/b.mp4", name = "PC b.mp4")
+        kinds[link.key] = Kind.NONE; kinds[other.key] = Kind.NONE
+        val r = play(listOf(beach, link, goal, other).map { RemoteItem.of(it) }, Mode.WALL, 4) as RemoteHub.Result.Started
+        val e = poll().single().getJSONObject("body")
+        assertEquals(2, e.getInt("tiles")); assertEquals(2, e.getJSONArray("items").length())
+        assertEquals(2, hub.view(r.session)!!.tileCount)
+        assertEquals("Playing 2 of 4 on the TV. The phone can't send the others.", r.note)
+        assertEquals("Playing 1 of 2 on the TV. The phone can't send the other one.", (play(listOf(beach, link).map { RemoteItem.of(it) }) as RemoteHub.Result.Started).note)
+        assertEquals("", (play(listOf(RemoteItem.of(beach))) as RemoteHub.Result.Started).note)
+    }
+
+    @Test fun theStartPositionIsOnlyForTheVideoItWasMeantFor() {
+        start(); poll()
+        kinds[goal.key] = Kind.NONE
+        started(listOf(RemoteItem.of(goal), RemoteItem.of(beach)), at = 30_000)
+        assertEquals(listOf("remote.play"), poll().map { it.getString("type") })
+        started(listOf(RemoteItem.of(beach), RemoteItem.of(goal)), at = 30_000)
+        assertEquals(listOf("remote.play", "remote.ctl"), poll().map { it.getString("type") })
+    }
+
+    @Test fun pastTwoHundredItSaysSo() {
+        start(); poll()
+        val many = List(203) { RemoteItem.of(beach) }
+        val r = play(many) as RemoteHub.Result.Started
+        assertEquals(200, poll().single().getJSONObject("body").getJSONArray("items").length())
+        assertEquals("Only the first 200 play on the TV.", r.note)
+        kinds[goal.key] = Kind.NONE
+        assertEquals("Playing 200 of 204 on the TV, the most it takes. The phone can't send some of the others.",
+            (play(many + RemoteItem.of(goal)) as RemoteHub.Result.Started).note)
+        assertEquals(200, hub.playable(many + RemoteItem.of(goal)))
+    }
+
+    @Test fun namingAWallDoesntAskTheLibraryEachTime() {
+        start(); poll()
+        val id = started(listOf(RemoteItem.of(beach), RemoteItem.of(goal)), Mode.WALL, 2)
+        val before = asked
+        repeat(20) { assertEquals("Beach.mp4", hub.label(id, 0, false)); assertEquals("Goal.mp4", hub.label(id, 1, false)) }
+        assertEquals("what play found out is kept", before, asked)
+        kinds[goal.key] = Kind.PRIVATE
+        repeat(20) { assertEquals("Beach.mp4", hub.label(id, 0, false)); assertEquals("Clip 2 of 2", hub.label(id, 1, false)) }
+        assertEquals("asked once for all, when the library changed", before + 1, asked)
     }
 
     /* ---------- 🔒 private ---------- */
@@ -375,6 +425,42 @@ class RemoteHubTest {
         now.addAndGet(RemoteHub.HOLD_MS)
         post(three)
         assertEquals(3, hub.view(id)!!.tileCount)
+    }
+
+    /** Each stop that came, by session; nothing but stops may have come. */
+    private fun stops() = poll().map { assertEquals("remote.stop", it.getString("type")); it.getJSONObject("body").getString("session") }
+
+    @Test fun aPrivateStopTheTvNeverGotGoesAgainWhenItStillPlays() {
+        start(); poll(); open(PinKind.REAL); phoneReal = true
+        val id = started(listOf(RemoteItem.of(secret))); poll()
+        post(body(id, "playing", tile(secret, 0, 0, 60_000)))
+        phoneReal = false
+        hub.phoneLocked() // AUTO: the TV's scope stays REAL
+        now.addAndGet(30_000) // the TV's poll was down: the stop expired
+        assertEquals(0, events.queued(tv.id))
+        repeat(3) { assertEquals(204, post(body(id, "playing", tile(secret, 0, 1_000, 60_000))).code) }
+        assertEquals("one, however often it says so", listOf(id), stops())
+        assertEquals("it never comes back to life", Why.LOCKED, hub.view(id)!!.why)
+        assertTrue(hub.live().isEmpty()); assertTrue(hub.view(id)!!.tiles.isEmpty())
+        // Once it stopped, nothing more; and another device can't have one sent.
+        now.addAndGet(1_000)
+        post(body(id, "idle"))
+        post(body(id, "playing"), rig.conn())
+        assertTrue(stops().isEmpty())
+    }
+
+    @Test fun aStopIsMadeGoodAfterStopAndAfterTheTvWasLetGo() {
+        start(); poll()
+        val a = started(listOf(RemoteItem.of(beach))); poll()
+        hub.control(a, Command.Stop); now.addAndGet(30_000)
+        post(body(a, "paused", tile(beach, 0, 0, 60_000)))
+        assertEquals(listOf(a), stops())
+        val b = started(listOf(RemoteItem.of(beach))); poll()
+        now.addAndGet(RemoteHub.START_MS); hub.tick()
+        assertEquals(Why.NO_ANSWER, hub.view(b)!!.why)
+        now.addAndGet(30_000)
+        post(body(b, "error", error = "decode"))
+        assertEquals(listOf(b), stops())
     }
 
     @Test fun aSilentTvIsSaidSoThenLetGo() {

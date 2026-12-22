@@ -147,6 +147,38 @@ class TvRemoteTest {
         assertEquals(listOf(Kind.PUBLIC, Kind.PRIVATE, Kind.NONE, Kind.NONE), PhoneRemoteLibrary(app).kinds(listOf(beach, secret, link, hidden)))
     }
 
+    @Test fun theLibrarySaysWhenWhatATvMayHaveChanged() {
+        val id = play(beach); state(id, beach, 0)
+        assertEquals("Beach.mp4", hub.label(id, 0, privateScreen = false))
+        Prefs.hiddenFolders = setOf("Work")
+        assertEquals("Beach.mp4", hub.label(id, 0, privateScreen = false))
+        Store.setPrivate(listOf(beach), true)
+        assertEquals("at once, before any tick", "Clip 1 of 1", hub.label(id, 0, privateScreen = false))
+        Store.setPrivate(listOf(beach), false)
+        assertEquals("Beach.mp4", hub.label(id, 0, privateScreen = false))
+        val filed = beach.copy(name = "Filed.mp4", folder = "Family")
+        val f = play(filed)
+        assertEquals("Filed.mp4", hub.label(f, 0, privateScreen = false))
+        Prefs.hiddenFolders = setOf("Family")
+        assertEquals("Clip 1 of 1", hub.label(f, 0, privateScreen = false))
+    }
+
+    @Test fun playOnTvSaysWhatWasLeftOut() {
+        val from = Robolectric.buildActivity(StatsActivity::class.java).also { controllers += it }.setup().get()
+        val link = VideoRef("http://192.168.1.5/x.mp4", "PC film.mp4", 5)
+        TvRemoteActivity.playOnTv(from, listOf(beach, link, link).map { RemoteItem.of(it) }, private = false)!!
+        fun tap(i: Int) {
+            val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+            d.listView.performItemClick(d.listView.adapter.getView(i, null, d.listView), i, i.toLong())
+            idle()
+        }
+        tap(0)
+        assertEquals("1 of 3 on VB TV 1A2B", ShadowDialog.getLatestDialog().findViewById<TextView>(androidx.appcompat.R.id.alertTitle)!!.text.toString())
+        tap(1)
+        assertEquals("Playing 1 of 3 on the TV. The phone can't send the others.", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        assertEquals(1, hub.live().single().tileCount)
+    }
+
     @Test fun thePublicRemoteShowsAndControls() {
         val id = play(beach, beach, mode = RemoteHub.Mode.WALL); poll()
         val a = screen(id, private = false)

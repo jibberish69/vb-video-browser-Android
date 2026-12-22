@@ -15,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 
 /** 📺 One thing to play on a TV: a clip ([start] to [end], ms in the video), or a whole video ([end] 0). */
 data class RemoteItem(val ref: VideoRef, val start: Long = 0, val end: Long = 0, val name: String = ref.name) {
@@ -132,6 +133,8 @@ class RemoteHub(
     interface Library {
         /** Each video as a TV may have it: public, private, or not at all (a PC's link, deleted, in a hidden folder). */
         fun kinds(refs: List<VideoRef>): List<Kind>
+        /** Another number whenever [kinds] may answer differently than before. Cheap: asked for every name shown. */
+        fun changes(): Long
     }
 
     /** What the phone tells a TV to do. [Seek.toMs] counts from the item's start. */
@@ -148,7 +151,8 @@ class RemoteHub(
     }
 
     sealed interface Result {
-        class Started(val session: String) : Result
+        /** [note]: what to tell the user was left out, or "". */
+        class Started(val session: String, val note: String = "") : Result
         class Refused(val message: String) : Result
     }
 
@@ -186,6 +190,9 @@ class RemoteHub(
         var seekHold = Long.MIN_VALUE
         var playHold = Long.MIN_VALUE
         var tilesHold = Long.MIN_VALUE
+        /** What the library said of [items] when its [Library.changes] was [kindsAt]. */
+        var kinds: List<Kind> = emptyList()
+        var kindsAt = 0L
         val live get() = phase != Phase.ENDED
     }
 
@@ -205,13 +212,19 @@ class RemoteHub(
 
     /* ---------- ▶ play ---------- */
 
+    /** How many of [items] a TV can be told to play. */
+    fun playable(items: List<RemoteItem>): Int = library.kinds(items.map { it.ref }).count { it != Kind.NONE }.coerceAtMost(RemoteWire.MAX_ITEMS)
+
     /**
-     * Plays [items] on [tv], in order ([Mode.PLAYER]) or on [tiles] tiles ([Mode.WALL]), from
-     * [positionMs] in the first one. Whatever that TV was playing for this phone is replaced.
+     * Plays [items] on [tv], in order ([Mode.PLAYER]) or on [tiles] tiles ([Mode.WALL], never more
+     * than there are videos), from [positionMs] in the first one. What a TV can't have is left out,
+     * and [Result.Started.note] says so. Whatever that TV was playing for this phone is replaced.
      */
     fun play(tv: DeskPairing.Device, items: List<RemoteItem>, mode: Mode, tiles: Int = 1, positionMs: Long = 0): Result {
+        val at = library.changes()
         val kinds = library.kinds(items.map { it.ref })
-        val usable = items.indices.filter { kinds[it] != Kind.NONE }.take(RemoteWire.MAX_ITEMS)
+        val can = items.indices.filter { kinds[it] != Kind.NONE }
+        val usable = can.take(RemoteWire.MAX_ITEMS)
         if (usable.isEmpty()) return Result.Refused(NOT_HERE)
         val private = usable.any { kinds[it] == Kind.PRIVATE }
         if (tvs().none { it.id == tv.id && it.fp == tv.fp }) return Result.Refused(NOT_OPEN)
@@ -219,18 +232,45 @@ class RemoteHub(
         val real = private && phoneReal()
         val epoch = if (private) events.realEpoch(tv).takeIf { real } ?: return Result.Refused(PRIVATE_CLOSED) else 0L
         val list = usable.map { items[it] }
-        val n = if (mode == Mode.WALL) tiles.coerceIn(1, RemoteWire.MAX_TILES) else 1
+        val n = if (mode == Mode.WALL) tiles.coerceIn(1, minOf(list.size, RemoteWire.MAX_TILES)) else 1
         val id = DeskMath.b64u(ByteArray(9).also { random.nextBytes(it) })
         val s = Session(id, tv, private, epoch, list, usable.map { kinds[it] == Kind.PRIVATE }, list.map { DeskMath.mid(tv.midKey, it.ref.key) }, mode, n, clock())
+        s.kinds = usable.map { kinds[it] }
+        s.kindsAt = at
         synchronized(this) {
             if (events.post(tv, RemoteWire.PLAY, RemoteWire.play(id, mode, n, list, s.mids), kindOf(s)) < 0) return Result.Refused(PRIVATE_CLOSED)
             sessions.values.filter { it.live && it.device.id == tv.id }.forEach { end(it, Why.STOPPED) }
             sessions[id] = s
             trim()
-            if (positionMs > 0) send(s, RemoteWire.ctl(id, "seek").put("toMs", positionMs).put("tile", 0), "seek:0")
+            // The position is the first item's own: another one in its place starts at its start.
+            if (positionMs > 0 && usable.first() == 0) send(s, RemoteWire.ctl(id, "seek").put("toMs", positionMs).put("tile", 0), "seek:0")
         }
         told()
-        return Result.Started(id)
+        return Result.Started(id, leftOut(items.size, can.size, usable.size))
+    }
+
+    /** What was left out, in words: of [all] picked, [can] could go to a TV and [sent] did. */
+    private fun leftOut(all: Int, can: Int, sent: Int): String = when {
+        sent == all -> ""
+        can == all -> "Only the first $sent play on the TV."
+        can > sent -> "Playing $sent of $all on the TV, the most it takes. The phone can't send some of the others."
+        else -> "Playing $sent of $all on the TV. The phone can't send ${if (all - sent == 1) "the other one" else "the others"}."
+    }
+
+    /**
+     * What session [id]'s items are now: asked of the library once for all of them, and again only
+     * when it changed (or [again]). Never called under the lock, as the library has its own.
+     */
+    private fun kindsOf(id: String, again: Boolean = false): List<Kind> {
+        val at = library.changes()
+        val refs = synchronized(this) {
+            val s = sessions[id] ?: return emptyList()
+            if (!again && s.kindsAt == at) return s.kinds
+            s.items.map { it.ref }
+        }
+        val kinds = library.kinds(refs)
+        synchronized(this) { sessions[id]?.let { if (it.items.size == kinds.size) { it.kinds = kinds; it.kindsAt = at } } }
+        return kinds
     }
 
     private fun kindOf(s: Session) = if (s.private) DeskEvents.Kind.PRIVATE else DeskEvents.Kind.PUBLIC
@@ -238,7 +278,8 @@ class RemoteHub(
     private fun send(s: Session, body: JSONObject, key: String? = null): Boolean =
         events.post(s.device, RemoteWire.CTL, body, kindOf(s), key = key?.let { "remote:${s.id}:$it" }) >= 0
 
-    private fun postStop(s: Session) { events.post(s.device, RemoteWire.STOP, RemoteWire.stop(s.id), kindOf(s)) }
+    /** At most one waits for the TV, however often it's asked for. */
+    private fun postStop(s: Session) { events.post(s.device, RemoteWire.STOP, RemoteWire.stop(s.id), kindOf(s), key = "remote:${s.id}:stop") }
 
     /** Under the lock: [s] is over. What the TV hasn't picked up of it is taken back, and a private one's list goes. */
     private fun end(s: Session, why: Why) {
@@ -315,10 +356,13 @@ class RemoteHub(
     /**
      * A state came from [device] (on a server thread). It counts only for the live session bound to
      * that very device; anything else changes nothing, and the caller learns nothing either way.
+     * A TV still at a session of its own that is over didn't get the stop (it lives 30 s, and the
+     * TV's poll may have been down that long): it's told again. The session stays over.
      */
     internal fun state(device: DeskPairing.Device, st: RemoteWire.State) {
         synchronized(this) {
-            val s = sessions[st.session]?.takeIf { it.live && it.device.id == device.id && it.device.fp == device.fp } ?: return
+            val s = sessions[st.session]?.takeIf { it.device.id == device.id && it.device.fp == device.fp } ?: return
+            if (!s.live) { if (st.state != "idle") postStop(s); return }
             if (s.private && events.realEpoch(device) != s.epoch) { end(s, Why.TV_STOPPED); return@synchronized }
             val now = clock()
             s.lastState = now
@@ -390,12 +434,12 @@ class RemoteHub(
      * public one with a video made private since, and one whose TV stays silent is over.
      */
     fun tick() {
-        val live = synchronized(this) { sessions.values.filter { it.live }.map { Triple(it.id, it.private, it.items.map { x -> x.ref }) } }
+        val live = synchronized(this) { sessions.values.filter { it.live }.map { it.id to it.private } }
         if (live.isEmpty()) return
         var changed = false
         if (live.any { it.second } && !phoneReal()) { live.filter { it.second }.forEach { lockOne(it.first) }; changed = true }
-        for ((id, private, refs) in live) {
-            if (private || library.kinds(refs).none { it == Kind.PRIVATE }) continue
+        for ((id, private) in live) {
+            if (private || kindsOf(id, again = true).none { it == Kind.PRIVATE }) continue
             synchronized(this) { sessions[id]?.takeIf { it.live }?.let { end(it, Why.STOPPED); it.items = emptyList(); postStop(it) } }
             changed = true
         }
@@ -434,7 +478,7 @@ class RemoteHub(
         }
         val masked = "Clip ${item + 1} of $count"
         if (it == null) return masked
-        val private = wasPrivate || library.kinds(listOf(it.ref)).first() != Kind.PUBLIC
+        val private = wasPrivate || kindsOf(id).getOrNull(item) != Kind.PUBLIC
         return if (private && !(privateScreen && phoneReal())) masked else it.name
     }
 
@@ -475,10 +519,22 @@ class RemoteHub(
 
 /** The phone's library, by the same rules the desk server lists and serves videos by. */
 internal class PhoneRemoteLibrary(private val app: Context) : RemoteHub.Library {
+    private val changes = AtomicLong()
+    /** The private folders' real paths, worked out once: they are always in the app's own files. */
+    private val files by lazy { DeskSnapshot.privateFiles(app) }
+
+    // Kept for as long as the app runs, as the one hub is.
+    init {
+        val bump: () -> Unit = { changes.incrementAndGet() }
+        Store.addListener(bump)
+        Prefs.hiddenFoldersChanged += bump
+    }
+
+    override fun changes(): Long = changes.get()
+
     override fun kinds(refs: List<VideoRef>): List<RemoteHub.Kind> {
         val index = Store.privateIndex()
         val hidden = Prefs.hiddenFolders
-        val files = DeskSnapshot.privateFiles(app)
         return refs.map { r ->
             val here = !r.isRemote && (r.uri.startsWith("content://") || r.uri.startsWith("file:"))
             when {

@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -267,7 +268,9 @@ class TvRemoteActivity : VBActivity() {
 
         private fun askHow(from: Activity, hub: RemoteHub, tv: DeskPairing.Device, items: List<RemoteItem>, private: Boolean, positionMs: Long) {
             if (items.size == 1) { start(from, hub, tv, items, RemoteHub.Mode.PLAYER, private, positionMs); return }
-            show(from, AlertDialog.Builder(from).setTitle("${items.size} on ${tv.name}")
+            val can = hub.playable(items)
+            val n = if (can == 0 || can == items.size) "${items.size}" else "$can of ${items.size}"
+            show(from, AlertDialog.Builder(from).setTitle("$n on ${tv.name}")
                 .setItems(arrayOf("▶ One after another", "▦ On the wall, side by side")) { _, i ->
                     start(from, hub, tv, items, if (i == 0) RemoteHub.Mode.PLAYER else RemoteHub.Mode.WALL, private, if (i == 0) positionMs else 0)
                 }
@@ -277,7 +280,10 @@ class TvRemoteActivity : VBActivity() {
         private fun start(from: Activity, hub: RemoteHub, tv: DeskPairing.Device, items: List<RemoteItem>, mode: RemoteHub.Mode, private: Boolean, positionMs: Long) {
             when (val r = hub.play(tv, items, mode, minOf(items.size, 4), positionMs)) {
                 is RemoteHub.Result.Refused -> show(from, AlertDialog.Builder(from).setTitle("📺 Play on TV").setMessage(r.message).setPositiveButton("OK", null))
-                is RemoteHub.Result.Started -> from.startActivity(intent(from, r.session, private))
+                is RemoteHub.Result.Started -> {
+                    from.startActivity(intent(from, r.session, private))
+                    if (r.note.isNotEmpty()) Toast.makeText(from, r.note, Toast.LENGTH_LONG).show()
+                }
             }
         }
 
