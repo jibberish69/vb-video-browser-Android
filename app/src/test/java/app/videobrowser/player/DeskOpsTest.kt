@@ -87,7 +87,11 @@ class DeskOpsTest {
         @Volatile var hold = false
         val held = CopyOnWriteArrayList<Runnable>()
         private val main = Handler(Looper.getMainLooper())
-        override fun loaded() = Store.loaded
+        /** Batches the route has begun on (it asks [loaded] once for each). */
+        val begun = java.util.concurrent.atomic.AtomicInteger()
+        /** True: [loaded] doesn't look at the Store, which waits while a batch is being made. */
+        @Volatile var surelyLoaded = false
+        override fun loaded(): Boolean { begun.incrementAndGet(); return surelyLoaded || Store.loaded }
         override fun onMain(task: Runnable) { if (hold) held += task else main.post(task) }
         override fun rev(device: DeskPairing.Device, viewer: Store.Viewer): String? =
             if (viewer.private) library.privateSnapshot(viewer).let { DeskSnapshot.encodePrivate(it, device.midKey).rev }
@@ -439,6 +443,7 @@ class DeskOpsTest {
         val k = conn()
         val body = batch("public", op("clip.add", "mid" to mid(a), "start" to 0, "end" to 1000), op("clip.add", "mid" to mid(a), "start" to 2000, "end" to 3000))
         env.hold = true
+        env.surelyLoaded = true
         fun nextHeld(): Runnable {
             val until = System.currentTimeMillis() + 10_000
             while (env.held.isEmpty()) { Thread.sleep(1); check(System.currentTimeMillis() < until) { "never posted" } }
@@ -448,8 +453,15 @@ class DeskOpsTest {
         val first = pool.submit(Callable { k.request("POST", "/v1/ops", json, body) })
         val second = pool.submit(Callable { first.get().also { assertEquals(503, it.code) }; k.request("POST", "/v1/ops", json, body) })
         try {
-            // The main thread takes it in time, but making it takes longer than the desk thread waits.
-            StoreOps.beforeChange = { i -> if (i == 0) Thread.sleep(2_500) }
+            // The main thread takes it in time, but making it takes longer than the desk thread waits: until
+            // the second copy has looked at the replay entries (found nothing) and waits for the Store.
+            StoreOps.beforeChange = { i ->
+                if (i == 0) {
+                    val until = System.currentTimeMillis() + 10_000
+                    while (env.begun.get() < 2 && System.currentTimeMillis() < until) Thread.sleep(1)
+                    Thread.sleep(500) // From there to the replay entries is a few lines.
+                }
+            }
             nextHeld().run()
         } finally { StoreOps.beforeChange = null }
         assertEquals("it was made", 2, Store.clips(a.key).size)
