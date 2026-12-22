@@ -250,6 +250,99 @@ class BackupPrivacyTest {
         assertEquals(4, r.index.committed!!.files.size)
     }
 
+    /* ---------- a copy on the PC that didn't hold ---------- */
+
+    private fun last() = PrivateState.read(app) { it.last }
+    private fun sent() = PrivateState.read(app) { it.sent to it.total }
+    private fun failure() = PrivateState.read(app) { it.failure }
+    private fun lines() = PrivateBackupDialog.lines(app, PrivateBackupDialog.realForTest(app), busy = false).joinToString("\n")
+    private fun any(r: BackupRig, pc: BackupPc): BackupHub.End { r.wall += BackupStatus.NIGHT_MS; return r.hub.backUp(true, chain = true, urgent = false, stop = never).also { pc.settle() } }
+
+    /** [vs] are backed up, then every segment on the PC rots, and the night that finds it out has passed. */
+    private fun rotten(r: BackupRig, pc: BackupPc) {
+        night(r, pc); night(r, pc)
+        val old = r.index.committed!!.chain.segs
+        for (s in old) pc.disk[s] = pc.disk.getValue(s).copyOf().also { b -> for (i in b.indices step 1000) b[i] = (b[i] + 1).toByte() }
+        pc.room = pc.disk.keys.count { it in r.index.segs }
+        assertEquals("found out", BackupHub.End.STOPPED, any(r, pc))
+    }
+
+    @Test fun aCopyThatDidntHoldIsNotCountedAsBackedUpOnAFullPc() = phone { r, pc ->
+        val v = BackupRig.video(app, "a.mp4", 1_000_000); val was = sha(BackupRig.file(v).readBytes())
+        BackupRig.include(app)
+        rotten(r, pc)
+        val before = last(); val old = r.index.committed!!.chain.segs
+        repeat(3) {
+            assertEquals("night $it", BackupHub.End.PC_FULL, any(r, pc))
+            assertEquals("pc_full", failure())
+            assertEquals("the date stands still", before, last())
+            assertTrue("${sent()}", sent().first < sent().second)
+            assertTrue("what is there stays meanwhile", r.index.committed!!.chain.segs == old && named(v) in r.index.committed!!.files)
+            BackupIndex.resetForTest()   // The phone was restarted: it isn't forgotten.
+        }
+        // There is room again.
+        pc.room = Int.MAX_VALUE
+        night(r, pc); night(r, pc)
+        assertNull(failure()); assertTrue(last() > before); assertEquals(sent().second, sent().first)
+        assertTrue(r.index.committed!!.chain.segs.none { it in old })
+        assertEquals(was, restored(r, pc.sets[0])["a.mp4"])
+        assertTrue(pc.problems.joinToString(), pc.problems.isEmpty())
+    }
+
+    @Test fun aNewVideoGoesBeforeACopyThatIsSentAgain() = phone { r, pc ->
+        repeat(2) { BackupRig.video(app, "v$it.mp4", 3_000_000) }
+        BackupRig.include(app)
+        rotten(r, pc)
+        assertEquals(BackupHub.End.PC_FULL, any(r, pc))
+        // Room for one more, and the resending was already laid out.
+        pc.room++
+        val new = BackupRig.video(app, "new.mp4", 50_000)
+        assertEquals(BackupHub.End.PC_FULL, any(r, pc))
+        assertTrue(named(new) in r.index.committed!!.files)
+        assertEquals(3, r.index.committed!!.files.size)
+        pc.room = Int.MAX_VALUE
+        night(r, pc); night(r, pc)
+        assertEquals(sent().second, sent().first)
+    }
+
+    /** A video whose copy didn't hold and whose file can't be read ([gone] took it away): told, and not tried for ever. */
+    private fun cantBeMended(gone: (VideoRef) -> Unit, moves: Boolean) = phone { r, pc ->
+        val a = BackupRig.video(app, "a.mp4", 1_000_000)
+        BackupRig.include(app)
+        rotten(r, pc)
+        val before = last()
+        gone(a); pc.room = Int.MAX_VALUE
+        val n = pc.pulled.size
+        repeat(3) { night(r, pc) }
+        assertEquals("nothing but the public part goes", n + 6, pc.pulled.size)
+        assertNull("nothing to wait for", failure()); assertFalse(PrivateState.read(app) { it.pending })
+        assertTrue(lines(), "The PC's copy of 1 private video is damaged" in lines())
+        assertFalse(lines(), "Everything is on your PC" in lines())
+        assertEquals(lines(), moves, last() > before)
+        assertTrue("what is there of it stays", named(a) in r.index.committed!!.files)
+    }
+
+    @Test fun aCopyThatDidntHoldOfAVideoThatCantBeReadIsTold() = cantBeMended({ v -> BackupRig.file(v).let { assertTrue(it.renameTo(java.io.File(it.parentFile, "away"))) } }, moves = false)
+
+    /** As with one the backup never had, the date goes by the videos on the phone. */
+    @Test fun aCopyThatDidntHoldOfAVideoKeptOnlyOnThePcIsTold() = cantBeMended({ v ->
+        BackupRig.file(v).delete(); Store.relocate(v, v.asStored("0123456789abcdef0123456789abcdef"), private = true)
+    }, moves = true)
+
+    @Test fun anIndexFromBeforeLoads() = phone { r, pc ->
+        BackupRig.video(app, "a.mp4", 1_000_000); BackupRig.include(app)
+        night(r, pc); night(r, pc)
+        // Neither 4.22.0 nor the version after it wrote whether a check had failed.
+        for (holed in listOf(true, false)) {
+            val o = r.index.json("dk")
+            o.getJSONObject("segs").let { m -> for (k in m.keys()) m.getJSONObject(k).apply { remove("bad"); if (!holed) remove("holed") } }
+            val ix = BackupIndex.parse(o)
+            assertEquals(r.index.committed!!.files.keys, ix.committed!!.files.keys)
+            assertEquals(r.index.sentBytes(), ix.sentBytes())
+            assertTrue(ix.files.keys.all(ix::copied))
+        }
+    }
+
     /* ---------- 🎭 Back up the private area now ---------- */
 
     private fun pins() { Privacy.setPin("2468"); Privacy.setDecoyPin("1357") }

@@ -163,7 +163,7 @@ object BackupStatus {
     fun privateOnPc(c: Context): Boolean = runCatching { BackupIndex.keyDependents.generations(c).isNotEmpty() }.getOrDefault(true)
 
     /** The owner gives up the private backups: no longer included, and nothing on the PC needs the vault key any more. */
-    fun giveUpPrivate(c: Context) { BackupIndex.giveUp(c); setIncluded(c, false); PrivateState.edit(c) { it.last = 0; it.sentAt = 0; it.sent = 0; it.total = 0; it.failure = null } }
+    fun giveUpPrivate(c: Context) { BackupIndex.giveUp(c); setIncluded(c, false); PrivateState.edit(c) { it.last = 0; it.sentAt = 0; it.sent = 0; it.total = 0; it.damaged = 0; it.failure = null } }
 
     fun include(c: Context): Include = when {
         !included(c) -> Include.OFF
@@ -190,6 +190,8 @@ class PrivateState private constructor() {
     /** How many of the private videos' bytes are on the PC, of how many. */
     var sent = 0L
     var total = 0L
+    /** Private videos whose copy on the PC failed a check and that can't be sent again now (their file isn't here, or can't be read). */
+    var damaged = 0
     /** More of the chain is to be sent (or the choice changed): the next window goes on with it. */
     var pending = false
     /** Which videos were private at the last public commit (`HMAC(Dk, key)`, cut short): one that isn't among them makes a new one due. */
@@ -197,7 +199,7 @@ class PrivateState private constructor() {
     /** A video became private since the last public commit: the PC's plain records still name it (§0.5). */
     var stale = false
 
-    private fun json() = JSONObject().put("last", last).put("sentAt", sentAt).put("fail", failure).put("sent", sent).put("total", total).put("pending", pending)
+    private fun json() = JSONObject().put("last", last).put("sentAt", sentAt).put("fail", failure).put("sent", sent).put("total", total).put("damaged", damaged).put("pending", pending)
         .put("known", JSONArray(known.toList())).put("stale", stale)
 
     companion object {
@@ -207,7 +209,7 @@ class PrivateState private constructor() {
         private fun load(c: Context): PrivateState = shared ?: PrivateState().apply {
             runCatching {
                 val o = JSONObject(String(BackupKeys.read(file(c))!!, Charsets.UTF_8))
-                last = o.optLong("last"); sentAt = o.optLong("sentAt"); failure = o.optString("fail").ifEmpty { null }; sent = o.optLong("sent"); total = o.optLong("total")
+                last = o.optLong("last"); sentAt = o.optLong("sentAt"); failure = o.optString("fail").ifEmpty { null }; sent = o.optLong("sent"); total = o.optLong("total"); damaged = o.optInt("damaged")
                 pending = o.optBoolean("pending"); stale = o.optBoolean("stale")
                 known = o.optJSONArray("known")?.let { a -> (0 until a.length()).mapTo(HashSet()) { a.getString(it) } }.orEmpty()
             }

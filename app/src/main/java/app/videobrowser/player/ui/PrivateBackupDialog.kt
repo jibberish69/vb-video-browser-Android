@@ -48,6 +48,8 @@ object PrivateBackupDialog {
         val failure: String?
         val sent: Long
         val total: Long
+        /** Videos whose copy on the PC is damaged and that can't be sent again now. */
+        val damaged: Int
         val ask: BackupNow.Ask
         fun restore(setId: String): BackupNow.Ask
         val restored: BackupRestore.Outcome?
@@ -66,6 +68,7 @@ object PrivateBackupDialog {
         override val failure get() = state { it.failure }
         override val sent get() = state { it.sent }
         override val total get() = state { it.total }
+        override val damaged get() = state { it.damaged }
         override val ask get() = BackupNow.Ask.Private
         override fun restore(setId: String) = BackupNow.Ask.Restore(setId, private = true)
         override val restored get() = BackupRestore.private
@@ -87,6 +90,7 @@ object PrivateBackupDialog {
         override val failure get() = s.failure
         override val sent get() = 0L
         override val total get() = 0L
+        override val damaged get() = 0
         override val ask get() = BackupNow.Ask.Decoy
         override fun restore(setId: String) = BackupNow.Ask.Restore(setId, private = true, decoy = true)
         override val restored get() = DecoyMemory.get(BackupRestore.DECOY).takeIf { it.text.isNotEmpty() }
@@ -95,6 +99,9 @@ object PrivateBackupDialog {
         override fun giveUp() {}
     }
 
+    /** The real area, for tests. */
+    internal fun realForTest(c: Context): Area = Real(c)
+
     /** What is said about the private backups now, a line each. */
     internal fun lines(c: Context, a: Area, busy: Boolean): List<String> {
         val pc = BackupStatus.storePc(c)
@@ -102,7 +109,8 @@ object PrivateBackupDialog {
             "Pick the PC that keeps the backups first: Settings, Backups to your PC.".takeIf { pc == null },
             if (!a.included) "The private area isn't in your PC backups." else if (a.last > 0) "Last private backup: ${BackupStatus.date(a.last)}" else "No private backup yet.",
             "${Format.size(a.sent)} of ${Format.size(a.total)} sent".takeIf { a.included && a.total > 0 && a.sent < a.total },
-            "Everything is on your PC. It can be restored from after the next backup.".takeIf { a.included && a.total > 0 && a.sent >= a.total && a.sentAt > a.last },
+            "Everything is on your PC. It can be restored from after the next backup.".takeIf { a.included && a.total > 0 && a.sent >= a.total && a.sentAt > a.last && a.damaged == 0 },
+            "The PC's copy of ${a.damaged} private ${if (a.damaged == 1) "video is" else "videos are"} damaged, and can't be replaced while the ${if (a.damaged == 1) "file isn't" else "files aren't"} on this phone or can't be read.".takeIf { a.included && a.damaged > 0 },
             "Working on it now…".takeIf { busy },
             when (a.failure.takeIf { a.included && !busy }) {
                 null -> null

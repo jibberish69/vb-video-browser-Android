@@ -239,8 +239,9 @@ class BackupHub(
             val videos = mine.mapNotNull { v ->
                 val h = DerivedKey.name(c, v.ref.key)
                 val sent = there[h]
+                // Nor does one whose copy on the PC failed a check count.
                 // One kept only on the PC can't be sent: it is there already. A copy the backup has stays listed.
-                if (!v.ref.isStored && (sent == null || synchronized(ix) { ix.files[h]?.id } != sent.id)) whole = false
+                if (!v.ref.isStored && (sent == null || h == null || !ix.copied(h))) whole = false
                 sent?.let { SealedRecords.Video(v.ref.key, it) }
             }
             Read(Store.backupText(withPrivate = false), if (withPrivate) Store.privateBackupText() else null, videos, BackupPrivacyStep.knownNow(c), whole)
@@ -370,7 +371,10 @@ class BackupHub(
         } finally { key?.close() }
     }
 
-    private fun progress(d: DeskPairing.Device, ix: BackupIndex) { val n = ix.sentBytes(); state(d) { it.sent = minOf(n, it.total) } }
+    /** Videos kept only on the PC the backup has no good copy of: they aren't waited for. */
+    @Volatile private var never: Set<String> = emptySet()
+
+    private fun progress(d: DeskPairing.Device, ix: BackupIndex) { val n = ix.sentBytes(never); state(d) { it.sent = minOf(n, it.total) } }
 
     /** The file (or segment) [id] can't be sealed again under its id: what it was in is sent again. */
     private fun lose(ix: BackupIndex, id: String) {
@@ -438,11 +442,15 @@ class BackupHub(
         // Begun unmasked by 4.22.0 and never finished: it can't go on under that id, so its videos go in new ones.
         ix.unverified().filter(ix::clear).forEach(ix::unsend)
         (ix.unverified() - ix.servable(readable)).forEach(ix::unsend)
-        // Moves under way make room for a video the PC doesn't have.
-        if (synchronized(ix) { readable.any { h -> ix.files[h].let { it == null || it.missing > 0 } } }) ix.chores().forEach(ix::unsend)
+        // Segments under way make room for what matters more: a video the PC has no copy of, then one whose copy is damaged, then moves.
+        synchronized(ix) {
+            fun lacks(h: String) = ix.files[h].let { it == null || it.missing > 0 }
+            if (readable.any { lacks(it) && !ix.listed(it) }) ix.second().forEach(ix::unsend)
+            else if (readable.any(::lacks)) ix.chores().forEach(ix::unsend)
+        }
         ix.prune()
         if (gen != null && ix.unverified().isEmpty()) {
-            val todo = synchronized(ix) { ix.files.filter { (h, f) -> h in readable && f.missing > 0 }.entries.sortedBy { it.value.missing }.map { it.key } }.toMutableList()
+            val (again, todo) = synchronized(ix) { ix.files.filter { (h, f) -> h in readable && f.missing > 0 }.entries.sortedBy { it.value.missing }.map { it.key }.partition(ix::listed) }
             var bytes = 0L
             val take = ArrayList<String>()
             for (h in todo) { if (bytes >= batch * segment) break; take += h; bytes += ix.files.getValue(h).missing }
@@ -454,15 +462,18 @@ class BackupHub(
                 synchronized(ix) { ix.files[h] = f.first }
                 take += h; bytes += f.first.sealed
             }
+            // Copies that didn't hold: in a chain of their own, so on a full PC they don't keep a new video waiting.
+            if (take.isEmpty()) for (h in again) { if (bytes >= batch * segment) break; take += h; bytes += ix.files.getValue(h).missing }
             if ((take.isNotEmpty() || most > 0) &&
                 !KeyDependents.whileInstalled(c, gen) { ix.lay(take, readable, gen, segment, most, BackupPlan::newId); ix.save(c) }) return null
         }
         val chain = ix.chain(BackupPlan::newSetId)
         ix.save(c)
         // Half of a video that is kept only on the PC now is never finished, so it isn't waited for.
-        val never = Store.all(Store.Viewer(private = true, decoy = false)).filter { it.ref.isStored }.mapNotNullTo(HashSet()) { DerivedKey.name(c, it.ref.key) }
-        val total = seen.entries.sumOf { (h, s) -> synchronized(ix) { if (h in never && !ix.copied(h)) 0L else ix.files[h]?.sealed } ?: s?.size ?: 0L }
-        state(d) { it.total = total; it.sent = minOf(ix.sentBytes(), total) }
+        never = Store.all(Store.Viewer(private = true, decoy = false)).filter { it.ref.isStored }.mapNotNullTo(HashSet()) { DerivedKey.name(c, it.ref.key) }.filterTo(HashSet()) { !ix.copied(it) }
+        val total = seen.entries.sumOf { (h, s) -> synchronized(ix) { if (h in never) 0L else ix.files[h]?.sealed } ?: s?.size ?: 0L }
+        val damaged = seen.count { (h, s) -> s == null && ix.damaged(h) }
+        state(d) { it.total = total; it.sent = minOf(ix.sentBytes(never), total); it.damaged = damaged }
         return chain
     }
 
@@ -527,7 +538,7 @@ class BackupHub(
                 when {
                     st.verified -> { ix.verified(s, wall()); ix.save(c) }
                     st.failure == "changed" -> { lose(ix, st.changed!!); bad = true }
-                    st.failure == "challenge" -> { lose(ix, s); bad = true }
+                    st.failure == "challenge" -> { synchronized(ix) { ix.failed(s); ix.prune() }; ix.save(c); bad = true }
                 }
             } finally { sealed.withdraw(d.id, STORE, s) }
         }

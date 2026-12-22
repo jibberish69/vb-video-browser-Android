@@ -29,7 +29,9 @@ import javax.crypto.AEADBadTagException
  * live while anything needs it: where a video is laid now, or where the committed chain has it. So
  * when a video must be sent again (another in its segment was deleted, it is masked now, its old id
  * can't be used), the old segment stays in every chain until one with the new copy whole is
- * committed, however long that takes and whether or not the video can be read meanwhile.
+ * committed, however long that takes and whether or not the video can be read meanwhile. The one
+ * exception is a changed vault key: copies under the old one leave the committed chain at once, and
+ * only the sets from before still have them.
  *
  * The phone must be able to make every byte of a segment again to send it once more or to answer a
  * challenge. One it can't ([SegRec.holed]) is only named in the plan, and the videos in it move to
@@ -38,6 +40,9 @@ import javax.crypto.AEADBadTagException
  * VB Player 4.22.0 sent its segments unmasked ([clear]): the clear headers in them tell someone at
  * the PC how many videos there are. They stay restorable, and their videos move as well. New videos
  * go first, in a chain of their own; the moves ([chores]) come when nothing else is to be sent.
+ *
+ * A segment whose copy on the PC failed a check ([SegRec.bad]) stays too, as most of it may be good, but
+ * its videos don't count as backed up: they are sent again right after the new ones, before any move.
  *
  * No I/O but [load] and [save]: the arithmetic is tested on its own. Guarded by itself: hold it
  * for anything that reads or changes more than one thing.
@@ -64,8 +69,10 @@ class BackupIndex {
 
     /** A segment: [at] is when the PC proved it holds it (0: not yet), [checked] when it last did again. */
     class SegRec(val used: Long, val gen: String, var live: Boolean = true, var at: Long = 0, var checked: Long = 0) {
-        /** The phone can't make all of it again (a video in it is gone, or moves to another), or the PC's copy is in doubt: it stays as it is until nothing needs it. */
+        /** The phone can't make all of it again (a video in it is gone, changed, or moves to another): it stays as it is until nothing needs it. */
         var holed = false
+        /** The PC's copy failed a check: it's no backup of what is in it. (No index before this one says so.) */
+        var bad = false
     }
 
     /** A video as the committed chain holds it; [sha] is the `listHash` of its plain bytes. */
@@ -104,9 +111,13 @@ class BackupIndex {
     /** The committed copy of video [h], when it is of the file it is sealed as now. */
     private fun copy(h: String): Sent? = committed?.files?.get(h)?.takeIf { it.id == files[h]?.id }
 
-    /** The committed chain has video [h] as it is sealed now. */
+    /** The committed copy of video [h] lies in a segment that failed a check. */
     @Synchronized
-    fun copied(h: String): Boolean = copy(h) != null
+    fun damaged(h: String): Boolean = committed?.files?.get(h)?.pieces.orEmpty().any { segs[it.segId]?.bad == true }
+
+    /** The PC has video [h] as it is sealed now, and as far as is known it is good. */
+    @Synchronized
+    fun copied(h: String): Boolean = copy(h) != null && !damaged(h)
 
     /** What was sealed as video [h] can't be any more: it's sent again whole, under another id. Its committed copy stays until then. */
     @Synchronized
@@ -133,19 +144,29 @@ class BackupIndex {
         settle()
     }
 
-    /** Segment [seg] can't be made again, or the PC's copy didn't hold: its videos move to a new one. */
+    /** The PC's copy of segment [seg] failed a check: what is in it is to be sent again, and isn't backed up until it is. */
+    @Synchronized
+    fun failed(seg: String) {
+        val s = segs[seg] ?: return
+        if (s.at == 0L) return unsend(seg)
+        s.bad = true
+        for (f in files.values) f.pieces = f.pieces.filter { it.segId != seg }
+        settle()
+    }
+
+    /** Segment [seg] can't be made again: its videos move to a new one. */
     @Synchronized
     fun doubt(seg: String) {
         val s = segs[seg] ?: return
         if (s.at == 0L) unsend(seg) else s.holed = true
     }
 
-    /** Fills the gaps of [f] with what the committed chain has of it. */
+    /** Fills the gaps of [f] with what the committed chain has of it, as far as that is good. */
     private fun patch(h: String, f: FileRec) {
         val old = copy(h) ?: return
         val back = f.gaps().flatMap { (from, n) -> old.pieces.mapNotNull { p ->
             val a = maxOf(from, p.fileOffset); val b = minOf(from + n, p.fileOffset + p.length)
-            if (a < b && (segs[p.segId]?.at ?: 0) > 0) p.copy(offset = p.offset + a - p.fileOffset, length = b - a, fileOffset = a) else null
+            if (a < b && segs[p.segId]?.let { it.at > 0 && !it.bad } == true) p.copy(offset = p.offset + a - p.fileOffset, length = b - a, fileOffset = a) else null
         } }
         f.pieces = (f.pieces + back).sortedBy { it.fileOffset }
     }
@@ -215,9 +236,20 @@ class BackupIndex {
     /** Unsent segments with nothing in them the PC doesn't have: moves, which wait for whatever else there is. */
     @Synchronized
     fun chores(): Set<String> {
+        val first = files.filterKeys { !copied(it) }.values.flatMapTo(HashSet()) { f -> f.pieces.map { it.segId } }
+        return unverified() - first
+    }
+
+    /** Unsent segments that wait for a video the PC has no copy of: [chores], and those that take the place of damaged copies. */
+    @Synchronized
+    fun second(): Set<String> {
         val first = files.filterKeys { copy(it) == null }.values.flatMapTo(HashSet()) { f -> f.pieces.map { it.segId } }
         return unverified() - first
     }
+
+    /** There is a copy of video [h] as it is sealed now, good or not. */
+    @Synchronized
+    fun listed(h: String): Boolean = copy(h) != null
 
     /**
      * Takes videos out of segments they should leave, up to [most] bytes, for [lay] to lay them in
@@ -227,7 +259,7 @@ class BackupIndex {
      */
     private fun move(readable: Set<String>, segment: Long, most: Long): List<Part> {
         val c = committed ?: return emptyList()
-        val stay = files.filterKeys { it !in readable || copy(it) == null }.values.flatMapTo(HashSet()) { f -> f.pieces.map { it.segId } }
+        val stay = files.filterKeys { it !in readable || !copied(it) }.values.flatMapTo(HashSet()) { f -> f.pieces.map { it.segId } }
         val laid = LinkedHashMap<String, Long>()
         for (f in files.values) for (p in f.pieces) laid.merge(p.segId, p.length, Long::plus)
         val can = segs.filter { (id, s) -> s.live && s.at > 0 && id in c.chain.segs && id in laid && id !in stay }
@@ -336,9 +368,9 @@ class BackupIndex {
         trash += gone
     }
 
-    /** How many sealed bytes of private video are proved to be on the PC, and how many there are in [files]. */
+    /** How many sealed bytes of private video are proved to be on the PC, without the videos in [but]. */
     @Synchronized
-    fun sentBytes(): Long = files.entries.sumOf { (h, f) -> if (copy(h) != null) f.sealed else f.pieces.filter { (segs[it.segId]?.at ?: 0) > 0 }.sumOf { it.length } }
+    fun sentBytes(but: Set<String> = emptySet()): Long = files.entries.filter { it.key !in but }.sumOf { (h, f) -> if (copied(h)) f.sealed else f.pieces.filter { (segs[it.segId]?.at ?: 0) > 0 }.sumOf { it.length } }
 
     /** Every vault key ([app.videobrowser.player.pcvault.VaultKey.generation]) some segment on the PC needs. */
     @Synchronized fun generations(): Set<String> = segs.values.mapTo(HashSet()) { it.gen }
@@ -356,7 +388,7 @@ class BackupIndex {
             put(h, JSONObject().put("id", f.id).put("size", f.size).put("mod", f.mod).put("meta", f.metaLen).put("gen", f.gen).put("p", pieces(f.pieces)))
         } })
         .put("segs", JSONObject().apply { segs.forEach { (id, s) ->
-            put(id, JSONObject().put("used", s.used).put("gen", s.gen).put("live", s.live).put("at", s.at).put("chk", s.checked).put("holed", s.holed))
+            put(id, JSONObject().put("used", s.used).put("gen", s.gen).put("live", s.live).put("at", s.at).put("chk", s.checked).put("holed", s.holed).put("bad", s.bad))
         } })
         .apply { open?.let { put("open", chainJson(it)) } }
         .apply { committed?.let { c -> put("committed", chainJson(c.chain).put("files", JSONObject().apply { c.files.forEach { (h, f) ->
@@ -403,7 +435,7 @@ class BackupIndex {
                 files[h] = FileRec(f.getString("id"), f.getLong("size"), f.getLong("mod"), f.getInt("meta"), f.getString("gen"), pieces(f.getJSONArray("p")))
             } }
             o.getJSONObject("segs").let { m -> for (id in m.keys()) m.getJSONObject(id).let { s ->
-                segs[id] = SegRec(s.getLong("used"), s.getString("gen"), s.getBoolean("live"), s.getLong("at"), s.getLong("chk")).also { it.holed = s.optBoolean("holed") }
+                segs[id] = SegRec(s.getLong("used"), s.getString("gen"), s.getBoolean("live"), s.getLong("at"), s.getLong("chk")).also { it.holed = s.optBoolean("holed"); it.bad = s.optBoolean("bad") }
             } }
             fun chain(x: JSONObject) = Chain(x.getString("id"), strings(x.getJSONArray("segs")).toSet())
             open = o.optJSONObject("open")?.let(::chain)

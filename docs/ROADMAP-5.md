@@ -944,8 +944,8 @@ changeable in VB Desk):
   anyone without `K`. Filler segments are replaced by real segments as private video is
   added, so the disk shows a constant 20 GiB until private video passes that; only above 20 GiB
   does the rounded total grow. Filler is never re-packed or verified more often than real segments.
-  While segments from VB Player 4.22.0 may be left, some or all filler has invented headers like
-  theirs (§3.9, 13).
+  In a folder that ever had backups from VB Player 4.22.0, some or all filler has invented headers
+  like theirs (§3.9, 13).
 - **Limit: filler hides nothing from someone in the owner's signed-in Windows session.** VB Desk must
   know which segments are filler, and keeps that list and each chain's segments in
   `backup\index.bin.dpapi`. DPAPI opens it for any program run as that Windows user. Such a person
@@ -1026,7 +1026,17 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
    matter how often sending is cut off, or whether the video can be read meanwhile (card out, file
    moved). A segment the phone can't make again is only named, never sent or challenged; if the PC has
    lost one, its videos count as not backed up and are sent again.
-   **Order:** videos the PC doesn't have go first, in chains of their own. Only when there are none do
+   **The exception is a changed vault key:** copies under the old key leave the committed list at once,
+   before any new copy is there. They can be restored only from the sets made before, with the old
+   key, as long as the PC keeps those. (`KeyDependents` asks before a key that backups need is changed.)
+   **A copy that failed a check** (`bad` in the index) stays in every chain too, as most of it may be
+   good, but its videos don't count as backed up: "Last private backup" stands still and what is sent is
+   less than the total until they are sent again. If the PC has no room for that, the private area says
+   so. A video that can't be sent again, as it can't be read or is kept only on the PC, isn't tried
+   every night; the private area says how many damaged copies there are. (For one kept only on the PC
+   the date still moves on, as in 15.)
+   **Order:** videos the PC has no copy of go first, in chains of their own, then those whose copy
+   failed a check, in chains of their own. Only when there are none of either do
    videos move to other segments: out of those with a deleted video, those under half full when
    that makes fewer, and those 4.22.0 sent unmasked. If the PC is full during a move, what landed is
    committed, the rest is taken back, one segment is tried alone, and then the night ends as done, as
@@ -1061,12 +1071,15 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
     - *VB Desk's filler* goes by what may be in the folder. The plan says `"masks":true` when the phone
       masks (in every plan, private area or not) and `"masked"` for each segment. 4.22.0 says neither.
       With a phone that doesn't mask, all filler keeps invented headers (`fakeHeads()`), so its
-      segments don't stand out. Once the phone masks, a random number of segments between a quarter and
-      three quarters of the filler, kept in the index, shows headers and the rest don't, so neither
-      kind is only the phone's. A segment from the phone takes the place of filler of its own look, as
-      far as there is any. Headers go for good when every kept set was made after the phone began to
-      mask, not counting the first such set, and no unmasked segment is left. That night is the same
-      with an empty private area. (`heads`, `masks`, `masked`, `maskedSets` and `mix` in the index.)
+      segments don't stand out. Once the phone masks, half the segments (40) show headers and half don't,
+      for good, in every folder that ever had a phone that didn't mask (`mixed` in the index), private
+      area or not. They never drop to none: a video that can't be read, or is kept only on the PC, keeps
+      its unmasked segment, which would then be the only one with headers. Half is the same for
+      everybody, so it says nothing. A segment from the phone takes the place of filler of its own look.
+      A folder whose phone always masked never has headers. (`heads`, `masks` and `masked` in the index.)
+    - *Limit of that:* it holds while neither the masked nor the unmasked segments are more than half,
+      10 GiB. In such a folder, more private video than that shows as a different share of headers,
+      now rather than at 20 GiB. A folder that always had a phone that masks hides up to 20 GiB.
     - **Update both apps.** New VB Desk with 4.22.0: as before, headers show on filler and segments
       alike. New phone with VB Desk 1.2.0: backups work, but all its filler shows headers and masked
       segments don't, so the segments (not the videos) can be counted until VB Desk is updated.
@@ -1090,8 +1103,9 @@ The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the
 rounded total once it passes 20 GiB (someone in the owner's signed-in Windows session can work it
 out below that too, from `index.bin.dpapi`, §3.5); and, by comparing the folder over time, that segments were
 replaced, so that something private changed and about how much, in steps of 256 MiB. A real area with
-videos whose very first backup is Back up now makes two sets, not one. Until the last set from 4.22.0
-is gone, its segments still show their headers.
+videos whose very first backup is Back up now makes two sets, not one. In a folder that had backups
+from 4.22.0, segments that went unmasked still show their headers, among as many of filler that do, and
+private video past 10 GiB shows (13).
 
 ## 4. Item 2: keyboard clip marking on VB Desk (size M, after M4 and the player screen split of wave 0)
 

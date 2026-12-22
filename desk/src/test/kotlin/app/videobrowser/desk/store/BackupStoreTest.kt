@@ -300,28 +300,45 @@ class BackupStoreTest {
         assertEquals(many, files("seg").size)
     }
 
-    @Test fun `once the phone masks, headers stay until no kept backup can need them, whether it has private video or not`() {
-        fun run(private: Boolean): List<Int> {
-            root.toFile().deleteRecursively()
-            val old = List(3) { id() }.map { it to true }; val new = List(3) { id() }.map { it to false }
-            var s = big()
-            window(s, 1, masks = false, if (private) "chain-one" else null, if (private) old else emptyList())
-            as120(); s = big()
-            // The first set of the new phone still lists the chain from before; then its videos are masked.
-            window(s, 2, masks = true, if (private) "chain-both" else null, if (private) old + new else emptyList(), new.takeIf { private })
-            val (with, without) = look()
-            if (private) assertTrue("neither kind is the phone's alone: $with, $without", with > 3 && without > 3)
-            assertTrue("$with, $without", with > 0 && without > 0)
-            return (3..7).map { n ->
-                window(s, n, masks = true, if (private) "chain-new" else null, if (private) new else emptyList())
-                if (n == 4) { s.close(); s = big() }
-                if (look().first == 0) 0 else 1
-            }
+    /** How many segments show headers, and how many are here, each night: [chains] is what the phone's chain is from the night after it was updated (null: no private area). */
+    private fun nights(first: List<Pair<String, Boolean>>?, chains: (Int) -> List<Pair<String, Boolean>>?): List<Pair<Int, Int>> {
+        open.forEach { it.close() }; root.toFile().deleteRecursively()
+        var s = big()
+        repeat(4) { window(s, it, masks = false, first?.let { "chain-one" }, first.orEmpty()) }
+        as120(); s = big()
+        return (4..16).map { n ->
+            val c = chains(n - 4)
+            window(s, n, masks = true, c?.let { "chain-night$n" }, c.orEmpty())
+            if (n % 3 == 0) { s.close(); s = big() }
+            val all = files("seg").map { it.removeSuffix(".seg") }.toSet()
+            s.headsForTest(all) to all.size
         }
-        val without = run(false)
-        assertEquals("then the last of them go", 0, without.last())
-        assertEquals(1, without.first())
-        assertEquals("on the same night", without, run(true))
+    }
+
+    @Test fun `what shows after the phone's update is the same with and without private video, for good`() {
+        val empty = nights(null) { null }
+        assertTrue("$empty", empty.all { it.first in 1 until many })
+        val old = List(8) { id() }.map { it to true }; val new = List(10) { id() }.map { it to false }
+        // Its videos can't be read, or are only on the PC: they stay unmasked.
+        assertEquals(empty, nights(old) { old })
+        // Masked bit by bit, the old ones beside the new until the backups that need them are gone.
+        assertEquals(empty, nights(old) { n -> old.drop(n) + new.take(n) })
+        // All at once, and new videos after.
+        assertEquals(empty, nights(old.take(3)) { n -> if (n == 0) old.take(3) + new.take(3) else new.take(minOf(n + 3, 10)) })
+        // Nothing before, all since.
+        assertEquals(empty, nights(emptyList()) { n -> new.take(n) })
+    }
+
+    @Test fun `a folder whose filler had headers once has some with them still, and one whose phone always masked has none`() {
+        var s = big()
+        window(s, 1, masks = false)
+        repeat(8) { window(s, 2 + it, masks = true) }
+        val (with, without) = look()
+        assertTrue("$with, $without", with > 0 && without > 0)
+        assertEquals(0, s.fillerMissing())
+        s.close(); root.toFile().deleteRecursively(); s = big()
+        repeat(5) { window(s, 1 + it, masks = true) }
+        assertEquals(0 to many, look())
     }
 
     @Test fun `masked segments take the place of filler that looks like them, so neither kind changes in number`() {

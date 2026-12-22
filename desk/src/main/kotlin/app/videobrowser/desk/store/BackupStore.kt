@@ -99,7 +99,7 @@ class BackupPlan(
  * [fillerSegments] segments (20 GiB) here. What the phone hasn't sent is made on this PC: AES-CTR
  * under a random key that is thrown away. A segment of the phone's is masked as a whole
  * ([PackMath.mask]), so without the phone's key both are just random bytes. VB Player 4.22.0 didn't
- * mask, and its segments show clear headers: while any of those may be here, some or all of the
+ * mask, and its segments show clear headers: in a folder that ever had such a phone, some or all of the
  * filler has made-up ones ([headed]). Each segment from the phone takes the place of one of filler
  * that looks like it, and one that goes is replaced, so the folder's size and look are the same
  * until private video passes 20 GiB. Every segment has the same fixed file times, so those don't tell them apart.
@@ -128,7 +128,7 @@ class BackupStore(
 
     private enum class State { OPEN, ASKED, DONE }
     private class Chain(val id: String, var segs: List<String>, var touched: Long, var state: State)
-    private class OpenSet(val set: BackupSet, val at: Long, val chains: MutableSet<String>, var asked: Boolean, val masks: Boolean)
+    private class OpenSet(val set: BackupSet, val at: Long, val chains: MutableSet<String>, var asked: Boolean)
 
     private val chains = LinkedHashMap<String, Chain>()
     private var lastChain: String? = null
@@ -142,13 +142,10 @@ class BackupStore(
     /** The phone's last plan said it masks (from VB Player 4.22.0 none does). */
     private var masks = false
     /**
-     * Committed sets of a phone that masks: true when the set before it was one too. The first one
-     * still lists the chain from before, so it may need segments with clear headers. The same is
-     * kept, and counts, whether there is any private video or not.
+     * Clear headers may have been here once: a phone that didn't mask sent backups, or VB Desk 1.2.0
+     * made the filler, or that isn't known. It never goes back, as some segments may keep theirs for good.
      */
-    private val maskedSets = HashMap<String, Boolean>()
-    /** How many segments show headers until none from 4.22.0 can be left: a random number, so it says nothing (-1: none picked). */
-    private var mix = -1
+    private var mixed = false
     /** Segments that were here when the index was found lost: kept until no set from before is left ([orphanSets]). */
     private val orphans = HashSet<String>()
     private val orphanSets = HashSet<String>()
@@ -193,6 +190,7 @@ class BackupStore(
         Files.createDirectories(blob.path(DIR))
         val t = now()
         masks = plan.masks
+        if (!masks || plan.chain?.segments.orEmpty().any { !it.masked }) mixed = true
         for (o in openSets.values.toList()) if (!o.asked && o.set.setId != plan.setId) dropOpen(o, plan)
         if (!committed(plan.setId)) {
             // Its sealed records list pieces of the chain the phone committed last: the last one
@@ -201,7 +199,7 @@ class BackupStore(
             val was = openSets[plan.setId]
             openSets[plan.setId] = OpenSet(
                 BackupSet(plan.setId, plan.created, plan.keep, 0, 0, plan.recordsId, plan.recordsSize, plan.recordsSha, plan.sealedId),
-                was?.at ?: t, (was?.chains.orEmpty() + refs).toMutableSet(), was?.asked ?: false, plan.masks,
+                was?.at ?: t, (was?.chains.orEmpty() + refs).toMutableSet(), was?.asked ?: false,
             )
         }
         plan.chain?.let { c ->
@@ -242,7 +240,6 @@ class BackupStore(
         // Which chains it needs is on disk before the set is, and the set before its plain
         // records take over (a crash in between: [recover] finishes it).
         setChains[setId] = o.chains.toSet()
-        if (o.masks) maskedSets[setId] = sets().firstOrNull().let { it == null || it.setId in maskedSets }
         save()
         writeSet(s)
         promote(s.recordsId)
@@ -296,7 +293,6 @@ class BackupStore(
         for (o in openSets.values.toList()) if (t - o.at >= REAP_MS) dropOpen(o)
         val ids = kept.map { it.setId }.toSet()
         setChains.keys.retainAll(ids)
-        maskedSets.keys.retainAll(ids)
         orphanSets.retainAll(ids)
         if (orphanSets.isEmpty() && lastChain != null) orphans.clear()
         val needed = setChains.values.flatten().toSet() + openSets.values.flatMap { it.chains } + listOfNotNull(lastChain)
@@ -329,19 +325,16 @@ class BackupStore(
 
     /**
      * How many segments are to show clear headers. All, with a phone that doesn't mask: its own
-     * would stand out among others. None, once every set kept is from after it began to and nothing
-     * here may have any. In between a number of their own ([mix]), so that neither those with
-     * headers nor those without are only the phone's.
+     * would stand out among others. None where there never were any. Else half, for good: a video
+     * that can't be read, or is only on this PC, keeps its unmasked segment, so if the others ever went
+     * the rest would give it away. Half is always right for either kind of the phone's
+     * segments up to half of all, however fast it masks the old ones, and as it is the same for
+     * everybody it says nothing.
      */
-    private fun headed(have: Set<String>): Int {
-        if (!masks) return fillerSegments
-        if (orphans.isEmpty() && clear(have).isEmpty() && sets().all { maskedSets[it.setId] == true }) { mix = -1; return 0 }
-        if (mix < 0) { mix = fillerSegments / 4 + random.nextInt(fillerSegments / 2 + 1); save() }
-        return mix
-    }
+    private fun headed(): Int = if (!masks) fillerSegments else if (mixed) fillerSegments / 2 else 0
 
     /** By how many too many (or, below 0, too few) segments of [have] show headers now. */
-    private fun headsOver(have: Set<String>): Int = clear(have).size + headFiller.count { it in filler && it in have } - headed(have)
+    private fun headsOver(have: Set<String>): Int = clear(have).size + headFiller.count { it in filler && it in have } - headed()
 
     /** How many of [have] show headers, as this knows. */
     @Synchronized internal fun headsForTest(have: Set<String>): Int = clear(have).size + headFiller.count { it in filler && it in have }
@@ -476,7 +469,7 @@ class BackupStore(
         orphans += from.orphans
         orphanSets += from.orphanSets
         masked += from.masked
-        maskedSets += from.maskedSets
+        mixed = mixed || from.mixed
         for (s in theirs) setChains[s.setId] = from.setChains[s.setId].orEmpty() + listOfNotNull(from.lastChain)
         save()
         for (id in from.segments()) if (id !in from.filler) move(from, seg(id))
@@ -544,7 +537,7 @@ class BackupStore(
         lastChain = o.str("last").ifEmpty { null }
         for (e in o.arr("open")) (e as? JsonObject)?.let { x ->
             val s = x.obj("set")?.let(::parseSet) ?: return@let
-            openSets[s.setId] = OpenSet(s, x.long("at"), x.strings("chains").toMutableSet(), x.bool("asked"), x.bool("masks"))
+            openSets[s.setId] = OpenSet(s, x.long("at"), x.strings("chains").toMutableSet(), x.bool("asked"))
         }
         o.obj("sets")?.let { m -> for (k in m.keys) setChains[k] = m.strings(k).toSet() }
         filler += o.strings("filler")
@@ -552,8 +545,8 @@ class BackupStore(
         headFiller += if (o.int("fv") == FILLER_FORMAT) o.strings("heads") else o.strings("filler")
         masks = o.bool("masks")
         masked += o.strings("masked")
-        o.obj("maskedSets")?.let { m -> for (k in m.keys) maskedSets[k] = m.bool(k) }
-        mix = o.int("mix", -1)
+        // Not said by an index from before: then as it looks.
+        mixed = if ("mixed" in o) o.bool("mixed") else !masks || headFiller.isNotEmpty()
         orphans += o.strings("orphans")
         orphanSets += o.strings("orphanSets")
         hold = o.bool("hold")
@@ -566,6 +559,7 @@ class BackupStore(
     private fun lost() {
         orphans += segments()
         orphanSets += sets().map { it.setId }
+        mixed = true
         save()
     }
 
@@ -576,10 +570,10 @@ class BackupStore(
         val o = J.obj(
             "v" to 1, "last" to lastChain.orEmpty(), "hold" to hold,
             "chains" to chains.values.map { J.obj("id" to it.id, "segs" to it.segs, "touched" to it.touched, "state" to it.state.name) },
-            "open" to openSets.values.map { J.obj("set" to setJson(it.set), "at" to it.at, "chains" to it.chains.toList(), "asked" to it.asked, "masks" to it.masks) },
+            "open" to openSets.values.map { J.obj("set" to setJson(it.set), "at" to it.at, "chains" to it.chains.toList(), "asked" to it.asked) },
             "sets" to JsonObject(setChains.mapValues { (_, v) -> J.obj("x" to v.toList())["x"]!! }),
             "filler" to filler.toList(), "fv" to FILLER_FORMAT, "heads" to headFiller.toList(), "masks" to masks, "masked" to masked.toList(),
-            "maskedSets" to JsonObject(maskedSets.mapValues { (_, v) -> J.obj("x" to v)["x"]!! }), "mix" to mix, "orphans" to orphans.toList(), "orphanSets" to orphanSets.toList(),
+            "mixed" to mixed, "orphans" to orphans.toList(), "orphanSets" to orphanSets.toList(),
         ).toString().toByteArray(Charsets.UTF_8)
         // Padded with spaces to 1 MiB × 2ⁿ, so its size doesn't count the segments.
         var size = INDEX_BUCKET

@@ -1640,7 +1640,9 @@ answers are the same under any PIN state.
   one when it sent nothing private, under the decoy PIN too, and with new private videos ends with a
   set that lists them (ROADMAP-5 §3.9, 14).
 - **Filler:** VB Desk's own segments are random bytes. All have invented clear headers while the phone
-  is on 4.22.0, some while segments from it may be left, and none after that (ROADMAP-5 §3.9, 13).
+  is on 4.22.0. In a folder where that was ever so, half of all segments go on showing headers for good
+  after the phone's update, with and without private video, up to 10 GiB of it. In any other folder
+  none do (ROADMAP-5 §3.9, 13).
   **Limit:** `backup\index.bin.dpapi` lists the filler and each chain's segments, and any program run
   as the owner's Windows user can open it. So someone in that signed-in session can tell filler from
   real segments and get the total of private video in 256 MiB steps, below 20 GiB too; not the names,
