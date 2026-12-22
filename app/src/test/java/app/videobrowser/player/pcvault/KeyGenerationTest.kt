@@ -96,7 +96,7 @@ class KeyGenerationTest {
         assertFalse(VaultKey.set(app, key))
     }
 
-    @Test fun duringAMoveBothKeysCountUntilTheLastOldFileIsGone() {
+    @Test fun aKeyStaysUntilTheLastFileUnderItIsGoneThoughOthersUseTheNextOne() {
         val old = VaultKey.generation(app)!!
         val new = VaultKey.generationOf(other)
         backups.needs = { setOf(old, new) }
@@ -152,6 +152,8 @@ class KeyGenerationTest {
         assertFalse(VaultKey.forget(app))
         val why = VaultKey.refusal(app, other)!!
         assertTrue(why.sentFiles && why.canGoOn && why.neededBy.isEmpty())
+        assertEquals("Replace the vault key?", why.title)
+        assertTrue(why.message, why.message.contains("Keep a backup of it"))
         assertTrue(VaultKey.set(app, key))
         assertTrue(VaultKey.set(app, other, evenIfSent = true))
         assertNull("the receipt was the old key's", VaultKey.refusal(app, key))
@@ -173,7 +175,12 @@ class KeyGenerationTest {
         assertNull(VaultKey.refusal(app, key))
         // From before digests were kept: the receipt itself tells the right key.
         prefs.edit().remove("keyDigest").commit()
-        assertTrue(VaultKey.refusal(app, other)!!.canGoOn)
+        val why = VaultKey.refusal(app, other)!!
+        assertTrue(why.canGoOn)
+        // The key can't be backed up from this phone any more: what helps is that the other one is probably the wrong backup.
+        assertEquals("Is this the right key?", why.title)
+        assertEquals("This is not the key your videos were sent to the PC vault with. " +
+            "Restore that one from its backup file or its words, or those videos stay locked.", why.message)
         assertNull(VaultKey.refusal(app, key))
     }
 

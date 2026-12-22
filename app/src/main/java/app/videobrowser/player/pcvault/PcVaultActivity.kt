@@ -438,12 +438,22 @@ class PcVaultActivity : VBActivity() {
 
     private fun makeKey() {
         if (!canOperate() || keys.has()) return
-        if (!keys.set(VaultCrypto.newKey())) {
+        val made = VaultCrypto.newKey()
+        keys.refusal(made)?.let { why -> refused(why); return }
+        if (!keys.set(made)) {
             Toast.makeText(this, "This phone's secure storage refused to keep a key", Toast.LENGTH_LONG).show()
             return
         }
         paint()
         keys.get()?.let { backupToFile(it) }
+    }
+
+    /** 🔑 The key can't change while files on the PC need it. */
+    private fun refused(why: KeyDependents.Refusal, goOn: (() -> Unit)? = null) {
+        val b = AlertDialog.Builder(this).setTitle(why.title).setMessage(why.message)
+        if (why.canGoOn && goOn != null) b.setPositiveButton("Replace it") { _, _ -> goOn() }.setNegativeButton("Cancel", null)
+        else b.setPositiveButton("OK", null)
+        protectedDialog(b)
     }
 
     private fun acceptRecovery(key: ByteArray, generation: String?) {
@@ -464,9 +474,12 @@ class PcVaultActivity : VBActivity() {
             paint()
             return
         }
-        fun install() {
+        fun install(evenIfSent: Boolean = false) {
             if (!compatibleResult(generation)) return
-            if (!keys.set(key)) { message("This phone could not store the recovered key."); return }
+            keys.refusal(key)?.let { why ->
+                if (!(why.canGoOn && evenIfSent)) { refused(why) { install(evenIfSent = true) }; return }
+            }
+            if (!keys.set(key, evenIfSent)) { message("This phone could not store the recovered key."); return }
             keys.recordVerified()
             message("Key ${VaultCrypto.fingerprint(key)} recovered. Compare it with the key on your PC.")
             paint()
@@ -587,7 +600,9 @@ internal interface KeyBox {
     fun get(): ByteArray?
     fun generation(): String?
     fun matchesInstalled(candidate: ByteArray): Boolean?
-    fun set(key: ByteArray): Boolean
+    fun set(key: ByteArray, evenIfSent: Boolean = false): Boolean
+    /** Why [set] would refuse [next]; a decoy session's key is needed by nothing. */
+    fun refusal(next: ByteArray): KeyDependents.Refusal? = null
     fun backedUp(): Boolean
     fun status(): String
     fun recordFileSaved()
@@ -602,7 +617,8 @@ internal class RealKeyBox(private val context: Context) : KeyBox {
     override fun get() = VaultKey.get(context)
     override fun generation() = VaultKey.generation(context)
     override fun matchesInstalled(candidate: ByteArray) = VaultKey.matchesInstalled(context, candidate)
-    override fun set(key: ByteArray) = VaultKey.set(context, key)
+    override fun set(key: ByteArray, evenIfSent: Boolean) = VaultKey.set(context, key, evenIfSent)
+    override fun refusal(next: ByteArray) = VaultKey.refusal(context, next)
     override fun backedUp() = VaultKey.backedUp(context)
     override fun status() = VaultKey.status(context)
     override fun recordFileSaved() = VaultKey.recordFileSaved(context)
@@ -636,7 +652,7 @@ internal object DecoyKeyBox : KeyBox {
     override fun matchesInstalled(candidate: ByteArray): Boolean? =
         state().key?.let { java.security.MessageDigest.isEqual(it, candidate) }
 
-    override fun set(key: ByteArray): Boolean {
+    override fun set(key: ByteArray, evenIfSent: Boolean): Boolean {
         if (key.size != VaultCrypto.KEY_BYTES) return false
         val next = State().apply {
             this.key = key.copyOf()

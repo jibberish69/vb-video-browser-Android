@@ -113,7 +113,8 @@ object VaultKey {
         if (nextName != null && nextName == installed) return null
         val needed = KeyDependents.neededBy(context, installed, nextName)
         val sent = sentWithInstalled(context, installed != null, next)
-        return if (needed.isEmpty() && !sent) null else KeyDependents.Refusal(needed, sent, keyGone = installed == null)
+        return if (needed.isEmpty() && !sent) null else KeyDependents.Refusal(needed, sent, keyGone = installed == null,
+            keyUnreadable = has(context) && get(context)?.also { it.fill(0) } == null)
     }
 
     /** Whether videos sent to the PC vault (its receipts name the key's fingerprint) would be left without their key. */

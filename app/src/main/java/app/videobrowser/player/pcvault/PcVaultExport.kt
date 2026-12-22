@@ -122,6 +122,7 @@ object PcVaultExport {
                 }
             }
             if (written != plainSize) throw java.io.IOException("Video length changed during export")
+            VaultKey.recordExported(context, key)
             return VaultCrypto.sealedSize(written, m.size)
         } catch (e: Exception) {
             // Half a file is no use to the PC vault: taken away again.

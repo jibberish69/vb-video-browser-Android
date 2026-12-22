@@ -12,6 +12,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * [VaultKey.generation] with each file. It writes that record inside [whileInstalled], before the
  * first byte is sealed for the PC, so a key can't change between the two.
  *
+ * Files can't be moved to a new key yet: that needs a place for the new key beside the installed one,
+ * and [whileInstalled] to take its name (ROADMAP-5 §16, decision 2). Until then they are given up
+ * or brought back first, as [What.wayOut] says.
+ *
  * Only the REAL private area ever shows any of this: a decoy session has its own key ([DecoyKeyBox]),
  * which nothing depends on.
  */
@@ -58,18 +62,22 @@ object KeyDependents {
         val sentFiles: Boolean,
         /** The key they need is not on the phone any more: it has to be restored first. */
         val keyGone: Boolean = false,
+        /** There is an installed key, but this phone can't read it any more: it can't be backed up from here. */
+        val keyUnreadable: Boolean = false,
     ) {
         /** Nothing but videos sent to the PC vault: `evenIfSent = true` goes on, once the owner has said so. */
         val canGoOn get() = neededBy.isEmpty()
 
-        /** For a dialog in the REAL private area only. */
+        /** For a dialog in the REAL private area only, when another key was about to be installed. */
         val title get() = when {
+            canGoOn && keyUnreadable -> "Is this the right key?"
             canGoOn -> "Replace the vault key?"
             keyGone -> "Restore your earlier key"
             else -> "This vault key is still needed"
         }
         val message: String get() =
-            if (canGoOn) "Videos you sent to the PC vault open only with the key you have now. Keep a backup of it, or nobody can open them again."
+            if (canGoOn && keyUnreadable) "This is not the key your videos were sent to the PC vault with. Restore that one from its backup file or its words, or those videos stay locked."
+            else if (canGoOn) "Videos you sent to the PC vault open only with the key you have now. Keep a backup of it, or nobody can open them again."
             else if (keyGone) "Only the key you had before opens " + neededBy.joinToString(" and ") { it.words } +
                 ". Restore it from its backup file or its words."
             else "Only this key opens " + neededBy.joinToString(" and ") { it.words } +
