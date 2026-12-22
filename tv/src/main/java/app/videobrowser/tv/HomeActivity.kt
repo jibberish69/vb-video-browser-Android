@@ -19,12 +19,21 @@ import androidx.recyclerview.widget.RecyclerView
  * same grid, row, player and Wall, from [TvSession.privateArea] (memory only). Back out of it,
  * the Lock button, or VB TV leaving the screen locks it. An empty private area (and the decoy
  * PIN's, which is always empty) shows exactly what the phone's empty private area says.
+ *
+ * 📱 A corner says when the phone can play on this TV ([RemoteLink.ready]).
  */
 class HomeActivity : SecureActivity(), PrivateScreen {
     internal val isPrivate by lazy { intent.getBooleanExtra(PRIVATE, false) }
     private val videos = TileAdapter { TvSession.thumbsOf(isPrivate) }
     private val clips = TileAdapter(widthDp = 172) { TvSession.thumbsOf(isPrivate) }
     private lateinit var status: TextView
+    private lateinit var readyLabel: TextView
+    /** The library now in the views. */
+    private var shown: TvLibrary? = null
+    private val onRemote: () -> Unit = {
+        readyLabel.visibility = if (RemoteLink.ready) View.VISIBLE else View.GONE
+        if (alive) TvSession.libraryOf(isPrivate)?.let { if (it !== shown) show(it) }
+    }
     @Volatile private var alive = false
     private val main = Handler(Looper.getMainLooper())
     private val disarm = Runnable { disarmForget() }
@@ -42,6 +51,11 @@ class HomeActivity : SecureActivity(), PrivateScreen {
         }
         setContentView(R.layout.activity_home)
         status = findViewById(R.id.status)
+        readyLabel = layoutInflater.inflate(R.layout.remote_ready, findViewById(android.R.id.content), false) as TextView
+        addContentView(readyLabel, readyLabel.layoutParams)
+        RemoteLink.addListener(onRemote)
+        onRemote()
+        RemoteLink.attach(this)
         findViewById<RecyclerView>(R.id.videos).apply {
             layoutManager = GridLayoutManager(this@HomeActivity, COLUMNS)
             adapter = videos
@@ -120,6 +134,7 @@ class HomeActivity : SecureActivity(), PrivateScreen {
 
     override fun closePrivate() {
         // Nothing of the private library stays in the views.
+        shown = null
         videos.tiles = emptyList()
         clips.tiles = emptyList()
         finish()
@@ -136,6 +151,7 @@ class HomeActivity : SecureActivity(), PrivateScreen {
     }
 
     override fun onDestroy() {
+        RemoteLink.removeListener(onRemote)
         if (isPrivate) {
             TvSession.unregister(this)
             // Back out of the private area locks it.
@@ -172,6 +188,7 @@ class HomeActivity : SecureActivity(), PrivateScreen {
 
     private fun show(lib: TvLibrary?) {
         if (lib == null) return
+        shown = lib
         val firstTime = videos.itemCount == 0
         videos.tiles = lib.videos.map { v ->
             Tile(v.mid, -1, v.name, TvFormat.time(v.durationMs)) { play(v.mid, -1, -1) }

@@ -258,7 +258,8 @@ class PhoneLink(
      * `POST` or `HEAD`, a JSON [body] for a POST, read for up to [readTimeoutMs] and at most
      * [maxBytes]. A [longWait] answer (a long poll) holds no place among the [MAX_OPENING] while it
      * waits, so pictures and videos never queue behind it. [background] adds [BG_HEADER].
-     * Every answer is returned, errors too; only a lost connection throws.
+     * Every answer is returned, errors too; only a lost connection throws, or one hung up by
+     * another thread through [hold].
      */
     fun request(
         method: String,
@@ -268,6 +269,7 @@ class PhoneLink(
         maxBytes: Int = 64 * 1024,
         longWait: Boolean = false,
         background: Boolean = false,
+        hold: Hold? = null,
     ): Answer {
         require(method == "GET" || method == "POST" || method == "HEAD") { "Not a method the phone takes" }
         require(path.startsWith("/v1/") && path.none { it <= ' ' || it == '#' }) { "Not a phone route" }
@@ -282,7 +284,12 @@ class PhoneLink(
                 c.setRequestProperty("Content-Type", "application/json")
                 c.setFixedLengthStreamingMode(body.size)
             }
+            hold?.connection = c
             if (body != null || longWait) connectOnly(c)
+            if (hold != null) {
+                if (hold.hungUp) throw IOException("Hung up")
+                hold.connected()
+            }
             if (body != null) c.outputStream.use { it.write(body) }
             val status = if (longWait || body != null) c.responseCode else { connect(c); c.responseCode }
             val wait = c.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(0, 3600) ?: 0L
@@ -295,6 +302,22 @@ class PhoneLink(
         } finally {
             runCatching { c.errorStream?.close() }
             c.disconnect()
+        }
+    }
+
+    /**
+     * ✋ A long wait another thread can end: [hangUp] closes its connection, and [request] throws.
+     * [connected] is called once the phone is on the line, before its answer comes.
+     */
+    class Hold(internal val connected: () -> Unit = {}) {
+        @Volatile internal var connection: HttpURLConnection? = null
+        @Volatile internal var hungUp = false
+            private set
+
+        /** Off the main thread: closing a TLS connection may write to it. */
+        fun hangUp() {
+            hungUp = true
+            runCatching { connection?.disconnect() }
         }
     }
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 📱 In a corner of Home while the phone can play on this TV. It takes no focus. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/remote_ready"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_gravity="bottom|end"
+    android:layout_margin="16dp"
+    android:background="#CC101216"
+    android:focusable="false"
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="6dp"
+    android:text="@string/remote_ready"
+    android:textColor="@color/dim"
+    android:textSize="14sp"
+    android:visibility="gone" />

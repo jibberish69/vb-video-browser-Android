@@ -33,7 +33,9 @@ class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
         /** Marked as work the owner didn't ask for (`X-VB-Bg: 1`, docs/ROADMAP-5.md §1.9). Header names are kept lower-case. */
         val background: Boolean get() = headers[PhoneLink.BG_HEADER.lowercase()] == "1"
     }
-    class Response(val status: Int, val body: ByteArray = ByteArray(0), val headers: Map<String, String> = emptyMap()) {
+    class Response(val status: Int, val body: ByteArray = ByteArray(0), val headers: Map<String, String> = emptyMap(),
+                   /** Promises more bytes than it has and never sends them: a video still loading. */
+                   val stall: Boolean = false) {
         constructor(status: Int, text: String, type: String = "application/json; charset=utf-8") :
             this(status, text.toByteArray(), mapOf("Content-Type" to type))
     }
@@ -107,10 +109,12 @@ class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
             val out = s.outputStream
             val head = StringBuilder("HTTP/1.1 ${r.status} X\r\n")
             r.headers.forEach { (k, v) -> head.append("$k: $v\r\n") }
-            head.append("Cache-Control: no-store\r\nContent-Length: ${r.body.size}\r\nConnection: close\r\n\r\n")
+            head.append("Cache-Control: no-store\r\nContent-Length: ${r.body.size + if (r.stall) 100_000 else 0}\r\nConnection: close\r\n\r\n")
             out.write(head.toString().toByteArray())
             if (method != "HEAD") out.write(r.body)
             out.flush()
+            // Until the TV hangs up.
+            if (r.stall) while (input.read() >= 0) Unit
         }
     }
 
@@ -145,8 +149,8 @@ class FakePhone(private val answer: (Request) -> Response) : AutoCloseable {
  * REAL scope over an empty private area does.
  *
  * As the phone's `touch` does (docs/ROADMAP-5.md §1.9), a request marked `X-VB-Bg: 1` is never
- * counted as use. Routes it doesn't know go to [more] first (the mailbox and the remote's state,
- * for the lanes that add them), then answer 404.
+ * counted as use. With [offerRemote] it has the mailbox and takes the remote's state
+ * (docs/ROADMAP-5.md §12). Routes it doesn't know go to [more] first, then answer 404.
  */
 class M3Phone(
     /** The private library a REAL scope reads. */
@@ -240,9 +244,12 @@ class M3Phone(
         r.path.startsWith("/v1/media/") -> {
             val mid = r.path.removePrefix("/v1/media/")
             if (mid in privateMids() && (!open() || scope != "real")) notFound()
+            else if (stallMedia) { if (mid in privateMids()) touch(r); FakePhone.Response(200, ByteArray(0), mapOf("Content-Type" to "video/mp4"), stall = true) }
             else if (mid in privateMids()) { touch(r); FakePhone.Response(206, ByteArray(1024), mapOf("Content-Type" to "video/mp4", "Content-Range" to "bytes 0-1023/1024")) }
             else FakePhone.Response(206, ByteArray(1024), mapOf("Content-Type" to "video/mp4", "Content-Range" to "bytes 0-1023/1024"))
         }
+        r.method == "GET" && r.path.startsWith("/v1/events?") && "events" in features -> events(r)
+        r.method == "POST" && r.path == "/v1/remote/state" && "remote" in features -> state(r)
         else -> more?.invoke(r) ?: notFound()
     }
 
@@ -281,6 +288,68 @@ class M3Phone(
         }
         val o = open()
         return FakePhone.Response(200, """{"rev":"${revOf(publicLib)}","privateRev":"${if (o) revOf(privateBody()) else ""}","locked":${!o}}""")
+    }
+
+    /* ---------- 📱 the phone as the remote (docs/ROADMAP-5.md §1.3 and §12) ---------- */
+
+    private class Event(val seq: Long, val type: String, val body: String)
+
+    /** The mailbox's run; another one is the phone's server started again. */
+    @Volatile var run = "k2V9xQe1aYc"
+    private val mail = ArrayList<Event>()
+    private var seq = 40L
+    /** How long an empty `/events` waits. */
+    @Volatile var eventsWaitMs = 25_000L
+    /** How many `/events` were asked, and how many wait now. */
+    val eventsAsked = java.util.concurrent.atomic.AtomicInteger()
+    val eventsWaiting = java.util.concurrent.atomic.AtomicInteger()
+    /** Every state the TV sent, with when it came (ms, a clock that never jumps). */
+    val states = CopyOnWriteArrayList<Pair<Long, JSONObject>>()
+    /** Answers this many `/remote/state` with 503 first. */
+    val stateBusy = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Videos never finish loading (no error either, as there would be for bytes that are no video). */
+    @Volatile var stallMedia = false
+
+    /** Offers `events` and `remote`, as a phone with item 10 does. */
+    fun offerRemote() = apply { features = features + listOf("events", "remote") }
+
+    /** Queues an event for the TV: its wait is answered at once. Gives its seq. */
+    fun send(type: String, body: String): Long = synchronized(gate) {
+        mail += Event(++seq, type, body)
+        gate.notifyAll()
+        seq
+    }
+
+    /** As the phone's server started again: a new run, its numbers from 1. */
+    fun restart(newRun: String) = synchronized(gate) { run = newRun; seq = 0; mail.clear() }
+
+    /** How many events the TV hasn't said it handled. */
+    fun mailLeft(): Int = synchronized(gate) { mail.size }
+
+    private fun events(r: FakePhone.Request): FakePhone.Response {
+        val q = r.path.substringAfter('?', "").split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+        eventsAsked.incrementAndGet()
+        synchronized(gate) {
+            // A restart during the wait counts too: the client's `run` is an old one from then on.
+            fun after() = if (q["run"] == run) q["after"]?.toLongOrNull() ?: 0L else 0L
+            mail.removeAll { it.seq <= after() }
+            val until = System.currentTimeMillis() + eventsWaitMs
+            eventsWaiting.incrementAndGet()
+            while (mail.none { it.seq > after() } && System.currentTimeMillis() < until) gate.wait(20)
+            eventsWaiting.decrementAndGet()
+            val list = mail.filter { it.seq > after() }
+            return FakePhone.Response(200, """{"run":"$run","events":[${list.joinToString(",") {
+                """{"seq":${it.seq},"type":"${it.type}","at":1765800000000,"body":${it.body}}"""
+            }}],"next":${list.lastOrNull()?.seq ?: after()}}""")
+        }
+    }
+
+    private fun state(r: FakePhone.Request): FakePhone.Response {
+        if (r.body.size > 4096) return FakePhone.Response(413, "{}")
+        if (stateBusy.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) return FakePhone.Response(503, """{"error":{"code":"busy"}}""")
+        states += System.nanoTime() / 1_000_000 to JSONObject(r.text)
+        return FakePhone.Response(204)
     }
 
     override fun close() { endScope(); fake.close() }
