@@ -1515,6 +1515,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (isPrivate && (tile.mode == VideoTile.Mode.NORMAL || tile.mode == VideoTile.Mode.CLIPS) && app.videobrowser.player.ui.VaultShare.canOpen(tile.ref)) {
             app.videobrowser.player.data.TrustedApps.installed(this).forEachIndexed { i, (a, _) -> m.add(MORE_OPEN_IN + i, a.glyph, "Open in ${a.label}") }
         }
+        if ((tile.wallClip?.video ?: tile.ref)?.isRemote == false) m.add(82, "📺", "Play on TV (VB TV)…")
         m.add(24, "📺", "Show on a TV (cast the screen)…")
         m.add(37, "🧒", "Lock the screen (for kids)")
         m.add(22, "📊", "Playback stats", MoreMenu.onOff(statsOn))
@@ -1629,6 +1630,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             31 -> tile.edit?.let { e -> export.ask(e) }
             23 -> chooseSleep()
             24 -> castScreen()
+            82 -> (tile.wallClip?.let { app.videobrowser.player.remote.RemoteItem.of(it) } ?: tile.ref?.let { app.videobrowser.player.remote.RemoteItem.of(it) })?.let { item ->
+                val whole = tile.wallClip == null && tile.mode == VideoTile.Mode.NORMAL
+                val at = if (whole) tile.position() else 0L
+                tile.player.pause()
+                app.videobrowser.player.ui.TvRemoteActivity.playOnTv(this, listOf(item), isPrivate, at)
+            }
             25 -> tile.ref?.let { share(it) }
             21 -> {
                 Prefs.wallRepeat = !Prefs.wallRepeat

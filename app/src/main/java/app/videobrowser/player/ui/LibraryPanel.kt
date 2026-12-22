@@ -150,6 +150,8 @@ class LibraryPanel(
     private val spinner: ProgressBar
     private val selectBar: LinearLayout
     private val selectHint: TextView
+    /** ✨ Clips suggested overnight: never in the private area, whichever PIN opened it. */
+    private val suggested: SuggestedShelf? = if (pickMode || privateMode) null else SuggestedShelf(context)
     /** 🏠 Continue watching, recent clips, timelines, favorites: above the videos, scrolling away with them. */
     private val shelves: Shelves? = if (pickMode) null else Shelves(context, privateMode) { listener.onPlay(it) }
     private var shelfBar: com.google.android.material.appbar.AppBarLayout? = null
@@ -311,6 +313,11 @@ class LibraryPanel(
                 addView(shelves, com.google.android.material.appbar.AppBarLayout.LayoutParams(MATCH, WRAP).apply {
                     scrollFlags = com.google.android.material.appbar.AppBarLayout.LayoutParams.SCROLL_FLAG_SCROLL
                 })
+                suggested?.let {
+                    addView(it, com.google.android.material.appbar.AppBarLayout.LayoutParams(MATCH, WRAP).apply {
+                        scrollFlags = com.google.android.material.appbar.AppBarLayout.LayoutParams.SCROLL_FLAG_SCROLL
+                    })
+                }
             }
             shelfBar = bar
             val coordinator = androidx.coordinatorlayout.widget.CoordinatorLayout(context).apply {
@@ -641,7 +648,8 @@ class LibraryPanel(
         }
         if (byKey.size != shelvesFor) { shelvesFor = byKey.size; s.forget() }
         s.refresh({ r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote || it.uri in readable } }, byKey.values)
-        bar.visibility = if (s.rows > 0) VISIBLE else GONE
+        suggested?.refresh(byKey.values)
+        bar.visibility = if (s.rows > 0 || (suggested?.count ?: 0) > 0) VISIBLE else GONE
     }
 
     /** How many videos the shelves were last filled from (a change refills them). */
@@ -987,6 +995,7 @@ class LibraryPanel(
             if (!pickMode) menu.add(0, MENU_TAGS, 1, "🏷 Tags…")
             if (!pickMode && privateMode && !Privacy.decoy && refs.any { !it.isRemote }) menu.add(0, MENU_SEND_PC, 3, "🖥 Send to the PC vault…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
+            if (!pickMode && refs.any { !it.isRemote }) menu.add(0, MENU_TV, 0, "📺 Play on TV…")
             if (!pickMode) menu.add(0, MENU_ADD_LIST, 1, "📃 Add to a playlist…")
             if (!pickMode && refs.any { !it.isRemote }) {
                 menu.add(0, MENU_MAIN_BATCH, 2, if (refs.size == 1) "✂ Set where it really starts and ends…" else "✂ Set start and end, one video after another…")
@@ -1047,6 +1056,9 @@ class LibraryPanel(
                 app.videobrowser.player.catalog.CatalogUi.scanAll(a, refs)
             }
             MENU_VAULT_FOLDER -> chooseVaultFolder(refs)
+            MENU_TV -> (context as? android.app.Activity)?.let { a ->
+                TvRemoteActivity.playOnTv(a, refs.map { app.videobrowser.player.remote.RemoteItem.of(it) }, privateMode)
+            }
             MENU_SEND_PC -> { selected.clear(); selectedRefs.clear(); paintSelection(); listener.onSendToPc(refs) }
             MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
             MENU_PICK_CLIP -> refs.singleOrNull()?.let { r ->
@@ -1594,6 +1606,7 @@ class LibraryPanel(
         const val MENU_TAGS = 30
         const val MENU_VAULT_FOLDER = 33
         const val MENU_CATALOG = 34
+        const val MENU_TV = 35
         const val MENU_SEND_PC = 32
         const val MENU_RENAME_ALL = 31
         const val MENU_PLAY_NEXT = 16

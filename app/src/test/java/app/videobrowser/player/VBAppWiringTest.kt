@@ -1,23 +1,37 @@
 package app.videobrowser.player
 
-import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
+import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.PrivacyShift
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.VideoRef
-import app.videobrowser.player.jobs.NightJob
+import app.videobrowser.player.desk.DeskRoutes
 import app.videobrowser.player.jobs.NightRunner
+import app.videobrowser.player.remote.RemoteNotification
+import app.videobrowser.player.ui.BackupActivity
+import app.videobrowser.player.ui.SettingsActivity
+import app.videobrowser.player.ui.SuggestedActivity
+import app.videobrowser.player.ui.TvRemoteActivity
+import app.videobrowser.player.ui.UpdateActivity
+import app.videobrowser.player.update.UpdateStatusReceiver
+import app.videobrowser.player.util.findNamed
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -27,7 +41,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * 🚀 What VB Player starts before any screen (ROADMAP-5 §0.5, §1.6): PrivacyShift listens from the
  * start, a video moved into the private area takes what was kept for it along (Store.relocateHook),
- * and the night jobs follow NightTasks, which is safe on a cold start with no task listed.
+ * and the night jobs follow NightTasks, which has the backup and the suggestions. What wave 2
+ * hangs on the app is in place.
  * Robolectric creates [VBApp] for every test, so its onCreate has run when each test starts.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -102,21 +117,57 @@ class VBAppWiringTest {
         assertTrue(prefs in 0 until night)
     }
 
-    @Test fun `a cold start with no night task schedules nothing and cancels what an older build left`() {
-        // Nothing listed: the app's own start scheduled neither job.
-        assertNull(js.getPendingJob(NightRunner.QUIET))
-        assertNull(js.getPendingJob(NightRunner.HOME))
-        // A job left scheduled (persisted) by a build that had a task goes at the next start.
-        js.schedule(JobInfo.Builder(NightRunner.QUIET, ComponentName(app, NightJob::class.java))
-            .setRequiresCharging(true).setPeriodic(NightRunner.QUIET_EVERY_MS).build())
-        js.schedule(JobInfo.Builder(NightRunner.HOME, ComponentName(app, NightJob::class.java))
-            .setRequiresCharging(true).setPeriodic(NightRunner.HOME_EVERY_MS).build())
+    @Test fun `a cold start schedules both night jobs, and starting again leaves them`() {
+        // The app's own start: a backup task for the home job, suggestions for the quiet one.
+        val quiet = js.getPendingJob(NightRunner.QUIET)
+        val home = js.getPendingJob(NightRunner.HOME)
+        assertNotNull(quiet); assertNotNull(home)
         app.onCreate()
         shadowOf(Looper.getMainLooper()).idle()
-        assertNull(js.getPendingJob(NightRunner.QUIET))
-        assertNull(js.getPendingJob(NightRunner.HOME))
-        // Starting again is safe: nothing new, nothing thrown.
-        app.onCreate()
-        assertNull(js.getPendingJob(NightRunner.QUIET))
+        assertEquals(quiet, js.getPendingJob(NightRunner.QUIET))
+        assertEquals(home, js.getPendingJob(NightRunner.HOME))
+    }
+
+    @Test fun `the desk's routes have the app's context, and the wave 2 steps are registered`() {
+        assertTrue(DeskRoutes.appContext === app)
+        val src = File(System.getProperty("user.dir"), "src/main/java/app/videobrowser/player/VBApp.kt").readText()
+        val shift = src.indexOf("PrivacyShift.start(this)")
+        for (line in listOf("PrivacyShift.register(app.videobrowser.player.backup.BackupPrivacyStep)", "suggest.SuggestStep.start(this)",
+            "KeyDependents.register(app.videobrowser.player.backup.BackupIndex.keyDependents)"))
+            assertTrue(line, src.indexOf(line) > shift)
+    }
+
+    @Test fun `every screen and receiver wave 2 added is in the manifest, closed to other apps`() {
+        val pm = app.packageManager
+        for (a in listOf(SuggestedActivity::class.java, BackupActivity::class.java, TvRemoteActivity::class.java, UpdateActivity::class.java))
+            assertFalse(a.name, pm.getActivityInfo(ComponentName(app, a), 0).exported)
+        for (r in listOf(RemoteNotification.Receiver::class.java, UpdateStatusReceiver::class.java))
+            assertFalse(r.name, pm.getReceiverInfo(ComponentName(app, r), 0).exported)
+        val asked = pm.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions!!.toList()
+        assertTrue(android.Manifest.permission.REQUEST_INSTALL_PACKAGES in asked)
+    }
+
+    @Test fun `Settings has the backups, the suggestions and the update, and Reset takes their settings back`() {
+        val p = app.getSharedPreferences("prefs", 0)
+        p.edit().putBoolean("suggestClips", false).commit()
+        Prefs.init(app)
+        val c = Robolectric.buildActivity(SettingsActivity::class.java).setup()
+        val root = c.get().window.decorView
+        assertNotNull(root.findNamed("settings:pcBackups"))
+        assertNotNull(root.findNamed("settings:update"))
+        assertTrue(texts(root).any { it == "✨ Suggest clips from new videos" })
+        root.findNamed("settings:pcBackups")!!.performClick()
+        assertEquals(BackupActivity::class.java.name, shadowOf(app).nextStartedActivity.component!!.className)
+        root.findNamed("settings:update")!!.performClick()
+        assertEquals(UpdateActivity::class.java.name, shadowOf(app).nextStartedActivity.component!!.className)
+        Prefs.resetSettings()
+        assertFalse(p.contains("suggestClips"))
+        c.pause().stop().destroy()
+    }
+
+    private fun texts(v: View): List<String> = when (v) {
+        is ViewGroup -> (0 until v.childCount).flatMap { texts(v.getChildAt(it)) }
+        is TextView -> listOf(v.text.toString())
+        else -> emptyList()
     }
 }

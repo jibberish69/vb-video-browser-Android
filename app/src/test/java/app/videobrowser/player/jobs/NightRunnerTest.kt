@@ -92,9 +92,22 @@ class NightRunnerTest {
         NightRunner.apply(ctx, listOf(Task("suggest", quiet)))
         assertNotNull(js.getPendingJob(NightRunner.QUIET))
         assertNull(js.getPendingJob(NightRunner.HOME))
-        // The list made in wave 1 is empty: nothing runs at night yet.
-        assertTrue(NightTasks.all.isEmpty())
+        NightRunner.apply(ctx, listOf(Task("backup", home)))
+        assertNull(js.getPendingJob(NightRunner.QUIET))
+        assertNotNull(js.getPendingJob(NightRunner.HOME))
+        NightRunner.apply(ctx, emptyList())
+        assertNull(js.getPendingJob(NightRunner.QUIET))
+        assertNull(js.getPendingJob(NightRunner.HOME))
+    }
+
+    @Test fun theListedTasksAreTheBackupTheOwnersTapsAndTheSuggestions() {
+        assertEquals(listOf("backup", "backup.now", "suggest"), NightTasks.all.map { it.id })
+        assertEquals(listOf(NightRunner.HOME, NightRunner.HOME, NightRunner.QUIET), NightTasks.all.map { NightRunner.jobFor(it) })
+        assertFalse("only a tap starts it", NightTasks.find("backup.now")!!.due(ctx, 0))
         NightRunner.apply(ctx)
+        assertNotNull(js.getPendingJob(NightRunner.QUIET))
+        assertNotNull(js.getPendingJob(NightRunner.HOME))
+        NightRunner.apply(ctx, emptyList())
         assertNull(js.getPendingJob(NightRunner.QUIET))
         assertNull(js.getPendingJob(NightRunner.HOME))
     }

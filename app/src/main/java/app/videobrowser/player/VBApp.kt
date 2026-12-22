@@ -21,6 +21,14 @@ class VBApp : Application() {
         app.videobrowser.player.data.Prefs.init(this)
         // 🔒 What was worked out from a video while it was public follows it into the private area (ROADMAP-5 §0.5).
         runCatching { app.videobrowser.player.data.PrivacyShift.start(this) }
+        // 💾 A video hidden after it was backed up as public: the PC's plain list is made again.
+        runCatching { app.videobrowser.player.data.PrivacyShift.register(app.videobrowser.player.backup.BackupPrivacyStep) }
+        // ✨ Suggestions and scene cuts of a hidden video go; a renamed one's follow it.
+        runCatching { app.videobrowser.player.suggest.SuggestStep.start(this) }
+        // 🔑 Private backups on the PC keep the vault key that opens them (ROADMAP-5 §16, decision 2).
+        app.videobrowser.player.pcvault.KeyDependents.register(app.videobrowser.player.backup.BackupIndex.keyDependents)
+        // 🖥 For the desk server's routes that need a context, before anything starts a server.
+        app.videobrowser.player.desk.DeskRoutes.appContext = this
         // 🌙 The night jobs scheduled while a night task is listed, cancelled otherwise (ROADMAP-5 §1.6).
         runCatching { app.videobrowser.player.jobs.NightRunner.apply(this) }
         // 🔎 Looking through new videos while charging: scheduled or not, as the setting says (also after a restore).

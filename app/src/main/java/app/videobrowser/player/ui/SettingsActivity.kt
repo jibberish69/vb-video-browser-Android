@@ -433,6 +433,10 @@ class SettingsActivity : VBActivity() {
             if (it && !app.videobrowser.player.catalog.CatalogModel.ready(this))
                 android.widget.Toast.makeText(this, "It starts once the detector is fetched: in the player, ⋯ → 🔎 Find the action and close-ups", android.widget.Toast.LENGTH_LONG).show()
         }
+        val gate = app.videobrowser.player.suggest.SuggestGate
+        val suggest = toggle("✨ Suggest clips from new videos", gate.hint(), gate.on(this)) { gate.set(this, it) }
+        // Nothing to turn on before a few clips are rated.
+        if (!gate.open()) { suggest.isEnabled = false; (suggest.parent as android.view.View).setOnClickListener(null) }
         toggle("🧠 Skip what you usually skip", "Learned from what you jump over and how you rate clips, in videos looked through with 🔎: scenes you usually skip are jumped over as they play. A scene you seek into plays.", Prefs.skipLearned) { Prefs.skipLearned = it }
         add(pill("🧠 What you usually skip") { app.videobrowser.player.catalog.CatalogUi.showTaste(this) }, "learned skip dislike taste scenes ratings", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         toggle("★ Star ratings for clips", "Off: each clip shows ⬇ Save as a video and 🎬 edit buttons instead of stars", Prefs.clipStars) { Prefs.clipStars = it; Shortcuts.update(this) }
@@ -534,6 +538,11 @@ class SettingsActivity : VBActivity() {
                 if (needsNotePermission()) fixDeskNotes.launch(android.Manifest.permission.POST_NOTIFICATIONS) else openDeskNoteSettings()
             }.named("settings:deskNotes"), "notifications pc tv private allow", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
+        section("💾 Backups to your PC")
+        add(text(app.videobrowser.player.backup.BackupStatus.line(this), 13f, R.color.muted), "backup pc status last")
+        add(pill("💾 Backups to your PC") { startActivity(BackupActivity.intent(this)) }.named("settings:pcBackups"),
+            "backups to your pc vb desk restore keep nightly", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
         section("💡 Help and tips")
         add(text("Any time: tap ? on a screen to see what its buttons do. In the player it's next to ♡ on the first video, and in ⋯ → 💡 What the buttons do.", 13f, R.color.muted), "help tips question mark buttons")
         toggle("🎓 Tutorial mode", "A 🎓 button on the library opens How do I…?: step-by-step guides that ring each button to tap and move on as you do it. (Also in the player's ⋯ → Help.)", Prefs.tutorialMode) {
@@ -548,6 +557,8 @@ class SettingsActivity : VBActivity() {
             build()
         }, "show the tips again", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("✨ What's new") { WhatsNew.show(this) {} }, "whats new update version", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("⬆ Update from an APK file") { startActivity(UpdateActivity.intent(this)) }.named("settings:update"),
+            "update from an apk file install new version auto blocker samsung", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("❓ Help and tutorials") { Help.show(this) }, "help how to tutorials practice welcome", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         section("💾 Backup")
@@ -586,6 +597,7 @@ class SettingsActivity : VBActivity() {
                 .setMessage("Gestures, playback, subtitles, screen and clip settings go back to how VB Player came. Your videos, clips, edits, favorites and history stay, and so do the private area, its PIN and the privacy settings.")
                 .setPositiveButton("Reset") { _, _ ->
                     Prefs.resetSettings()
+                    app.videobrowser.player.backup.BackupStatus.resetToDefaults(this)
                     app.videobrowser.player.catalog.AutoScan.apply(this)
                     // What those settings switch on outside this screen follows at once.
                     SideBySide.apply(this)

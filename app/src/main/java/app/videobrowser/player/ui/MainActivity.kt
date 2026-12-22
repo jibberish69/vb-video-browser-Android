@@ -49,6 +49,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     override fun onResume() {
         super.onResume()
         Walkthroughs.attach(this)
+        app.videobrowser.player.update.AfterUpdate.check(this) // ⬆ Once after an update: Auto Blocker back on
     }
 
     override fun onPause() {

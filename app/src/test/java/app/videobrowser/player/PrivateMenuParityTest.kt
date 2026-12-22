@@ -113,6 +113,7 @@ class PrivateMenuParityTest {
         val realEmpty = privateMenu()
         Privacy.lock(LockCause.MANUAL)
         assertTrue("every entry, the PC vault's too", realEmpty.any { it.contains("PC vault") })
+        assertTrue("and the PC backups'", realEmpty.any { it.contains("Include the private area in PC backups") })
 
         fillTheRealArea()
         assertTrue(Privacy.open("1357"))

@@ -554,7 +554,7 @@ class DeskServerTest {
     @Test fun everyPairedDeviceIsToldThePrivateAreaExists() {
         val c = paired()
         val f = c.request("GET", "/v1/hello").json.getJSONArray("features")
-        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed"), (0 until f.length()).map { f.getString(it) })
+        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup"), (0 until f.length()).map { f.getString(it) })
         Privacy.clearDecoy()
         val again = c.request("GET", "/v1/hello").json.getJSONArray("features")
         assertEquals("whatever the PIN state", f.toString(), again.toString())

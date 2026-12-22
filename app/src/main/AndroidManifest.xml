@@ -38,6 +38,9 @@
     <!-- 🖥 A backup or a move to the PC the owner started (Android 14+: a user-initiated data transfer job) -->
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
 
+    <!-- ⬆ Updating VB Player from an APK file the owner picked (Android always asks first) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- To open the Video Browser app from the menu -->
     <queries>
         <package android:name="app.videobrowser.home" />
@@ -109,6 +112,31 @@
             android:exported="false" />
         <activity
             android:name=".catalog.FoundActivity"
+            android:exported="false" />
+
+        <!-- ✨ Clips suggested overnight, and 💾 backups to the PC. -->
+        <activity
+            android:name=".ui.SuggestedActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.BackupActivity"
+            android:exported="false" />
+
+        <!-- 📺 The phone as the TV's remote, and its notification's buttons. -->
+        <activity
+            android:name=".ui.TvRemoteActivity"
+            android:exported="false" />
+        <receiver
+            android:name=".remote.RemoteNotification$Receiver"
+            android:exported="false" />
+
+        <!-- ⬆ Update from an APK file, and where Android says how the install went. -->
+        <activity
+            android:name=".ui.UpdateActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <receiver
+            android:name=".update.UpdateStatusReceiver"
             android:exported="false" />
 
         <activity

@@ -44,6 +44,9 @@ interface DeskRoute {
 
 /** Every route of the registry, in the order their features go in `hello` (§1.1). One line per route file. */
 object DeskRoutes {
+    /** The app's context, for the routes that need one: set as the app starts, before any server. */
+    lateinit var appContext: android.content.Context
+
     val all: List<DeskRoute> by lazy {
         listOf(
             DeskOps.route,
@@ -52,6 +55,8 @@ object DeskRoutes {
             DeskSealed.shared.sealed,
             DeskSealed.shared.stored,
             DeskSealed.shared.verify,
+            app.videobrowser.player.remote.RemoteStateRoute.shared,
+            *app.videobrowser.player.backup.BackupRoutes(app.videobrowser.player.backup.BackupHub.get(appContext)).all.toTypedArray(),
         )
     }
 

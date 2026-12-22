@@ -5,7 +5,12 @@ package app.videobrowser.player.jobs
  * task file; the lines are added by each wave's lane Z (§14.2).
  */
 object NightTasks {
-    val all: List<NightTask> = listOf()
+    val all: List<NightTask> = listOf(
+        app.videobrowser.player.backup.BackupTask,
+        // Never due by itself: what the owner taps (Back up now, restores).
+        app.videobrowser.player.backup.BackupNow,
+        app.videobrowser.player.suggest.SuggestTask,
+    )
 
     /** The task with [id], or null. */
     fun find(id: String, tasks: List<NightTask> = all): NightTask? = tasks.firstOrNull { it.id == id }

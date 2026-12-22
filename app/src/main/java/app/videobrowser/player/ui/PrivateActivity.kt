@@ -299,6 +299,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 11, 4, "💾 Storage: space used, duplicates")
             // 🎭 Under the decoy PIN: the "make a key" screen, as for a real area with no key yet.
             menu.add(0, 12, 4, "🖥 PC vault: key, send videos")
+            menu.add(0, 13, 4, "💾 Include the private area in PC backups")
             menu.add(0, 5, 5, "Change the PIN")
             menu.add(0, 6, 6, "🔒 Lock now")
             menu.add(0, 8, 8, "❓ Help")
@@ -315,6 +316,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                     9 -> startActivity(PicturesActivity.intent(this@PrivateActivity))
                     11 -> startActivity(VaultStorageActivity.intent(this@PrivateActivity))
                     12 -> onSendToPc(library.shownVideos())
+                    13 -> PrivateBackupDialog.open(this@PrivateActivity)
                     10 -> startActivity(app.videobrowser.player.edits.JobsActivity.intent(this@PrivateActivity, private = true))
                     // The current PIN first, even in here: open with the 🎭 decoy PIN, nobody may set a real one.
                     5 -> PinDialogs.changePin(this@PrivateActivity)

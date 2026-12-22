@@ -15,5 +15,7 @@
         <exclude domain="sharedpref" path="pcvault.xml" />
         <!-- 🖥 Desktop access: the paired PCs are wrapped by this phone's Keystore too (and kept in no-backup storage). -->
         <exclude domain="sharedpref" path="desk.xml" />
+        <!-- ⬆ An update started on this phone says nothing about another one. -->
+        <exclude domain="sharedpref" path="update.xml" />
     </device-transfer>
 </data-extraction-rules>

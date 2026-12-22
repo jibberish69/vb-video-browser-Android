@@ -242,9 +242,20 @@ class BackupRoutesTest {
         BackupRig.include(ctx)
         val pc = honest()
         val other = ByteArray(32) { 77 }
-        // Nothing needs the first key yet but the segment being sent, and nothing guards it in this test.
-        pc.before = { n, _ -> if (n == 1) { check(VaultKey.set(ctx, other)); VaultKey.recordVerified(ctx) }; true }
+        // The app's guard keeps the first key, as the segment being sent needs it; past it (as when that
+        // key can't be read any more), the rest goes with the new one.
+        var refused = false
+        val guard = app.videobrowser.player.pcvault.KeyDependents
+        pc.before = { n, _ ->
+            if (n == 1) {
+                refused = !VaultKey.set(ctx, other)
+                guard.unregister(BackupIndex.keyDependents)
+                try { check(VaultKey.set(ctx, other)); VaultKey.recordVerified(ctx) } finally { guard.register(BackupIndex.keyDependents) }
+            }
+            true
+        }
         assertEquals(BackupHub.End.DONE, night())
+        assertTrue("the guard the app sets up is on", refused)
         val name = VaultKey.generationOf(other)
         assertTrue(r.index.files.values.all { it.gen == name })
         val f = r.index.committed!!.files.values.single()
