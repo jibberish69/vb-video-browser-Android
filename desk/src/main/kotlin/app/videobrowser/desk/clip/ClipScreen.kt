@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,9 +22,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -38,9 +46,11 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -61,10 +71,24 @@ internal fun clipKey(e: KeyEvent, keys: KeyMap, session: ClipSession, player: Tr
     else -> false
 }
 
+/**
+ * The player's keys on this box, before its buttons see them (Enter and Tab are the player's here).
+ * The keyboard stays with it: whatever inside had the focus and went, it comes back to the box.
+ */
+@Composable
+internal fun Modifier.clipKeys(session: ClipSession, player: Transport, focus: FocusRequester): Modifier {
+    val keys = remember(session) { KeyMap() }
+    var held by remember { mutableStateOf(false) }
+    val here = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(session, here, held) { if (!here) keys.clear() else if (!held) runCatching { focus.requestFocus() } }
+    return onPreviewKeyEvent { clipKey(it, keys, session, player) }
+        .onFocusChanged { held = it.hasFocus }.focusRequester(focus).focusable()
+}
+
 /** ✂ Under the video: the filmstrip, A and B, the clips, and whether the phone has everything. */
 @Composable
 internal fun ClipPanel(session: ClipSession, strip: Filmstrip?, marking: Marking, player: Transport, look: Look, lengthMs: Long) {
-    LaunchedEffect(session) { while (true) { delay(500); session.settle() } }
+    LaunchedEffect(session) { while (true) { delay(500); session.settle(marking.reading) } }
     LaunchedEffect(marking.queueNotice) { marking.queueNotice?.let { session.say(it); marking.heard() } }
     LaunchedEffect(session.noticeNo) { if (session.notice != null) { delay(NOTICE_MS); session.notice = null } }
     // Long enough for everything on it, whatever length the phone has for the video (4.21.1).
@@ -83,7 +107,8 @@ internal fun ClipPanel(session: ClipSession, strip: Filmstrip?, marking: Marking
             TextButton(onClick = { session.act(ClipAction.HELP) }) { Text("⌨ Keys (?)") }
         }
         if (session.clips.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (c in session.clips.take(100)) TextButton(onClick = { session.pick(c) }) {
+            // Never focused: a deleted clip's button would take the keyboard with it.
+            for (c in session.clips.take(100)) TextButton(onClick = { session.pick(c) }, Modifier.focusProperties { canFocus = false }) {
                 Text("✂ " + Format.clipTitle(c), color = if (session.isSelected(c)) SELECTED else MaterialTheme.colorScheme.primary)
             }
         }

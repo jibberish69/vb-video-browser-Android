@@ -262,6 +262,18 @@ class ClipSessionTest {
         assertTrue(s.clips.isEmpty())
     }
 
+    @Test fun `a clip just saved stays on screen while the phone's library is still being read`() {
+        ab(1_000, 2_000)
+        s.act(ClipAction.SAVE)
+        assertEquals(OpsQueue.Sent.ACKED, q.pump(force = true))
+        repeat(5) { clock += ClipSession.SETTLE_MS; s.settle(reading = true) }
+        assertEquals("the phone has it, its library isn't here yet", 1, s.clips.size)
+        s.settle()
+        assertEquals("a moment for it to be shown", 1, s.clips.size)
+        read(); s.settle()
+        assertEquals(1, s.clips.size)
+    }
+
     @Test fun `with no queue, or the video gone, nothing is made and it says so`() {
         val alone = ClipSession(mid, p, lib().byMid[mid], { null })
         p.shownMs = 5_000; alone.act(ClipAction.MARK)

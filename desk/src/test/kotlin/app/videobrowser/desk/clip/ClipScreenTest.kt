@@ -10,6 +10,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
@@ -111,4 +115,56 @@ class ClipScreenTest {
             System.getenv("VBDESK_SHOTS")?.let { java.io.File(it, "clip-panel.png").writeBytes(png) }
         } finally { scene.close() }
     }
+
+    @Test fun `the keyboard stays with the player when the clip just clicked is deleted`() {
+        val one = DeskVideo(mid, video.ref, clips = listOf(Clip("c1", 5_000, 15_000)))
+        val s = ClipSession(mid, p, one, { q })
+        var there by mutableStateOf(true)
+        val scene = ImageComposeScene(1200, 420) {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Column(Modifier.fillMaxSize().clipKeys(s, p, remember { FocusRequester() })) {
+                    ClipPanel(s, null, marking, p, Look(), 60_000)
+                    // Any other button that takes the focus and goes.
+                    if (there) Button(onClick = {}) { Text("a button on its own") }
+                }
+            }
+        }
+        try {
+            var t = 0L
+            fun frames() = repeat(5) { scene.render(t.also { t += 16_000_000 }) }
+            fun tap(key: Key, code: Int = 0, ctrl: Boolean = false) {
+                scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyDown, code, isCtrlPressed = ctrl))
+                scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp, code, isCtrlPressed = ctrl))
+                frames()
+            }
+            fun click(at: Offset) {
+                scene.sendPointerEvent(PointerEventType.Press, at)
+                scene.sendPointerEvent(PointerEventType.Release, at)
+                frames()
+            }
+            frames()
+            // The strip is 64 dp, the line of buttons under it 56; the clips come next.
+            click(CHIP)
+            assertEquals("the clip's button was clicked", "c1", s.selected?.id)
+            tap(Key.Delete)
+            assertTrue(s.clips.isEmpty())
+            tap(Key.Z, 'z'.code, ctrl = true)
+            assertEquals("Ctrl+Z brings it back", 1, s.clips.size)
+            // The same when the phone deletes it.
+            click(CHIP)
+            s.sync(DeskVideo(mid, video.ref), "r2")
+            frames()
+            tap(Key.I, 'i'.code)
+            assertEquals(p.shownMs, s.a)
+            // And when another button with the focus goes.
+            click(CHIP) // the clips' row is gone: it's where they were
+            there = false
+            frames()
+            p.shownMs = 21_000
+            tap(Key.I, 'i'.code)
+            assertEquals(21_000L, s.a)
+        } finally { scene.close() }
+    }
+
+    private companion object { val CHIP = Offset(50f, 145f) }
 }

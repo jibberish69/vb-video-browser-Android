@@ -2,7 +2,6 @@ package app.videobrowser.desk
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,21 +26,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.videobrowser.desk.clip.ClipPanel
 import app.videobrowser.desk.clip.ClipSession
 import app.videobrowser.desk.clip.Filmstrip
-import app.videobrowser.desk.clip.KeyMap
 import app.videobrowser.desk.clip.KeysTable
 import app.videobrowser.desk.clip.Marking
-import app.videobrowser.desk.clip.clipKey
+import app.videobrowser.desk.clip.clipKeys
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.util.Format
 
@@ -124,15 +119,8 @@ internal fun PlayerScreen(
             // B goes back to A while looping.
             LaunchedEffect(session) { snapshotFlow { tile.shownMs to tile.ended }.collect { session.tick() } }
         }
-        val keys = remember(session) { KeyMap() }
         val focus = remember { FocusRequester() }
-        val here = LocalWindowInfo.current.isWindowFocused
-        LaunchedEffect(session, here) { if (here) runCatching { focus.requestFocus() } else keys.clear() }
-        Column(
-            Modifier.weight(1f).fillMaxWidth()
-                // Before the buttons see it: Enter and Tab are the player's here.
-                .onPreviewKeyEvent { clipKey(it, keys, session, tile) }.focusRequester(focus).focusable(),
-        ) {
+        Column(Modifier.weight(1f).fillMaxWidth().clipKeys(session, tile, focus)) {
             Title(v, onBack)
             Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) { detectTapGestures { runCatching { focus.requestFocus() } } }, Alignment.Center) {
                 Picture(tile, v.look, Modifier.fillMaxSize())

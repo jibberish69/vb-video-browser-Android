@@ -39,6 +39,8 @@ interface Marking {
     val refused: String?
     /** The area's library: its rev ("" when it hasn't been read), and [mid] in it. */
     val rev: String
+    /** The library is being read from the phone now. */
+    val reading: Boolean get() = false
     fun video(mid: String): DeskVideo?
     /** A filmstrip picture of [mid] (a background request). Blocks. */
     fun thumb(mid: String, atMs: Long): ByteArray?
@@ -68,6 +70,7 @@ class PublicMarks(private val app: DeskApp) : Marking {
     // Until the phone's hello is here nothing is known: changes wait in the queue.
     override val refused: String? get() = if (app.features.isNotEmpty() && "ops" !in app.features) Marking.UPDATE else null
     override val rev: String get() = app.library.rev
+    override val reading: Boolean get() = app.loading
     override fun video(mid: String): DeskVideo? = app.library.byMid[mid]
     override fun thumb(mid: String, atMs: Long): ByteArray? {
         val c = app.client ?: throw IOException("Not connected")
@@ -75,20 +78,41 @@ class PublicMarks(private val app: DeskApp) : Marking {
     }
     override fun showing(session: ClipSession?, strip: Filmstrip?) {}
 
-    /** `/v1/changes` while the player is open: a change made on the phone shows here in a moment. */
+    /**
+     * `/v1/changes` while the player is open: a change made on the phone shows here in a moment.
+     * One thing at a time: the phone is asked again only once the library it announced has been
+     * read, however long that takes ([DeskApp.refreshNow] would drop the read under way each time).
+     */
     override suspend fun follow() {
+        var gap = FOLLOW_MS
         while (true) {
+            // The open private area waits at `/v1/changes` itself and reads the public library too;
+            // the phone keeps one waiter per PC, so a second one would cut it off each time (§8.11).
+            if (app.priv.isOpen) { delay(1_000); continue }
             val c = app.client
             if (c == null || "changes" !in app.features || rev.isEmpty()) { delay(1_000); continue }
             val since = rev
+            val asked = System.nanoTime()
             val now = try { runInterruptible(Dispatchers.IO) { c.changes(since, "", open = false).rev } } catch (e: CancellationException) { throw e } catch (e: Exception) { delay(10_000); null }
-            if (now != null && now != since && now != rev && app.client === c) app.refreshNow()
-            // The phone's rev also moves every few seconds while it plays a video.
-            delay(FOLLOW_MS)
+            // The phone's rev also moves every few seconds while it plays a video: an answer that
+            // came at once makes the next question wait longer, one the phone waited with doesn't.
+            gap = if (now != null && now != since && msSince(asked) < FOLLOW_MS) (gap * 2).coerceAtMost(MAX_FOLLOW_MS) else FOLLOW_MS
+            val readAt = System.nanoTime()
+            if (now != null && now != since) {
+                while (app.loading) delay(100)
+                if (now != rev && app.client === c) app.refresh()
+            }
+            // Never more than half the time spent reading the library.
+            delay(maxOf(gap, msSince(readAt)))
         }
     }
 
-    private companion object { const val FOLLOW_MS = 2_000L }
+    private fun msSince(nanos: Long) = (System.nanoTime() - nanos) / 1_000_000
+
+    private companion object {
+        const val FOLLOW_MS = 2_000L
+        const val MAX_FOLLOW_MS = 15_000L
+    }
 }
 
 /**

@@ -382,13 +382,14 @@ class ClipSession(
     /**
      * Takes the changes made here off the phone's library once it has them. Asked again every
      * moment while the player is open: a change the phone refused never shows in its library, so
-     * after [SETTLE_MS] with nothing waiting, the phone's library is what counts.
+     * after [SETTLE_MS] with nothing waiting, the phone's library is what counts. Not while that
+     * library is still being read ([reading]): a big one on a busy Wi-Fi takes longer.
      */
-    fun settle() {
+    fun settle(reading: Boolean = false) {
         if (dead || log.isEmpty()) return
         val q = queue() ?: return
         if (q.waiting > 0) { settledAt = -1; return }
-        if (settledAt < 0) settledAt = now()
+        if (settledAt < 0 || reading) settledAt = now()
         val v = base ?: run { log.clear(); refresh(); return }
         val (c, m) = overlay(v)
         val shows = c.map(::bare) == v.clips.sortedWith(ORDER).map(::bare) && m == v.marks.sorted()
