@@ -12,9 +12,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * [VaultKey.generation] with each file. It writes that record inside [whileInstalled], before the
  * first byte is sealed for the PC, so a key can't change between the two.
  *
- * Files can't be moved to a new key yet: that needs a place for the new key beside the installed one,
- * and [whileInstalled] to take its name (ROADMAP-5 §16, decision 2). Until then they are given up
- * or brought back first, as [What.wayOut] says.
+ * **Moving to a new key** ([Reseal]) keeps the earlier key beside the installed one, so a [Source] whose
+ * files can be sealed again while the old ones stay ([Source.moves]) doesn't hold it up. Any other
+ * is given up or brought back first, as [What.wayOut] says.
  *
  * Only the REAL private area ever shows any of this: a decoy session has its own key ([DecoyKeyBox]),
  * which nothing depends on.
@@ -35,6 +35,25 @@ object KeyDependents {
          * [VaultKey.forget] or [whileInstalled]. If the index can't be read, throw: the key then stays.
          */
         fun generations(context: Context): Set<String>
+
+        /**
+         * After a move to a new key it seals every file again by itself, and lets an old one go only once
+         * the new one is safely on the PC; until then it opens each with whichever key does
+         * ([VaultKey.openers]).
+         */
+        val moves: Boolean get() = false
+
+        /** The installed key is about to change, or just has: what [moves] is to be done soon. Called twice; quick. */
+        fun moving(context: Context) {}
+
+        /**
+         * Does any file still there open only with the key named [generation]? As [generations], and also what
+         * is only kept as history. The earlier key is never let go while one does. Throws as it does.
+         */
+        fun holds(context: Context, generation: String): Boolean = generation in generations(context)
+
+        /** 🎭 [holds] for a decoy session's key, as a real private area with nothing in it would answer. */
+        fun holdsDecoy(context: Context, generation: String): Boolean = false
     }
 
     private val sources = CopyOnWriteArrayList<Source>()
@@ -43,6 +62,22 @@ object KeyDependents {
     fun register(source: Source) { sources.addIfAbsent(source) }
 
     internal fun unregister(source: Source) { sources.remove(source) }
+
+    /** Can every kind of file follow a move to a new key? */
+    internal fun canMove(): Boolean = sources.all { it.moves }
+
+    /** Tells every source that the key is about to change, or just has. */
+    internal fun moving(context: Context) = sources.forEach { runCatching { it.moving(context) } }
+
+    /** Was anything recorded under the key named [generation] (or can't that be told)? */
+    internal fun names(context: Context, generation: String): Boolean =
+        sources.any { s -> runCatching { generation in s.generations(context) }.getOrDefault(true) }
+
+    /** What still opens only with the key named [generation]; a source that can't tell counts as one that does. */
+    internal fun holding(context: Context, generation: String, decoy: Boolean = false): Set<What> =
+        sources.mapNotNullTo(sortedSetOf()) { s ->
+            s.what.takeIf { runCatching { if (decoy) s.holdsDecoy(context, generation) else s.holds(context, generation) }.getOrDefault(true) }
+        }
 
     /**
      * Runs [record] while the key named [generation] is certain to be the installed one, and says
@@ -87,10 +122,11 @@ object KeyDependents {
     /**
      * What a change to [next] (null: no key at all) would strand, with [installed] on the phone now
      * (null: none, or an old one that can't be named). [VaultKey] has already ruled out the same key.
+     * [earlier] names the key kept beside it, which stays whatever happens: its files lose nothing.
      */
-    internal fun neededBy(context: Context, installed: String?, next: String?): Set<What> =
+    internal fun neededBy(context: Context, installed: String?, next: String?, earlier: String? = null): Set<What> =
         sources.mapNotNullTo(sortedSetOf()) { s ->
-            val needs = runCatching { s.generations(context) }.getOrNull()
+            val needs = runCatching { s.generations(context) }.getOrNull()?.let { if (earlier == null || earlier == installed) it else it - earlier }
             val held = when {
                 // With no key to lose, an unreadable index is no reason to refuse one being restored.
                 needs == null -> installed != null
