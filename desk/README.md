@@ -22,7 +22,7 @@ Wi-Fi with pinned mutual TLS (the protocol and threat model are in
 
 ### Without building it
 
-The `VB-Desk-1.1.0-windows.zip` build holds one jar with the Windows parts and
+The `VB-Desk-1.2.0-windows.zip` build holds one jar with the Windows parts and
 `Start VB Desk.bat` (from `desk/windows/`). Install VLC 3.x and Java 17 or newer (both 64-bit),
 unzip, and double-click `Start VB Desk.bat`. The jar is built on any machine with
 `./gradlew -p desk -Pvbdesk.windows packageUberJarForCurrentOS` (its file name says the build
@@ -70,6 +70,20 @@ cache can't be written (libVLC would otherwise save a video's embedded cover the
 Find box above the private videos reads keys itself instead of being a text field, so nothing
 typed reaches an IME, text suggestions or the clipboard.
 
+## ✂ Marking clips with the keyboard
+
+Mark clips with the keyboard in the player (I, O, S, J/K/L, arrows; press ? for all keys). Changes are
+saved to the phone, and wait on the PC while the phone can't be reached.
+
+## 💾 Backups
+
+The **💾 Backups** tab lists the phone's backups by date. On the phone, pick this PC in Settings → 💾
+Backups to your PC, then leave VB Desk running (⋯ → Keep running in the tray): the backup is made at
+night, while the phone charges on the home Wi-Fi. VB Desk keeps a fixed 20 GB in the backups folder from
+the first backup on, so until private videos pass that, the folder's size doesn't show whether there is a private area. The folder can be
+changed there; one that syncs to the internet (OneDrive, Dropbox, Google Drive, iCloud) is refused.
+**Restore another phone's backups** is for a lost phone.
+
 ## What it keeps on the PC
 
 In `%APPDATA%\VB Desk` (`~/.config/vbdesk` on a non-Windows development machine):
@@ -79,7 +93,14 @@ In `%APPDATA%\VB Desk` (`~/.config/vbdesk` on a non-Windows development machine)
   VB Desk says so and saves nothing, rather than saving the password unsealed.
 - `phones.json.dpapi`: the paired phone's fingerprint, name and address, sealed the same way.
 
-Nothing about any video is written to disk: the library, the names and the pictures stay in
+- `pending-ops.json.dpapi`: public clip changes the phone hasn't taken yet, sealed the same way; gone
+  once they are sent.
+
+The backups are in their own folder, `%LOCALAPPDATA%\VB Desk\Store\<phone>` unless you change it. The
+newest public records (`backup\records\latest.json`) are plain there, video names included, so they open
+without a key; everything private is encrypted with a key the PC never has.
+
+Nothing else about any video is written to disk: the library, the names and the pictures stay in
 memory. libVLC gets the phone's bytes through callbacks, never a link, runs without a media
 library, recent list or log, and the window title never names a video. The JVM writes no crash
 dump or hs_err file.
@@ -139,3 +160,23 @@ Windows 10 or 11 PC before it is merged.
 | A store folder under OneDrive is refused | 1D |
 | Windows lock, sleep and session switch end the private scope; `SetWindowDisplayAffinity` blocks screenshots of private screens | 1E |
 | Private playback in a minimized window stops counting as use; Ctrl+L locks the private area | 1E, Z1 |
+| Change folder: one inside OneDrive (and Dropbox, Google Drive, iCloud where installed) is refused; a store folder that becomes synced later pauses backups at the next start and the next window | 2B |
+| DPAPI sealing of `backup\index.bin.dpapi` (1 MiB), `phone.json.dpapi` and `adopted.json.dpapi`, and reading them after a restart | 2B |
+| The filler reaches 80 files of 256 MiB (20 GiB); how long it takes, whether the PC stays usable, and that quitting halfway leaves no half segment | 2B |
+| Explorer shows the same created and modified date on every `.seg` file | 2B |
+| A real overnight backup with VB Desk in the tray; closing the window mid-segment, then the next window resuming | 2B |
+| Change folder on the same disk moves everything, with no "file in use" error, right after a backup or while filler is being made; onto another disk it says the older backups stay | 2B |
+| "Move these backups to this phone" renames the folder, and the merge works when the new phone already has one | 2B |
+| A full disk shows the out-of-space message, and it clears once space is free | 2B |
+| The folder picker and the dialogs look right and can be used from the keyboard | 2B |
+| A second VB Desk using the same folder is told it's in use | 2B |
+| Keyboard marking: every key of the ? table works with real key presses, also after clicking a button or the seek bar, and on a non-US layout (? , .) | 2C |
+| ← steps back at once for about 30 frames at 1080p; past that it seeks and stays paused on the right frame; → goes on from there | 2C |
+| I and O give the frame on screen: check against a video with a burnt-in frame counter, at 1×, 2× and 4×, after a seek and after a step (30, 60 and variable fps) | 2C |
+| A paused seek and Shift+I / Shift+O show the new picture; a still scene and the last frame don't miscount | 2C |
+| After the video ends: L plays again, ←, J and the seek bar still work, Enter loops when B is the end | 2C |
+| A 4K HEVC file and one over 60 Mbps: the 2× cap, memory use (256 MB of frames), no stutter from keeping them | 2C |
+| The filmstrip fills while the video plays without making it stall | 2C |
+| Private marking: Ctrl+L sends what's queued; Windows lock, sleep and idle drop it with no message; unlocking again shows no old A/B or undo | 2C |
+| `pending-ops.json.dpapi` holds unsent public changes across a crash and is gone once sent | 1D, 2C |
+| The four tabs (Videos, Wall, Private, Backups) fit at the smallest window size and at 150 % scaling | Z2 |

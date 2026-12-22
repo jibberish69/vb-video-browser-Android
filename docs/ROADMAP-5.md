@@ -924,11 +924,13 @@ changeable in VB Desk):
   bucket, whether private backups are on or off; once private backups are on, 256 MiB segments, so
   the **rounded total** of private video and when it grows. Not how many private videos, not their
   sizes. **Owner's decision (§16, Q1): fixed filler.** From the day backups are first set up, the
-  store PC always holds at least 20 GiB of segments (80 × 256 MiB, `PackMath.FILLER_SEGMENTS`),
+  store PC always holds at least 20 GiB of segments (80 × 256 MiB, `BackupStore.FILLER_SEGMENTS` in VB Desk),
   whether or not a private area is used: filler segments are padding (§1.5.2) under a random
-  `segId`, indistinguishable from real ones, and are replaced by real segments as private video is
+  `segId`, with made-up `.vbv` headers laid out as the phone packs, so a search for clear headers
+  can't tell them from real ones, and are replaced by real segments as private video is
   added, so the disk shows a constant 20 GiB until private video passes that; only above 20 GiB
   does the rounded total grow. Filler is never re-packed or verified more often than real segments.
+  The headers of real segments still show about how many files there are and their sizes (§3.9).
 - Backups never need the PIN and never open a scope. They never read `Privacy.unlocked` or
   `Privacy.decoy`.
 - **Decoy parity on the phone:** the Settings status line, the notification, Back up now and every
@@ -951,7 +953,7 @@ changeable in VB Desk):
 | `stored` hash differs, or a challenge fails | The PC deletes the file and pulls again, at most 3 times a night; then that part fails with `failed` (the public part's failure in Settings, the private chain's only in the REAL area). |
 | PC disk full | The PC posts `stored` with `{"error":"pc_full"}`. For the public part: "Your PC is out of space for backups" in Settings. For the private chain: said only in the REAL area, while public parts still commit. |
 | `K` replaced or forgotten | Refused while a kept private chain depends on it (§16, decision 2). |
-| Phone lost | On the new phone: pair the PC and pick it as the store PC. On VB Desk, **Backups → Restore another phone's backups**: VB Desk lists its other phone folders by label and last date only; the owner picks one and confirms **on the PC**. VB Desk then sends that folder's inventory to the new phone with `adopted`, and serves `fetch` for it. Restore public records from Settings (the newest needs no key). For the private part: set a PIN, open the private area, put the vault key back from its 34 words or `.vbkey` file, then Restore there. After a good restore VB Desk offers **Move these backups to this phone**, which renames the folder to the new phone's fingerprint; the old index isn't needed, the next nights start a new chain. Without the key, the private part can't be opened by anyone (stated in the setup screen). |
+| Phone lost | On the new phone: pair the PC and pick it as the store PC. On VB Desk, **Backups → Restore another phone's backups**: VB Desk lists its other phone folders by label and last date only; the owner picks one and confirms **on the PC**. VB Desk then sends that folder's inventory to the new phone with `adopted`, and serves `fetch` for it. Restore public records from Settings (the newest needs no key). For the private part: set a PIN, open the private area, put the vault key back from its 34 words or `.vbkey` file, then Restore there. After a good restore VB Desk offers **Move these backups to this phone**, which renames the folder to the new phone's fingerprint; the old index isn't needed, the next nights start a new chain. Move is refused until the new phone has fetched the old folder's `latest.json` whole and made a backup after that. Without the key, the private part can't be opened by anyone (stated in the setup screen). |
 
 ### 3.7 Dependencies
 
@@ -982,6 +984,38 @@ None new, on the phone or the PC.
   faked environment variables and marker files).
 - **Interop:** the Python PC vault (`desktop/`) opens a video `.vbv` taken out of a segment with the
   same `K` (as the existing VaultStore interop test does).
+
+### 3.9 As built (wave 2)
+
+The protocol as built is `docs/DESK.md` §8.20. Where the build differs from the text above:
+
+1. **The PC makes the filler,** 80 × 256 MiB from the first plan (`BackupStore.FILLER_SEGMENTS` in
+   VB Desk; there is no `PackMath.FILLER_SEGMENTS`). The phone sends and tracks none. Each real
+   segment takes the place of one filler segment. On a nearly full disk filler gives way first.
+2. **The public part and the chain go in separate plans,** public first; a chain-only plan names the
+   last committed set again.
+3. **The chain is committed in batches of about 8 segments (2 GiB),** so a large area never waits
+   past the PC's 48 h clean-up.
+4. **A segment holding a deleted or changed video is replaced at once,** not when it falls below
+   50 % live.
+5. **A video sent tonight can be restored from the next set on.** "Back up the private area now"
+   ends with a public set for that reason, and the dialog says so.
+6. **Turning private backups off commits an empty chain.** "Delete the private backups" (REAL only)
+   clears what needs the vault key, so a lost key never stays stuck behind the guard of §16.
+7. **`/v1/backup/inventory` has a 64 KiB body cap,** as it lists up to 30 sets.
+8. **No plain `backup\chains\<id>.json` on the PC.** It would show which segments are filler.
+   Chains, the filler list and which chain each set needs are in `backup\index.bin.dpapi`: sealed,
+   padded to 1 MiB × 2ⁿ, there from the first plan. Set files say nothing about chains.
+9. **Set files are named `set-<setId>.json`,** as an id may start with `-`.
+10. **Every segment has the same fixed file times,** so dates don't tell filler from real ones.
+11. **After the owner deletes the newest set, the inventory leaves out `records`** for the one that is
+    then newest.
+12. There is no "Back up now" on the PC: the protocol has no request for it.
+
+**Open, to decide before private backups are relied on:** real segments show clear `.vbv` headers
+(§3.5), so someone at the PC can estimate how many private videos there are and their sizes. The fix
+is for the phone to mask each whole segment under a key made from `K` and the segment id, and unmask
+it at restore and for the Python vault; `BackupStore.fakeHeads()` must go in the same change.
 
 ## 4. Item 2: keyboard clip marking on VB Desk (size M, after M4 and the player screen split of wave 0)
 
@@ -1044,6 +1078,10 @@ phone playing a video or another device editing another clip doesn't block the b
 409 lists only the conflicting ops: fetch, rebase those, resend (§1.2). An op that can't be made
 any more: "1 change couldn't be made: the clip was deleted on the phone". Phone gone: changes wait
 (public ones survive a restart).
+
+**As built (wave 2):** marking is in both players, public and private; **?** shows the keys. After a new
+clip is saved, A and B clear and nothing is selected. A frame's time is worked out from libVLC's time
+events, so a video with a variable frame rate may be off by about a frame.
 
 ### 4.7 Dependencies
 
@@ -1148,6 +1186,11 @@ the library's private mode under REAL and DECOY alike.
 No detector model: suggestions use scene cuts and liveliness only, and say "A lively part". A
 video deleted or moved: its entries follow `Store.relocate` or go. The job is stopped mid-video:
 the scan carries on from its `.part` checkpoint next time.
+
+**As built (wave 2):** a verdict from Keep or Reject is kept as kind `BREAK`, so a 👎 on 10 seconds never
+turns down a whole action stretch in 🔎 Found. A video is scored once: suggestions already made aren't
+ranked again when 🔎 looks through it later. Folders left out of the library are not looked at. The
+Clips screen has a ✨ Suggested button instead of a tab.
 
 ### 5.7 Dependencies
 
@@ -2061,7 +2104,7 @@ Events to the TV:
 - Lifetime 30 s: a command that sat longer is dropped, never played late.
 
 State from the TV, **`POST /v1/remote/state`** (body cap 4 KiB, at most 5 a second; every 2 s
-while playing and at every change):
+while the session lasts, paused too, and at every change):
 
 ```json
 {"v":1,"session":"Zq81…","state":"playing","mode":"wall",
@@ -2098,7 +2141,8 @@ Store, and shows names from it; the TV never sends one.
 
 TV not open: it isn't listed; "Open VB TV on the TV". No state for 6 s: "The TV isn't answering",
 with Stop. A command to a TV that went away: dropped after 30 s. A mid the TV doesn't know yet (its
-library is older): `error: missing`, and the TV fetches its library again.
+library is older): `error: missing`, and the TV fetches its library again and plays if it now has
+the video.
 
 ### 12.6 Dependencies
 
@@ -2115,6 +2159,16 @@ authentication required on API 31+); TV `RemoteLinkTest` with `FakePhone` gainin
 `/remote/state` (play, pause, seek, next, tiles, stop; a stale session ignored; state at most 5 a
 second; the poll runs only while an activity is resumed; private items only with a scope and stopped
 when it ends); a latency test with a fake clock (command to player call within one poll answer).
+
+### 12.8 As built (wave 2)
+
+`docs/DESK.md` §8.21 has the contract. The notification has four buttons, as Android shows at most
+five (a list: previous, play/pause, next, stop; one item: back 10, play/pause, forward 10, stop); a
+tap opens the full remote. Screenshots in a private session follow the owner's "screenshots in the
+private area" setting, blocked by default. Sessions are in memory only: if Android ends VB Player the
+TV plays on and the phone forgets the session. A selection over 200 plays its first 200, and the phone
+says so. A private session stops when anything covers VB TV for over 1 s; a public one plays on but
+hears the phone again only when VB TV is back in front.
 
 ## 13. Item 11: free up phone space (size XL)
 
@@ -2382,8 +2436,12 @@ runs late, F5 can be split off into its own lane (it owns `DeskSealed.kt`, `Pack
 | **2D** phone | Item 3 | `P/suggest/SuggestMath.kt`, `SuggestTask.kt`, `Inbox.kt`, `P/clips/SceneScan.kt`, `P/clips/FrameSource.kt`, `P/clips/SceneFinder.kt`, `P/ui/SuggestedActivity.kt`, `P/ui/SuggestedShelf.kt` |
 | **2E** phone | Item 10, phone half | `P/remote/RemoteHub.kt`, `RemoteStateRoute.kt`, `RemoteNotification.kt`, `RemoteLockStop.kt`, `P/ui/TvRemoteActivity.kt` |
 | **2F** TV | Item 10, TV half | `T/RemoteLink.kt`, `T/RemoteCommands.kt`, `T/PhoneLink.kt`, `T/PlayerActivity.kt`, `T/WallActivity.kt`, `T/TvPlayers.kt`, `T/HomeActivity.kt`, `FakePhone.kt` |
-| **2G** phone | Key generation guard (§16, decision 2) | `P/pcvault/VaultKey.kt`, `P/pcvault/KeyDependents.kt` |
+| **2G** phone | Key generation guard (§16, decision 2) | `P/pcvault/VaultKey.kt`, `P/pcvault/KeyDependents.kt`, `P/pcvault/PcVaultActivity.kt`, `P/pcvault/PcVaultExport.kt` |
 | **Z2** | hooks | routes for 2A and 2E; tasks `backup` and `suggest`; `PrivacyShift` steps of 2A and 2D registered; Settings rows (Backups, Suggest), the private-area menu entry for backups (REAL and DECOY), the Suggested shelf in `LibraryPanel`, "Play on TV" in `ClipsActivity` and `MorePanel`; VB Desk navigation (Backups, keyboard marking in the player); the Reset list; docs |
+
+Built as lanes C2 (wave 1's hooks), 2A to 2G, and **2H**, added for the owner: updating VB Player from
+an APK file, past Samsung's Auto Blocker (`P/update/*`, `P/ui/UpdateActivity.kt`), in Settings → 💡
+Help and tips.
 
 ### 14.6 Wave 3: storage, drones, copies, reels and PC rendering (serial step, 8 lanes, then Z3)
 
@@ -2402,7 +2460,7 @@ scans.
 
 | Lane | Builds | Owns |
 |---|---|---|
-| **3A** phone | Item 11 | `P/offload/OffloadPlan.kt`, `OffloadIndex.kt`, `OffloadTask.kt`, `OffloadRoutes.kt`, `OffloadDataSource.kt`, `OffloadMediaSource.kt`, `OffloadDelete.kt` (relocate, then delete, never `forget`), `Reseal.kt`, `BringBack.kt`, `P/ui/FreeUpActivity.kt` |
+| **3A** phone | Item 11, and **Move to a new key** (§16, decision 2) | `P/pcvault/VaultKey.kt`, `P/pcvault/KeyDependents.kt`, `P/pcvault/PcVaultActivity.kt`, `P/offload/OffloadPlan.kt`, `OffloadIndex.kt`, `OffloadTask.kt`, `OffloadRoutes.kt`, `OffloadDataSource.kt`, `OffloadMediaSource.kt`, `OffloadDelete.kt` (relocate, then delete, never `forget`), `Reseal.kt`, `BringBack.kt`, `P/ui/FreeUpActivity.kt` |
 | **3B** desk | Item 11 | `D/store/OffloadStore.kt`, `D/background/OffloadWorker.kt`, `D/screens/StoreScreen.kt` |
 | **3C** phone | Item 4: flight data and Main part | `P/drone/DjiDetect.kt`, `SrtParser.kt` (pure), `Mp4Boxes.kt`, `DjmdReader.kt`, `FlightMath.kt`, `FlightStore.kt`, `FlightTask.kt`, `DroneSiblings.kt`, `P/clips/MainPart.kt`, `P/clips/ClipPanel.kt` (wave owner: its Main-part code moves to `MainPart`), `P/ui/DroneSettingsActivity.kt` |
 | **3H** phone | Item 4: the map | `P/map/MercatorMath.kt`, `Mbtiles.kt`, `FlightMapView.kt`, `P/ui/FlightMapActivity.kt` |
@@ -2494,9 +2552,13 @@ behind `FrameSource` (§5.2) and nothing here uses NSD.
    generation:** `VaultKey.generation` is recorded in `index.bin`, `offload/index.bin` and each
    sealed records file. While any offloaded private video or kept private chain depends on the
    current `K`, the phone refuses `VaultKey.set` and `forget` (the PC-vault screen says why, inside
-   REAL only) and offers **Bring everything back first** or **Move to a new key**: a re-seal of every
-   dependent file under the new `K` (from the phone's plaintext, or relayed and re-sealed for
-   offloaded files), verified before the old copies are deleted. `K` arrays are zeroed after each
+   REAL only) and says what to do first: delete the private backups, or bring the stored videos back.
+   `VaultKey.generation` names the key itself, so the same key put back has the same generation.
+   **Moving to a new key is not available yet** (lane 3A, §14.6): it will re-seal every dependent
+   file under the new `K` (from the phone's plaintext, or relayed and re-sealed for offloaded files)
+   and verify it before the old copies are deleted. It needs a second, wrapped slot in `VaultKey`
+   for the pending key, `KeyDependents.whileInstalled` accepting the pending generation, and the
+   pending key promoted once no source needs the old one. `K` arrays are zeroed after each
    night task.
 3. One store PC per phone; a new phone can adopt an old phone's folder after a confirmation on the
    PC (§3.6).

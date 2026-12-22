@@ -97,6 +97,18 @@ fingerprint, and never through a proxy. It never reaches the internet.
 | PIN pad | Arrows move between the keys and OK presses one. The remote's number keys type too, and its delete key deletes. Back leaves, or cancels while the TV waits for your phone. |
 | 🔒 Private | The same Home, Player and Wall as above, over the private area. **🔒 Lock** or Back locks it. |
 
+### Your phone as the remote
+
+With VB TV open on the TV (Home shows *📱 Ready for your phone*), pick videos in VB Player's library, or
+clips in Clips, and tap **📺 Play on TV**; in the phone's player it is in ⋯. Pick the TV, and for more
+than one item *One after another* or *On the wall, side by side*. The phone then shows a remote: play and
+pause, 10 s back and forward, previous and next, the seek bar, 1 to 4 tiles, and Stop. The TV's own
+remote keeps working too. Up to 200 items play at once.
+
+VB TV has to be on the screen: a phone can't switch the TV on or bring VB TV forward. Private videos play
+only from the phone's open private area while the TV's private area is open too, and they stop when
+either one locks.
+
 **Why the Wall stops at 4 tiles:** a TV's video chip can rarely decode more than 2 to 4 videos at
 once. Fire TV sticks often manage only 2 in HD. Past that, tiles stay black, so 4 is the cap. The
 phone and the Windows app allow more.

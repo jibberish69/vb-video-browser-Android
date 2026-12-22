@@ -508,8 +508,8 @@ PIN state.
 
 After M3, `features` is that list plus each registered route's feature (`DeskRoutes.all`), once
 each, in registry order, the same for every paired device whatever its PIN state, scope or role.
-With ROADMAP-5 wave 1 it is
-`["library","media","thumb","changes","private","ops","events","put","sealed"]`. A client MUST
+With ROADMAP-5 waves 1 and 2 it is
+`["library","media","thumb","changes","private","ops","events","put","sealed","remote","backup"]`. A client MUST
 check for a feature before using its routes, and say "Update VB Player on your phone" when it is
 missing.
 
@@ -1490,7 +1490,9 @@ again and rebase only the conflicting ops in order (new op ids, new `expect`), a
 op, then drop it with "1 change couldn't be made: …". 400, 413, 422: drop the batch. A private
 404: wipe. I/O errors, 401, 429, 5xx: resend the same ids with backoff from 1 s to 30 s. Public
 ops waiting are kept in `pending-ops.json` (sealed with DPAPI as `pending-ops.json.dpapi`; nothing
-is written when the sealer is unavailable); private ones are memory only.
+is written when the sealer is unavailable); private ones are memory only. VB Desk's player sends
+clip and mark ops from the keyboard; a private batch it resends by itself carries `X-VB-Bg: 1`.
+The desk server gives `/ops` its cheap revs (`DeskOps.revs`) while it runs.
 
 ### 8.16 `GET /v1/events?run=<run>&after=<seq>` (feature `events`)
 
@@ -1519,6 +1521,8 @@ keeps one long poll open to hear what the phone wants of it.
 - **Client (VB Desk, `Mailbox`):** a background request (`X-VB-Bg: 1`, 40 s timeout, its own
   connection); events are handed over in `seq` order to the owner of each type. A 404 means an
   older phone: poll again every 300 s. Failures back off from 2 s to 60 s.
+- A forgotten (or re-paired) device's events, `/sealed` offers and `/verify` challenges are dropped
+  when it is forgotten and each time the server starts (`DeskPerDevice`).
 
 ### 8.17 `POST /v1/put/{reqId}` (feature `put`)
 
@@ -1579,7 +1583,7 @@ Sending whole files to the store PC and checking its copy (ROADMAP-5 §1.5, `des
   different chunk stops before sending it and the file gets a new `fileId`.
 - **PC side (`store/BlobStore.kt`, `BlobLink`):** writes go to `.part`, then `force(true)`, an
   atomic rename and a read-back hash; resume is on the 1 MiB grid, and a 416 starts the pull again
-  from 0. The store folder is locked by `.vbdesk-lock`, refused inside OneDrive, Dropbox, Google
+  from 0 (that restart isn't counted as one of the 3 pulls). The store folder is locked by `.vbdesk-lock`, refused inside OneDrive, Dropbox, Google
   Drive or iCloud folders, and needs 2 GiB free plus what is left of the file.
 
 ### 8.19 VB Desk in the background
@@ -1597,11 +1601,84 @@ ROADMAP-5 §1.7 (`desk/.../background/`). Background requests carry `X-VB-Bg: 1`
   `background.json`. Start with Windows writes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `VB Desk` =
   `"<exe>" --background`; `--background` starts hidden in the tray.
 
+### 8.20 `/v1/backup/*` (feature `backup`)
+
+The nightly backups to the store PC (ROADMAP-5 §3, `backup/BackupRoutes.kt`, VB Desk's
+`BackupWorker`). Served in `STORE_ONLY` too. Only the store PC the owner picked gets them: another
+paired device gets `409 not_store`, an unpaired one 401. No scope is needed or looked at, and the
+answers are the same under any PIN state.
+
+- **`GET /v1/backup/plan?setId=<id>`:** the plan made for this window; 404 for any other id.
+
+  ```json
+  {"setId":"T0pX…","created":1765800000000,"keep":7,
+   "records":{"fileId":"<32 hex>","size":48211,"sha256":"<hex>"},
+   "sealedRecords":{"fileId":"<32 hex>","size":262144},
+   "chain":{"chainId":"Lm2…","segments":[{"segId":"<32 hex>","reuse":false}]}}
+  ```
+
+  The public part and the private chain go in separate plans, public first. A **chain-only plan**
+  names the last committed set again, with its `records` and `sealedRecords`, which the PC already
+  has. A long chain is committed in batches of about 8 segments (2 GiB). `chain` is absent when
+  there is nothing private to send.
+- **`GET /v1/backup/records?setId=<id>`:** the public records, `application/json`, at most 32 MiB,
+  `Range` at any offset.
+- **`POST /v1/backup/commit`** (cap 4 KiB): `{"setId","part":"public"}` or
+  `{"setId","part":"private","chainId"}`. `200 {"ok":true,"keep":7}` once every file of the part is
+  stored and verified (§8.18), `409 conflict` before that.
+- **`POST /v1/backup/inventory`:** the sets the PC keeps, and `freeBytes`. `204`. Body cap
+  **64 KiB**, over the usual 4 KiB because it lists up to 30 sets; read as a stream. The PC sends it
+  after each commit and whenever it connects: the phone's own list first, then, while the owner is
+  restoring another phone's backups, that list with `"adopted":{"label","last"}`. When the owner
+  deleted the newest set on the PC, the set that is then newest is listed without `records`.
+- **Events** (§8.16): `backup.due {"setId","keep"}` when a plan is ready, `backup.list {}` when the
+  phone wants the inventory. Restores use `fetch` (§8.17), checks use `verify` (§8.18), both with
+  `"store":"backup"`.
+
+### 8.21 `POST /v1/remote/state` and the `remote.*` events (feature `remote`)
+
+The phone as VB TV's remote (ROADMAP-5 §12, `remote/RemoteHub.kt`, the TV's `RemoteLink.kt`).
+Not served in `STORE_ONLY`.
+
+Events to the TV, 30 s lifetime, in that TV's mailbox only:
+
+- `remote.play {"session","mode":"player"|"wall","tiles":1..4,"sound":0,"items":[{"mid","start","end","loop"}],"startAt":0}`.
+  `session` is 9 random bytes, `b64u`; a new play replaces that TV's session. `start` and `end` are
+  ms in the video, `end` 0 its end. `startAt` is an index into `items` (always 0 now). `loop` is
+  true on the wall and for a single clip. At most 200 items. Wall tile `i` plays items `i`,
+  `i + tiles`, and so on.
+- `remote.ctl {"session","do":"pause"|"play"|"next"|"prev"}`, `{"session","do":"seek","toMs","tile"}`
+  (`toMs` counts from the item's start, like `posMs`), or `{"session","do":"tiles","n":1..4}`.
+- `remote.stop {"session"}`.
+
+**`POST /v1/remote/state`** (`application/json`, cap 4 KiB):
+
+```json
+{"v":1,"session":"Zq81…","state":"playing","mode":"wall",
+ "tiles":[{"i":0,"mid":"Qn3b…","item":0,"posMs":2400,"durMs":4000}],"error":""}
+```
+
+- `state`: `playing`, `paused`, `idle` (ends the session) or `error` with `error` `missing` or
+  `decode`. `204` for any well-formed state, whoever's session it names; 400 malformed; 413 over
+  the cap; `429 rate_limited` with `Retry-After` past 5 a second per device.
+- The phone takes state only from the device its session is bound to, and looks mids up only in that
+  session's own list. A state other than `idle` for a session that has ended, from its own TV,
+  queues `remote.stop` again.
+- A private item is sent only from the phone's open REAL private area to a TV whose scope is REAL;
+  any other case gives the owner one and the same message. Every lock of the phone's private area
+  stops a session with a private item.
+- **TV:** while a VB TV screen is in front and the phone offers `events` and `remote`, VB TV keeps
+  one `/v1/events` wait open and hangs it up 1 s after it leaves the front. It posts
+  `/v1/remote/state` at every change and every 2 s while a session lasts (paused too), at most 5 a
+  second. Both carry `X-VB-Bg: 1`. A session with a private item ends when the private area locks or
+  VB TV is no longer in front.
+
 ## 9. Routes kept for later milestones
 
 None of these exist in M1 to M3. Such a phone answers each with 404 `not_found` (the paths are not
 routed), and `features` does not list them. `/v1/ops` (M4) is now built (§8.15), as are the
-mailbox, `put` and `sealed` routes of ROADMAP-5 wave 1 (§8.16 to §8.18). Each one keeps every rule of §8, and private writes
+mailbox, `put` and `sealed` routes of ROADMAP-5 wave 1 (§8.16 to §8.18) and the backup and remote
+routes of wave 2 (§8.20, §8.21). Each one keeps every rule of §8, and private writes
 are allowed only in a REAL scope (§8.7).
 
 - **`POST /v1/ops`** (M4): built; see §8.15. It has no global `baseRev`: each op carries its own
