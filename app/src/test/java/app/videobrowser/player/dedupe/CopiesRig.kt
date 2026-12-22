@@ -47,6 +47,12 @@ internal object CopiesRig {
     class Film(val seed: Int, val late: Long = 0, val dark: Boolean = false, val broken: Boolean = false, val readTo: Long = Long.MAX_VALUE, val frozenAt: Long = Long.MAX_VALUE)
 
     val films = HashMap<String, Film>()
+    /** What is in a file besides its pictures (none: silent). */
+    val contents = HashMap<String, CopyContents.Source>()
+    val silent = object : CopyContents.Source {
+        override val audio = emptyList<CopyContents.Audio>(); override val pictures = 1; override val hdr = false; override val fps = 30; override val words = 0
+        override fun sound(track: Int, fromMs: Long, toMs: Long, stop: () -> Boolean): FloatArray? = null
+    }
     val opened = AtomicInteger()
     /** Ran on every picture read. */
     @Volatile var onRead: () -> Unit = {}
@@ -80,13 +86,14 @@ internal object CopiesRig {
         Store.init(app)
         CopyPairs.resetForTest(app)
         File(app.filesDir, "phash").deleteRecursively()
-        films.clear(); opened.set(0); library = emptyList(); onRead = {}
+        films.clear(); contents.clear(); opened.set(0); library = emptyList(); onRead = {}
         CopiesTask.videos = { library }
         CopiesTask.allSeen = { true }
         CopiesTask.recorded = { _, _ -> null }
         CopiesTask.facts = { _, _ -> null }
         CopiesTask.nowMs = { CopiesTask.WORK_MS }
         KeepCheck.tail = { _, _ -> true }
+        CopyContents.open = { _, v -> contents[v.key] ?: silent }
         CopiesTask.frames = { _, r ->
             opened.incrementAndGet()
             val f = films.getValue(r.key)

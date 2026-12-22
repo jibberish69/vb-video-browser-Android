@@ -29,14 +29,6 @@ internal object StoreMerge {
     /** 📏 The copy's Main part, when the original has another of its own: the original's stays the Main part, and nothing is lost. */
     const val COPY_MAIN = "Main part of the copy"
 
-    /** A copy about to be deleted: anything saved on it until then moves to [to], [offset] later. */
-    class Going(var to: VideoRef, val offset: Long, val at: Long) {
-        fun live(now: Long) = now - at < KEEP_MS
-    }
-
-    fun encodeGoing(g: Going): JSONObject = JSONObject().put("to", Store.Codec.putRef(JSONObject(), g.to)).put("offset", g.offset).put("at", g.at)
-    fun decodeGoing(o: JSONObject) = Going(Store.Codec.refOf(o.getJSONObject("to")), o.getLong("offset"), o.getLong("at"))
-
     /** What a move did. [undoId]: null when there was nothing to move. */
     class Result(
         val undoId: String?,
@@ -48,6 +40,8 @@ internal object StoreMerge {
         /** Still on the copy: clips and removals with no place in the original, and timelines left using it. */
         val clipsLeft: Int,
         val editsLeft: Int,
+        /** Of [editsLeft], private ones, for a move of public videos: whoever looks at those isn't to learn of them. */
+        val editsHidden: Int,
         /** The original has its own Main part: the copy's is an ordinary clip there now, named [COPY_MAIN]. */
         val mainKept: Boolean,
     ) {
@@ -71,11 +65,11 @@ internal object StoreMerge {
         var from: VideoRef,
         var to: VideoRef,
         val clips: List<MovedClip>,
-        val marksWas: List<Long>, val marksNow: List<Long>,
-        val removalsWas: List<LongRange>, val removalsNow: List<LongRange>,
-        val tagsAdded: List<String>, val favAdded: Boolean,
+        val marksWas: List<Long>, var marksNow: List<Long>,
+        val removalsWas: List<LongRange>, var removalsNow: List<LongRange>,
+        var tagsAdded: List<String>, var favAdded: Boolean,
         /** A choice the original never made, taken from the copy (0 and "": none taken). */
-        val speed: Float, val subs: String, val subsShiftMs: Long,
+        var speed: Float, var subs: String, val subsShiftMs: Long,
         var history: History?,
         val edits: List<MovedEdit>, val playlists: List<MovedInList>,
     ) {
@@ -112,7 +106,7 @@ internal object StoreMerge {
     fun move(
         id: String, at: Long, from: VideoRecord, to: VideoRecord, offset: Long, length: Long,
         edits: MutableMap<String, Edit>, playlists: MutableMap<String, Playlist>,
-        valid: (Edit) -> Edit?, newId: (List<Clip>) -> String,
+        valid: (Edit) -> Edit?, newId: (List<Clip>) -> String, hidden: (Edit) -> Boolean = { false },
     ): Pair<Result, Undo?> {
         val moved = ArrayList<MovedClip>()
         // Only what the original had before: two clips over the same moments on the copy both move.
@@ -183,6 +177,7 @@ internal object StoreMerge {
         val key = from.ref.key
         val movedEdits = ArrayList<MovedEdit>()
         var editsLeft = 0
+        var editsHidden = 0
         for ((eid, e) in edits.entries.toList()) {
             if (e.parts.none { it.video.key == key }) continue
             val parts = ArrayList<MovedPart>()
@@ -194,7 +189,7 @@ internal object StoreMerge {
             }
             // All of a timeline or none of it: its parts can share captions.
             val ok = if (fits) valid(e.copy(parts = next)) else null
-            if (ok == null) { editsLeft++; continue }
+            if (ok == null) { editsLeft++; if (hidden(e)) editsHidden++; continue }
             edits[eid] = ok
             movedEdits += MovedEdit(eid, parts)
         }
@@ -210,7 +205,7 @@ internal object StoreMerge {
             speed != 0f || subs.isNotEmpty() || history != null || movedEdits.isNotEmpty() || lists.isNotEmpty()
         val undo = if (!any) null else Undo(id, at, from.ref, to.ref, moved, marksWas, marksNow, removalsWas, removalsNow,
             tagsAdded, favAdded, speed, subs, shift, history, movedEdits, lists)
-        return Result(undo?.id, moved.size, marksWas.size, movedEdits.size, lists.size, clipsLeft, editsLeft, mainKept) to undo
+        return Result(undo?.id, moved.size, marksWas.size, movedEdits.size, lists.size, clipsLeft, editsLeft, editsHidden, mainKept) to undo
     }
 
     private fun part(p: EditPart, to: VideoRef, offset: Long, length: Long): EditPart? {
@@ -291,6 +286,28 @@ internal object StoreMerge {
             if (m.both) vids.add(m.index.coerceIn(0, vids.size), from.ref) else vids[i] = from.ref
             playlists[m.id] = p.copy(videos = vids)
         }
+    }
+
+    /**
+     * [other] is another record of the original, about to be joined with it (a duplicate under another
+     * name, a backup): what it has of its own is the original's, whatever [u] gave that as well.
+     */
+    fun owned(u: Undo, other: VideoRecord) {
+        u.tagsAdded = u.tagsAdded.filter { t -> other.tags.none { it.equals(t, ignoreCase = true) } }
+        if (other.fav) u.favAdded = false
+        // (Two marks this close are one: MarkMath.)
+        u.marksNow = u.marksNow.filter { m -> MarkMath.add(other.marks, m) != null }
+        u.removalsNow = u.removalsNow.filter { it !in other.removals }
+        if (u.speed != 0f && other.speed == u.speed) u.speed = 0f
+        if (u.subs.isNotEmpty() && other.subs == u.subs) u.subs = ""
+        u.history?.let { h -> if (other.last > h.was[1]) h.was.let { it[0] = other.pos; it[1] = other.last; it[2] = maxOf(it[2], other.done) } }
+    }
+
+    /** The owner changed [now], the original's record: what [u] gave it that isn't there any more is no longer [u]'s. */
+    fun handled(u: Undo, now: VideoRecord) {
+        u.tagsAdded = u.tagsAdded.filter { it in now.tags }
+        if (!now.fav) u.favAdded = false
+        u.marksNow = u.marksNow.filter { it in now.marks }
     }
 
     /** The same part, whatever has been learned of its video's address and length since. */

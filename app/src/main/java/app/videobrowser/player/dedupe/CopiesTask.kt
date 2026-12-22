@@ -10,6 +10,7 @@ import app.videobrowser.player.data.MediaOpener
 import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.PrivacyShift
 import app.videobrowser.player.data.Store
+import app.videobrowser.player.data.Trash
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.jobs.Need
 import app.videobrowser.player.jobs.NightTask
@@ -37,6 +38,8 @@ object CopiesTask : NightTask {
     const val NOW_MS = 60_000L
     /** Below this much battery, or while the phone saves it, a video just hidden waits for the night too. */
     private const val LOW_BATTERY = 20
+    /** How far the search has come is written down after this many videos (and at its end). */
+    private const val SAVE_EVERY = 100
     /** Lengths this close: only ruled out by key frames that have nothing in common. */
     private const val CLOSE_MS = 250L
 
@@ -128,19 +131,42 @@ object CopiesTask : NightTask {
             for (v in private + (if (private.isEmpty()) emptyList() else public)) CopyPairs.name(c, v.key)?.let { names[it] = v.key }
             CopyPairs.privatePairs(c).filter(::settled).forEach { e -> known += setOf(names[e.copy] ?: return@forEach, names[e.original] ?: return@forEach) }
 
+            // 🌙 The night's search goes on where the last one stopped. (Looking up one video just hidden is apart from it.)
+            val far = if (only == null) CopyPairs.progress(c) else null
+            fun nameOf(v: VideoRef) = CopyPairs.nameOf(c, v.key)
+            far?.begin((public + private).mapNotNullTo(HashSet(), ::nameOf), allSeen(c))
+            // One that couldn't be read on some nights is given up on, not left to hold up the rest.
+            val hopeless = far?.bad?.filterValues { it >= MAX_TRIES }?.keys.orEmpty().toHashSet()
+            val videos = if (hopeless.isEmpty()) public + private else (public + private).filter { nameOf(it) !in hopeless }
+            // Whether every pair of the video being held against the others has been settled so far.
+            var clean = true
+            var unsaved = 0
+            fun save() { if (far != null) CopyPairs.saveProgress(c, far); unsaved = 0 }
+
             val dates = HashMap<String, String?>()
-            val pairs = CopyFinder.candidates(public + private, { v -> dates.getOrPut(v.key) { recorded(c, v) } }, stop = halt) { a, b ->
-                (only == null || a.key in only || b.key in only) && setOf(a.key, b.key) !in known
+            val pairs = CopyFinder.candidates(videos, { v -> dates.getOrPut(v.key) { recorded(c, v) } }, stop = halt,
+                done = { v -> far != null && far.done.isNotEmpty() && nameOf(v) in far.done },
+                finished = { v ->
+                    if (clean && far != null) { nameOf(v)?.let { far.done[it] = far.night }; if (++unsaved >= SAVE_EVERY) save() }
+                    clean = true
+                }) { a, b ->
+                (only == null || a.key in only || b.key in only) && setOf(a.key, b.key) !in known &&
+                    (far == null || far.done.isEmpty() || nameOf(a)?.let { x -> nameOf(b)?.let { y -> far.met(x, y) } } != true)
             }
             val prints = HashMap<String, List<PHashMath.Print?>>()
             // One that can't be read is tried once a night, not once for each video of its length.
             val unread = HashSet<String>()
-            for (p in pairs) {
-                if (halt()) return true
-                if (p.copy.key in unread || p.original.key in unread) continue
-                if (!compare(c, p, prints, unread, halt)) return true
+            try {
+                for (p in pairs) {
+                    if (halt()) return true
+                    if (p.copy.key in unread || p.original.key in unread) { if (!p.named) clean = false; continue }
+                    if (!compare(c, p, prints, unread, halt)) return true
+                    if (!p.named && CopyPairs.find(c, p.copy.key, p.original.key)?.let { !settled(it) } == true) clean = false
+                }
+                return halt()
+            } finally {
+                if (far != null) { for (k in unread) CopyPairs.nameOf(c, k)?.let { far.bad[it] = (far.bad[it] ?: 0) + 1 }; save() }
             }
-            return halt()
         } finally {
             turn.unlock()
         }
@@ -179,7 +205,7 @@ object CopiesTask : NightTask {
 
     /** False when stopped before the end. */
     private fun compare(c: Context, p: CopyFinder.Candidate, prints: HashMap<String, List<PHashMath.Print?>>, unread: MutableSet<String>, halt: () -> Boolean): Boolean {
-        fun keep(state: CopyPairs.State, offset: Long = 0, tries: Int = 0, whole: Boolean = false) = CopyPairs.put(c, CopyPairs.Entry(p.copy.key, p.original.key, state, offset, tries, whole))
+        fun keep(state: CopyPairs.State, offset: Long = 0, tries: Int = 0, whole: Boolean = false, why: String = "") = CopyPairs.put(c, CopyPairs.Entry(p.copy.key, p.original.key, state, offset, tries, whole, why))
         // 🎬 The owner's own scan has the phone's video reader to itself.
         while (SceneFinder.busy) { if (halt()) return false; pause() }
         val before = CopyPairs.find(c, p.copy.key, p.original.key)
@@ -205,7 +231,7 @@ object CopiesTask : NightTask {
                 PHashMath.Verdict.SAME -> CopyPairs.State.SAME
                 PHashMath.Verdict.DIFFERENT -> CopyPairs.State.DIFFERENT
                 PHashMath.Verdict.UNSURE -> CopyPairs.State.UNSURE
-            }, found.offsetMs, whole = found.whole)
+            }, found.offsetMs, whole = found.why == null, why = found.why.orEmpty())
         } catch (_: Exception) {
             // Left for another night, a few times.
             if (stillOpen(c, p)) keep(CopyPairs.State.UNREAD, tries = tries + 1)
@@ -229,7 +255,7 @@ object CopiesTask : NightTask {
     }
 
     /** What exact frames say, and how much later the original shows them. Null when stopped. */
-    private class Found(val verdict: PHashMath.Verdict, val offsetMs: Long, val whole: Boolean)
+    private class Found(val verdict: PHashMath.Verdict, val offsetMs: Long, /** Null: the original has all that the copy has ([KeepCheck]). */ val why: String?)
 
     private fun exact(c: Context, p: CopyFinder.Candidate, halt: () -> Boolean): Found? =
         frames(c, p.copy).use { small -> frames(c, p.original).use { large ->
@@ -247,10 +273,10 @@ object CopiesTask : NightTask {
             val verdict = PHashMath.judge(two)
             // The same pictures aren't enough to delete the copy: the original has to have all of them, to its end.
             val had = times.indices.associate { times[it] to mine[it] }
-            val whole = verdict == PHashMath.Verdict.SAME && KeepCheck.pictures(p.original.durationMs, p.copy.durationMs, offset,
-                { t -> if (t in had) had[t] else print(small, t, true) }, ::theirs, halt) == null && KeepCheck.tail(c, p.original)
+            val why = if (verdict != PHashMath.Verdict.SAME) "" else KeepCheck.pictures(p.original.durationMs, p.copy.durationMs, offset,
+                { t -> if (t in had) had[t] else print(small, t, true) }, ::theirs, halt) ?: KeepCheck.rest(c, p.original, p.copy, offset, quick = true, halt)
             if (halt()) return null
-            Found(verdict, offset, whole)
+            Found(verdict, offset, why)
         } }
 
     /** Waits for [lookNow] (tests). */
@@ -285,7 +311,39 @@ object CopyList {
         val kind: Kind, val copy: VideoRef, val original: VideoRef, val offsetMs: Long,
         /** Deleting [copy] may be offered: [original] was read all through and is the better file. ([KeepCheck.problem] still has the last word.) */
         val canDelete: Boolean = false,
+        /** Not [canDelete]: why, in words for the owner. */
+        val why: String = "",
     )
+
+    /** How [copy]'s file would go. */
+    enum class Way {
+        /** To 🗑 Recently deleted: it can come back for 30 days. */
+        TRASH,
+        /** For good, by VB Player itself, right after its last look at the original. */
+        FOR_GOOD,
+        /** For good, and only through a question of Android's that can stay open for hours after that last look: VB Player doesn't. */
+        NOT_HERE,
+    }
+
+    fun way(copy: VideoRef): Way = when {
+        !copy.uri.startsWith("content://media/") -> Way.FOR_GOOD
+        Store.isPrivate(copy.key) -> Way.NOT_HERE
+        Trash.supported() -> Way.TRASH
+        else -> Way.FOR_GOOD
+    }
+
+    private fun card(kind: Kind, copy: VideoRef, original: VideoRef, offsetMs: Long, e: CopyPairs.Entry, turned: Boolean = false): Card {
+        val why = when {
+            turned || !better(original, copy) -> "the original is the smaller file, or its picture is"
+            !e.whole -> e.why.ifEmpty { "it couldn't be read all the way through" }.let { "about the original, $it" }
+            way(copy) == Way.NOT_HERE -> HIDDEN
+            else -> ""
+        }
+        return Card(kind, copy, original, offsetMs, why.isEmpty(), why)
+    }
+
+    /** Why a hidden copy that is still in the gallery isn't deleted here. */
+    const val HIDDEN = "this copy is hidden but still in the phone's gallery, and Android would delete it for good. You can delete it yourself once its clips have moved"
 
     /** [keep] is no worse than [goes] in any way: only then may [goes] be deleted for it. */
     internal fun better(keep: VideoRef, goes: VideoRef) = CopyFinder.ordered(goes, keep).first === keep &&
@@ -305,7 +363,7 @@ object CopyList {
             if (!offered(e, e.copy)) return@mapNotNull null
             val copy = public[e.copy] ?: return@mapNotNull null
             val original = public[e.original] ?: return@mapNotNull null
-            Card(Kind.PUBLIC, copy, original, e.offsetMs, e.whole && better(original, copy))
+            card(Kind.PUBLIC, copy, original, e.offsetMs, e)
         })
         val pairs = CopyPairs.privatePairs(c)
         if (pairs.isEmpty()) return emptyList()
@@ -317,10 +375,10 @@ object CopyList {
             val a = byName[e.copy] ?: return@mapNotNull null
             val b = byName[e.original] ?: return@mapNotNull null
             when {
-                a.key in hidden && b.key in hidden -> if (offered(e, a.key)) Card(Kind.PRIVATE, a, b, e.offsetMs, e.whole && better(b, a)) else null
+                a.key in hidden && b.key in hidden -> if (offered(e, a.key)) card(Kind.PRIVATE, a, b, e.offsetMs, e) else null
                 // Whichever is the smaller: the public one is what everybody sees.
                 a.key in hidden || b.key in hidden -> if (e.state != CopyPairs.State.SAME && e.state != CopyPairs.State.MOVED) null
-                    else if (a.key in hidden) Card(Kind.LEAK, b, a, -e.offsetMs) else Card(Kind.LEAK, a, b, e.offsetMs, e.whole && better(b, a))
+                    else if (a.key in hidden) card(Kind.LEAK, b, a, -e.offsetMs, e, turned = true) else card(Kind.LEAK, a, b, e.offsetMs, e)
                 else -> null
             }
         })

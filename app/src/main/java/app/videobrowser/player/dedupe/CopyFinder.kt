@@ -80,9 +80,14 @@ object CopyFinder {
      * those paired by name first, then the newest videos', the closest in length first. [wanted] leaves
      * out pairs nobody needs. In a big library there can be hundreds of thousands: never gathered in a
      * list, and none come once [stop] says so.
+     *
+     * [done]: videos already held against every other then there: passed over, though each other video
+     * may still be held against them ([wanted] knows which have met). [finished] is told when all of a video's pairs have been asked for and
+     * dealt with, so the next search can go on from there. (Pairs by name come each time: they are few.)
      */
     fun candidates(
         videos: List<VideoRef>, recorded: (VideoRef) -> String?, zone: ZoneId = ZoneId.systemDefault(), stop: () -> Boolean = { false },
+        done: (VideoRef) -> Boolean = { false }, finished: (VideoRef) -> Unit = {},
         wanted: (VideoRef, VideoRef) -> Boolean = { _, _ -> true },
     ): Sequence<Candidate> = sequence {
         val all = videos.filter { it.onPhone && it.size > 0 && !it.uri.startsWith("android.resource:") }.distinctBy { it.key }
@@ -103,8 +108,10 @@ object CopyFinder {
         val place = HashMap<String, Int>().apply { byLength.forEachIndexed { i, v -> put(v.key, i) } }
         val rank = HashMap<String, Int>()
         val newest = byLength.sortedByDescending { it.modified }
-        newest.forEachIndexed { i, v -> rank[v.key] = i }
+        // Before all that aren't done: those leave a done video's pairs to whoever is new.
+        newest.forEachIndexed { i, v -> rank[v.key] = if (done(v)) Int.MAX_VALUE else i }
         for ((r, a) in newest.withIndex()) {
+            if (rank[a.key] == Int.MAX_VALUE) continue
             // Outwards from its own length, down and up, whichever is closer; a pair is the newer one's.
             var down = place.getValue(a.key) - 1
             var up = down + 2
@@ -116,6 +123,7 @@ object CopyFinder {
                     else if (y == null || (x != null && a.durationMs - x.durationMs <= y.durationMs - a.durationMs)) { down--; x!! } else { up++; y }
                 if (rank.getValue(b.key) > r && alike(a, b) && !sameFile(a, b) && (named.isEmpty() || setOf(a.key, b.key) !in named) && wanted(a, b)) yield(pair(a, b, false))
             }
+            finished(a)
         }
     }
 }
@@ -146,11 +154,24 @@ object CopyPairs {
         val copy: String, val original: String, val state: State, val offsetMs: Long = 0, val tries: Int = 0,
         /** The original was read all the way through and shows all that the copy does ([KeepCheck.pictures]): only then is deleting the copy offered. */
         val whole: Boolean = false,
+        /** Not [whole]: why, said of the original ("its sound isn't..."); never a name. */
+        val why: String = "",
     ) {
         fun of(a: String, b: String) = (copy == a && original == b) || (copy == b && original == a)
         fun has(keys: Set<String>) = copy in keys || original in keys
         internal fun map(f: (String) -> String) = copy(copy = f(copy), original = f(original))
     }
+
+    /** One list as it was last read, and where each pair is in it: asked for hundreds of thousands of times a night. */
+    private class Kept(val text: String, val list: List<Entry>) {
+        val at: Map<String, Map<String, Entry>> by lazy {
+            HashMap<String, HashMap<String, Entry>>().also { m ->
+                for (e in list.asReversed()) { m.getOrPut(e.copy) { HashMap() }[e.original] = e; m.getOrPut(e.original) { HashMap() }[e.copy] = e }
+            }
+        }
+        fun find(a: String, b: String) = at[a]?.get(b)
+    }
+    private val kept = HashMap<String, Kept>()
 
     /** Of pairs found not to be the same, this many are remembered (the newest found): the rest are looked at again some night. */
     internal const val MOST = 3_000
@@ -177,12 +198,14 @@ object CopyPairs {
         names[key] ?: DerivedKey.name(c, key)?.also { names[key] = it }
     }
 
-    fun publicPairs(c: Context): List<Entry> = synchronized(lock) { read(public(c)) }
+    fun publicPairs(c: Context): List<Entry> = publicKept(c).list
+    private fun publicKept(c: Context): Kept = synchronized(lock) { read("public", public(c)) }
 
-    fun privatePairs(c: Context): List<Entry> = synchronized(lock) {
+    fun privatePairs(c: Context): List<Entry> = privateKept(c)?.list.orEmpty()
+    private fun privateKept(c: Context): Kept? = synchronized(lock) {
         val p = private(c)
         // Named with a key that's gone: nothing in there can be found again.
-        if (!p.contains(PAIRS) || p.getString(DK, null) != DerivedKey.id(c)) emptyList() else read(p)
+        if (!p.contains(PAIRS) || p.getString(DK, null) != DerivedKey.id(c)) null else read("private", p)
     }
 
     private fun savePublic(c: Context, l: List<Entry>) { public(c).edit().putString(PAIRS, encode(few(l))).commit() }
@@ -190,12 +213,12 @@ object CopyPairs {
 
     /** What is known of these two videos (by their keys), wherever it's kept. */
     fun find(c: Context, a: String, b: String): Entry? = synchronized(lock) {
-        publicPairs(c).firstOrNull { it.of(a, b) }?.let { return it }
-        val l = privatePairs(c)
-        if (l.isEmpty()) return null
+        publicKept(c).find(a, b)?.let { return it }
+        val l = privateKept(c)
+        if (l == null || l.list.isEmpty()) return null
         val x = name(c, a) ?: return null
         val y = name(c, b) ?: return null
-        l.firstOrNull { it.of(x, y) }?.map { if (it == x) a else b }
+        l.find(x, y)?.map { if (it == x) a else b }
     }
 
     /** Keeps [e] (with the videos' keys) where it belongs: with the private ones when either is private now. */
@@ -276,19 +299,75 @@ object CopyPairs {
     } }
 
     private fun encode(l: List<Entry>) = JSONArray().apply {
-        l.forEach { e -> put(JSONObject().put("c", e.copy).put("o", e.original).put("s", e.state.name).put("d", e.offsetMs).put("t", e.tries).put("w", e.whole)) }
+        l.forEach { e -> put(JSONObject().put("c", e.copy).put("o", e.original).put("s", e.state.name).put("d", e.offsetMs).put("t", e.tries).put("all", e.whole).put("y", e.why)) }
     }.toString()
 
     /** What can't be read is left out. */
-    private fun read(p: SharedPreferences): List<Entry> {
-        val a = runCatching { JSONArray(p.getString(PAIRS, "[]")) }.getOrNull() ?: return emptyList()
+    private fun read(which: String, p: SharedPreferences): Kept {
+        val text = p.getString(PAIRS, null) ?: "[]"
+        kept[which]?.takeIf { it.text === text || it.text == text }?.let { return it }
+        return Kept(text, parse(text)).also { kept[which] = it }
+    }
+
+    private fun parse(text: String): List<Entry> {
+        val a = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
         return (0 until a.length()).mapNotNull { i ->
-            runCatching { a.getJSONObject(i).let { Entry(it.getString("c"), it.getString("o"), State.valueOf(it.getString("s")), it.optLong("d"), it.optInt("t"), it.optBoolean("w")) } }.getOrNull()
+            runCatching { a.getJSONObject(i).let { Entry(it.getString("c"), it.getString("o"), State.valueOf(it.getString("s")), it.optLong("d"), it.optInt("t"), it.optBoolean("all"), it.optString("y")) } }.getOrNull()
         }
     }
 
+    /* ---------- how far the search has come ---------- */
+
+    /**
+     * On which night each video was last held against every other ([done]), since which night each has
+     * been there all along ([since]), and how many nights one that couldn't be read was tried ([bad]):
+     * two have met when the one was there on the other's night. By [nameOf] alone, public or private: nothing in it says which video, or on
+     * which side. Kept from night to night, so that each goes on where the last one stopped.
+     */
+    class Progress {
+        var night = 0
+        val done = HashMap<String, Int>()
+        val since = HashMap<String, Int>()
+        val bad = HashMap<String, Int>()
+
+        /** A new night, with these videos to look at. [all]: Android shows every video, so one that isn't here is gone. */
+        fun begin(here: Set<String>, all: Boolean) {
+            night++
+            since.keys.retainAll(here)
+            for (n in here) since.getOrPut(n) { night }
+            if (all) { done.keys.retainAll(here); bad.keys.retainAll(here) }
+        }
+        fun met(a: String, b: String) = after(a, b) || after(b, a)
+        private fun after(a: String, b: String): Boolean { return (done[a] ?: return false) >= (since[b] ?: return false) }
+    }
+
+    /** What [Progress] calls a video: enough of its [name]. */
+    fun nameOf(c: Context, key: String): String? = name(c, key)?.take(16)
+
+    private const val SEARCH = "search"
+    private fun search(c: Context) = c.getSharedPreferences("copies_search", Context.MODE_PRIVATE)
+
+    /** Null: this phone can keep no `Dk`, so nothing is remembered. */
+    fun progress(c: Context): Progress? = synchronized(lock) {
+        val id = DerivedKey.id(c) ?: return null
+        val p = search(c)
+        val out = Progress()
+        if (p.getString(DK, null) == id) runCatching {
+            val o = JSONObject(p.getString(SEARCH, "{}")!!)
+            out.night = o.getInt("night")
+            for ((k, m) in listOf("done" to out.done, "since" to out.since, "bad" to out.bad)) o.getJSONObject(k).let { b -> b.keys().forEach { m[it] = b.getInt(it) } }
+        }
+        out
+    }
+
+    fun saveProgress(c: Context, g: Progress) { synchronized(lock) {
+        search(c).edit().putString(SEARCH, JSONObject().put("night", g.night).put("done", JSONObject(g.done.toMap())).put("since", JSONObject(g.since.toMap())).put("bad", JSONObject(g.bad.toMap())).toString())
+            .putString(DK, DerivedKey.id(c)).commit()
+    } }
+
     internal fun resetForTest(c: Context) { synchronized(lock) {
-        names.clear(); namedBy = null
+        names.clear(); namedBy = null; kept.clear()
+        search(c).edit().clear().commit()
         public(c).edit().clear().commit(); private(c).edit().clear().commit()
     } }
 }

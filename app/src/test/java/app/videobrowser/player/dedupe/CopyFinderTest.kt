@@ -94,6 +94,26 @@ class CopyFinderTest {
         assertEquals(1_001, steps)
     }
 
+    @Test fun stoppedAndGoneOnWithEveryPairComesOnce() {
+        val many = List(400) { i -> if (i % 2 == 0) video(i, "b$i.mp4", 3840, 2160, ms = 60_000L + i % 60) else video(i, "s$i.mp4", 1280, 720, ms = 60_000L + i % 60) }
+        fun pairs(l: List<CopyFinder.Candidate>) = l.map { setOf(it.copy.key, it.original.key) }
+        val all = pairs(CopyFinder.candidates(many, { null }).toList())
+        val far = CopyPairs.Progress()
+        val seen = ArrayList<Set<String>>()
+        var nights = 0
+        while (++nights < 1_000) {
+            var left = 6_000
+            // One that comes on the third night, and one that is away on the fourth.
+            val here = if (nights < 3) many.drop(1) else if (nights == 4) many.dropLast(1) else many
+            far.begin(here.mapTo(HashSet()) { it.key }, all = nights != 4)
+            seen += pairs(CopyFinder.candidates(here, { null }, stop = { --left < 0 }, done = { it.key in far.done }, finished = { far.done[it.key] = far.night }) { a, b -> !far.met(a.key, b.key) }.toList())
+            if (left >= 0 && nights > 4) break
+        }
+        assertTrue("$nights", nights in 10..60)
+        assertEquals("none left out", all.toSet(), seen.toSet())
+        assertTrue("and few asked twice: ${seen.size} of ${all.size}", seen.size < all.size * 12 / 10)
+    }
+
     @Test fun strangersOfOneLengthAreRuledOutByKeyFramesAlone() {
         val many = List(12) { i -> video(i + 1, "v$i.mp4", if (i % 2 == 0) 3840 else 1280, if (i % 2 == 0) 2160 else 720) }
         show(*many.mapIndexed { i, v -> v to Film(100 + i) }.toTypedArray())
@@ -144,6 +164,81 @@ class CopyFinderTest {
             show(big to o, small to Film(3)); run()
             assertFalse(why, found().any { it.canDelete })
         }
+    }
+
+    @Test fun aCopyWithASoundOfItsOwnIsOnlyMovedFrom() {
+        val wind = SoundMatchTest.Sound(1) to 2; val music = SoundMatchTest.Sound(2) to 2
+        for ((why, o, c, ok) in listOf(
+            listOf("both silent", null, null, true), listOf("a silent copy", wind, null, true), listOf("the same", wind, wind, true),
+            listOf("music on a silent flight", null, music, false), listOf("another sound", wind, music, false),
+        )) {
+            CopyPairs.resetForTest(app); CopiesRig.contents.clear()
+            @Suppress("UNCHECKED_CAST") for ((v, s) in listOf(big to o, small to c)) if (s != null) CopiesRig.contents[v.key] = SoundMatchTest.Made(listOf(s as Pair<SoundMatchTest.Sound, Int>))
+            show(big to Film(3), small to Film(3)); run()
+            found().single().let { assertEquals("$why: ${it.why}", ok, it.canDelete); assertEquals(why as String, ok, "sound" !in it.why) }
+        }
+        CopyPairs.resetForTest(app); CopyContents.open = { _, _ -> error("an odd file") }
+        run(); assertFalse("can't be told", found().single().canDelete)
+    }
+
+    /* ---------- a big library, night after night ---------- */
+
+    @Test fun eachNightGoesOnFromWhereTheLastOneStoppedAndItEnds() {
+        // Of one length: 100 pairs, 20 videos. A night is stopped after a few pictures.
+        val many = List(20) { i -> video(i + 1, "v$i.mp4", if (i % 2 == 0) 3840 else 1280, if (i % 2 == 0) 2160 else 720) }
+        show(*many.mapIndexed { i, v -> v to Film(100 + i) }.toTypedArray())
+        val asked = ArrayList<Int>()
+        var nights = 0
+        while (nights < 200) {
+            var reads = 0
+            CopiesRig.onRead = { reads++ }
+            nights++
+            val done = CopyPairs.progress(app)!!.done.size
+            val more = run { reads >= 140 }
+            assertTrue("never back", CopyPairs.progress(app)!!.done.size >= done)
+            asked += reads
+            if (!more) break
+        }
+        assertTrue("$nights nights: $asked", nights in 3..20)
+        assertEquals(20, CopyPairs.progress(app)!!.done.size)
+        // Then nothing is looked at again, until there is something new: held against all of them, once.
+        var steps = 0
+        CopiesRig.opened.set(0); assertFalse(run { steps++; false }); assertEquals(0, CopiesRig.opened.get())
+        assertTrue("not even the pairs gone through again: $steps", steps < 40)
+        val copy = video(50, "copy.mp4", 1280, 720)
+        CopiesRig.library += copy; films[copy.key] = Film(100)
+        assertFalse(run())
+        assertEquals(many[0].key, found().single().original.key)
+        // An older video that comes later isn't missed either.
+        val old = video(51, "old.mp4", 640, 360).copy(modified = 1)
+        CopiesRig.library += old; films[old.key] = Film(102)
+        assertFalse(run()); assertTrue(found().any { it.copy.key == old.key })
+        assertFalse("and none of them named", CopiesRig.publicText().let { "v3.mp4" in it.substringAfter("copies_search", "") })
+    }
+
+    @Test fun oneThatCantBeReadHoldsUpNothing() {
+        val many = List(6) { i -> video(i + 10, "v$i.mp4", 3840, 2160) }
+        show(small to Film(3, broken = true), *many.mapIndexed { i, v -> v to Film(100 + i) }.toTypedArray())
+        repeat(CopiesTask.MAX_TRIES + 1) { run() }
+        CopiesRig.opened.set(0); run()
+        assertEquals("given up on after a few nights, not after a few for each other video", 0, CopiesRig.opened.get())
+        assertTrue(many.all { CopyPairs.nameOf(app, it.key)!! in CopyPairs.progress(app)!!.done })
+    }
+
+    @Test fun aSavedListIsReadOnceNotForEachPair() {
+        // As full as it gets, and asked about as often as 4,000 videos need: read each time, this takes hours.
+        val l = List(3_000) { i -> CopyPairs.Entry("a$i|1", "b$i|1", State.DIFFERENT) }
+        CopyPairs.put(app, l[0])
+        val p = app.getSharedPreferences("copies", 0)
+        val one = org.json.JSONArray(p.getString("pairs", "")).getJSONObject(0)
+        p.edit().putString("pairs", org.json.JSONArray(l.map { e -> org.json.JSONObject(one.toString()).put("c", e.copy).put("o", e.original) }).toString()).commit()
+        val t = System.nanoTime()
+        for (i in 0 until 214_752) {
+            CopyPairs.find(app, "a${i % 3_000}|1", "b${(i * 7) % 3_000}|1")
+            if (i % 500 == 0) assertTrue("too slow: $i in ${(System.nanoTime() - t) / 1_000_000} ms", System.nanoTime() - t < 20_000_000_000)
+        }
+        assertEquals(State.DIFFERENT, CopyPairs.find(app, "b7|1", "a7|1")!!.state)
+        CopyPairs.put(app, l[7].copy(state = State.APART)); assertEquals(State.APART, CopyPairs.find(app, "a7|1", "b7|1")!!.state)
     }
 
     @Test fun aDarkVideoIsUnsureAndNeverOffered() {

@@ -30,6 +30,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -49,7 +50,7 @@ import java.io.File
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class CacheCopiesActivityTest {
     private val big = video(1, "Trip.mp4", 3840, 2160)
-    private val small = video(2, "Trip small.mp4", 1280, 720)
+    private val small = video(2, "Trip small.mp4", 1280, 720, ms = 59_000)
     private val open = ArrayList<ActivityController<*>>()
 
     @Before fun setUp() {
@@ -64,7 +65,8 @@ class CacheCopiesActivityTest {
         ScreensTest.FakeMedia.refs = listOf(big, small)
         TrashMedia.trashed.clear(); TrashMedia.savedThen = null; TrashMedia.atTrash = { "" }
         Robolectric.setupContentProvider(TrashMedia::class.java, "media")
-        TrashMedia.pending.clear(); TrashMedia.cut.clear()
+        TrashMedia.pending.clear(); TrashMedia.cut.clear(); TrashMedia.touched.clear(); TrashMedia.asks = false
+        CacheCopiesActivity.resetForTest(); ScreensTest.FakeMedia.trashConfirmation = null
         CopiesRig.films[big.key] = CopiesRig.Film(3); CopiesRig.films[small.key] = CopiesRig.Film(3, late = 750)
         CopiesTask.facts = { _, v -> CopiesTask.Facts(v.durationMs, v.width, v.height) }
         Privacy.setPin("1234"); Privacy.setDecoyPin("9999")
@@ -145,6 +147,7 @@ class CacheCopiesActivityTest {
 
     /** What happens as the pictures are read before the delete: the clips have moved, the copy hasn't gone. */
     private fun duringTheCheck(f: () -> Unit) { var done = false; CopiesRig.onRead = { if (!done) { done = true; f() } } }
+    private fun offer() = CopyPairs.put(app, CopyPairs.Entry(small.key, big.key, State.SAME, 750, whole = true))
     private fun notDeleted(why: String, a: CacheCopiesActivity) {
         assertTrue(why, TrashMedia.trashed.none { it.key == small.key }); assertTrue(why, ScreensTest.FakeMedia.deleted.isEmpty()); assertFalse(why, Store.inBin(small.key))
         assertTrue("$why: " + ShadowToast.getTextOfLatestToast(), "wasn't deleted" in ShadowToast.getTextOfLatestToast())
@@ -158,9 +161,11 @@ class CacheCopiesActivityTest {
             "being written" to { TrashMedia.pending += big.mediaId },
             "cut short" to { TrashMedia.cut += big.mediaId },
             "another size" to { ScreensTest.FakeMedia.refs = listOf(big.copy(size = big.size - 1), small) },
+            "another file of the same size" to { TrashMedia.touched += big.mediaId },
+            "the copy another file" to { TrashMedia.touched += small.mediaId },
         )
         for ((why, change) in cases) {
-            TrashMedia.trashed.clear(); TrashMedia.pending.clear(); TrashMedia.cut.clear(); ScreensTest.FakeMedia.refs = listOf(big, small)
+            TrashMedia.trashed.clear(); TrashMedia.pending.clear(); TrashMedia.cut.clear(); TrashMedia.touched.clear(); ScreensTest.FakeMedia.refs = listOf(big, small)
             Store.addClip(small, 9_000, 10_000, 1, 0, null)
             val a = screen()
             duringTheCheck(change)
@@ -173,11 +178,12 @@ class CacheCopiesActivityTest {
     @Test fun anOriginalThatDoesntReadToItsEndKeepsItsCopy() {
         for ((why, f) in listOf("from 82 %" to CopiesRig.Film(3, readTo = 49_000), "the last second" to CopiesRig.Film(3, readTo = 59_000), "stands still" to CopiesRig.Film(3, frozenAt = 49_000), "another film" to CopiesRig.Film(8))) {
             CopiesRig.films[big.key] = f
+            offer()
             val a = screen()
             a.named("copies:moveDelete0")!!.performClick(); yes(a)
             notDeleted(why, a)
         }
-        CopiesRig.films[big.key] = CopiesRig.Film(3); KeepCheck.tail = { _, _ -> false }
+        CopiesRig.films[big.key] = CopiesRig.Film(3); KeepCheck.tail = { _, _ -> false }; offer()
         val a = screen(); a.named("copies:moveDelete0")!!.performClick(); yes(a); notDeleted("its last data isn't there", a)
         // Known already: not offered at all.
         CopyPairs.put(app, CopyPairs.Entry(small.key, big.key, State.SAME, 750))
@@ -205,6 +211,130 @@ class CacheCopiesActivityTest {
         a.named("copies:moveDelete0")!!.performClick(); yes(a)
         assertEquals(listOf(small.mediaId), TrashMedia.trashed.map { it.mediaId })
         assertEquals(listOf(1_750L, 20_750L, 30_750L), Store.clips(big.key).map { it.start }.sorted())
+    }
+
+    @Test fun theLastLookIsRightBeforeTheFileGoes() {
+        // All was well in the long look; this is the moment after it.
+        for ((why, change) in listOf<Pair<String, () -> Unit>>("gone" to { ScreensTest.FakeMedia.refs -= big }, "another file" to { TrashMedia.touched += big.mediaId })) {
+            TrashMedia.touched.clear(); ScreensTest.FakeMedia.refs = listOf(big, small); offer()
+            val a = screen()
+            var looks = 0
+            // (The clips are written once before the look, and nothing is after it: the look's end is seen by the tail being read.)
+            KeepCheck.tail = { _, _ -> looks++; true }
+            Store.addClip(small, 9_000, 10_000, 1, 0, null)
+            val real = CopyContents.open
+            CopyContents.open = { c, v -> real(c, v).also { if (v.key == big.key) change() } }
+            a.named("copies:moveDelete0")!!.performClick(); yes(a)
+            CopyContents.open = real
+            assertEquals(1, looks)
+            notDeleted(why, a)
+        }
+    }
+
+    @Test fun aSoundOnlyTheCopyHasIsNeverDeleted() {
+        CopiesRig.contents[small.key] = SoundMatchTest.Made(listOf(SoundMatchTest.Sound(2, ms = 59_000) to 2))
+        val a = screen()
+        a.named("copies:moveDelete0")!!.performClick(); yes(a)
+        assertTrue(TrashMedia.trashed.isEmpty())
+        assertNull("nor offered again", a.named("copies:moveDelete0")); assertTrue("sound" in (a.named("copies:why0") as TextView).text)
+        assertNotNull(a.named("copies:move0"))
+    }
+
+    /** Android's own question, asked and not answered yet. */
+    private fun asked(): Pair<CacheCopiesActivity, Int> {
+        TrashMedia.asks = true
+        ScreensTest.FakeMedia.trashConfirmation = android.app.PendingIntent.getActivity(app, 0, android.content.Intent(app, CacheCopiesActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE)
+        val a = screen()
+        a.named("copies:moveDelete0")!!.performClick(); yes(a)
+        assertTrue(TrashMedia.trashed.isEmpty())
+        return a to shadowOf(a).lastIntentSenderRequest.requestCode
+    }
+
+    @Test fun androidsQuestionDeclinedLeavesTheCopyItsOwn() {
+        val (a, code) = asked()
+        val n = Store.clips(big.key).size
+        a.activityResultRegistry.dispatchResult(code, android.app.Activity.RESULT_CANCELED, null); settle(a)
+        assertFalse(Store.inBin(small.key))
+        Store.addClip(small, 20_000, 21_000, 1, 0, null)
+        Store.toBin(listOf(small))
+        assertEquals("nothing goes to the original by itself any more", n, Store.clips(big.key).size)
+        Store.fromBin(listOf(small)); assertEquals(1, Store.clips(small.key).size)
+    }
+
+    @Test fun theOriginalChangedWhileAndroidAskedIsSaidEvenOnAScreenMadeAnew() {
+        for (anew in listOf(false, true)) {
+            TrashMedia.touched.clear(); ScreensTest.FakeMedia.refs = listOf(big, small); TrashMedia.trashed.clear(); offer()
+            val (first, code) = asked()
+            Store.addClip(small, 30_000, 31_000, 1, 0, null)
+            @Suppress("UNCHECKED_CAST") val c = open.last() as ActivityController<CacheCopiesActivity>
+            if (anew) { c.recreate(); settle(c.get()) }
+            val a = if (anew) c.get() else first
+            TrashMedia.touched += big.mediaId
+            ScreensTest.FakeMedia.refs -= small; TrashMedia.trashed += small
+            assertTrue(a.activityResultRegistry.dispatchResult(code, android.app.Activity.RESULT_OK, null)); settle(a)
+            assertTrue(Store.inBin(small.key)); assertTrue("what was saved meanwhile went along", Store.clips(big.key).any { it.start == 30_750L })
+            fun shown() = ShadowDialog.getLatestDialog().let { it.isShowing && it.findViewById<TextView>(android.R.id.message)?.text?.contains("its file has changed") == true }
+            assertTrue(shown())
+            // Turned while it is showing: still there, until it is answered.
+            c.recreate(); settle(c.get()); assertTrue(shown())
+            (ShadowDialog.getLatestDialog() as AlertDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle(c.get())
+            c.recreate(); settle(c.get()); assertFalse(shown())
+            c.pause().stop().destroy(); open.removeAt(open.lastIndex)
+            Store.fromBin(listOf(small)); Store.merges(Store.Viewer(false, false)).forEach { Store.undoMerge(it.id) }
+        }
+    }
+
+    @Test fun aHiddenCopyStillInTheGalleryIsNotDeletedHere() {
+        Store.setPrivate(listOf(big, small), true); offer()
+        assertTrue(Privacy.open("1234"))
+        val a = screen(private = true)
+        assertNull(a.named("copies:moveDelete0")); assertTrue("You can delete it yourself" in (a.named("copies:why0") as TextView).text)
+        a.tap("copies:move0"); assertEquals(1, Store.clips(big.key).size)
+    }
+
+    @Test fun aCopyInsideThePrivateAreaIsDeletedForGoodByVbPlayerItself() {
+        // Files of their own, as the vault keeps them.
+        val o = File(app.filesDir, "o.mp4"); val c = File(app.filesDir, "c.mp4")
+        fun make(f: File, v: VideoRef) = f.also { java.io.RandomAccessFile(it, "rw").use { r -> r.setLength(v.size) } }.let { v.copy(uri = "file://" + it.path, mediaId = -1) }
+        val big = make(o, big); val small = make(c, small)
+        Store.setPrivate(listOf(big, small), true); Store.touch(big); Store.touch(small); offer()
+        Store.relocate(this.small, small, true)
+        assertTrue(Privacy.open("1234"))
+        for (changed in listOf(true, false)) {
+            offer()
+            val a = screen(private = true)
+            duringTheCheck { if (changed) o.setLastModified(1_000_000) }
+            a.named("copies:moveDelete0")!!.performClick(); yes(a)
+            assertEquals(changed, c.exists()); assertTrue(o.exists())
+            assertEquals(1, Store.clips(big.key).size)
+        }
+        assertNull(Store.get(small.key))
+        o.delete()
+    }
+
+    @Test fun nothingOnThePublicScreenNamesAHiddenVideo() {
+        val secret = video(3, "Secret mid.mp4", 1920, 1080)
+        ScreensTest.FakeMedia.refs = listOf(big, small, secret)
+        Store.addClip(secret, 1_750, 5_750, 1, 0, null)
+        val id = Store.mergeInto(small, big, 750)!!.undoId!!; assertNotNull(Store.mergeInto(secret, big, 0))
+        val a = screen()
+        assertTrue(a.says().any { "Secret" in it })
+        val undoShown = a.named("copies:wait1") as TextView
+        // Hidden while the screen shows.
+        Store.setPrivate(listOf(secret), true); settle(a)
+        fun quiet(what: String, l: List<String>) = assertFalse(what, l.any { "secret" in it.lowercase() || "private" in it.lowercase() || "hidden" in it.lowercase() })
+        quiet("the screen", a.says())
+        assertNotNull(a.named("copies:wait0")); assertNull(a.named("copies:undo0")); assertNotSame(undoShown, a.named("copies:wait0"))
+        a.undoneForTest(id)
+        quiet("what it says", listOf(ShadowToast.getTextOfLatestToast()))
+        // The same words when nothing is hidden and the later move just can't be undone.
+        val words = (a.named("copies:wait0") as TextView).text.toString()
+        Store.setPrivate(listOf(secret), false); ScreensTest.FakeMedia.refs = listOf(big, small); settle(a)
+        assertEquals(words, (screen().named("copies:wait0") as TextView).text.toString())
+        // And nothing of it under the decoy PIN.
+        Store.setPrivate(listOf(secret, big, small), true)
+        assertTrue(Privacy.open("9999"))
+        assertNotNull(screen(private = true).named("copies:none"))
     }
 
     @Test fun leavingWhileItWorksDeletesNothingAndDoesntCrash() {
@@ -258,11 +388,13 @@ class CacheCopiesActivityTest {
     @Test fun aPublicCopyIsDeletedOnlyForAPrivateFileThatIsWholeAndItsOwnClipsAreSaid() {
         val a = leak(big, small)
         CopiesRig.films[big.key] = CopiesRig.Film(3, readTo = 49_000)
-        a.named("copies:delete0")!!.performClick()
+        assertNotNull(a.named("copies:delete0")); a.named("copies:delete0")!!.performClick()
         val text = ShadowDialog.getLatestDialog().findViewById<TextView>(android.R.id.message).text.toString()
         assertTrue(text, "1 clip" in text)
         yes(a)
         assertTrue(TrashMedia.trashed.isEmpty()); assertFalse(Store.inBin(small.key))
+        assertNull("not offered again", a.named("copies:delete0")); assertNotNull(a.named("copies:why0"))
+        offer(); settle(a); a.reloadForTest(); settle(a)
         CopiesRig.films[big.key] = CopiesRig.Film(3)
         // Something saved for it since the owner was told what it has.
         duringTheCheck { Store.addClip(small, 20_000, 21_000, 1, 0, null) }
@@ -355,6 +487,10 @@ class CacheCopiesActivityTest {
             /** Asked as a file goes in: what is saved at that moment. */
             var atTrash: () -> String = { "" }
             var savedThen: String? = null
+            /** Files changed since, and still of the same size. */
+            val touched = java.util.concurrent.CopyOnWriteArraySet<Long>()
+            /** Android asks the owner first. */
+            @Volatile var asks = false
             val pending = java.util.concurrent.CopyOnWriteArraySet<Long>()
             /** Files shorter than Android's index says. */
             val cut = java.util.concurrent.CopyOnWriteArraySet<Long>()
@@ -363,7 +499,7 @@ class CacheCopiesActivityTest {
         /** One video by its own address: also from the trash, as on a phone. */
         private fun one(uri: Uri): VideoRef? = uri.lastPathSegment?.toLongOrNull()?.let { id -> (ScreensTest.FakeMedia.refs + trashed).firstOrNull { it.mediaId == id } }
         private fun row(v: VideoRef, cols: Array<out String>): Cursor = android.database.MatrixCursor(cols).apply {
-            addRow(cols.map { when (it) { "_size" -> v.size; "is_trashed" -> if (v in trashed) 1 else 0; "is_pending" -> if (v.mediaId in pending) 1 else 0; else -> null } }.toTypedArray())
+            addRow(cols.map { when (it) { "_size" -> v.size; "is_trashed" -> if (v in trashed) 1 else 0; "is_pending" -> if (v.mediaId in pending) 1 else 0; "date_modified" -> v.modified / 1000 + if (v.mediaId in touched) 5 else 0; else -> null } }.toTypedArray())
         }
         override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor {
             val v = one(uri) ?: throw java.io.FileNotFoundException()
@@ -376,21 +512,23 @@ class CacheCopiesActivityTest {
         override fun onCreate() = true
         override fun attachInfo(context: Context, info: ProviderInfo?) { super.attachInfo(context, info); media.attachInfo(context, info) }
         override fun query(uri: Uri, projection: Array<out String>?, queryArgs: Bundle?, cancel: CancellationSignal?): Cursor = synchronized(trashed) {
-            if (projection != null && "is_trashed" in projection) return one(uri)?.let { row(it, projection) } ?: android.database.MatrixCursor(projection)
+            if (projection != null && ("is_trashed" in projection || projection.contentEquals(arrayOf("date_modified", "_size")))) return one(uri)?.let { row(it, projection) } ?: android.database.MatrixCursor(projection)
             if (queryArgs?.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED) != MediaStore.MATCH_ONLY) return media.query(uri, projection, null, null, null)
             val all = ScreensTest.FakeMedia.refs
             ScreensTest.FakeMedia.refs = trashed.toList()
             try { media.query(uri, projection, null, null, null) } finally { ScreensTest.FakeMedia.refs = all }
         }
-        override fun query(uri: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor = synchronized(trashed) { media.query(uri, p, s, a, o) }
+        override fun query(uri: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor =
+            if (p != null && p.contentEquals(arrayOf("date_modified", "_size"))) query(uri, p, null as Bundle?, null) else synchronized(trashed) { media.query(uri, p, s, a, o) }
         override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?) = if (mimeTypeFilter.startsWith("image/")) media.openTypedAssetFile(uri, mimeTypeFilter, opts) else openAssetFile(uri, "r")
         override fun getType(uri: Uri) = "video/mp4"
+        override fun call(method: String, arg: String?, extras: Bundle?) = media.call(if (method == "create_trash_request") "create_delete_request" else method, arg, extras)
         override fun insert(uri: Uri, values: ContentValues?): Uri? = media.insert(uri, values)
         override fun delete(uri: Uri, s: String?, a: Array<out String>?) = media.delete(uri, s, a)
         override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<out String>?): Int = synchronized(trashed) {
             val id = uri.lastPathSegment!!.toLong()
             when (values?.getAsInteger(MediaStore.MediaColumns.IS_TRASHED)) {
-                1 -> ScreensTest.FakeMedia.refs.first { it.mediaId == id }.let { savedThen = atTrash(); ScreensTest.FakeMedia.refs -= it; trashed += it; 1 }
+                1 -> if (asks) throw SecurityException("ask") else ScreensTest.FakeMedia.refs.first { it.mediaId == id }.let { savedThen = atTrash(); ScreensTest.FakeMedia.refs -= it; trashed += it; 1 }
                 0 -> trashed.first { it.mediaId == id }.let { trashed -= it; ScreensTest.FakeMedia.refs += it; 1 }
                 else -> media.update(uri, values, s, a)
             }

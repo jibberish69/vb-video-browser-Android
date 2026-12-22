@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.SceneMath
@@ -20,8 +21,10 @@ import java.nio.ByteBuffer
  * then nothing is deleted and the owner is told why. Off the main thread.
  */
 internal object KeepCheck {
-    /** How much longer the copy may run at either end than the file that stays. */
-    const val EDGE_MS = 1_000L
+    /** How much longer the copy may run at either end than the file that stays: a rounded length, not a scene. */
+    const val EDGE_MS = 300L
+    /** The last picture's data may start this long before the length the file says. */
+    private const val LAST_MS = 1_000L
     /** Looked at besides the pictures along the video: this long before its end. */
     private val NEAR_END_MS = listOf(2_000L, 1_000L, 500L, 200L)
 
@@ -77,24 +80,66 @@ internal object KeepCheck {
     private const val UNSURE = "Android couldn't say whether it is there"
 
     /**
-     * Null when [goes] can be deleted because [keep] has all of it: [fileProblem], then the pictures of
-     * both compared along the whole video and near its end ([keep] shows them [offsetMs] later), then
-     * [fileProblem] once more. Slow (some seconds). Otherwise why not, of [keep].
+     * What [look] says. [why] null: [goes] can be deleted, if [still] says so too right before. [lasting]:
+     * it is about what is in the two files, so asking again gives the same.
      */
-    fun problem(c: Context, keep: VideoRef, goes: VideoRef, offsetMs: Long, stop: () -> Boolean = { false }): String? {
-        fileProblem(c, keep)?.let { return it }
+    class Answer(val why: String?, val lasting: Boolean = false, internal val keep: String? = null, internal val goes: String? = null)
+
+    /**
+     * May [goes] be deleted because [keep] has all of it? [fileProblem], then the pictures of both
+     * compared along the whole video and near its end ([keep] shows them [offsetMs] later), all of the
+     * sound, and what else is in them; then [fileProblem] once more, and that neither file was changed
+     * meanwhile. Slow (some seconds, for a long video more).
+     */
+    fun look(c: Context, keep: VideoRef, goes: VideoRef, offsetMs: Long, stop: () -> Boolean = { false }): Answer {
+        fileProblem(c, keep)?.let { return Answer(it) }
+        val a = stamp(c, keep) ?: return Answer(UNSURE)
+        val b = stamp(c, goes) ?: return Answer(UNSURE)
         val why = try {
             // As the files say now, not as was once listed.
             val k = CopiesTask.facts(c, keep)?.durationMs ?: 0
             val g = CopiesTask.facts(c, goes)?.durationMs ?: 0
             CopiesTask.frames(c, goes).use { small -> CopiesTask.frames(c, keep).use { large ->
                 pictures(k, g, offsetMs, { print(small, it) }, { print(large, it) }, stop)
-            } } ?: if (tail(c, keep)) null else END
+            } } ?: rest(c, keep, goes, offsetMs, quick = false, stop)
         } catch (_: Exception) {
-            "its pictures can't be read"
+            return Answer("its pictures can't be read")
         }
-        return why ?: if (stop()) "the check was stopped" else fileProblem(c, keep)
+        if (stop()) return Answer("the check was stopped")
+        if (why != null) return Answer(why, lasting = true)
+        return Answer(null, false, a, b).let { ok -> still(c, keep, goes, ok)?.let { Answer(it) } ?: ok }
     }
+
+    /** The very last question before [goes] is deleted, some time after [ok] was said: null when both files are still those that were looked at. Quick. */
+    fun still(c: Context, keep: VideoRef, goes: VideoRef, ok: Answer): String? = when {
+        ok.why != null -> ok.why
+        ok.goes == null || stamp(c, goes) != ok.goes -> "the copy's file has changed"
+        // (Its time first, whether it's there last.)
+        ok.keep == null || stamp(c, keep) != ok.keep -> CHANGED
+        else -> fileProblem(c, keep)
+    }
+
+    /**
+     * Besides its pictures: is [keep] whole to its last picture, and has it the sound and whatever else
+     * [goes] has ([CopyContents])? [quick]: the sound in a few places only, for the night's search; before a delete, all of it.
+     */
+    fun rest(c: Context, keep: VideoRef, goes: VideoRef, offsetMs: Long, quick: Boolean, stop: () -> Boolean = { false }): String? =
+        if (!tail(c, keep)) END else CopyContents.problem(c, keep, goes, offsetMs, quick, stop)
+
+    /**
+     * When [v]'s file was last changed, and how large it is: another file put in its place, even one of
+     * the same size, says something else. Null: can't be told.
+     */
+    fun stamp(c: Context, v: VideoRef): String? = runCatching {
+        val uri = Uri.parse(v.uri)
+        if (uri.scheme == "file") return File(uri.path!!).let { f -> f.lastModified().takeIf { it > 0 }?.let { "$it ${f.length()}" } }
+        val media = v.uri.startsWith("content://media/")
+        val cols = if (media) arrayOf(MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.SIZE)
+            else arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_SIZE)
+        c.contentResolver.query(uri, cols, null, null, null)?.use { r ->
+            if (!r.moveToFirst() || r.isNull(0) || r.isNull(1) || r.getLong(0) <= 0) null else "${r.getLong(0)} ${r.getLong(1)}"
+        }
+    }.getOrNull()
 
     private const val END = "it can't be read near its end"
 
@@ -157,7 +202,7 @@ internal object KeepCheck {
                 last = maxOf(last, at)
                 if (!x.advance()) break
             }
-            return last >= length - EDGE_MS * 1000
+            return last >= length - LAST_MS * 1000
         } catch (_: Exception) {
             return false
         } finally {
@@ -165,5 +210,5 @@ internal object KeepCheck {
         }
     }
 
-    fun resetForTest() { tail = ::lastSampleRead }
+    fun resetForTest() { tail = ::lastSampleRead; CopyContents.resetForTest() }
 }
