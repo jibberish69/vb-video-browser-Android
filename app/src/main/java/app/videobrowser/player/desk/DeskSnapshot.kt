@@ -244,8 +244,8 @@ object DeskSnapshot {
             edits.put(
                 JSONObject().put("id", e.id).put("name", e.name).put("loop", e.loop).put("created", e.created).put("updated", e.updated)
                     .put("fade", e.fadeMs).put("blend", e.blend)
-                    // The music is a file on the phone: its address stays here.
-                    .put("layers", JSONObject().put("title", e.layers.title).put("music", "").put("volume", e.layers.musicVolume.toDouble())
+                    // The music is a file on the phone: its address stays here, only whether there is any goes.
+                    .put("layers", JSONObject().put("title", e.layers.title).put("music", "").put("hasMusic", e.layers.music.isNotBlank()).put("volume", e.layers.musicVolume.toDouble())
                         .put("captions", JSONArray().apply { e.layers.captions.forEach { c -> put(JSONArray().put(c.startMs).put(c.endMs).put(c.text)) } }))
                     .put("parts", parts),
             )

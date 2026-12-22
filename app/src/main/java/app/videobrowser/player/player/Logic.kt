@@ -811,7 +811,9 @@ object ExportPlan {
 
     /** The box the picture is fitted in (the longer side, the shorter side) for [size]. */
     fun limits(size: Int): Pair<Int, Int> = when (size) {
-        0 -> 3840 to 2160
+        0, 2160 -> 3840 to 2160
+        // 🖥 Asked for from VB Desk only (JobOptions): the phone's own screen offers [sizes].
+        1440 -> 2560 to 1440
         720 -> 1280 to 720
         480 -> 854 to 480
         else -> 1920 to 1080
