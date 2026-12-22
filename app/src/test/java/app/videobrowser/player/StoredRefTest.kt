@@ -279,6 +279,144 @@ class StoredRefTest {
         assertFalse(Store.backupText(withPrivate = false).contains(stored.uri))
     }
 
+    /* ---------- a phone copy left over, and old addresses ---------- */
+
+    private fun reload() { Store.flush(); idle(5); Store.resetForTest(); Store.init(app) }
+
+    @Test fun aLeftoverCopyRenamedLeavesTheOneOnThePcAsItIs() {
+        seed()
+        goToPc()
+        val renamed = local.copy(name = "Lake.mp4")
+        Store.relocate(local, renamed, private = false)
+        assertEquals(stored.uri, Store.get(local.key)!!.ref.uri)
+        assertEquals(1, Store.clips(local.key).size)
+        assertEquals(stored.uri, Store.edit("edit0001")!!.parts[0].video.uri)
+        assertEquals(stored.uri, Store.playlists().single().videos[0].uri)
+        assertEquals("the renamed file has them too", 1, Store.clips(renamed.key).size)
+        assertEquals(listOf(2_500L), Store.marks(renamed.key))
+        assertFalse(Store.clips(renamed.key)[0].id == Store.clips(local.key)[0].id)
+        Store.toBin(listOf(renamed))
+        assertEquals("deleting it takes nothing", 1, Store.clips(local.key).size)
+        assertEquals(500L, Store.edit("edit0001")!!.parts[0].start)
+        reload()
+        assertEquals(stored.uri, Store.get(local.key)!!.ref.uri)
+    }
+
+    @Test fun aLeftoverCopyHiddenKeepsTheAddressAndLeavesNothingPublic() {
+        seed()
+        goToPc()
+        val vault = local.copy(uri = "file:///data/vault/a/Lake trip.mp4", mediaId = -1)
+        Store.setPrivate(listOf(local), true)
+        Store.relocate(local, vault, private = true)
+        assertEquals(stored.uri, Store.get(local.key)!!.ref.uri)
+        assertTrue(Store.isPrivate(local.key))
+        // Under another name, as when the vault has one of that name: both are private.
+        Store.setPrivate(listOf(local), false)
+        val other = vault.copy(name = "Lake trip (1).mp4")
+        Store.relocate(local, other, private = true)
+        assertTrue(Store.isPrivate(other.key)); assertTrue(Store.isPrivate(local.key))
+        assertTrue(Store.all(Store.Viewer(false, false)).none { it.ref.name.startsWith("Lake") })
+        assertEquals(1, Store.clips(other.key).size); assertEquals(1, Store.clips(local.key).size)
+        // Put back under yet another name: the private clips don't go public with it.
+        val out = local.copy(name = "Lake trip (2).mp4")
+        Store.relocate(local, out, private = false)
+        assertTrue(Store.clips(out.key).isEmpty()); assertFalse(Store.isPrivate(out.key))
+        assertTrue(Store.isPrivate(local.key)); assertEquals(1, Store.clips(local.key).size)
+    }
+
+    @Test fun extraCopiesDeletedNeverTakeTheAddress() {
+        seed()
+        goToPc()
+        // The leftover copy is the extra one…
+        val keptCopy = local.copy(uri = "content://media/external/video/media/50", name = "Copy.mp4", mediaId = 50)
+        Store.relocate(local, keptCopy, private = false)
+        assertEquals(stored.uri, Store.get(local.key)!!.ref.uri)
+        assertEquals(1, Store.clips(keptCopy.key).size)
+        // …or the one kept.
+        Store.addClip(keptCopy, 5_000, 6_000, 1, 0, null)
+        Store.saveEdit(Edit("edit0002", "Copy's", listOf(EditPart(keptCopy, 0, 1_000))))
+        Store.relocate(keptCopy, local, private = false)
+        assertEquals(stored.uri, Store.get(local.key)!!.ref.uri)
+        assertTrue(Store.clips(local.key).any { it.start == 5_000L })
+        assertEquals(stored.uri, Store.edit("edit0002")!!.parts[0].video.uri)
+        // Moved as the video it is, it goes.
+        val back = local.copy(uri = "content://media/external/video/media/99", mediaId = 99)
+        Store.relocate(Store.get(local.key)!!.ref, back, private = false)
+        assertEquals(back.uri, Store.get(local.key)!!.ref.uri)
+    }
+
+    @Test fun aStalePlayerNeverPutsAnOldFileIdBack() {
+        goToPc()
+        val again = local.asStored(StoredStub.ID2)
+        Store.relocate(stored, again, private = false)
+        Store.savePosition(stored, 4_000, 8_000)
+        assertEquals(again.uri, Store.get(local.key)!!.ref.uri)
+        // Nor a timeline or a playlist open since then, whatever it held.
+        for (old in listOf(stored, local)) {
+            Store.saveEdit(Edit("edit0009", "Old", listOf(EditPart(old, 0, 1_000))))
+            assertEquals(again.uri, Store.edit("edit0009")!!.parts[0].video.uri)
+            assertEquals(again.uri, Store.newPlaylist("Old", listOf(old), private = false).videos[0].uri)
+        }
+        // Brought back: an old stored address is as dead.
+        Store.relocate(again, local, private = false)
+        Store.saveEdit(Edit("edit0009", "Old", listOf(EditPart(again, 0, 1_000))))
+        assertEquals(local.uri, Store.edit("edit0009")!!.parts[0].video.uri)
+    }
+
+    @Test fun aRestoredTimelineWithAnOldFileIdFollows() {
+        seed()
+        goToPc()
+        val old = Store.backupText(withPrivate = false)
+        Store.deleteEdit("edit0001"); Store.playlists().forEach { Store.deletePlaylist(it.id) }
+        val again = local.asStored(StoredStub.ID2)
+        Store.relocate(stored, again, private = false)
+        assertNotNull(Store.restore(old))
+        assertEquals(again.uri, Store.get(local.key)!!.ref.uri)
+        assertEquals(again.uri, Store.edit("edit0001")!!.parts[0].video.uri)
+        assertEquals(again.uri, Store.playlists().single().videos[0].uri)
+    }
+
+    /** A backup with it on the PC, and saved data here from when it was on the phone. */
+    private fun backupOnPcAndOldDataHere(): String {
+        seed()
+        goToPc()
+        val text = Store.backupText(withPrivate = false)
+        Store.resetForTest(); File(app.filesDir, "videos.json").delete(); Store.init(app)
+        Store.addClip(local, 4_000, 5_000, 1, 0, null)
+        Store.saveEdit(Edit("edit0005", "Here", listOf(EditPart(local, 0, 1_000))))
+        return text
+    }
+
+    @Test fun aRestoreTakesTheAddressOnThePcWhenTheFileIsntHere() {
+        val text = backupOnPcAndOldDataHere()
+        Store.syncWithLibrary(listOf(other))
+        assertNotNull(Store.restore(text))
+        assertEquals(stored.uri, Store.get(local.key)!!.ref.uri)
+        assertEquals(2, Store.clips(local.key).size)
+        for (id in listOf("edit0001", "edit0005")) assertEquals(stored.uri, Store.edit(id)!!.parts[0].video.uri)
+    }
+
+    @Test fun aRestoreKeepsAFileThatIsHere() {
+        val text = backupOnPcAndOldDataHere()
+        Store.syncWithLibrary(listOf(other, local))
+        assertNotNull(Store.restore(text))
+        assertEquals(local.uri, Store.get(local.key)!!.ref.uri)
+        assertEquals(local.uri, Store.edit("edit0001")!!.parts[0].video.uri)
+    }
+
+    @Test fun aRestoreBeforeTheLibraryIsReadDecidesOnceItIs() {
+        val text = backupOnPcAndOldDataHere()
+        assertNotNull(Store.restore(text))
+        assertEquals("not known yet", local.uri, Store.get(local.key)!!.ref.uri)
+        reload()
+        // A list that couldn't be read says nothing.
+        Store.syncWithLibrary(emptyList())
+        assertEquals(local.uri, Store.get(local.key)!!.ref.uri)
+        Store.syncWithLibrary(listOf(other))
+        assertEquals(stored.uri, Store.get(local.key)!!.ref.uri)
+        assertEquals(stored.uri, Store.edit("edit0005")!!.parts[0].video.uri)
+    }
+
     /* ---------- the library ---------- */
 
     @Test fun theLibraryShowsItWithItsBadgeAndFilter() {

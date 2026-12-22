@@ -107,6 +107,7 @@ object Store {
         val playlists: List<Playlist>,
         val days: Map<String, Long>,
         val bin: Map<String, VideoRecord>,
+        val storedLater: Map<String, String>,
     )
 
     private fun stage(text: String): StagedDocument = try {
@@ -124,7 +125,7 @@ object Store {
             )
         }
         StagedDocument(Codec.decode(text), Codec.decodePrivate(text), Codec.decodeEdits(text),
-            Codec.decodePlaylists(text), Codec.decodeDays(text), Codec.decodeBin(text))
+            Codec.decodePlaylists(text), Codec.decodeDays(text), Codec.decodeBin(text), Codec.decodeStoredLater(text))
     } catch (failure: PersistenceException) {
         throw failure
     } catch (_: Exception) {
@@ -191,6 +192,7 @@ object Store {
             staged.playlists.forEach { playlists[it.id] = it }
             days.putAll(staged.days)
             bin.putAll(staged.bin)
+            storedLater.putAll(staged.storedLater)
         }
         blockedProblem = null
         lastError = null
@@ -294,7 +296,7 @@ object Store {
             // 💾 A timeline whose video now measures shorter than its parts would stop every save: mend it first.
             healEdits()
             val text = try {
-                Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin)
+                Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin, storedLater)
             } catch (failure: PersistenceException) {
                 lastError = failure.problem
                 return
@@ -340,9 +342,10 @@ object Store {
             // the newest length is taken, and what the player measured of the other one goes.
             val same = sameLength(ref, r.ref)
             if (!same) r.played = 0
-            // 🖥 Kept only on the PC, or not: that changes when the file really moves ([relocate], or
-            // the library finding it here again), never because a screen still holds the old address.
-            val at = if (ref.isStored == r.ref.isStored) ref
+            // 🖥 Kept only on the PC, or not, and as which file there: that changes when the file really
+            // moves ([relocate], or the library finding it here again), never because a screen still
+            // holds an old address.
+            val at = if (!ref.isStored && !r.ref.isStored) ref
                 else ref.copy(uri = r.ref.uri, mediaId = r.ref.mediaId, folder = r.ref.folder, modified = r.ref.modified)
             r.ref = at.copy(
                 durationMs = if (same) maxOf(ref.durationMs, r.ref.durationMs) else if (ref.durationMs > 0) ref.durationMs else r.ref.durationMs,
@@ -366,6 +369,7 @@ object Store {
         lastLibrary = videos
         var any = false
         synchronized(this) {
+            any = settleStored(videos)
             val byKey = videos.associateBy { it.key }
             for (r in records.values) {
                 if (r.ref.isRemote || staysStored(r.ref)) continue
@@ -418,21 +422,55 @@ object Store {
     private fun keptStored(v: VideoRef) = staysStored(records[v.key]?.ref ?: v)
 
     /**
-     * 🖥 Timelines and playlists follow a video their record says is only on the PC: their own copy
-     * of its address can come from a backup made while its file was still on the phone.
+     * 🖥 [v], a timeline's or playlist's own copy, at the address its record has, when either says it
+     * is only on the PC: a copy made on screen (or in a backup) before the file went there, came
+     * back, or was sent again names a file that isn't there any more.
      */
+    private fun atRecord(v: VideoRef): VideoRef {
+        val r = records[v.key]?.ref ?: return v
+        return if (v.size > 0 && r.uri != v.uri && (r.isStored || v.isStored)) v.copy(uri = r.uri, mediaId = r.mediaId) else v
+    }
+
+    private fun atRecords(e: Edit): Edit =
+        if (e.parts.all { atRecord(it.video) == it.video }) e else e.copy(parts = e.parts.map { it.copy(video = atRecord(it.video)) })
+
+    /** 🖥 Every timeline and playlist, as [atRecord]. */
     private fun followStored() {
-        fun at(v: VideoRef): VideoRef {
-            val r = records[v.key]?.ref ?: return v
-            return if (v.size > 0 && v.onPhone && r.isStored) v.copy(uri = r.uri, mediaId = r.mediaId) else v
+        for ((id, e) in edits.entries.toList()) atRecords(e).let { if (it !== e) edits[id] = it }
+        for ((id, p) in playlists.entries.toList()) if (p.videos.any { atRecord(it) != it }) playlists[id] = p.copy(videos = p.videos.map(::atRecord))
+    }
+
+    /**
+     * 🖥 Videos a restored backup has only on the PC while their record here names a phone file nobody
+     * has looked for yet, by key: their address on the PC, taken once the library is read without
+     * them ([settleStored]). Saved, so it's still decided after a restart.
+     */
+    private val storedLater = LinkedHashMap<String, String>()
+
+    /** 🖥 Whether [v]'s file is here: null when the library that would show it hasn't been read. */
+    private fun here(v: VideoRef, library: List<VideoRef>?): Boolean? {
+        if (!v.onPhone) return false
+        if (v.uri.startsWith("file:")) runCatching { File(android.net.Uri.parse(v.uri).path!!).isFile }.getOrDefault(false).let { if (it) return true }
+        if (library == null) return null
+        if (library.any { it.key == v.key }) return true
+        // An empty list may be one that couldn't be read, and the main library never lists private
+        // videos (nor the private area ordinary ones).
+        val private = v.key in privateKeys
+        return if (library.any { (it.key in privateKeys) == private }) false else null
+    }
+
+    /** 🖥 Decides [storedLater] by [library]; true when an address changed. */
+    private fun settleStored(library: List<VideoRef>?): Boolean {
+        var any = false
+        for ((key, uri) in storedLater.entries.toList()) {
+            val r = records[key]
+            if (r == null || r.ref.isStored) { storedLater.remove(key); continue }
+            val here = here(r.ref, library) ?: continue
+            storedLater.remove(key)
+            if (!here) { r.ref = r.ref.copy(uri = uri, mediaId = -1); any = true }
         }
-        if (records.values.none { it.ref.isStored }) return
-        for ((id, e) in edits.entries.toList()) {
-            if (e.parts.any { at(it.video) != it.video }) edits[id] = e.copy(parts = e.parts.map { it.copy(video = at(it.video)) })
-        }
-        for ((id, p) in playlists.entries.toList()) {
-            if (p.videos.any { at(it) != it }) playlists[id] = p.copy(videos = p.videos.map(::at))
-        }
+        if (any) followStored()
+        return any
     }
 
     /** The library as last read: what a restored backup's videos are matched against (by name and size). */
@@ -767,6 +805,7 @@ object Store {
             for (k in gone) {
                 records.remove(k)
                 privateKeys.remove(k)
+                storedLater.remove(k)
             }
             for ((id, e) in edits.entries.toList()) {
                 if (e.parts.none { it.video.key in gone }) continue
@@ -925,7 +964,7 @@ object Store {
             lastEditStamp = stamp
             // Once private, it stays so (its name isn't shown outside the private area).
             val was = playlists[p.id]
-            saved = p.copy(videos = p.videos.distinctBy { it.key }, updated = stamp, private = p.private || (was != null && isPrivatePlaylist(was)))
+            saved = p.copy(videos = p.videos.map(::atRecord).distinctBy { it.key }, updated = stamp, private = p.private || (was != null && isPrivatePlaylist(was)))
             playlists[p.id] = saved
         }
         changed()
@@ -1018,7 +1057,7 @@ object Store {
         synchronized(this) {
             blockedProblem?.let { lastError = it; return SaveEditResult.Rejected(it) }
             // ⏱ A recorded length a fraction short of the real one is no reason to refuse a part.
-            val snapshot = freezeEdit(mendLengths(e))
+            val snapshot = freezeEdit(mendLengths(atRecords(e)))
             editProblem(snapshot)?.let { lastError = it; return SaveEditResult.Rejected(it) }
             // Later than any change before, even within the same millisecond, so "last changed first" holds.
             val stamp = maxOf(System.currentTimeMillis(), lastEditStamp + 1, (edits.values.maxOfOrNull { it.updated } ?: 0) + 1)
@@ -1166,9 +1205,15 @@ object Store {
     /**
      * 🔒 A video moved into the vault (or back out): its record, clips, edits and private mark
      * follow it to [to], under its new key if it got a new name (Android renames one that's taken).
+     *
+     * 🖥 A record of a video kept only on the PC moves only when [from] is that very video there. A
+     * phone copy left over from it (its delete refused, or copied back) moves on its own: see [leftover].
      */
     fun relocate(from: VideoRef, to: VideoRef, private: Boolean) {
         synchronized(this) {
+            val kept = records[from.key]?.takeIf { it.ref.isStored && it.ref.uri != from.uri }
+            if (kept != null) { leftover(kept, from, to, private); return@synchronized }
+            storedLater.remove(from.key); storedLater.remove(to.key)
             // ✏ Remembered, so a check made with the video as it was (a save under way) finds it as it is.
             if (from.key != to.key) movedKeys[from.key] = to.key
             if (from.uri != to.uri) movedUris[from.uri] = to.uri
@@ -1181,7 +1226,10 @@ object Store {
             val sameBytes = from.size > 0 && from.size == to.size
             val heard = if (!sameBytes) 0L else maxOf(measured[lengthKey(from)] ?: 0L, r?.played ?: 0L,
                 old?.takeIf { sameLength(to, it.ref) }?.played ?: 0L)
-            val dest = if (to.durationMs > 0 && heard > to.durationMs) to.copy(durationMs = heard) else to
+            // 🖥 [to] is itself a phone copy of a video kept on the PC: that one's address stays.
+            val there = old?.ref?.takeIf { it.isStored && from.uri != it.uri && from.key != to.key }
+            val at = if (there == null) to else to.copy(uri = there.uri, mediaId = there.mediaId, folder = there.folder, modified = there.modified)
+            val dest = if (at.durationMs > 0 && heard > at.durationMs) at.copy(durationMs = heard) else at
             if (heard > (measured[lengthKey(to)] ?: 0L)) measured[lengthKey(to)] = heard
             when {
                 r != null && old == null -> records[to.key] = r.also { it.ref = dest; it.played = heard }
@@ -1212,6 +1260,42 @@ object Store {
         main.post { relocateListeners.forEach { l -> runCatching { l(from, to) } } }
         changed()
         privacyChanged()
+    }
+
+    /**
+     * 🖥 A phone copy ([from] to [to]) of the video [kept] on the PC was renamed, moved into or out of
+     * the vault, or deleted as an extra copy of [to]. [kept], its timelines and its playlists stay as
+     * they are. Under another name the file is a video of its own, with a copy of what was saved, so
+     * deleting it later takes nothing from the one on the PC.
+     */
+    private fun leftover(kept: VideoRecord, from: VideoRef, to: VideoRef, private: Boolean) {
+        val wasPrivate = from.key in privateKeys
+        if (from.key != to.key) {
+            if (from.uri != to.uri) movedUris[from.uri] = to.uri
+            val dst = touch(to)
+            // Put back in the gallery under another name while the one on the PC stays private: what was
+            // saved stays with that one, and nothing of it is made public.
+            if (private || !wasPrivate) {
+                val mine = dst.clips.toList()
+                val copy = VideoRecord(
+                    kept.ref, kept.pos, kept.last, kept.views, kept.fav, kept.playMs, kept.done, kept.played, kept.speed, kept.tags,
+                    log = kept.log.toMutableList(),
+                    clips = kept.clips.filter { c -> mine.none { it.copy(id = c.id) == c } }
+                        .map { it.copy(id = UUID.randomUUID().toString().substring(0, 8)) }.toMutableList(),
+                    loopClips = kept.loopClips, subs = kept.subs, subsShiftMs = kept.subsShiftMs, look = kept.look, sound = kept.sound,
+                    marks = kept.marks.toMutableList(), vaultFolder = if (private) kept.vaultFolder else "",
+                )
+                absorb(dst, copy)
+                dst.done = maxOf(dst.done, kept.done)
+                dst.removals.addAll(kept.removals.filter { it !in dst.removals })
+            }
+            if (private) privateKeys.add(to.key) else { privateKeys.remove(to.key); dst.vaultFolder = "" }
+            // Hidden: the same video on the PC isn't left showing in the main library.
+            if (private) privateKeys.add(from.key)
+        } else if (private) privateKeys.add(to.key) else {
+            privateKeys.remove(to.key)
+            kept.vaultFolder = ""
+        }
     }
 
     /**
@@ -1373,6 +1457,7 @@ object Store {
             for ((key, r) in recs) {
                 val have = records[key]
                 if (have == null) { records[key] = r; continue }
+                if (r.ref.isStored && !have.ref.isStored) storedLater[key] = r.ref.uri
                 val views = maxOf(have.views, r.views)
                 val play = maxOf(have.playMs, r.playMs)
                 absorb(have, r)
@@ -1390,7 +1475,7 @@ object Store {
         }
         // From another phone or install: the same videos have other addresses here.
         lastLibrary?.let { syncWithLibrary(it) }
-        synchronized(this) { followStored() }
+        synchronized(this) { settleStored(lastLibrary); followStored() }
         changed()
         privacyChanged()
         return BackupCount(recs.size, e, p)
@@ -1431,6 +1516,7 @@ object Store {
         movedUris.clear()
         measured.clear()
         lastLibrary = null
+        storedLater.clear()
         lastEditStamp = 0L
         blockedProblem = null
         lastError = null
@@ -1477,6 +1563,7 @@ object Store {
         fun encode(
             records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(),
             playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap(), bin: Map<String, VideoRecord> = emptyMap(),
+            storedLater: Map<String, String> = emptyMap(),
         ): String {
             // Validate the entire output document before constructing any per-part extension.
             for (edit in edits) editProblem(edit)?.let { throw PersistenceException(it) }
@@ -1527,7 +1614,14 @@ object Store {
             }
             return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
                 .put("edits", ed).put("playlists", pl).put("days", JSONObject().apply { days.forEach { (d, ms) -> put(d, ms) } })
-                .apply { if (bin.isNotEmpty()) put("bin", videosJson(bin)) }.toString()
+                .apply { if (bin.isNotEmpty()) put("bin", videosJson(bin)) }
+                .apply { if (storedLater.isNotEmpty()) put("storedLater", JSONObject(storedLater)) }.toString()
+        }
+
+        /** 🖥 See [Store.storedLater]. What can't be read is left out, never a reason to refuse the document. */
+        internal fun decodeStoredLater(text: String): Map<String, String> {
+            val o = JSONObject(text).optJSONObject("storedLater") ?: return emptyMap()
+            return o.keys().asSequence().associateWith { o.optString(it) }.filterValues { it.startsWith(VideoRef.STORED_SCHEME) }
         }
 
         internal fun clipsJson(clips: List<Clip>, includeEmptyLabels: Boolean = false): JSONArray =
