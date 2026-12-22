@@ -478,6 +478,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private fun handleIntent(i: Intent): Boolean {
         app.videobrowser.player.util.CrashLog.note("player: opened by ${i.action ?: "VB Player"} ${i.data?.scheme ?: ""} ${i.type ?: ""}".trim())
         when {
+            // 🖥 A stored video's address is VB Player's own: no other app has one to open.
+            i.action == Intent.ACTION_VIEW && i.data?.scheme == "vbstore" -> return false
             i.action == Intent.ACTION_VIEW && i.data != null -> {
                 val uri = i.data!!
                 if (isOwnFile(uri)) { refusePrivate(); return true }
@@ -488,6 +490,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             }
             i.action == Intent.ACTION_SEND -> {
                 val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java) ?: return false
+                if (uri.scheme == "vbstore") return false
                 if (isOwnFile(uri)) { refusePrivate(); return true }
                 val ref = MediaRepo.fromUri(this, uri, i.type)
                 if (!allowed(ref)) { refusePrivate(); return true }
@@ -712,7 +715,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     /** 🎯 Auto-framing on or off for [tiles] (experimental: it looks at the picture about once a second). */
     private fun setAutoFrame(tiles: List<VideoTile>, on: Boolean) {
         tiles.forEach { it.autoFrame = on }
-        val remote = on && tiles.any { it.ref?.isRemote == true }
+        val remote = on && tiles.any { it.ref?.onPhone == false }
         Toast.makeText(this, when {
             !on -> "Auto-frame off: pinch to zoom as usual"
             remote -> "🎯 Auto-frame on. PC videos fill the tile, centred: following the action needs a video on the phone"
@@ -728,6 +731,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     internal fun findAction(tile: VideoTile) {
         val ref = tile.ref ?: return
         if (app.videobrowser.player.catalog.Catalog.looks(this, ref.key) != null) { showFound(tile, ref); return }
+        if (ref.isStored) { Toast.makeText(this, "This video is only on your PC. Bring it back to the phone to look through it.", Toast.LENGTH_LONG).show(); return }
         if (ref.durationMs <= 0) { Toast.makeText(this, "Play the video for a moment first, so VB Player knows how long it is", Toast.LENGTH_LONG).show(); return }
         app.videobrowser.player.catalog.CatalogUi.withModel(this) { scanVideo(tile, ref) }
     }
@@ -1192,7 +1196,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (miniControls != null || grid.order.size != 1 || tile.mode != VideoTile.Mode.NORMAL || tile.loop != null) return
         val r = tile.ref ?: return
         // ✂ Picked in the library to be gone through one after another: asked whatever the setting.
-        if (MainBatch.active && MainBatch.private == isPrivate && !r.isRemote && !kidsLock.locked) {
+        if (MainBatch.active && MainBatch.private == isPrivate && r.onPhone && !kidsLock.locked) {
             MainBatch.owner = this
             if (editPanel.visibility == View.VISIBLE) hideEdit()
             onClips(tile)
@@ -1515,16 +1519,16 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (isPrivate && (tile.mode == VideoTile.Mode.NORMAL || tile.mode == VideoTile.Mode.CLIPS) && app.videobrowser.player.ui.VaultShare.canOpen(tile.ref)) {
             app.videobrowser.player.data.TrustedApps.installed(this).forEachIndexed { i, (a, _) -> m.add(MORE_OPEN_IN + i, a.glyph, "Open in ${a.label}") }
         }
-        if ((tile.wallClip?.video ?: tile.ref)?.isRemote == false) m.add(82, "📺", "Play on TV (VB TV)…")
+        if ((tile.wallClip?.video ?: tile.ref)?.onPhone == true) m.add(82, "📺", "Play on TV (VB TV)…")
         m.add(24, "📺", "Show on a TV (cast the screen)…")
         m.add(37, "🧒", "Lock the screen (for kids)")
         m.add(22, "📊", "Playback stats", MoreMenu.onOff(statsOn))
         m.add(16, "ℹ️", "Info")
-        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(39, "✏", "Rename…")
-        if (tile.mode != VideoTile.Mode.WALL && tile.ref?.isRemote == false) m.add(17, "🗑", "Delete from the phone…")
+        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.onPhone == true) m.add(39, "✏", "Rename…")
+        if (tile.mode != VideoTile.Mode.WALL && tile.ref?.onPhone == true) m.add(17, "🗑", "Delete from the phone…")
 
         if (!isPrivate && !many && tile.mode == VideoTile.Mode.NORMAL) m.add(80, "▣", "Mini player and library")
-        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.isRemote == false) m.add(81, "✂", "Split into separate files…")
+        if (tile.mode == VideoTile.Mode.NORMAL && tile.ref?.onPhone == true) m.add(81, "✂", "Split into separate files…")
         m.section("❓ Help")
         m.add(41, "💡", "What the buttons do")
         m.add(12, "❓", "Help and tutorials")
@@ -2308,7 +2312,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     private fun splitVideo(tile: VideoTile) {
-        val ref = tile.ref?.takeIf { !it.isRemote && allowed(it) } ?: return
+        val ref = tile.ref?.takeIf { it.onPhone && allowed(it) } ?: return
         val duration = tile.duration().takeIf { it > 0 } ?: ref.durationMs
         val marks = Store.marks(ref.key).filter { it in 1 until duration }
         val at = if (marks.isEmpty()) listOf(tile.position()) else marks

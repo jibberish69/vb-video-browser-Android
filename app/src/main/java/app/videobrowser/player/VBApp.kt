@@ -23,6 +23,8 @@ class VBApp : Application() {
         runCatching { app.videobrowser.player.data.PrivacyShift.start(this) }
         // 💾 A video hidden after it was backed up as public: the PC's plain list is made again.
         runCatching { app.videobrowser.player.data.PrivacyShift.register(app.videobrowser.player.backup.BackupPrivacyStep) }
+        // 🖥 A hidden video's kept picture (its file being only on the PC) goes.
+        runCatching { app.videobrowser.player.data.StoredRepo.start(this) }
         // ✨ Suggestions and scene cuts of a hidden video go; a renamed one's follow it.
         runCatching { app.videobrowser.player.suggest.SuggestStep.start(this) }
         // 🔑 Private backups on the PC keep the vault key that opens them (ROADMAP-5 §16, decision 2).

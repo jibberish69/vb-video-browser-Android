@@ -684,14 +684,19 @@ class LibraryPanel(
      * only what is still private, so a video deleted from the player (or shown again) leaves it
      * without searching the phone again.
      */
-    private fun visible(): List<VideoRef> =
-        if (privateMode) {
-            if (Privacy.unlocked && !Privacy.decoy) all.filter { Store.isPrivate(it.key) } else emptyList()
-        } else {
+    private fun visible(): List<VideoRef> {
+        if (privateMode && (!Privacy.unlocked || Privacy.decoy)) return emptyList()
+        // 🖥 Videos only on the PC come from their saved records, so one just gone there shows as such
+        // at once. One with a file here (put back by hand, say) shows once, as that file.
+        val here = all.filterNot { Store.wentToPc(it.uri) }
+        val keys = here.mapTo(HashSet()) { it.key }
+        val every = here + app.videobrowser.player.data.StoredRepo.list(Store.Viewer(privateMode, Privacy.decoy && privateMode)).filter { it.key !in keys }
+        return if (privateMode) every.filter { Store.isPrivate(it.key) } else {
             // 🙈 Folders left out (⚙ Settings → Library shows them again).
             val hidden = Prefs.hiddenFolders
-            all.filterNot { Store.isPrivate(it.key) || (it.folder.isNotEmpty() && it.folder in hidden) }
+            every.filterNot { Store.isPrivate(it.key) || (it.folder.isNotEmpty() && it.folder in hidden) }
         }
+    }
 
     private fun known(v: VideoRef): app.videobrowser.player.player.SmartLists.Known {
         val r = Store.get(v.key) ?: return app.videobrowser.player.player.SmartLists.Known()
@@ -717,14 +722,15 @@ class LibraryPanel(
         // 🔒 In the private area: where each came from (downloaded, made here, from the gallery, hidden in place).
         val sources = if (privateMode) {
             val places = app.videobrowser.player.data.VaultStorage.Places(context)
-            visible().groupingBy { places.sourceOf(it) }.eachCount()
+            visible().filterNot { it.isStored }.groupingBy { places.sourceOf(it) }.eachCount()
         } else emptyMap()
+        val stored = visible().count { it.isStored }
         val vaultFolders = if (privateMode) Store.vaultFolders().map { "vaultfolder:$it" to "📂 $it" } else emptyList()
         val wanted = (if (f.any) listOf("filters" to "🔎 ${LibraryMath.summary(f)}   ✕") else emptyList()) + listOf(
             "all" to (if (privateMode) "All private (${visible().size})" else "All videos (${visible().size})"),
         ) + app.videobrowser.player.data.VaultStorage.Source.entries.mapNotNull { s ->
             sources[s]?.let { n -> "source:${s.name}" to "${s.glyph} ${s.label} ($n)" }
-        } + listOf(
+        } + (if (stored > 0) listOf("stored" to "$ONLY_ON_PC ($stored)") else emptyList()) + listOf(
             "fav" to "♥ Favorites",
         ) + (if (!pickMode && !privateMode && Prefs.showPrivateButton) listOf("private" to "🔒 Private") else emptyList()) + listOf(
             "recent" to "🕘 Recently watched",
@@ -782,6 +788,7 @@ class LibraryPanel(
                 .mapNotNull { saved(it) }
             filter == "most" -> records.filter { it.views > 0 }.sortedByDescending { it.views }
                 .mapNotNull { saved(it) }
+            filter == "stored" -> all.filter { it.isStored }
             filter.startsWith("folder:") -> all.filter { it.folder == filter.removePrefix("folder:") }
             filter.startsWith("vaultfolder:") && privateMode -> fromRecords { it.vaultFolder == filter.removePrefix("vaultfolder:") }
             filter.startsWith("smart:") -> { val now = System.currentTimeMillis(); all.filter { app.videobrowser.player.player.SmartLists.keep(filter.removePrefix("smart:"), it, known(it), now) } }
@@ -789,7 +796,7 @@ class LibraryPanel(
             filter.startsWith("source:") -> {
                 val places = app.videobrowser.player.data.VaultStorage.Places(context)
                 val want = filter.removePrefix("source:")
-                visible().filter { places.sourceOf(it).name == want }
+                visible().filter { !it.isStored && places.sourceOf(it).name == want }
             }
             // 📃 In the playlist's own order, as long as it's still this area's (one moved to the private area isn't).
             filter.startsWith("list:") -> currentList()?.videos?.mapNotNull { v -> byKey[v.key] ?: v.takeIf { it.isRemote || it.uri in readable } }.orEmpty()
@@ -989,15 +996,15 @@ class LibraryPanel(
             menu.add(0, MENU_FAV, 1, if (allFav) "♡ Remove from favorites" else "♥ Add to favorites")
             menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Unhide (back to the gallery and library)" else "🔒 Hide (into the vault)")
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
-            if (refs.size == 1 && !refs[0].isRemote) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
-            if (!pickMode && refs.count { !it.isRemote } > 1) menu.add(0, MENU_RENAME_ALL, 3, "✏ Rename all (Name 1, Name 2…)…")
+            if (refs.size == 1 && refs[0].onPhone) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
+            if (!pickMode && refs.count { it.onPhone } > 1) menu.add(0, MENU_RENAME_ALL, 3, "✏ Rename all (Name 1, Name 2…)…")
             if (!pickMode && privateMode && Privacy.unlocked && !Privacy.decoy) menu.add(0, MENU_VAULT_FOLDER, 1, "📂 Move to private folder…")
             if (!pickMode) menu.add(0, MENU_TAGS, 1, "🏷 Tags…")
-            if (!pickMode && privateMode && !Privacy.decoy && refs.any { !it.isRemote }) menu.add(0, MENU_SEND_PC, 3, "🖥 Send to the PC vault…")
+            if (!pickMode && privateMode && !Privacy.decoy && refs.any { it.onPhone }) menu.add(0, MENU_SEND_PC, 3, "🖥 Send to the PC vault…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
-            if (!pickMode && refs.any { !it.isRemote }) menu.add(0, MENU_TV, 0, "📺 Play on TV…")
+            if (!pickMode && refs.any { it.onPhone }) menu.add(0, MENU_TV, 0, "📺 Play on TV…")
             if (!pickMode) menu.add(0, MENU_ADD_LIST, 1, "📃 Add to a playlist…")
-            if (!pickMode && refs.any { !it.isRemote }) {
+            if (!pickMode && refs.any { it.onPhone }) {
                 menu.add(0, MENU_MAIN_BATCH, 2, if (refs.size == 1) "✂ Set where it really starts and ends…" else "✂ Set start and end, one video after another…")
                 menu.add(0, MENU_SERIES, 2, "✂ Same trim for all (a series' intro and credits)…")
             }
@@ -1011,8 +1018,9 @@ class LibraryPanel(
             }
             if (!pickMode && refs.size == 1 && Store.loopableClips(refs[0].key).isNotEmpty()) menu.add(0, MENU_PICK_CLIP, 0, "▤ Play one of its clips…")
             if (!pickMode && refs.size == 1 && Store.marks(refs[0].key).isNotEmpty()) menu.add(0, MENU_REEL, 0, "✨ Highlight reel from its marks…")
-            if (!pickMode && refs.size == 1 && !refs[0].isRemote && !refs[0].uri.startsWith("android.resource")) menu.add(0, MENU_TURN, 3, "🔄 Turn the file for good…")
-            menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
+            if (!pickMode && refs.size == 1 && refs[0].onPhone && !refs[0].uri.startsWith("android.resource")) menu.add(0, MENU_TURN, 3, "🔄 Turn the file for good…")
+            // 🖥 Only on the PC: there's no file on the phone to delete.
+            if (refs.isEmpty() || refs.any { !it.isStored }) menu.add(0, MENU_DELETE, 4, "🗑 Delete from the phone…")
             // 🔐 One private video at a time, in an app VB Player trusts.
             if (privateMode && refs.size == 1 && VaultShare.canOpen(refs[0])) {
                 TrustedApps.installed(context).forEachIndexed { i, (app, _) -> menu.add(0, MENU_OPEN_IN + i, 5 + i, VaultShare.label(app)) }
@@ -1049,7 +1057,7 @@ class LibraryPanel(
             MENU_PRIVATE -> privateSelected(!privateMode)
             MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
             MENU_RENAME -> refs.singleOrNull()?.let { listener.onRename(it) }
-            MENU_RENAME_ALL -> { val local = refs.filter { !it.isRemote }; selected.clear(); selectedRefs.clear(); paintSelection(); listener.onRenameAll(local) }
+            MENU_RENAME_ALL -> { val local = refs.filter { it.onPhone }; selected.clear(); selectedRefs.clear(); paintSelection(); listener.onRenameAll(local) }
             MENU_TAGS -> askTags(refs)
             MENU_CATALOG -> (context as? android.app.Activity)?.let { a ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
@@ -1057,10 +1065,10 @@ class LibraryPanel(
             }
             MENU_VAULT_FOLDER -> chooseVaultFolder(refs)
             MENU_TV -> (context as? android.app.Activity)?.let { a ->
-                TvRemoteActivity.playOnTv(a, refs.map { app.videobrowser.player.remote.RemoteItem.of(it) }, privateMode)
+                TvRemoteActivity.playOnTv(a, refs.filterNot { it.isStored }.map { app.videobrowser.player.remote.RemoteItem.of(it) }, privateMode)
             }
             MENU_SEND_PC -> { selected.clear(); selectedRefs.clear(); paintSelection(); listener.onSendToPc(refs) }
-            MENU_DELETE -> if (refs.isNotEmpty()) listener.onDelete(refs)
+            MENU_DELETE -> refs.filterNot { it.isStored }.takeIf { it.isNotEmpty() }?.let { listener.onDelete(it) }
             MENU_PICK_CLIP -> refs.singleOrNull()?.let { r ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 listener.onClipsOf(r)
@@ -1079,11 +1087,11 @@ class LibraryPanel(
             }
             MENU_ADD_LIST -> if (refs.isNotEmpty()) addToList(refs)
             MENU_MAIN_BATCH -> {
-                val local = refs.filter { !it.isRemote }
+                val local = refs.filter { it.onPhone }
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 app.videobrowser.player.player.MainBatch.start(local, privateMode)?.let { listener.onPlayWhole(it) }
             }
-            MENU_SERIES -> { val local = refs.filter { !it.isRemote }; selected.clear(); selectedRefs.clear(); paintSelection(); askSeriesTrim(local) }
+            MENU_SERIES -> { val local = refs.filter { it.onPhone }; selected.clear(); selectedRefs.clear(); paintSelection(); askSeriesTrim(local) }
             MENU_PLAY_NEXT, MENU_QUEUE -> if (refs.isNotEmpty()) {
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 app.videobrowser.player.player.PlayQueue.add(refs, privateMode, next = id == MENU_PLAY_NEXT)
@@ -1233,7 +1241,15 @@ class LibraryPanel(
     private fun privateSelected(private: Boolean) {
         // Hiding needs a PIN first, or the videos would have nowhere to be seen again.
         if (private && !Privacy.hasPin()) { PinDialogs.setPin(context) { privateSelected(true) }; return }
-        val refs = pickedRefs()
+        val picked = pickedRefs()
+        // 🖥 Hiding and unhiding move (and seal again) the file: it has to be on the phone.
+        val refs = picked.filterNot { it.isStored }
+        if (refs.size < picked.size) android.widget.Toast.makeText(
+            context,
+            (if (picked.size - refs.size == 1) "One video is" else "${picked.size - refs.size} videos are") +
+                " only on your PC. Bring ${if (picked.size - refs.size == 1) "it" else "them"} back to the phone, then ${if (private) "hide" else "unhide"} ${if (picked.size - refs.size == 1) "it" else "them"}.",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
         if (refs.isEmpty()) return
         // 🔒 Videos in the phone's gallery: the screen offers to move them into the vault, out of the gallery.
         if (private && refs.any { Vault.canMoveIn(it) } && listener.onHide(refs)) return
@@ -1381,9 +1397,10 @@ class LibraryPanel(
             tile.quick.setOnClickListener { quickAction(ref, "menu", tile.quick) }
             tile.onNameSwipe = if (pickMode) null else { right -> quickAction(ref, Prefs.swipeAction(right), tile.quick) }
             tile.info.text = listOf(
+                if (ref.isStored) ONLY_ON_PC else "",
                 Format.res(ref.width, ref.height),
                 Format.size(ref.size),
-                if (ref.isRemote) "from the PC" else Format.date(ref.modified),
+                if (ref.isStored) "" else if (ref.isRemote) "from the PC" else Format.date(ref.modified),
             ).filter { it.isNotEmpty() }.joinToString(" · ")
             tile.duration.text = if (ref.durationMs > 0) Format.dur(ref.durationMs) else ""
             tile.duration.visibility = if (ref.durationMs > 0) VISIBLE else GONE
@@ -1525,7 +1542,7 @@ class LibraryPanel(
                     downX = e.x; downY = e.y; scrubbing = false; nameSwipe = false
                     onPicture = e.x >= frame.left && e.x <= frame.right && e.y >= frame.top && e.y <= frame.bottom
                 }
-                android.view.MotionEvent.ACTION_MOVE -> if (!scrubbing && onPicture && ref != null && ref.durationMs > 0 && !ref.isRemote) {
+                android.view.MotionEvent.ACTION_MOVE -> if (!scrubbing && onPicture && ref != null && ref.durationMs > 0 && ref.onPhone) {
                     val dx = e.x - downX; val dy = e.y - downY
                     if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f) {
                         scrubbing = true
@@ -1583,6 +1600,8 @@ class LibraryPanel(
     }
 
     companion object {
+        /** 🖥 A video whose file is only on the store PC. */
+        const val ONLY_ON_PC = "🖥 Only on PC"
         const val MENU_FAV = 1
         const val MENU_PRIVATE = 2
         const val MENU_INFO = 3
@@ -1646,7 +1665,7 @@ object LibraryMath {
 
     /** 🆕 A video added lately and never started: on the phone (not the PC), not opened, no place left at, not finished. */
     fun isNew(ref: VideoRef, rec: VideoRecord?, now: Long = System.currentTimeMillis()): Boolean =
-        !ref.isRemote && ref.modified > 0 && ref.modified <= now + 60_000 && now - ref.modified < NEW_DAYS * 86_400_000L &&
+        ref.onPhone && ref.modified > 0 && ref.modified <= now + 60_000 && now - ref.modified < NEW_DAYS * 86_400_000L &&
             (rec == null || (rec.views == 0 && rec.pos <= 0 && rec.done == 0L && rec.last == 0L))
 
     /** A section's heading, over [count] videos. */

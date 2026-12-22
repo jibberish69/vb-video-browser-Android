@@ -252,7 +252,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         override fun run() {
             if (!autoFrame || released) return
             val r = ref
-            if (r != null && !r.isRemote && player.isPlaying) framer?.look(r.uri, videoTime())
+            if (r != null && r.onPhone && player.isPlaying) framer?.look(r.uri, videoTime())
             postDelayed(this, LOOK_MS)
         }
     }
@@ -398,6 +398,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
         BufferBudget.join()
         player = ExoPlayer.Builder(context, renderers)
             .setLoadControl(BufferBudget.loadControl())
+            // 🖥 A video kept only on the PC is read from there; everything else as before.
+            .setMediaSourceFactory(app.videobrowser.player.data.MediaOpener.mediaSourceFactory(context))
             .setHandleAudioBecomingNoisy(true)
             .build()
         player.setVideoTextureView(texture)
@@ -2743,6 +2745,8 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     private fun explain(e: PlaybackException): String {
         val name = ref?.name ?: "this video"
         val ext = name.substringAfterLast('.', "").uppercase()
+        // 🖥 Only on the PC, and it can't be asked now.
+        if (app.videobrowser.player.data.MediaOpener.unavailable(e)) return app.videobrowser.player.data.MediaOpener.UNAVAILABLE
         return when (e.errorCode) {
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
             PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ->

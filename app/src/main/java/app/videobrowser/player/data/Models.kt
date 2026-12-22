@@ -4,7 +4,10 @@ import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
 import java.util.Locale
 
-/** One video: a file on the phone (content://) or a link from Video Browser on the PC (http://). */
+/**
+ * One video: a file on the phone (content:// or file://), a link from Video Browser on the PC
+ * (http://), or a video whose file is kept only on the PC ([isStored], docs/ROADMAP-5.md §13.5).
+ */
 @Parcelize
 data class VideoRef(
     val uri: String,
@@ -21,7 +24,31 @@ data class VideoRef(
     val key: String get() = keyOf(name, size)
     val isRemote: Boolean get() = uri.startsWith("http://") || uri.startsWith("https://")
 
+    /** 🖥 Its file is only on the store PC: it has a name, a size and everything saved for it, but no file here. */
+    val isStored: Boolean get() = uri.startsWith(STORED_SCHEME)
+
+    /** The stored file's id (hex), or null: not a stored video, or an address that names no file. */
+    val storedId: String? get() = if (isStored) uri.substring(STORED_SCHEME.length).takeIf(::isStoredId) else null
+
+    /** A file on this phone: what can be scanned, cut, renamed, sent or deleted here. */
+    val onPhone: Boolean get() = !isRemote && !isStored
+
+    /**
+     * This video as it is once its file is only on the PC, as [fileId] there: the same name and size
+     * (so the same [key]), length and picture size; only its address changes.
+     */
+    fun asStored(fileId: String): VideoRef {
+        require(isStoredId(fileId)) { "not a file id" }
+        return copy(uri = STORED_SCHEME + fileId, mediaId = -1)
+    }
+
     companion object {
+        /** `vbstore:<fileId hex>`: the address of a video kept only on the PC. */
+        const val STORED_SCHEME = "vbstore:"
+
+        /** Lower-case hex only: it also names files, so nothing else may ever pass. */
+        fun isStoredId(id: String) = id.length in 16..64 && id.all { it in '0'..'9' || it in 'a'..'f' }
+
         fun keyOf(name: String, size: Long) = name.lowercase(Locale.ROOT) + "|" + size
     }
 }

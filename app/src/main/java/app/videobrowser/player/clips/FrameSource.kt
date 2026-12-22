@@ -3,7 +3,6 @@ package app.videobrowser.player.clips
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Build
 import app.videobrowser.player.player.SceneMath
 
@@ -26,8 +25,9 @@ interface FrameSource : AutoCloseable {
 
         init {
             try {
-                val p = Uri.parse(uri)
-                if (p.scheme == "file") r.setDataSource(p.path) else r.setDataSource(c, p)
+                // 🖥 Hundreds of pictures: never from the PC ([VideoRef.isStored]).
+                if (uri.startsWith(app.videobrowser.player.data.VideoRef.STORED_SCHEME)) throw app.videobrowser.player.data.StoredUnavailable()
+                app.videobrowser.player.data.MediaOpener.setSource(r, c, uri)
             } catch (e: Exception) {
                 close()
                 throw e

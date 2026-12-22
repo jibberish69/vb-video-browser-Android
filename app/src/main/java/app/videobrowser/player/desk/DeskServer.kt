@@ -191,7 +191,7 @@ class DeskServer(
     private val thumbs = Semaphore(DeskMath.MAX_THUMBS)
 
     /** A PC's last library answer and the public view it was made from: its media ids are looked up in it. */
-    private class Encoded(val from: DeskSnapshot.Public, val snap: DeskSnapshot.Snapshot)
+    private class Encoded(val from: DeskSnapshot.Public, val storePc: Boolean, val snap: DeskSnapshot.Snapshot)
     private val snapshots = ConcurrentHashMap<String, Encoded>()
     /** The public view, kept until saved data or the media library changes (or [CACHE_MS] passes); one build at a time. */
     private val buildLock = Any()
@@ -203,7 +203,7 @@ class DeskServer(
     private val onForget: (String) -> Unit = { fp -> scopes.end(fp, EndReason.UNPAIRED); dropDevice(fp); forgetGone() }
 
     /** A device's private answer, for the scope epoch it was made in (by fingerprint). Memory only. */
-    private class PrivEncoded(val epoch: Long, val changes: Int, val at: Long, val snap: DeskSnapshot.Snapshot)
+    private class PrivEncoded(val epoch: Long, val changes: Int, val at: Long, val storePc: Boolean, val snap: DeskSnapshot.Snapshot)
     private val privateSnaps = ConcurrentHashMap<String, PrivEncoded>()
     private val privateThumbs = DeskThumbs()
     /** A scope ended: what it had goes, its streams are cut, and its `/changes` answers. */
@@ -659,11 +659,15 @@ class DeskServer(
     /** This PC's answer from the public view now (its media ids follow). Null when it can't be had: the last one stays. */
     private fun build(device: DeskPairing.Device): DeskSnapshot.Snapshot? {
         val pub = publicView() ?: return null
-        snapshots[device.id]?.takeIf { it.from === pub }?.let { return it.snap }
-        val snap = DeskSnapshot.encode(pub, device.midKey, clock())
-        snapshots[device.id] = Encoded(pub, snap)
+        val store = isStorePc(device)
+        snapshots[device.id]?.takeIf { it.from === pub && it.storePc == store }?.let { return it.snap }
+        val snap = DeskSnapshot.encode(pub, device.midKey, clock(), store)
+        snapshots[device.id] = Encoded(pub, store, snap)
         return snap
     }
+
+    /** 🖥 Is [device] the PC that keeps the phone's stored videos? Only it is told which of its files is which. */
+    private fun isStorePc(device: DeskPairing.Device): Boolean = runCatching { storePc() }.getOrNull() == device.id
 
     private fun library(req: HttpCore.Request, out: OutputStream, device: DeskPairing.Device): Boolean {
         val q = query(req.query) ?: return error(out, 400, "bad_request")
@@ -700,11 +704,12 @@ class DeskServer(
     private fun privateBuild(device: DeskPairing.Device, sc: Scope): DeskSnapshot.Snapshot? {
         val ch = changes.get()
         val now = clock()
-        privateSnaps[device.fp]?.takeIf { it.epoch == sc.epoch && it.changes == ch && now - it.at in 0 until CACHE_MS }?.let { return it.snap }
+        val store = isStorePc(device)
+        privateSnaps[device.fp]?.takeIf { it.epoch == sc.epoch && it.changes == ch && it.storePc == store && now - it.at in 0 until CACHE_MS }?.let { return it.snap }
         val viewer = Store.Viewer(private = true, decoy = sc.state == ScopeState.DECOY)
         val priv = runCatching { library.privateSnapshot(viewer) }.getOrNull() ?: return null
-        val snap = DeskSnapshot.encodePrivate(priv, device.midKey, clock())
-        privateSnaps[device.fp] = PrivEncoded(sc.epoch, ch, now, snap)
+        val snap = DeskSnapshot.encodePrivate(priv, device.midKey, clock(), store)
+        privateSnaps[device.fp] = PrivEncoded(sc.epoch, ch, now, store, snap)
         // Ended while it was being made: not kept.
         if (scopes.scope(device.fp, device.id)?.epoch != sc.epoch) privateSnaps.remove(device.fp)
         return snap

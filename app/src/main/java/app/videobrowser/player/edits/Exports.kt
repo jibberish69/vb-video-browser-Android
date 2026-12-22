@@ -281,8 +281,15 @@ object Exports {
             job.render?.edit?.layers?.music?.takeIf { it.isNotBlank() }?.let { VideoFiles.isPrivateFile(context, it) } == true
         if (privateInput) job.private = true
         return if (privateInput && (!Privacy.unlocked || Privacy.decoy))
-            "Unlock the private area and queue this export again." else null
+            "Unlock the private area and queue this export again." else onlyOnPc(parts)
     }
+
+    /**
+     * 🖥 Why nothing can be saved from [parts]: one of their videos is kept only on the PC
+     * (never named: a notification can say this). Null when none is.
+     */
+    fun onlyOnPc(parts: List<EditPart>): String? =
+        if (parts.any { it.video.isStored }) "This uses a video that is only on your PC. Bring it back to the phone, then save." else null
 
     /** Saves [e] as a video file (or a GIF), after any already waiting, in the background with a notification. */
     fun start(context: Context, e: Edit, options: ExportPlan.Options = ExportPlan.Options()): Boolean {

@@ -138,7 +138,11 @@ class VideoActions(
      */
     fun confirmDelete(refs: List<VideoRef>, copiesOf: VideoRef? = null) {
         val links = refs.filter { it.isRemote }
-        val local = refs - links.toSet()
+        val local = refs.filter { it.onPhone }
+        if (local.isEmpty() && refs.any { it.isStored }) {
+            Toast.makeText(activity, "There's no file on the phone to delete: ${if (refs.size == 1) "it is" else "they are"} only on your PC", Toast.LENGTH_LONG).show()
+            return
+        }
         if (local.isEmpty()) {
             Toast.makeText(activity, "Videos on the PC can only be deleted in Video Browser", Toast.LENGTH_LONG).show()
             return
@@ -365,6 +369,7 @@ class VideoActions(
     fun rename(ref: VideoRef) {
         val u = Uri.parse(ref.uri)
         val why = when {
+            ref.isStored -> "This video is only on your PC. Bring it back to the phone, then rename it."
             ref.isRemote -> "Videos on the PC are renamed in Video Browser on the PC."
             u.scheme == "file" && !app.videobrowser.player.edits.VideoFiles.isPrivateFile(activity, ref.uri) && Store.isPrivate(ref.key) ->
                 "Another app hid this one, so rename it in that app (VB Player would lose track of it for that app)."
@@ -380,7 +385,7 @@ class VideoActions(
 
     /** ✏ One name for several videos, numbered in the order given: "Name 1", "Name 2"… */
     fun renameAll(refs: List<VideoRef>) {
-        val local = refs.filter { !it.isRemote && !it.uri.startsWith("android.resource") }
+        val local = refs.filter { it.onPhone && !it.uri.startsWith("android.resource") }
         if (local.isEmpty()) return
         Rename.ask(activity, "✏ Rename ${local.size} videos", "", "Name (each gets a number after it)") { typed ->
             val names = app.videobrowser.player.player.RenameMath.numbered(typed, local.size)
@@ -756,7 +761,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                     .setTitle("ℹ️ ${ref.name}")
                     .setView(ScrollView(activity).apply { addView(tv) })
                     .setPositiveButton("OK", null)
-                    .apply { if (canRename && !ref.isRemote) setNeutralButton("✏ Rename") { _, _ -> rename(ref) } }
+                    .apply { if (canRename && ref.onPhone) setNeutralButton("✏ Rename") { _, _ -> rename(ref) } }
                     .show()
             }
         }
@@ -773,7 +778,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         if (ref.size > 0) rows += "Size" to "${Format.size(ref.size)} (${String.format(Locale.US, "%,d", ref.size)} bytes)"
         // Tracks: codecs, picture, frame rate.
         var dur = ref.durationMs
-        if (!ref.isRemote) runCatching {
+        if (ref.onPhone) runCatching {
             val ex = MediaExtractor()
             try {
                 ex.setDataSource(context, uri, null)
@@ -819,6 +824,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
     private fun where(ref: VideoRef, context: android.content.Context): String {
         val uri = Uri.parse(ref.uri)
         return when {
+            ref.isStored -> "Only on your PC (VB Desk)"
             ref.isRemote -> "Video Browser on the PC (${uri.host})"
             uri.scheme == "file" -> uri.path ?: ref.uri
             ref.uri.startsWith("content://media/") -> runCatching {

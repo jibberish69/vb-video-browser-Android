@@ -119,7 +119,7 @@ object Inbox {
         val list = all(c, now)
         if (list.isEmpty()) return emptyList()
         val keys = list.mapTo(HashSet()) { it.key }
-        val byKey = library.filter { it.key in keys && !it.isRemote && !leftOut(it) }.associateBy { it.key }
+        val byKey = library.filter { it.key in keys && it.onPhone && !leftOut(it) }.associateBy { it.key }
         val private = Store.privateIndex()
         return list.mapNotNull { s ->
             val v = byKey[s.key] ?: return@mapNotNull null

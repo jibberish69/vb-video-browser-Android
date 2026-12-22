@@ -221,6 +221,8 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
 
     /** Starts [job] and [more] after any storage or notification permission prompt. */
     private fun queue(job: PendingJob, more: List<PendingJob> = emptyList()) {
+        // 🖥 A file is made from files on the phone.
+        Exports.onlyOnPc((listOf(job) + more).flatMap { it.parts })?.let { Toast.makeText(activity, it, Toast.LENGTH_LONG).show(); return }
         pendingJob = job
         restoredJob = true
         after = more
@@ -253,6 +255,12 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
     private fun ask(e: Edit, unsaved: Boolean, batchIds: List<String>, batchPrivate: Boolean): AlertDialog {
         val private = Store.isPrivateEdit(e)
         val batch = batchIds.isNotEmpty()
+        // 🖥 A part's video is only on the PC: it plays, but nothing can be saved from it.
+        val sources = if (batch) EditLibrary.accessible(batchIds, batchPrivate).flatMap { it.parts } else e.parts
+        Exports.onlyOnPc(sources)?.let { why ->
+            return app.videobrowser.player.ui.PrivacyDialogs.protect(AlertDialog.Builder(activity)
+                .setTitle("🖥 Only on your PC").setMessage(why).setPositiveButton("Close", null).create(), activity).also { it.show() }
+        }
         val videoMs = if (batch) EditLibrary.accessible(batchIds, batchPrivate).sumOf(EditLibrary::duration) else EditLibrary.duration(e)
         // GifMaker currently plays parts consecutively; it does not render overlapping blends.
         val gifMs = EditPlan.totalMs(e.parts)
