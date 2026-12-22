@@ -1,7 +1,6 @@
 package app.videobrowser.player.clips
 
 import app.videobrowser.player.player.ClipNames
-import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.NudgeMath
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.data.Prefs
@@ -96,10 +95,28 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val list = LinearLayout(context)
     /** ✂ Marking a new clip, and ▤ the saved clips (tabs). */
     private val markBox = LinearLayout(context)
-    private val mainBox = LinearLayout(context)
-    /** ✂ Going through several videos: which one this is. */
-    private val mainCount = context.text("", 12f, R.color.muted)
-    private lateinit var mainTrim: View
+    /** ✂ The card that asks where the video really starts and ends ([MainPart]). */
+    private val main = MainPartCard(context, activity, object : MainPartCard.Host {
+        override val tile get() = this@ClipPanel.tile
+        override var a: Long
+            get() = this@ClipPanel.a
+            set(v) { this@ClipPanel.a = v }
+        override var b: Long
+            get() = this@ClipPanel.b
+            set(v) { this@ClipPanel.b = v }
+        override fun aimAtA() { target = 'A' }
+        override fun ready() = this@ClipPanel.ready()
+        override fun lengthOf(t: VideoTile) = this@ClipPanel.lengthOf(t)
+        override fun paint() = this@ClipPanel.paint()
+        override fun showMarks() = showTab(false)
+        override fun zoomTo(r: LongRange?) = trim.zoomTo(r)
+        override fun previewCut() = this@ClipPanel.previewCut()
+        override fun stopPreview() = this@ClipPanel.stopPreview()
+        override fun findScenes() = this@ClipPanel.findScenes()
+        override fun recutScenes(t: VideoTile, ref: app.videobrowser.player.data.VideoRef) {
+            if (scenes.isNotEmpty()) SceneFinder.known(ref.uri, t.duration())?.let { showScenes(it, t.duration()) }
+        }
+    })
     private lateinit var slowButton: com.google.android.material.button.MaterialButton
     private var slow = 1f
     /** ✂ Stretches marked to remove from this video, until ✂ Apply: kept with the video, so they're there next time. */
@@ -133,28 +150,6 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     }
     private val removeBox = LinearLayout(context)
     private val removeLabel = context.text("", 13f, R.color.text, bold = true)
-    /** ✨ Scenes are being found to place A and B by. */
-    private var suggesting = false
-
-    /** ✨ A after the intro and B before the credits, from the scene changes (found first if need be). */
-    private fun suggestMainPart() {
-        val t = tile ?: return
-        val ref = t.ref ?: return
-        val d = t.duration().takeIf { it > 1_000 } ?: ref.durationMs
-        val cuts = SceneFinder.known(ref.uri, d)
-        if (cuts != null) { applySuggestion(cuts, d); return }
-        suggesting = true
-        findScenes()
-    }
-
-    private fun applySuggestion(cuts: List<Long>, d: Long) {
-        suggesting = false
-        val (sa, sb) = app.videobrowser.player.player.MainPartMath.suggest(cuts, d)
-        a = sa; b = sb; target = 'A'
-        Toast.makeText(context, if (sa == 0L && sb == d) "No clear intro or credits found: drag A and B yourself" else "✨ ${Format.dur(sa)}–${Format.dur(sb)}: check both ends, then ✓ Keep", Toast.LENGTH_LONG).show()
-        tile?.player?.seekTo(sa)
-        paint()
-    }
     private lateinit var categoryButton: TextView
     /** 🗂 Tags given to each clip saved from here on (until changed). */
     internal var nextTags: Set<String> = emptySet()
@@ -242,8 +237,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
     private val buildBox = LinearLayout(context)
     private var building = false
     /** ✂ Asking for the video's main part (A and B start at its very start and end). */
-    internal var askingMain = false
-        private set
+    internal val askingMain: Boolean get() = main.asking
     private lateinit var compactRow: LinearLayout
     private lateinit var tabs: LinearLayout
     private lateinit var compactA: TextView
@@ -337,34 +331,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
 
         markBox.orientation = VERTICAL
         // ✂ Where the video really starts and ends: only when asked for (⋮, or videos picked in the library).
-        mainBox.apply {
-            orientation = VERTICAL
-            visibility = GONE
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            setBackgroundColor(context.color(R.color.surface))
-            addView(LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(context.text("✂ Where does it really start and end?", 15f, R.color.text, bold = true), lp(0, WRAP, 1f))
-                addView(context.iconButton(R.drawable.ic_help, "What Trim and Clip only do") { mainPartHelp() }.named("clip:mainHelp"))
-            }, lp(MATCH, WRAP))
-            // One line here; what ✂ Trim and ✓ Clip only do is behind ?.
-            addView(context.text("Drag A past the intro and B to before the credits.", 13f, R.color.muted))
-            mainTrim = context.pill("✂ Trim the video", primary = true) { trimMainPart() }.named("clip:mainTrim")
-            addView(LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                addView(mainTrim, lp(0, WRAP, 1f).apply { marginEnd = dp(8) })
-                addView(context.pill("✓ Clip only") { keepMainPart() }.named("clip:mainKeep"), lp(0, WRAP, 1f))
-            }, lp(MATCH, WRAP).apply { topMargin = dp(6) })
-            addView(LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                addView(context.pill("▶ Preview") { previewCut() }.apply { contentDescription = "Play the first and last seconds of what stays" }.named("clip:mainPreview"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
-                addView(context.pill("✨ Suggest") { suggestMainPart() }.named("clip:mainSuggest"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
-                addView(context.pill("Skip") { skipMainPart() }.named("clip:mainSkip"), lp(WRAP, WRAP))
-            }, lp(MATCH, WRAP).apply { topMargin = dp(2) })
-            addView(mainCount, lp(MATCH, WRAP))
-            named("clip:main")
-        }
+        main.build()
         // ✂ The clipping tools first, all in view without scrolling: A and B, the button that saves
         // A–B, and the strip of pictures. The rest is below them.
         aLabel = mark('A')
@@ -391,7 +358,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         markBox.addView(trim, lp(MATCH, WRAP).apply { topMargin = dp(4) })
         // ✂ Where the video really starts and ends (when asked for): under the strip it asks to drag, so
         // A, B and the strip stay in view above it.
-        markBox.addView(mainBox, lp(MATCH, WRAP).apply { topMargin = dp(4); bottomMargin = dp(2) })
+        markBox.addView(main.box, lp(MATCH, WRAP).apply { topMargin = dp(4); bottomMargin = dp(2) })
         // 🏷 Right after a save, its quick categories: here, under the strip (see placeJustSaved).
         markBox.addView(justSavedBox, lp(MATCH, WRAP).apply { topMargin = dp(2) })
         loopButton = context.pill("🔁 Loop A–B") { preview() }.named("clip:loop")
@@ -549,7 +516,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         if (justSavedBox.parent === want) return
         (justSavedBox.parent as? android.view.ViewGroup)?.removeView(justSavedBox)
         if (compact) addView(justSavedBox, indexOfChild(compactRow) + 1, lp(MATCH, WRAP).apply { bottomMargin = dp(2) })
-        else markBox.addView(justSavedBox, markBox.indexOfChild(mainBox) + 1, lp(MATCH, WRAP).apply { topMargin = dp(2) })
+        else markBox.addView(justSavedBox, markBox.indexOfChild(main.box) + 1, lp(MATCH, WRAP).apply { topMargin = dp(2) })
     }
 
     /** A bottom tab: one line, a little smaller than the tools' buttons. */
@@ -834,7 +801,7 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         // 🐢 Slow motion was for marking: the video plays on at its usual speed.
         if (slow != 1f) { tile?.let { t -> t.setSpeed(t.ref?.let { Store.speed(it.key) } ?: Prefs.defaultSpeed) }; slow = 1f; if (::slowButton.isInitialized) slowButton.text = "🐢 1×" }
         // Closed without an answer: asked again next time this video opens.
-        if (askingMain) endMainPart()
+        if (main.asking) main.close()
         tile = null
         removeCallbacks(tick)
         trim.release()
@@ -1177,79 +1144,8 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         tile?.setSpeed(slow)
     }
 
-    /**
-     * ✂ A at the very start, B at the very end, and the question above them. Only when asked for
-     * (⋮ in the clip tools, or videos picked in the library to go through): never by itself.
-     * [keepMarks]: A–B already marked stays as the starting point.
-     */
-    fun askMainPart(keepMarks: Boolean = false) {
-        val t = tile ?: return
-        // The player's length (the library's while the player doesn't know it yet).
-        val d = t.duration().takeIf { it > 1_000 } ?: t.ref?.durationMs?.takeIf { it > 0 } ?: run {
-            Toast.makeText(context, "Wait until the video has loaded", Toast.LENGTH_SHORT).show()
-            return
-        }
-        showTab(false)
-        // ↩ What was marked before: Skip puts it back.
-        if (!askingMain) beforeMain = a to b
-        val marked = keepMarks && a >= 0 && b - a >= 200
-        if (!marked) { a = 0; b = d }
-        target = 'A'
-        askingMain = true
-        mainCount.text = if (MainBatch.active) "Video ${MainBatch.total - MainBatch.left} of ${MainBatch.total}" else ""
-        mainCount.visibility = if (MainBatch.active) VISIBLE else GONE
-        mainBox.visibility = VISIBLE
-        // A video on the PC can only be clipped, not changed.
-        mainTrim.visibility = if (t.ref?.onPhone == false) GONE else VISIBLE
-        // ✨ Its scenes are known already: A and B start at the likely intro's end and credits' start.
-        if (!marked) t.ref?.let { r -> SceneFinder.known(r.uri, d) }?.let { cuts ->
-            val (sa, sb) = app.videobrowser.player.player.MainPartMath.suggest(cuts, d)
-            a = sa; b = sb
-        }
-        trim.zoomTo(null)
-        paint()
-    }
-
-    /** A and B as they were before the start-and-end card opened (Skip puts them back). */
-    private var beforeMain: Pair<Long, Long> = -1L to -1L
-
-    /** ? What ✂ Trim and ✓ Clip only do. */
-    private fun mainPartHelp() {
-        app.videobrowser.player.ui.PrivacyDialogs.protect(AlertDialog.Builder(context)
-            .setTitle("✂ Where does it really start and end?")
-            .setMessage("Drag A past the intro and B to before the credits.\n\n✂ Trim the video really cuts the video file down to that and replaces the original.\n\n✓ Clip only keeps the file as it is and saves the clip “${ClipNames.MAIN}”.\n\nSkip goes back to the clip tools, with A and B as they were.")
-            .setPositiveButton("OK", null).show(), context)
-    }
-
-    private fun endMainPart() {
-        askingMain = false
-        mainBox.visibility = GONE
-    }
-
-    /**
-     * ✂ The video file itself is cut down to A–B and takes the original's place (which waits in 🗑
-     * Recently deleted where Android has one). Asked about once; always for a video that would be gone for good.
-     */
-    private fun trimMainPart() {
-        val t = tile ?: return
-        val ref = t.ref ?: return
-        if (!ready()) return
-        if (app.videobrowser.player.player.KeptMath.whole(a, b, lengthOf(t))) {
-            Toast.makeText(context, "A and B are the whole video: nothing to trim. Drag them in first, or Skip.", Toast.LENGTH_LONG).show()
-            return
-        }
-        val recoverable = app.videobrowser.player.data.Trash.supported() && ref.uri.startsWith("content://media/") && !Store.isPrivate(ref.key)
-        if (Prefs.trimExplained && recoverable) { keepMainPart(file = true); return }
-        AlertDialog.Builder(context)
-            .setTitle("✂ Trim the video to ${Format.dur(a)}–${Format.dur(b)}?")
-            .setMessage("A new file of just that part is made (copied as it is: quick, and exactly as good), and it takes the original's place. Clips and marks inside it go with it. " +
-                if (recoverable) "The full video waits 30 days in 🗑 Recently deleted (⋮ in the library) in case you want it back. You won't be asked again."
-                else "The full video is then deleted for good: it can't be brought back.")
-            .setPositiveButton("✂ Trim") { _, _ -> if (recoverable) Prefs.trimExplained = true; keepMainPart(file = true) }
-            .setNeutralButton("✓ Clip only") { _, _ -> keepMainPart() }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
+    /** ✂ Asks where the video really starts and ends ([MainPartCard.ask]). */
+    fun askMainPart(keepMarks: Boolean = false) = main.ask(keepMarks)
 
     /** Preview follows playback position, so buffering and speed do not shorten either end. */
     private var previewStage = 0 // 0: off, 1: opening seconds, 2: closing seconds, 3: whole selection once
@@ -1396,39 +1292,6 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         b2.show()
     }
 
-    /** ✓ Kept as the "Main part" clip; the strip closes up on it, for the scenes and clips inside it. [file]: and the file is really cut down to it. */
-    private fun keepMainPart(file: Boolean = false) {
-        val t = tile ?: return
-        val ref = t.ref ?: return
-        if (!ready()) return
-        if (file) activity.trimAndReplace(ref, a, b)
-        // One Main part per video: a new one takes the old one's place.
-        Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
-        val c = Store.addClip(ref, a, b, 1, 0, null)
-        Store.updateClip(ref.key, c.copy(name = ClipNames.MAIN))
-        endMainPart()
-        if (MainBatch.active) { a = -1; b = -1; target = 'A'; activity.nextInMainBatch(t); return }
-        if (!file) Toast.makeText(context, "✓ ${ClipNames.MAIN}: ${Format.dur(c.start)}–${Format.dur(c.end)}. Now mark clips inside it, or 🎬 Find scenes.", Toast.LENGTH_LONG).show()
-        trim.zoomTo(c.start..c.end)
-        a = -1; b = -1; target = 'A'
-        t.player.seekTo(c.start)
-        // Scenes found before this: cut again to the part just kept, so none is saved from outside it.
-        if (scenes.isNotEmpty()) SceneFinder.known(ref.uri, t.duration())?.let { showScenes(it, t.duration()) }
-        paint()
-    }
-
-    /** Not for this video: on to the next one picked, or back to the clip tools. */
-    private fun skipMainPart() {
-        endMainPart()
-        target = 'A'
-        val t = tile
-        if (MainBatch.active && t != null) { a = -1; b = -1; activity.nextInMainBatch(t); return }
-        // Back to the clip tools with A and B as they were before the card (nothing marked: nothing).
-        stopPreview()
-        a = beforeMain.first; b = beforeMain.second
-        paint()
-    }
-
     private fun save() {
         val t = tile ?: return
         val ref = t.ref ?: return
@@ -1465,15 +1328,15 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
         }
         sceneButton.text = "🎬 Find scenes"
         val cuts = scan.cuts
-        if (cuts == null) { sceneLabel.text = "Couldn't look through this video"; suggesting = false; return }
+        if (cuts == null) { sceneLabel.text = "Couldn't look through this video"; main.suggesting = false; return }
         showScenes(cuts, scan.durationMs)
-        if (suggesting && askingMain) applySuggestion(cuts, scan.durationMs)
+        if (main.suggesting && main.asking) main.apply(cuts, scan.durationMs)
     }
 
     private fun showScenes(cuts: List<Long>, durationMs: Long) {
         // ✂ Within the video's Main part, when it has one (no intro or credits).
-        val main = tile?.ref?.let { r -> Store.clips(r.key).firstOrNull { it.name == ClipNames.MAIN } }?.let { it.start..it.end }
-        scenes = app.videobrowser.player.player.SceneMath.within(app.videobrowser.player.player.SceneMath.scenes(cuts, durationMs), main)
+        val within = tile?.ref?.let { MainPart.range(it.key) }
+        scenes = app.videobrowser.player.player.SceneMath.within(app.videobrowser.player.player.SceneMath.scenes(cuts, durationMs), within)
         trim.setScenes(cuts)
         sceneLabel.text = if (scenes.size <= 1) "One scene: no clear changes" else "${scenes.size} scenes · tap one for A–B"
         sceneChips.removeAllViews()
