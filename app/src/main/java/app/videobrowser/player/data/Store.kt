@@ -1204,6 +1204,23 @@ object Store {
     @Synchronized
     fun backupText(withPrivate: Boolean): String = backup(withPrivate).text
 
+    /**
+     * 🔒 The private area's own part of a PC backup (docs/ROADMAP-5.md §3.2), in the form [restore]
+     * reads: the records of its videos (with their clips, marks and folders), which videos are
+     * private, its edits with their captions, and its playlists. Nothing public, no PIN, no
+     * break-in log and no key: those aren't kept here. Only ever sealed with the PC-vault key
+     * before it leaves the phone. Reads nobody's PIN state.
+     */
+    @Synchronized
+    fun privateBackupText(): String {
+        blockedProblem?.let { lastError = it; throw PersistenceException(it) }
+        healEdits()
+        return Codec.encode(
+            records.filterKeys { it in privateKeys }, privateKeys,
+            edits.values.filter { isPrivateEdit(it) && editProblem(it) == null }, playlists.values.filter { isPrivatePlaylist(it) },
+        )
+    }
+
     /** 💾 A backup and what had to be done to make it: timelines mended, and any that still couldn't go in (by name). */
     class Backup(val text: String, val mended: Int, val leftOut: List<String>)
 
