@@ -162,6 +162,17 @@ class BackupWorkerTest {
         assertTrue(p.stub.calls.all { it.header("X-VB-Bg") == "1" })
     }
 
+    @Test fun `store delete goes to whoever has that kind of file, and to nobody else`() {
+        val d = Desk(Phone()); val got = ArrayList<String>()
+        d.w.onDelete("render") { got += "render $it" }; d.w.onDelete("offload") { got += "offload $it" }
+        for (s in listOf("render", "offload", "backup", "")) d.w.storeDelete(app.videobrowser.desk.J.obj("store" to s, "fileId" to "x$s"))
+        assertEquals(listOf("render xrender", "offload xoffload"), got)
+        // Videos kept only here get the hash the phone means too, and delete nothing without it.
+        d.w.onDeleteAsked("offload") { b, fresh -> got += (b["sha256"] as kotlinx.serialization.json.JsonPrimitive).content + fresh() }
+        d.w.storeDelete(app.videobrowser.desk.J.obj("store" to "offload", "fileId" to "x", "sha256" to "ab")) { false }
+        assertEquals("abfalse", got.last())
+    }
+
     @Test fun `a segment said to be here isn't fetched, and one that isn't is`() {
         val p = Phone(); val d = Desk(p)
         val (a, b) = listOf(id(), id())

@@ -266,6 +266,10 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
         val gifMs = EditPlan.totalMs(e.parts)
         val canGif = !batch && !e.hasLayers && gifMs <= ExportPlan.MAX_GIF_MS
         var o = ExportPlan.Options(Prefs.exportSize.takeIf { s -> ExportPlan.sizes.any { it.first == s } } ?: 1080, ExportPlan.SOURCE)
+        // 🎵 Cut to its song, so always made anew: "Same as source" isn't offered. Among other edits it is, as those
+        // keep their quality (a reel among them is made anew all the same: ExportService never copies one with music).
+        val reel = if (batch) EditLibrary.accessible(batchIds, batchPrivate).let { l -> l.isNotEmpty() && l.all(app.videobrowser.player.reel.ReelMath::isReel) } else app.videobrowser.player.reel.ReelMath.isReel(e)
+        if (reel) o = o.copy(quality = ExportPlan.STANDARD)
         // Whether it can be copied as it is: worked out from the files in the background.
         var copy: Copier.Plan? = null
         val c = activity
@@ -282,7 +286,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             "Share 480p" to ExportPlan.Options(480, ExportPlan.SMALL),
             "Phone 720p" to ExportPlan.Options(720, ExportPlan.STANDARD),
             "High 1080p" to ExportPlan.Options(1080, ExportPlan.HIGH),
-        )
+        ).filterNot { reel && it.second.quality == ExportPlan.SOURCE }
         val presetRow = ChipGroup(c)
         fun source() = !o.gif && o.quality == ExportPlan.SOURCE
         fun paint() {
@@ -341,7 +345,7 @@ class ExportStarter(private val activity: AppCompatActivity, private val beforeS
             o = o.copy(gif = true, quality = if (o.quality == ExportPlan.SOURCE) ExportPlan.STANDARD else o.quality)
         }
         ExportPlan.sizes.forEach { (s, label) -> chip(sizeRow, label, "export:size$s", s == o.size) { o = o.copy(size = s) } }
-        ExportPlan.qualities.forEach { (q, label) ->
+        ExportPlan.qualities.filterNot { reel && it.first == ExportPlan.SOURCE }.forEach { (q, label) ->
             chip(qualityRow, if (q == ExportPlan.SOURCE) "⚡ $label" else label, "export:q$q", q == o.quality, key = q) { o = o.copy(quality = q) }
         }
         presets.forEach { (label, options) ->

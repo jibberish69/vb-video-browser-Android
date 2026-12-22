@@ -37,6 +37,10 @@ import app.videobrowser.desk.clip.Filmstrip
 import app.videobrowser.desk.clip.KeysTable
 import app.videobrowser.desk.clip.Marking
 import app.videobrowser.desk.clip.clipKeys
+import app.videobrowser.desk.screens.Jobs
+import app.videobrowser.desk.screens.Save
+import app.videobrowser.desk.screens.SaveVideoDialog
+import androidx.compose.ui.focus.focusProperties
 import app.videobrowser.player.data.Look
 import app.videobrowser.player.util.Format
 
@@ -65,8 +69,8 @@ internal fun rememberTile(players: Players, maxW: Int, key: Any?, keepFrames: Bo
 
 /** ▶ One of the phone's public videos, big. */
 @Composable
-internal fun PlayerScreen(app: DeskApp, v: DeskVideo, onBack: () -> Unit) =
-    PlayerScreen(app, app.client, { app.links() }, v, emptyArray(), onBack)
+internal fun PlayerScreen(app: DeskApp, v: DeskVideo, jobs: Jobs?, onBack: () -> Unit) =
+    PlayerScreen(app, app.client, { app.links() }, v, emptyArray(), jobs, onBack = onBack)
 
 /**
  * ▶ One video, big, with play/pause, a seek bar and sound, read through [upstream] (or [links]'
@@ -82,6 +86,9 @@ internal fun PlayerScreen(
     links: () -> LoopbackProxy?,
     v: DeskVideo,
     options: Array<String>,
+    /** 🎬 Saves the selected clip as a video ([pc]: inside the private area open now); null: no button. */
+    jobs: Jobs? = null,
+    pc: () -> PrivateClient? = { null },
     onBack: () -> Unit,
 ) {
     val client = upstream
@@ -129,8 +136,18 @@ internal fun PlayerScreen(
             SeekRow(tile, session, v.ref.durationMs)
             if (tile.failed) Text("This video can't be played here.", Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error)
             if (marking != null) ClipPanel(session, strip, marking, tile, v.look, maxOf(tile.lengthMs, v.ref.durationMs))
+            if (jobs != null) SaveClip(session, v, jobs, pc)
         }
     }
+}
+
+/** 🎬 Saves the selected clip as a video, here or on the phone. */
+@Composable
+private fun SaveClip(session: ClipSession, v: DeskVideo, jobs: Jobs, pc: () -> PrivateClient?) {
+    var saving by remember(session) { mutableStateOf<Save?>(null) }
+    // Never focused: the keyboard stays with the clips.
+    session.selected?.let { c -> TextButton(onClick = { saving = Save.OfClip(v, c) }, Modifier.focusProperties { canFocus = false }) { Text("🎬 Save this clip as a video") } }
+    saving?.let { s -> SaveVideoDialog(jobs, s, pc()) { saving = null } }
 }
 
 @Composable

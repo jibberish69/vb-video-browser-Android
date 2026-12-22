@@ -1,5 +1,14 @@
 package app.videobrowser.desk
 
+import app.videobrowser.desk.media.FfmpegTools
+import app.videobrowser.desk.render.PhoneJobs
+import app.videobrowser.desk.render.RenderLog
+import app.videobrowser.desk.render.RenderQueue
+import app.videobrowser.desk.screens.Jobs
+import app.videobrowser.desk.screens.JobsScreen
+import app.videobrowser.desk.screens.StoreScreen
+import app.videobrowser.desk.background.OffloadWorker
+import app.videobrowser.desk.store.SyncFolders
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,7 +90,9 @@ fun main(args: Array<String>) {
     NoDumps.apply()
     // Pictures are decoded from memory; ImageIO would otherwise cache streams in temp files.
     javax.imageio.ImageIO.setUseCache(false)
-    desk(args)
+    // One VB Desk at a time for each user: a second start shows the first one's window, and ends here.
+    val one = OneDesk.start(args) ?: return
+    desk(args, one)
 }
 
 /**
@@ -119,7 +130,7 @@ internal fun backgroundFor(app: DeskApp, home: java.nio.file.Path?): Background 
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
-private fun desk(args: Array<String>) = application {
+private fun desk(args: Array<String>, one: OneDesk) = application {
     // Every client VB Desk makes asks [OwnRequests] before each request (ROADMAP-5 §1.7): hidden in
     // the tray, nothing goes to the phone away from home. Made right below, before the app starts.
     val own = remember { arrayOfNulls<OwnRequests>(1) }
@@ -134,6 +145,27 @@ private fun desk(args: Array<String>) = application {
     val requests = remember { OwnRequests(bg).also { it.shown = shown; own[0] = it } }
     // 💾 The phone's backups on this PC (null: VB Desk's folder can't be used).
     val backups = remember { home?.let { h -> BackupWorker(h, client = { app.client }, phone = { app.phone }).also { it.register(bg) } } }
+    // 🎬 Saves as videos (ROADMAP-5 §9): the phone's folder here holds what it fetches.
+    val jobs = remember {
+        home?.let { h ->
+            val tools = FfmpegTools(Jobs.localDir())
+            val log = RenderLog(h) { Sealer.forThisPc() }
+            val store = { backups?.open(make = true)?.blob?.root?.takeIf { SyncFolders().allowed(it) } }
+            Jobs(RenderQueue(tools, log, { app.client }, { app.priv }, { app.features }, store), PhoneJobs { app.client }, tools, log).also { j ->
+                backups?.serve(RenderQueue.DIR, j.renders::locate)
+                backups?.onDelete(RenderQueue.DIR, j.renders::deleted)
+            }
+        }
+    }
+    // 📦 The videos kept only on this PC (ROADMAP-5 §13), in the same folder.
+    val offload = remember {
+        backups?.let { b ->
+            OffloadWorker(home!!, client = { app.client }, phone = { app.phone }, backups = b).also { o ->
+                o.register(bg)
+                b.onDeleteAsked(OffloadWorker.OFFLOAD, o::deleted)
+            }
+        }
+    }
     // Shown: the window's requests may go (and say "Away from home" when they can't reach it).
     // Hidden: the gate shuts once the owner's lock has had its time (what's queued, then the lock).
     LaunchedEffect(shown) {
@@ -142,15 +174,17 @@ private fun desk(args: Array<String>) = application {
     }
     var status by remember { mutableStateOf(Background.Status.IDLE) }
     LaunchedEffect(Unit) {
-        bg.onStatus = { s -> if (s == Background.Status.CONNECTED) backups?.connected(); app.scope.launch { status = s } }
+        bg.onStatus = { s -> if (s == Background.Status.CONNECTED) { backups?.connected(); offload?.connected() }; app.scope.launch { status = s } }
         bg.start()
         // A Run value left by an older copy in another folder is put right (or removed).
         withContext(Dispatchers.IO) { autostart.apply(settings.values.startWithWindows) }
         Vlc.warmUp(); app.start()
     }
+    // VB Desk was started once more: this window it is, also out of the tray.
+    LaunchedEffect(Unit) { one.listen { app.scope.launch { shown = true; delay(200); OneDesk.toFront() } } }
     // Follows the phone VB Desk talks to (paired, moved, forgotten).
-    LaunchedEffect(app.phone) { bg.attach(app.client, app.phone); backups?.start() }
-    val quitAll = { bg.stop(); app.quit(); backups?.close(); Vlc.shutdown(); exitApplication() }
+    LaunchedEffect(app.phone) { bg.attach(app.client, app.phone); backups?.start(); jobs?.renders?.start(); offload?.start() }
+    val quitAll = { one.quitting(); bg.stop(); app.quit(); jobs?.renders?.close(); offload?.close(); backups?.close(); Vlc.shutdown(); exitApplication() }
     val ui = BackgroundUi(
         values, status, autostart.supported, tray,
         setKeepInTray = { on -> values = settings.update { it.copy(keepInTray = on) }; if (!on) shown = true },
@@ -160,7 +194,7 @@ private fun desk(args: Array<String>) = application {
         },
     )
     if (TrayRules.showTray(values, tray)) DeskTray(status.text, onOpen = { shown = true }, onQuit = quitAll)
-    val chrome = WindowChrome(ui, backups, shown, onClose = {
+    val chrome = WindowChrome(ui, backups, jobs, offload, shown, onClose = {
         when (TrayRules.onClose(values, tray)) {
             // To the tray: the owner's own lock (what's queued goes first), and the player stops;
             // the window's content leaves the composition, so the wall's tiles stop too.
@@ -176,7 +210,7 @@ private fun desk(args: Array<String>) = application {
 internal const val HIDE_GRACE_MS = 15_000L
 
 /** What the window takes from the application around it: the ⋯ menu's background rows, the backups, shown or in the tray, and closing. */
-internal class WindowChrome(val ui: BackgroundUi, val backups: BackupWorker?, val shown: Boolean, val onClose: () -> Unit)
+internal class WindowChrome(val ui: BackgroundUi, val backups: BackupWorker?, val jobs: Jobs?, val offload: OffloadWorker?, val shown: Boolean, val onClose: () -> Unit)
 
 private val LocalWindowChrome = compositionLocalOf<WindowChrome> { error("no window chrome") }
 
@@ -217,14 +251,14 @@ private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp)
                 // In the tray nothing is composed: a hidden window keeps its content, so the wall's
                 // tiles would go on streaming the phone's clips. Leaving the composition releases
                 // every tile (each screen's DisposableEffect lets its players go).
-                if (shown) Shell(app, ui, chrome.backups)
+                if (shown) Shell(app, ui, chrome.backups, chrome.jobs, chrome.offload)
             }
         }
     }
 }
 
 @Composable
-private fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?) {
+private fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?, jobs: Jobs?, offload: OffloadWorker?) {
     val id = app.identity
     when {
         app.identityTrouble != null -> Message(app.identityTrouble!!) {
@@ -233,16 +267,19 @@ private fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?) {
         }
         id == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
         app.phone == null -> PairScreen(id) { app.paired(it) }
-        app.tab != DeskApp.Tab.PRIVATE && app.playing != null -> PlayerScreen(app, app.playing!!) { app.playing = null }
-        app.tab == DeskApp.Tab.PRIVATE && app.priv.playing != null -> PrivateScreen(app)
+        app.tab != DeskApp.Tab.PRIVATE && app.playing != null -> PlayerScreen(app, app.playing!!, jobs) { app.playing = null }
+        app.tab == DeskApp.Tab.PRIVATE && app.priv.playing != null -> PrivateScreen(app, jobs)
         else -> Column(Modifier.fillMaxSize()) {
             TopBar(app, ui)
             app.trouble?.let { Trouble(app, it) }
             when (app.tab) {
                 DeskApp.Tab.VIDEOS -> VideosScreen(app)
                 DeskApp.Tab.WALL -> WallScreen(app)
-                DeskApp.Tab.PRIVATE -> PrivateScreen(app)
+                DeskApp.Tab.PRIVATE -> PrivateScreen(app, jobs)
+                DeskApp.Tab.JOBS -> if (jobs != null) JobsScreen(jobs, app.library, app.library.edits) else Message("VB Desk can't use its folder on this PC.")
                 DeskApp.Tab.BACKUPS -> if (backups != null) BackupScreen(backups) else Message("VB Desk can't use its folder on this PC.")
+                DeskApp.Tab.STORE -> if (offload != null) StoreScreen(offload, remember(app.library) { app.library.videos.filter { it.storeId.isNotEmpty() }.associate { it.storeId to it.ref.name } })
+                else Message("VB Desk can't use its folder on this PC.")
             }
         }
     }
@@ -252,11 +289,13 @@ private fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?) {
 private fun TopBar(app: DeskApp, ui: BackgroundUi) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(580.dp)) {
+        TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(870.dp)) {
             Tab(app.tab == DeskApp.Tab.VIDEOS, onClick = { app.tab = DeskApp.Tab.VIDEOS }, text = { Text("🎞 Videos") })
             Tab(app.tab == DeskApp.Tab.WALL, onClick = { app.tab = DeskApp.Tab.WALL }, text = { Text("▦ Wall") })
             Tab(app.tab == DeskApp.Tab.PRIVATE, onClick = { app.tab = DeskApp.Tab.PRIVATE }, text = { Text("🔒 Private") })
             Tab(app.tab == DeskApp.Tab.BACKUPS, onClick = { app.tab = DeskApp.Tab.BACKUPS }, text = { Text("💾 Backups") })
+            Tab(app.tab == DeskApp.Tab.JOBS, onClick = { app.tab = DeskApp.Tab.JOBS }, text = { Text("🎬 Saves") })
+            Tab(app.tab == DeskApp.Tab.STORE, onClick = { app.tab = DeskApp.Tab.STORE }, text = { Text("📦 Only here") })
         }
         Spacer(Modifier.weight(1f))
         LockButton(app)

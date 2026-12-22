@@ -2438,6 +2438,30 @@ REAL-only warning until then); `KeyGenerationTest` (`VaultKey.set`/`forget` refu
 offloaded private video depends on `K`); `InventoryTest` (missing warnings, private only in REAL);
 desk `OffloadStoreTest` (never cleaned by retention; the double confirm).
 
+### 13.10 As built: VB Desk's half (lane 3B)
+
+The protocol as built is `docs/DESK.md` §8.23. Where it differs from the text above:
+
+1. **Public videos only** (Q2 of §16 is open). VB Desk refuses any item that isn't `"kind":"plain"` with
+   `"area":"public"` and in its public library. Segments, cover fetches, re-packing and the sealed
+   re-pull (§13.6) aren't built.
+2. **The PC pulls `GET /v1/offload/file/{fileId}`, not `/v1/media/{mid}`:** the store window
+   (`STORE_ONLY`) serves no `/v1/media`, so nothing could have moved at night; and by its id, a private video can't be fetched
+   while VB Desk's private area is open.
+3. **The plan says what the phone relies on (`expect`), and the inventory answers each one with a state.** A list of what is there can't tell a
+   deleted video from a lost one, from an unplugged drive, or from one in an old phone's folder. While one is unaccounted for, nothing new comes. Every inventory
+   has an `epoch` and a `seq`, so an older one is never taken for news.
+4. **`store.delete` names the hash too, and nothing is kept of one that can't be done now.** Giving up a lost video is another event, `store.forget`,
+   which deletes no file.
+5. **VB Desk compares with the plan's hash itself** before it says "stored", so a `409` never deletes anything.
+6. **No delete button on the PC**, not even one that asks twice (§13.4, rule 4). Only the phone's
+   `store.delete` deletes. The owner can say that a drive is gone for good (asked twice): that
+   deletes nothing, and a drive that turns up after all is taken back.
+7. **Every video is read whole again every 30 days**, slowly, and looked for every 10 minutes.
+8. **File names are the ids, as §13.5 says**, with the ending that fits, so any player opens them.
+9. **A new phone gets an old phone's moved videos only after "Move these backups to this phone"** (§3.6), which needs
+   a backup from the old phone. Until then they are `elsewhere`. Without a backup, they stay in the old folder as ordinary files.
+
 ## 14. Build order
 
 ### 14.1 Sizes and effort

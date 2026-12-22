@@ -73,7 +73,7 @@ class PrivateArea(
     private val tickMs: Long = TICK_MS,
 ) : Players {
     enum class Step { LOCKED, PAD, WAITING, OPEN }
-    enum class Tab { VIDEOS, WALL }
+    enum class Tab { VIDEOS, WALL, JOBS }
 
     var step by mutableStateOf(Step.LOCKED); private set
     /** What to tell the user (on the locked screen or above the pad), null for nothing. */

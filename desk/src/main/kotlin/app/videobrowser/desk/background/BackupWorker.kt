@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 💾 The PC's half of the phone's backups (ROADMAP-5 §3). It owns four of the mailbox's event types:
+ * 💾 The PC's half of the phone's backups (ROADMAP-5 §3). It owns five of the mailbox's event types:
  *
  * - `backup.due`: reads the plan, fetches the **public part** (the records and the sealed records
  *   file) and commits it, then the segments of the **private chain** the PC doesn't have, and
@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * - `backup.list`: sends the inventory (as after each commit, and when the phone is reached).
  * - `verify` and `fetch`: answers from the store's files. Later items (videos moved off the phone)
  *   add their own kind of file with [serve]; the folder's one lock is held here ([open]).
+ * - `store.delete`: goes to whoever has that kind of file ([onDelete]).
  *
  * After a window, and when VB Desk starts, the folder is brought to its fixed 20 GiB of segments
  * with filler ([BackupStore.makeFiller]).
@@ -117,10 +118,22 @@ class BackupWorker(
         bg.own("backup.list") { list() }
         bg.own("verify") { verify(it) }
         bg.own("fetch") { fetch(it) }
+        bg.own("store.delete") { e -> storeDelete(e.body) { e.held.fresh() } }
     }
 
     /** Another item's files in the same folder (`offload`): [locate] gives a file's path in the store. */
     fun serve(store: String, locate: (String) -> String?) { locators[store] = locate }
+
+    private val removers = ConcurrentHashMap<String, (JsonObject, () -> Boolean) -> Unit>()
+
+    /** What to do when the phone says it is done with a file of [store] (`store.delete`, given its id). One for each kind. */
+    fun onDelete(store: String, gone: (String) -> Unit) { onDeleteAsked(store) { b, _ -> gone(b.str("fileId")) } }
+
+    /** [onDelete] for a kind that needs the event's other fields too (its `sha256`), and to know whether it still holds (rule S13: [Mailbox.Held.fresh]). */
+    fun onDeleteAsked(store: String, gone: (JsonObject, () -> Boolean) -> Unit) { removers[store] = gone }
+
+    /** The one owner of `store.delete`: each kind of file has its own [onDelete]; a kind nobody has is left alone. */
+    internal fun storeDelete(body: JsonObject, fresh: () -> Boolean = { true }) { removers[body.str("store")]?.invoke(body, fresh) }
 
     /* ---------- the folder ---------- */
 

@@ -747,6 +747,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         val app = activity.applicationContext
         io.execute {
             val rows = infoRows(ref, app)
+            val onMap = FlightMapActivity.forVideo(app, ref)
             main.post {
                 // Closed, or recreated (turned) while reading the file: there's no window to show it on.
                 if (activity.isFinishing || activity.isDestroyed) return@post
@@ -762,6 +763,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                     .setView(ScrollView(activity).apply { addView(tv) })
                     .setPositiveButton("OK", null)
                     .apply { if (canRename && ref.onPhone) setNeutralButton("✏ Rename") { _, _ -> rename(ref) } }
+                    .apply { if (onMap != null) setNegativeButton("🗺 Map") { _, _ -> activity.startActivity(onMap) } }
                     .show()
             }
         }
@@ -806,6 +808,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         if (dur > 0) rows += "Length" to Format.dur(dur)
         if (dur > 0 && ref.size > 0) rows += "Bit rate" to String.format(Locale.US, "%.1f Mbit/s", ref.size * 8.0 / (dur / 1000.0) / 1_000_000)
         if (ref.modified > 0) rows += "Date" to Format.date(ref.modified)
+        app.videobrowser.player.drone.FlightStore.info(context, ref)?.let { rows += it }
         val rec = Store.get(ref.key)
         if (rec != null) {
             if (rec.views > 0) rows += "Watched" to "${rec.views} time${if (rec.views == 1) "" else "s"}" + (if (rec.last > 0) ", last on ${Format.date(rec.last)}" else "")

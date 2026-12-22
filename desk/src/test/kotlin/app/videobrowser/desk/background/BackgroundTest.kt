@@ -524,7 +524,7 @@ class BackgroundTest {
 
     @Test fun `in the tray the window composes nothing, so no wall tile keeps playing`() {
         val main = Files.readString(Path.of("src/main/kotlin/app/videobrowser/desk/Main.kt"))
-        assertTrue(main.contains("if (shown) Shell(app, ui, chrome.backups)"))
+        assertTrue(main.contains("if (shown) Shell(app, ui, chrome.backups, chrome.jobs, chrome.offload)"))
         assertEquals(1, Regex("""Shell\(app, ui, """).findAll(main).count())
         // Leaving the composition lets every tile go: each one is released when its screen goes.
         val player = Files.readString(Path.of("src/main/kotlin/app/videobrowser/desk/PlayerScreen.kt"))
