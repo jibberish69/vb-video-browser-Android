@@ -28,7 +28,8 @@ object Mp4Index {
     /**
      * Checks [f] and, when it's fragmented, gives it one index. Null: it is not a whole MP4 with a
      * picture, or not one this can look through; it is then as it came. The only whole files that
-     * stay without an index are the ones [Unindexed] names. Throws an [java.io.IOException] when it
+     * stay without an index are the ones [Unindexed] names. The new index is read back and held against
+     * the samples ([check]) before the file counts as good. Throws an [java.io.IOException] when it
      * can't be read or written (no room, say). Only for a file nobody else has open.
      */
     fun finish(f: File): Info? = try {
@@ -54,7 +55,7 @@ object Mp4Index {
             r.write(ByteBuffer.allocate(16).putInt(1).putInt(MDAT).putLong(end - before.moov.start).array())
             r.fd.sync()
             val after = read(r)
-            need(!after.fragmented, "still in pieces")
+            check(before, samples, after)
             return after.info()
         } catch (e: Throwable) {
             // As it was: the old header, and nothing after the old end.
@@ -63,6 +64,54 @@ object Mp4Index {
             if (e is Unindexed) return before.info(samples)
             throw e
         }
+    }
+
+    /**
+     * What was written, read back as a player reads it: every track shows from the same moment, for as
+     * long as its samples say, and has all of them. Whatever shape a file had, it is refused otherwise.
+     */
+    private fun check(before: Read, samples: Map<Int, Samples>, after: Read) {
+        need(!after.fragmented && after.tracks.size == before.tracks.size, "still in pieces")
+        for ((was, now) in before.tracks.zip(after.tracks)) {
+            val s = samples.getValue(was.id)
+            val a = edits(before, was); val b = edits(after, now)
+            val (n, end) = timed(after, now)
+            need(now.id == was.id && n == s.n.toLong() && end == s.end(), "not the same samples")
+            need(b?.delay == a?.delay && b?.start == a?.start, "shown at another time")
+            if (a == null || b == null || s.n == 0) continue
+            need(end > a.start && now.timescale > 0 && now.timescale == was.timescale, "nothing to show")
+            // What of the edit's length there is something for, in the track's own time.
+            val shown = minOf(units(b.length, now.timescale, after.scale), end - b.start)
+            need(shown == s.end() - a.start, "not shown to its end")
+        }
+    }
+
+    /** How many samples the tables of an ordinary track name, and when the last of them is over. */
+    private fun timed(f: Read, t: Track): Pair<Long, Long> {
+        val b = f.b
+        val stbl = boxes(b, boxes(b, boxes(b, boxes(b, t.box, f.left).one("mdia"), f.left).one("minf"), f.left).one("stbl"), f.left)
+        /** The rows of a table of (how many, which), one sample after another. */
+        class Rows(box: Box?) {
+            private var at = box?.let { it.body.toInt() + 8 } ?: 0
+            private var rows = box?.let { b.getInt(it.body.toInt() + 4).also { n -> need(n >= 0 && n * 8L <= it.end - it.body - 8, "bad table") } } ?: 0
+            private var many = 0
+            private var value = 0
+            fun more(): Boolean {
+                while (many == 0) { if (rows-- <= 0) return false; many = b.getInt(at); value = b.getInt(at + 4); at += 8; need(many >= 0, "bad table") }
+                return true
+            }
+            fun next(): Int { need(more(), "bad table"); many--; return value }
+        }
+        val durations = Rows(stbl.one("stts")); val shifts = stbl.maybe("ctts")?.let(::Rows)
+        val count = b.getInt(stbl.one("stsz").body.toInt() + 8)
+        var at = 0L; var end = 0L; var n = 0L
+        while (n <= count && durations.more()) {
+            val d = durations.next()
+            end = maxOf(end, at + d + if (shifts == null) 0 else shifts.next())
+            at += d; n++
+        }
+        need(n == count.toLong() && shifts?.more() != true, "bad table")
+        return n to end
     }
 
     /* ---------- the limits ---------- */
@@ -93,7 +142,7 @@ object Mp4Index {
     private class Track(val box: Box, val id: Int, val kind: Int, val timescale: Long, val duration: Long, val width: Int, val height: Int)
 
     /** [b]: the `moov` where it is in the file; its first 16 bytes are [head]. */
-    private class Read(val moov: Box, val b: ByteBuffer, val inside: List<Box>, val head: ByteArray, val moofs: Longs, val fragmented: Boolean, val tracks: List<Track>, val movieMs: Long, val left: Left) {
+    private class Read(val moov: Box, val b: ByteBuffer, val inside: List<Box>, val head: ByteArray, val moofs: Longs, val fragmented: Boolean, val tracks: List<Track>, /** Movie time: units a second. */ val scale: Long, val movieMs: Long, val left: Left) {
         fun info(samples: Map<Int, Samples>? = null): Info = tracks.first { it.kind == VIDE }.let { v ->
             val units = samples?.get(v.id)?.next ?: v.duration
             Info(if (units > 0 && v.timescale > 0) maxOf(ms(units, v.timescale), movieMs) else movieMs, v.width, v.height)
@@ -168,7 +217,7 @@ object Mp4Index {
         val tracks = traks.map { track(b, it, fragmented, length, left) }
         need(tracks.any { it.kind == VIDE }, "no picture")
         need(fragmented || media, "no pictures")
-        return Read(m, b, inside, ByteArray(16) { b.get(it) }, moofs, fragmented, tracks, if (scale > 0 && movie in 0 until (1L shl 50)) ms(movie, scale) else 0, left)
+        return Read(m, b, inside, ByteArray(16) { b.get(it) }, moofs, fragmented, tracks, scale, if (scale > 0 && movie in 0 until (1L shl 50)) ms(movie, scale) else 0, left)
     }
 
     /** The boxes inside [b] from [from] to [to]. */
@@ -216,6 +265,40 @@ object Mp4Index {
         else if (kind == VIDE || kind == SOUN) inside(b, stbl, length, kind == VIDE)
         return Track(trak, id, kind, scale, if (duration in 1 until (1L shl 50) && duration != 0xFFFFFFFFL) duration else 0, w, h)
     }
+
+    /** What a track shows: from [start] in its own time, for [length] in the movie's (0: to its end), after waiting for [delay]. */
+    private class Edits(val delay: Long, val start: Long, val length: Long, val box: Box)
+
+    /**
+     * The edit list of [t], null when it has none. Only waiting and then one stretch at normal speed
+     * is something this can carry over exactly; any other list, and the file is refused.
+     */
+    private fun edits(f: Read, t: Track): Edits? {
+        val b = f.b
+        val edts = boxes(b, t.box, f.left).filter { it.type == type("edts") }
+        if (edts.isEmpty()) return null
+        val x = boxes(b, edts.single(), f.left).filter { it.type == type("elst") }.also { need(edts.size == 1 && it.size <= 1, "two edit lists") }.firstOrNull() ?: return null
+        val wide = version(b, x) == 1
+        val each = if (wide) 20 else 12
+        val n = b.getInt(x.body.toInt() + 4)
+        need(n >= 0 && n.toLong() * each <= x.end - x.body - 8, "bad edit list")
+        if (n == 0) return null
+        var delay = 0L
+        for (i in 0 until n) {
+            val a = x.body.toInt() + 8 + i * each
+            val length = if (wide) b.getLong(a) else u32(b, a)
+            val start = if (wide) b.getLong(a + 8) else b.getInt(a + 4).toLong()
+            need(length in 0 until (1L shl 50) && b.getInt(a + each - 4) == 0x10000, "an edit of another kind")
+            if (i == n - 1) { need(start in 0 until (1L shl 50), "an edit of another kind"); return Edits(delay, start, length, x) }
+            need(start == -1L, "more than one stretch")
+            delay += length
+            need(delay < 1L shl 50, "bad edit list")
+        }
+        return null
+    }
+
+    /** [n] of time counted [from] a second, counted [to] a second: rounded up. */
+    private fun units(n: Long, to: Long, from: Long): Long { need(from > 0, "no clock"); return Math.addExact(Math.multiplyExact(n / from, to), (n % from * to + from - 1) / from) }
 
     /** Every sample of a track is inside a file [length] bytes long. */
     private fun inside(b: ByteBuffer, stbl: List<Box>, length: Long, some: Boolean) {
@@ -288,6 +371,12 @@ object Mp4Index {
         fun alone(i: Int) = sizes[i] < 0
         fun shift(i: Int) = if (shifts.n == 0) 0 else shifts[i]
         val shifted get() = shifts.n > 0
+        /** When the last one shown is over. (Pictures out of order: later than [next].) */
+        fun end(): Long {
+            var at = maxOf(first, 0); var end = 0L
+            for (i in 0 until n) { end = maxOf(end, at + shift(i) + durations[i]); at += durations[i] }
+            return end
+        }
     }
     private const val ALONE = Int.MIN_VALUE
 
@@ -438,21 +527,30 @@ object Mp4Index {
         val mvhd = f.inside.one("mvhd")
         val scale = u32(b, mvhd.body.toInt() + if (version(b, mvhd) == 1) 20 else 12)
         need(scale > 0, "no clock")
-        fun length(t: Track) = samples.getValue(t.id).let { s -> if (t.timescale > 0) s.next / t.timescale * scale + (s.next % t.timescale * scale + t.timescale - 1) / t.timescale else 0L }
+        val edits = f.tracks.associateWith { edits(f, it) }
+        /** How long the one stretch of [t] is: to the end of its samples, which is what a length of 0 says in a file in pieces. */
+        fun stretch(t: Track, e: Edits): Long = samples.getValue(t.id).let { s ->
+            if (s.n == 0) return e.length
+            val rest = s.end() - e.start
+            need(rest > 0, "nothing to show")
+            units(rest, scale, t.timescale).also { need(e.length == 0L || e.length == it, "an edit that ends early") }
+        }
+        fun length(t: Track) = edits.getValue(t)?.let { it.delay + stretch(t, it) } ?: if (t.timescale > 0) units(samples.getValue(t.id).next, scale, t.timescale) else 0L
         box("moov") {
             for (x in f.inside) when (x.type) {
                 type("mvex") -> {}
                 type("mvhd") -> timed(b, x, 16, 24, f.tracks.maxOf(::length))
-                type("trak") -> f.tracks.first { it.box === x }.let { t -> box("trak") { trak(f, x, samples.getValue(t.id), length(t)) } }
+                type("trak") -> f.tracks.first { it.box === x }.let { t -> box("trak") { trak(f, x, samples.getValue(t.id), length(t), edits.getValue(t)?.let { it to stretch(t, it) }) } }
                 else -> raw(b, x)
             }
         }
     }
 
-    private fun Out.trak(f: Read, trak: Box, s: Samples, movieLength: Long) {
+    private fun Out.trak(f: Read, trak: Box, s: Samples, movieLength: Long, edit: Pair<Edits, Long>?) {
         val b = f.b
         for (x in boxes(b, trak, f.left)) when (x.type) {
             type("tkhd") -> timed(b, x, 20, 28, movieLength)
+            type("edts") -> if (edit != null) box("edts") { edits(b, edit.first, edit.second) }
             type("mdia") -> box("mdia") {
                 for (y in boxes(b, x, f.left)) when (y.type) {
                     type("mdhd") -> timed(b, y, 16, 24, s.next)
@@ -466,6 +564,22 @@ object Mp4Index {
                 }
             }
             else -> raw(b, x)
+        }
+    }
+
+    /** The list [e] with its one stretch [length] long, in 64 bits when 32 can't say it. */
+    private fun Out.edits(b: ByteBuffer, e: Edits, length: Long) = box("elst") {
+        val at = e.box.body.toInt()
+        val was = version(b, e.box) == 1
+        val n = b.getInt(at + 4)
+        val wide = was || length > 0xFFFFFFFFL
+        int(if (wide) 1 shl 24 else 0); int(n)
+        for (i in 0 until n) {
+            val a = at + 8 + i * if (was) 20 else 12
+            val time = if (i == n - 1) length else if (was) b.getLong(a) else u32(b, a)
+            val start = if (was) b.getLong(a + 8) else b.getInt(a + 4).toLong()
+            if (wide) { long(time); long(start) } else { int(time.toInt()); int(start.toInt()) }
+            int(0x10000)
         }
     }
 

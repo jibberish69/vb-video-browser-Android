@@ -119,6 +119,89 @@ class Mp4IndexTest {
         return out
     }
 
+    private fun shape(f: File, how: List<String>, flags: String, late: List<String>) {
+        run("/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=30",
+            *late.toTypedArray(), "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "6", *how.toTypedArray(), "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-f", "mp4", "-movflags", flags, f.path)
+    }
+
+    /** Samples of sound the player is told to skip at the start, in the file [samples] read last. */
+    private var lead = 0
+
+    /** Every sample Media3 gives the player, by kind of track: when, and how big. */
+    private fun samples(f: File, x: Extractor): Map<Int, List<Pair<Long, Int>>> {
+        val out = HashMap<Int, ArrayList<Pair<Long, Int>>>()
+        lead = 0
+        x.init(object : ExtractorOutput {
+            override fun track(id: Int, type: Int): TrackOutput = object : androidx.media3.extractor.ForwardingTrackOutput(DiscardingTrackOutput()) {
+                override fun format(format: androidx.media3.common.Format) { if (type == C.TRACK_TYPE_AUDIO) lead = maxOf(format.encoderDelay, 0) }
+                override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) { out.getOrPut(type) { ArrayList() } += timeUs to size }
+            }
+            override fun endTracks() {}
+            override fun seekMap(m: SeekMap) {}
+        })
+        RandomAccessFile(f, "r").use { r ->
+            val reader = DataReader { b, off, len -> r.read(b, off, len).let { if (it < 0) C.RESULT_END_OF_INPUT else it } }
+            val hold = PositionHolder()
+            var input = DefaultExtractorInput(reader, 0, r.length())
+            while (true) when (x.read(input, hold)) {
+                Extractor.RESULT_SEEK -> { r.seek(hold.position); input = DefaultExtractorInput(reader, hold.position, r.length()) }
+                Extractor.RESULT_END_OF_INPUT -> break
+            }
+        }
+        return out
+    }
+
+    /** An edit "to the end" says so in a file in pieces only: with one index it gets its length, or a player shows next to nothing. */
+    @Test fun thePlayerGetsEverySampleOfAFileWithAnEditList() {
+        assumeTrue(File("/usr/bin/ffmpeg").exists())
+        for (late in listOf("0", "1.5")) {
+            val f = File(tmp.root, "e$late.mp4")
+            shape(f, listOf("-c:v", "libx264", "-g", "60"), "+frag_keyframe+empty_moov+default_base_moof+delay_moov", listOf("-itsoffset", late))
+            val was = samples(f, FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED))
+            assertNotNull(Mp4Index.finish(f))
+            val now = samples(f, Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED))
+            assertEquals(180, now.getValue(C.TRACK_TYPE_VIDEO).size)
+            for (kind in listOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)) {
+                val a = was.getValue(kind); val b = now.getValue(kind)
+                assertEquals("$late $kind", a.map { it.second }, b.map { it.second })
+                val wait = b[1].first - a[1].first
+                // The sound's 1024 samples of lead-in: skipped by the player, so all of it is that much later. And a
+                // wait before it, which the reader of files in pieces passes over.
+                val want = if (kind == C.TRACK_TYPE_VIDEO) 0L else if (late == "1.5") 1_478_000L else lead * 1_000_000L / 48_000
+                assertEquals("$late $kind", want, wait)
+                if (late == "0" && kind == C.TRACK_TYPE_AUDIO) assertEquals(1024, lead)
+                for (k in a.indices.drop(1)) assertTrue("$late $kind $k", abs(b[k].first - a[k].first - wait) < 2_000)
+            }
+        }
+    }
+
+    /** Lists that can't be carried over exactly: refused, never guessed at. */
+    @Test fun anEditListOfAnotherKindIsRefusedAndTheFileLeftAlone() {
+        val one = 0x10000
+        // Ten pictures of 100 ms.
+        fun file(vararg edits: Int, wide: Boolean = false) = made(1, 1, 10, 1, media = 10, step = 100, edits = edits, wide = wide)
+        fun list(f: File): List<Int> = f.readBytes().let { b -> val a = String(b, Charsets.ISO_8859_1).lastIndexOf("elst"); val n = java.nio.ByteBuffer.wrap(b).getInt(a - 4); (a + 4 until a - 4 + n step 4).map { java.nio.ByteBuffer.wrap(b).getInt(it) } }
+        for ((what, e) in mapOf(
+            "half speed" to intArrayOf(0, 0, one / 2), "standing still" to intArrayOf(0, 0, 0), "two stretches" to intArrayOf(300, 0, one, 0, 500, one),
+            "ends early" to intArrayOf(500, 0, one), "starts past the end" to intArrayOf(0, 1000, one), "nothing but a wait" to intArrayOf(500, -1, one), "a wait at the end" to intArrayOf(0, 0, one, 500, -1, one),
+        )) {
+            val f = file(*e); val b = f.readBytes()
+            assertNull(what, Mp4Index.finish(f))
+            assertArrayEquals(what, b, f.readBytes())
+        }
+        fun after(f: File): List<Int> { assertNotNull(Mp4Index.finish(f)); return list(f) }
+        assertEquals(listOf(0, 1, 1000, 0, one), after(file(0, 0, one)))
+        assertEquals("less what it skips", listOf(0, 1, 800, 200, one), after(file(0, 200, one)))
+        assertEquals("said already", listOf(0, 1, 800, 200, one), after(file(800, 200, one)))
+        assertEquals("after a wait", listOf(0, 2, 700, -1, one, 1000, 0, one), after(file(700, -1, one, 0, 0, one)))
+        // Too long for 32 bits: the same in 64.
+        val long = made(1, 1, 10, 1, media = 10, step = 1_000_000_000, edits = intArrayOf(700, -1, one, 0, 5, one), wide = true)
+        val all = 10_000_000_000L - 5
+        assertEquals(listOf(1 shl 24, 2, 0, 700, -1, -1, one, (all shr 32).toInt(), all.toInt(), 0, 5, one), after(long))
+        assertEquals(10_000_000_000L + 695, Mp4Index.finish(long)!!.durationMs)
+    }
+
     /** ffmpeg reads the same pictures and sounds at the same moments before and after, in several shapes of file. */
     @Test fun ffmpegFindsTheSameFramesAtTheSameTimes() {
         assumeTrue(File("/usr/bin/ffmpeg").exists() && File("/usr/bin/ffprobe").exists())
@@ -128,11 +211,13 @@ class Mp4IndexTest {
             listOf("-c:v", "libx264", "-g", "250", "-bf", "3", "-r", "30000/1001"),
             listOf("-c:v", "libx264", "-g", "1"),
         )
-        shapes.forEachIndexed { i, how ->
+        // As VB Desk's ffmpeg writes them, and with an edit list in the index (delay_moov), the sound on time and late.
+        val pieces = "+frag_keyframe+empty_moov+default_base_moof"
+        val files = shapes.map { Triple(it, pieces, emptyList<String>()) } +
+            listOf("0", "1.5", "0.35").flatMap { late -> shapes.map { Triple(it, "$pieces+delay_moov", listOf("-itsoffset", late)) } }
+        files.forEachIndexed { i, (how, flags, late) ->
             val f = File(tmp.root, "s$i.mp4")
-            run("/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=30",
-                "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "7", *how.toTypedArray(), "-pix_fmt", "yuv420p", "-c:a", "aac",
-                "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", f.path)
+            shape(f, how, flags, late)
             fun frames(kind: String) = run("/usr/bin/ffprobe", "-v", "error", "-select_streams", kind, "-show_entries", "packet=pts_time,size,flags,data_hash",
                 "-show_data_hash", "md5", "-of", "csv=p=0", f.path).trim().lines().map { it.trim(',').split(',') }
             val was = listOf("v", "a").associateWith(::frames)
@@ -142,7 +227,9 @@ class Mp4IndexTest {
                 assertEquals(a.size, b.size)
                 for (k in a.indices) {
                     assertTrue("$i $kind $k: ${a[k]} ${b[k]}", abs(a[k][0].toDouble() - b[k][0].toDouble()) < 0.002)
-                    assertEquals(a[k].drop(1), b[k].drop(1))
+                    // Sound from before the edit's start (the encoder's lead-in) is now marked as not to be heard.
+                    val lead = b[k][0].toDouble() < 0
+                    assertEquals("$i $kind $k", a[k].drop(1).map { if (lead) it.replace("K__", "KD_") else it }, b[k].drop(1).map { if (lead) it.replace("K__", "KD_") else it })
                 }
             }
             assertEquals("", run("/usr/bin/ffmpeg", "-hide_banner", "-v", "error", "-i", f.path, "-f", "null", "-"))
@@ -179,12 +266,14 @@ class Mp4IndexTest {
     private fun ints(vararg v: Int): ByteArray = Bytes().run { v.forEach(d::writeInt); o.toByteArray() }
 
     /** A fragmented file by hand: [tracks] tracks, each run said to hold [count] samples of [size] bytes, [runs] of them. */
-    private fun made(tracks: Int, runs: Int, count: Int, size: Int, media: Int = 8): File {
-        fun trak(id: Int) = box("trak", box("tkhd", ints(0, 0, 0, id), ByteArray(24), ints(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000), ints(160 shl 16, 90 shl 16)),
-            box("mdia", box("mdhd", ints(0, 0, 0, 1000, 0, 0)), box("hdlr", ints(0, 0), "vide".toByteArray(), ByteArray(13)),
+    private fun made(tracks: Int, runs: Int, count: Int, size: Int, media: Int = 8, step: Int = 1, edits: IntArray? = null, wide: Boolean = false): File {
+        val list = edits?.let { box("edts", box("elst", ints(0, it.size / 3, *it))) } ?: ByteArray(0)
+        val v1 = 1 shl 24
+        fun trak(id: Int) = box("trak", box("tkhd", if (wide) ints(v1, 0, 0, 0, 0, id) else ints(0, 0, 0, id), ByteArray(if (wide) 28 else 24), ints(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000), ints(160 shl 16, 90 shl 16)), list,
+            box("mdia", box("mdhd", if (wide) ints(v1, 0, 0, 0, 0, 1000, 0, 0, 0) else ints(0, 0, 0, 1000, 0, 0)), box("hdlr", ints(0, 0), "vide".toByteArray(), ByteArray(13)),
                 box("minf", box("stbl", box("stsd", ints(0, 0)), box("stts", ints(0, 0)), box("stsc", ints(0, 0)), box("stsz", ints(0, 0, 0)), box("stco", ints(0, 0))))))
-        val moov = box("moov", box("mvhd", ints(0, 0, 0, 1000, 0), ByteArray(80)), *Array(tracks) { trak(it + 1) },
-            box("mvex", *Array(tracks) { box("trex", ints(0, it + 1, 1, 1, size, 0)) }))
+        val moov = box("moov", box("mvhd", if (wide) ints(v1, 0, 0, 0, 0, 1000, 0, 0) else ints(0, 0, 0, 1000, 0), ByteArray(80)), *Array(tracks) { trak(it + 1) },
+            box("mvex", *Array(tracks) { box("trex", ints(0, it + 1, 1, step, size, 0)) }))
         val moof = box("moof", box("mfhd", ints(0, 1)), *Array(tracks) { t -> box("traf", box("tfhd", ints(0x020000, t + 1)), *Array(runs) { box("trun", ints(1, count, 0)) }) })
         return File(tmp.root, "made-${System.nanoTime()}.mp4").apply { writeBytes(box("ftyp", "isom".toByteArray(), ints(0)) + moov + moof + box("mdat", ByteArray(media))) }
     }
