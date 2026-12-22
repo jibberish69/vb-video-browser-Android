@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -55,7 +56,7 @@ class TvRemoteActivity : VBActivity() {
     private lateinit var status: TextView
     private lateinit var seek: SeekBar
     private lateinit var time: TextView
-    private lateinit var play: TextView
+    private lateinit var play: ImageView
     private lateinit var wall: LinearLayout
     private lateinit var tileList: TextView
     private val tileButtons = ArrayList<TextView>()
@@ -120,12 +121,14 @@ class TvRemoteActivity : VBActivity() {
             controls += this
         }.named("remote:seek")
         time = text("", 14f, R.color.muted).apply { gravity = Gravity.CENTER }.named("remote:time")
-        play = big("⏸", "Pause", "remote:play", 40f) { if (playing()) RemoteHub.Command.Pause else RemoteHub.Command.Play }
+        play = iconButton(R.drawable.ic_pause, "Pause") {
+            it.buzz(); hub.control(session, if (playing()) RemoteHub.Command.Pause else RemoteHub.Command.Play); paint()
+        }.apply { scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(8), dp(8), dp(8), dp(8)) }.named("remote:play").also { controls += it }
         val buttons = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             addView(big("⏮", "Previous", "remote:prev") { RemoteHub.Command.Prev }, lp(0, WRAP, 1f))
             addView(big("↺10", "Back 10 seconds", "remote:back", 22f) { RemoteHub.Command.Step(-STEP_MS) }, lp(0, WRAP, 1f))
-            addView(play, lp(0, WRAP, 1f))
+            addView(play, lp(0, dp(64), 1f))
             addView(big("10↻", "Forward 10 seconds", "remote:forward", 22f) { RemoteHub.Command.Step(STEP_MS) }, lp(0, WRAP, 1f))
             addView(big("⏭", "Next", "remote:next") { RemoteHub.Command.Next }, lp(0, WRAP, 1f))
         }
@@ -133,11 +136,11 @@ class TvRemoteActivity : VBActivity() {
             gravity = Gravity.CENTER
             addView(text("Tiles", 15f, R.color.muted).apply { setPadding(0, 0, dp(10), 0) })
             for (n in 1..4) addView(pill("$n") { it.buzz(); hub.control(session, RemoteHub.Command.Tiles(n)); paint() }
-                .apply { contentDescription = "$n tile${if (n == 1) "" else "s"} on the TV" }.named("remote:tiles$n").also { tileButtons += it; controls += it },
-                lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                .apply { minWidth = 0; minimumWidth = 0; contentDescription = "$n tile${if (n == 1) "" else "s"} on the TV" }.named("remote:tiles$n").also { tileButtons += it; controls += it },
+                lp(0, WRAP, 1f).apply { marginEnd = dp(6) })
         }.named("remote:wall")
         tileList = text("", 14f, R.color.muted).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }.named("remote:tilelist")
-        val stop = pill("⏹ Stop", primary = true) { hub.control(session, RemoteHub.Command.Stop); finish() }.named("remote:stop")
+        val stop = pill("Stop", primary = true) { hub.control(session, RemoteHub.Command.Stop); finish() }.named("remote:stop")
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -197,7 +200,7 @@ class TvRemoteActivity : VBActivity() {
         title.text = if (live && now != null) hub.label(session, now.item, isPrivate) else ""
         status.text = if (v == null) "Nothing plays on a TV now" else status(v)
         controls.forEach { it.isEnabled = live; it.alpha = if (live) 1f else 0.4f }
-        play.text = if (playing()) "⏸" else "▶"
+        play.setImageResource(if (playing()) R.drawable.ic_pause else R.drawable.ic_play)
         play.contentDescription = if (playing()) "Pause" else "Play"
         if (!dragging) {
             val dur = now?.durMs ?: 0
