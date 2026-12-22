@@ -2,6 +2,7 @@ package app.videobrowser.player.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -33,11 +34,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  * is being created (it registers for the song picker's answer). [beforeSystemPrompt]: called just
  * before Android's picker covers the screen.
  *
- * Inside the REAL private area it takes private clips and makes a private edit: the song is then
- * remembered nowhere but in that edit. 🎭 Under the decoy PIN it says what an empty area says.
+ * With a hidden clip among them (only while the REAL private area is open) it makes a private edit:
+ * the song is then remembered nowhere but in that edit, and nothing is done or said once the area is
+ * locked. Clips everyone may see make a public one wherever they are picked, so 🎭 under the decoy PIN
+ * all goes as in an empty area.
  */
 class ReelDialog(private val activity: AppCompatActivity, private val beforeSystemPrompt: () -> Unit = {}) {
-    private class Request(val clips: List<ReelMaker.Chosen>, val lengthMs: Long, val private: Boolean)
+    /** [private]: a hidden clip is among them. */
+    private class Request(val clips: List<ReelMaker.Chosen>, val lengthMs: Long, val private: Boolean) {
+        /** The private area was locked (or opened with the decoy PIN) since. */
+        val shut: Boolean get() = private && !isOpen()
+    }
     /** Waiting for a song. */
     private var asked: Request? = null
     private var working: AtomicBoolean? = null
@@ -46,15 +53,15 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
     private var back: Bundle? = null
     private var progress: AlertDialog? = null
 
-    private val pick = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val pick = activity.registerForActivityResult(SongFile()) { uri ->
         val r = asked ?: back?.let(::request)
-        asked = null
-        if (uri != null && r != null) take(activity, uri)?.let { make(r, it) }
+        asked = null; back = null
+        if (uri != null && r != null && !r.shut) take(activity, uri)?.let { make(r, it) }
     }
 
     init {
         activity.savedStateRegistry.registerSavedStateProvider(STATE) {
-            making?.let { (r, song) -> bundle(r).apply { putString("song", song) } } ?: asked?.let(::bundle) ?: Bundle()
+            making?.let { (r, song) -> bundle(r).apply { putString("song", song) } } ?: asked?.let(::bundle) ?: back ?: Bundle()
         }
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onCreate(owner: LifecycleOwner) {
@@ -70,11 +77,11 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
         })
     }
 
-    /** Starts with the picked [clips]. [private]: the screen shows the private area's clips (all of them, or with the others). */
+    /** Starts with the picked [clips]. [private]: the screen shows the private area's clips (all of them, or with the others); without it no hidden clip is taken. */
     fun start(clips: List<ClipRef>, private: Boolean): AlertDialog? {
         if (working?.get() == false) return null
-        val open = private && Privacy.unlocked && !Privacy.decoy
-        val chosen = if (private && !open) emptyList() else clips.mapNotNull { r ->
+        val open = private && isOpen()
+        val chosen = clips.mapNotNull { r ->
             val hidden = Store.isPrivateNow(r.video) || Store.isPrivate(r.video.key)
             if (hidden && !open) null else r to hidden
         }
@@ -95,7 +102,7 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
             .setTitle("🎵 Beat reel from ${here.size} ${if (here.size == 1) "clip" else "clips"}" + if (left > 0) " ($left not on this phone)" else "")
             .setSingleChoiceItems(names, length) { _, i -> length = i }
             .setPositiveButton("Choose a song") { _, _ ->
-                asked = Request(picks, ReelSettings.lengths[length].second, private)
+                asked = Request(picks, ReelSettings.lengths[length].second, private = picks.any { it.private })
                 beforeSystemPrompt()
                 pickSong(activity) { pick.launch(it) }.also { if (!it) asked = null }
             }
@@ -103,6 +110,7 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
     }
 
     private fun make(r: Request, song: String) {
+        if (r.shut) return
         val stop = AtomicBoolean(false)
         working = stop
         making = r to song
@@ -110,8 +118,9 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
             .setNegativeButton("Cancel") { _, _ -> stop.set(true); working = null; making = null })
         val app = activity.applicationContext
         Thread({
-            val clips = ReelMaker.onPhone(app, r.clips)
-            val answer = if (clips.isEmpty()) null else AudioDecode.track(app, song, keep = !r.private) { stop.get() }
+            val over = { stop.get() || r.shut }
+            val clips = ReelMaker.onPhone(app, r.clips, stop = over)
+            val answer = if (over()) AudioDecode.Answer.Stopped else if (clips.isEmpty()) null else AudioDecode.track(app, song, keep = !r.private, over)
             activity.runOnUiThread { if (!stop.get()) { working = null; making = null; finish(r, clips, song, answer) } }
         }, "vb-reel").apply { isDaemon = true; start() }
     }
@@ -120,7 +129,7 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
         progress?.dismiss(); progress = null
         if (activity.isFinishing || activity.isDestroyed) return
         // Locked (or opened with the decoy PIN) meanwhile: nothing is made and nothing is said.
-        if (r.private && (!Privacy.unlocked || Privacy.decoy)) return
+        if (r.shut) return
         val track = when (answer) {
             null -> { say("These videos aren't on this phone."); return }
             is AudioDecode.Answer.Found -> answer.track
@@ -134,6 +143,7 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
             }
             ReelMaker.Outcome.TooFew -> say("These clips or this song are too short for a reel.")
             is ReelMaker.Outcome.Refused -> say("Not saved: ${o.why}")
+            ReelMaker.Outcome.Taken -> say("Not saved. Try again.")
             ReelMaker.Outcome.Locked -> Unit
         }
     }
@@ -165,6 +175,8 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
         private const val STATE = "vbplayer.beatReel"
         const val EMPTY = "No clips here yet"
 
+        private fun isOpen() = Privacy.unlocked && !Privacy.decoy
+
         /** Opens Android's picker for a song. False when this phone has none. */
         internal fun pickSong(activity: Activity, launch: (Array<String>) -> Unit): Boolean =
             runCatching { launch(arrayOf("audio/*")) }.isSuccess.also {
@@ -182,9 +194,14 @@ class ReelDialog(private val activity: AppCompatActivity, private val beforeSyst
     }
 }
 
+/** Android's picker, showing only what is kept on this phone: a cloud song would have to be downloaded, at night too. */
+private class SongFile : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent = super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+}
+
 /** ⚙ Settings → 🎵 Weekly reel: its song, its length, on or off. Make one while the screen is being created. [changed]: the row's words are to be painted again. */
 class WeeklyReelSettings(private val activity: AppCompatActivity, private val changed: () -> Unit = {}) {
-    private val pick = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val pick = activity.registerForActivityResult(SongFile()) { uri ->
         val song = uri?.let { ReelDialog.take(activity, it) } ?: return@registerForActivityResult
         ReelSettings.setSong(activity, song, nameOf(uri))
         askNotifications()

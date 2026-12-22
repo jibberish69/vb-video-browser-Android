@@ -5,6 +5,8 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -28,7 +30,7 @@ import java.time.ZoneOffset
 internal class Files : ContentProvider() {
     override fun onCreate() = true
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(ReelRig.files[uri.toString()] ?: throw FileNotFoundException(), ParcelFileDescriptor.MODE_READ_ONLY)
+        ParcelFileDescriptor.open(ReelRig.opening?.let { it(uri.toString()); null } ?: ReelRig.files[uri.toString()] ?: throw FileNotFoundException(), ParcelFileDescriptor.MODE_READ_ONLY)
     override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor =
         MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply { addRow(arrayOf(uri.lastPathSegment)) }
     override fun getType(uri: Uri) = "audio/x-wav"
@@ -42,6 +44,8 @@ internal object ReelRig {
     const val SONG = "content://reel.test/Summer%20hit.wav"
     val app: Application get() = ApplicationProvider.getApplicationContext()
     val files = HashMap<String, File>()
+    /** What a provider does before it hands a file over: a cloud one downloads it, or never answers. */
+    @Volatile var opening: ((String) -> Unit)? = null
     private var n = 0
 
     fun setUp() {
@@ -53,8 +57,17 @@ internal object ReelRig {
         File(app.filesDir, "beats").deleteRecursively()
         Robolectric.buildContentProvider(Files::class.java).create("reel.test")
         files.clear()
+        opening = null
         files[SONG] = file("song", Sounds.wav(Sounds().drums(120.0, 40.0).samples))
+        wifi(true)
         ReelTask.zone = { ZoneOffset.UTC }
+    }
+
+    /** On Wi-Fi, or on mobile data. */
+    fun wifi(on: Boolean) {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val net = shadowOf(cm.getNetworkCapabilities(cm.activeNetwork)!!)
+        if (on) net.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) else net.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     fun tearDown() = reset()

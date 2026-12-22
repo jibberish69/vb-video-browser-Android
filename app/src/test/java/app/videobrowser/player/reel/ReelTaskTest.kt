@@ -28,6 +28,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import java.io.File
 import java.time.LocalDateTime
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 
 /** 🌙 The week's reel (docs/ROADMAP-5.md §11.1, §11.4, §11.5, §11.7). */
 @RunWith(RobolectricTestRunner::class)
@@ -195,10 +197,92 @@ class ReelTaskTest {
 
     @Test fun stoppedHalfWayItGoesOnNextTime() {
         three()
-        var asked = 0
-        assertTrue(run { ++asked > 8 })
+        val stopped = java.util.concurrent.atomic.AtomicBoolean()
+        AudioDecode.listen = { _, _, _, stop -> stopped.set(true); while (!stop()) Thread.sleep(2) }
+        assertTrue(run { stopped.get() })
+        AudioDecode.listen = null
         assertNull(reel()); assertTrue(ReelTask.due(app, sunday))
         assertFalse(run()); assertNotNull(reel())
+    }
+
+    /** A cloud provider that never hands the song over, and hears of no cancelling. */
+    @Test fun aSongWhoseProviderNeverAnswersIsLetGoOf() {
+        three()
+        val asked = CountDownLatch(1); val never = CountDownLatch(1)
+        ReelRig.opening = { if (it == ReelRig.SONG) { asked.countDown(); never.await() } }
+        try {
+            val told = AtomicReference<Boolean>()
+            val t = Thread { told.set(ReelTask.run(app) { asked.count == 0L }) }.apply { isDaemon = true; start() }
+            val end = System.nanoTime() + 6_000_000_000
+            while (t.isAlive && System.nanoTime() < end) { ReelRig.idle(); Thread.sleep(5) }
+            assertFalse("the run ends, so the runner's claim on it does too", t.isAlive)
+            assertEquals("more is left", true, told.get())
+            assertNull(reel()); assertTrue(ReelTask.due(app, sunday))
+            // It still hangs: said, not waited for again.
+            assertFalse(run()); assertEquals("This song can't be used", NightState.status(app, "reel"))
+        } finally { never.countDown() }
+        ReelRig.opening = null
+        val end = System.nanoTime() + 6_000_000_000
+        while (reel() == null && System.nanoTime() < end) run()
+        assertNotNull("once it answers", reel())
+    }
+
+    /** Nothing tells the work to stop (a reel made by hand): it's given up on by itself. */
+    @Test fun aSilentProviderIsGivenUpOn() {
+        val never = CountDownLatch(1)
+        ReelRig.opening = { never.await() }; Waiting.silentMs = 300
+        try {
+            assertEquals(AudioDecode.Answer.Unusable, ReelRig.off { AudioDecode.track(app, ReelRig.SONG, keep = true) { false } })
+        } finally { never.countDown() }
+    }
+
+    /** Off Wi-Fi with the videos in the gallery: the song alone keeps it waiting. */
+    @Test fun aSongThatMayBeInACloudWaitsForWifi() {
+        val seg = Triple("content://media/external/video/media/1", "content://media/picker/0/x/media/1", "content://com.android.externalstorage.documents/document/1")
+        assertFalse(Waiting.mayDownload(app, seg.first)); assertTrue(Waiting.mayDownload(app, seg.second)); assertFalse(Waiting.mayDownload(app, seg.third))
+        assertTrue(Waiting.mayDownload(app, "content://com.google.android.apps.docs.storage/document/1"))
+        assertFalse(Waiting.mayDownload(app, "file:///sdcard/a.mp4"))
+        repeat(3) { ReelRig.video("g$it.mp4", sunday - day, uri = "content://media/external/video/media/$it") }
+        ReelMaker.readable = { _, _ -> true }
+        ReelRig.wifi(false)
+        assertFalse(run()); assertNull(reel())
+        assertEquals("This song may have to be downloaded; waiting for Wi-Fi", NightState.status(app, "reel"))
+        assertTrue(ReelTask.due(app, sunday))
+    }
+
+    @Test fun aVideoWhoseProviderNeverAnswersIsLetGoOf() {
+        three()
+        val asked = CountDownLatch(1); val never = CountDownLatch(1)
+        ReelRig.opening = { if (it.endsWith("v2.mp4")) { asked.countDown(); never.await() } }
+        try {
+            val t = Thread { ReelTask.run(app) { asked.count == 0L } }.apply { isDaemon = true; start() }
+            val end = System.nanoTime() + 6_000_000_000
+            while (t.isAlive && System.nanoTime() < end) { ReelRig.idle(); Thread.sleep(5) }
+            assertFalse(t.isAlive); assertNull(reel())
+        } finally { never.countDown() }
+    }
+
+    @Test fun nothingIsFetchedOverMobileData() {
+        three()
+        val opened = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        ReelRig.opening = { opened += it }
+        ReelRig.wifi(false)
+        assertFalse(run())
+        assertEquals("not one file of a provider that may be a cloud", emptySet<String>(), opened.toSet()); assertNull(reel())
+        ReelRig.wifi(true)
+        assertFalse(run()); assertNotNull("on Wi-Fi it is", reel())
+    }
+
+    @Test fun anEditRestoredWhileTheSongIsListenedToStays() {
+        three()
+        val mine = ReelRig.video("own.mp4", 0)
+        AudioDecode.listen = { _, _, out, _ ->
+            Store.saveEdit(Edit("reel-2026-12-14", "mine", listOf(EditPart(mine, 0, 1_000))))
+            Sounds().drums(120.0, 40.0).samples.let { out.feed(it, it.size) }
+        }
+        assertFalse(run())
+        assertEquals("mine", reel()!!.name); assertEquals(listOf(mine.key), reel()!!.parts.map { it.video.key })
+        assertTrue(notes().isEmpty()); assertFalse("the week has its reel", ReelTask.due(app, sunday))
     }
 
     @Test fun theSongsBeatsAreKeptUnderNoNameAndUsedAgain() {
@@ -228,7 +312,7 @@ class ReelTaskTest {
     private val beat = BeatMath.find(Sounds().drums(120.0, 40.0).samples)
     private fun chosen(v: VideoRef, private: Boolean) = ReelMaker.Chosen(v.key, Store.clips(v.key)[0].id, private)
     private fun save(cs: List<ReelMaker.Chosen>, private: Boolean) =
-        ReelMaker.save(app, cs, beat, 30_000, ReelRig.SONG, "r", "n", privateToo = private)
+        ReelMaker.save(app, cs, beat, 30_000, ReelRig.SONG, Store.newEditId(), "n", privateToo = private)
 
     @Test fun aPrivateReelIsMadeOnlyWhileTheRealAreaIsOpen() {
         val secret = ReelRig.video("secret.mp4", 0, private = true)

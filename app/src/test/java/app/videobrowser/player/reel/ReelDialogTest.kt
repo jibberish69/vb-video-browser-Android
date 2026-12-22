@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 
@@ -68,6 +69,7 @@ class ReelDialogTest {
     private fun answer(uri: String = ReelRig.SONG, to: ReelHost = host) {
         val i = shadowOf(host).nextStartedActivityForResult.intent
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, i.action)
+        assertTrue("only songs kept on the phone", i.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false))
         shadowOf(to).receiveResult(i, Activity.RESULT_OK, Intent().setData(Uri.parse(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION))
     }
 
@@ -107,11 +109,64 @@ class ReelDialogTest {
         assertNull("nor on a public screen", host.reel.start(listOf(picked), private = false)); assertEquals(empty, said())
     }
 
+    /** 🎭 Public clips picked with "show private clips" on: from the first question to the saved reel, the decoy PIN does all an empty real area does. */
+    @Test fun publicPicksGoTheSameWayUnderTheDecoyPin() {
+        fun go(open: () -> Unit): List<Any?> {
+            c.pause().stop().destroy(); tearDown(); setUp()
+            val a = ReelRig.video("a.mp4", 0, stars = 2); val b = ReelRig.video("b.mp4", 0)
+            open(); ShadowToast.reset()
+            val d = host.reel.start(listOf(ref(a), ref(b)), private = true)
+            val said = mutableListOf<Any?>(d != null, said())
+            if (d == null) return said
+            said += shadowOf(d).title
+            askSong(d); said += host.left; answer()
+            waitFor("a reel") { edits(false).isNotEmpty() }
+            ReelRig.idle()
+            val e = edits(false).single(); val next = shadowOf(host).nextStartedActivity
+            return said + listOf(e.name, e.parts.map { listOf(it.video.name, it.start, it.end) }, e.layers.music, said(), next.component,
+                next.getStringExtra("timelineEdit") == e.id, next.extras!!.keySet().toSet(), File(app.filesDir, "beats").listFiles()?.size)
+        }
+        val empty = go { Privacy.unlock() }
+        assertEquals(empty, go { ReelRig.video("secret.mp4", 0, private = true); Privacy.unlock(decoy = true) })
+        assertEquals(true, empty[0])
+    }
+
+    @Test fun publicPicksAreMadeEvenIfTheAreaLocksMeanwhile() {
+        val a = ReelRig.video("a.mp4", 0)
+        Privacy.unlock()
+        askSong(host.reel.start(listOf(ref(a)), private = true)!!)
+        Privacy.lock(); answer()
+        waitFor("a reel") { edits(false).isNotEmpty() }
+    }
+
+    @Test fun lockedUnderThePickerAPrivateReelDoesntEvenBegin() {
+        val secret = ReelRig.video("secret.mp4", 0, private = true)
+        val heard = java.util.concurrent.atomic.AtomicInteger()
+        AudioDecode.listen = { _, _, _, _ -> heard.incrementAndGet() }
+        for (decoy in listOf(false, true)) {
+            Privacy.unlock()
+            val d = host.reel.start(listOf(ref(secret)), private = true)!!
+            askSong(d)
+            Privacy.lock(); if (decoy) Privacy.unlock(decoy = true)
+            ShadowToast.reset(); answer()
+            assertTrue("no Finding the beat", ShadowDialog.getLatestDialog() === d || !ShadowDialog.getLatestDialog().isShowing)
+            repeat(30) { ReelRig.idle(); Thread.sleep(5) }
+            assertEquals(0, heard.get()); assertNull(ShadowToast.getLatestToast())
+            assertTrue("the song isn't held on to", app.contentResolver.persistedUriPermissions.isEmpty())
+        }
+    }
+
     @Test fun aPrivateReelStaysPrivateAndItsSongLeavesNoTrace() {
         val secret = ReelRig.video("secret.mp4", 0, private = true)
         Privacy.unlock()
         askSong(host.reel.start(listOf(ref(secret)), private = true)!!); answer()
         waitFor("a reel") { edits(true).isNotEmpty() }
+        assertTrue(edits(false).isEmpty())
+        assertNull(File(app.filesDir, "beats").listFiles())
+        // One hidden clip among others makes it private too.
+        val a = ReelRig.video("a.mp4", 0)
+        askSong(host.reel.start(listOf(ref(a), ref(secret)), private = true)!!); answer()
+        waitFor("another") { edits(true).size == 2 }
         assertTrue(edits(false).isEmpty())
         assertNull(File(app.filesDir, "beats").listFiles())
         assertTrue(app.getSharedPreferences("prefs", 0).all.none { "Summer" in "${it.value}" })
@@ -121,11 +176,12 @@ class ReelDialogTest {
         val secret = ReelRig.video("secret.mp4", 0, private = true)
         Privacy.unlock()
         askSong(host.reel.start(listOf(ref(secret)), private = true)!!)
-        var heard = false
-        AudioDecode.listen = { _, _, out, _ -> Sounds().drums(120.0, 10.0).samples.let { out.feed(it, it.size) }; heard = true }
-        ShadowToast.reset()
-        answer(); Privacy.lock()
-        waitFor("heard") { heard }
+        val heard = java.util.concurrent.CountDownLatch(1); val ended = java.util.concurrent.CountDownLatch(1)
+        AudioDecode.listen = { _, _, _, stop -> heard.countDown(); while (!stop()) Thread.sleep(2); ended.countDown() }
+        answer(); waitFor("heard") { heard.count == 0L }
+        val finding = ShadowDialog.getLatestDialog(); assertTrue(finding.isShowing)
+        ShadowToast.reset(); Privacy.lock()
+        waitFor("listening ends with the lock") { ended.count == 0L && !finding.isShowing }
         repeat(50) { ReelRig.idle(); Thread.sleep(5) }
         assertTrue(edits(true).isEmpty() && edits(false).isEmpty())
         assertNull(ShadowToast.getLatestToast())
@@ -143,8 +199,11 @@ class ReelDialogTest {
         val a = ReelRig.video("a.mp4", 0)
         askSong(host.reel.start(listOf(ref(a)), private = false)!!)
         val code = shadowOf(host).nextStartedActivityForResult.requestCode
-        val state = Bundle(); c.pause().stop().saveInstanceState(state).destroy()
-        c = Robolectric.buildActivity(ReelHost::class.java).create(state).start().restoreInstanceState(state).resume()
+        // Turned, and turned back, under the picker.
+        repeat(2) {
+            val state = Bundle(); c.pause().stop().saveInstanceState(state).destroy()
+            c = Robolectric.buildActivity(ReelHost::class.java).create(state).start().restoreInstanceState(state).resume()
+        }
         // The answer comes to the new screen, which has the old one's request.
         host.activityResultRegistry.dispatchResult(code, Activity.RESULT_OK, Intent().setData(Uri.parse(ReelRig.SONG)))
         waitFor("a reel") { edits(false).isNotEmpty() }

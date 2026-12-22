@@ -5,11 +5,16 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.SystemClock
 import java.io.BufferedInputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 import java.nio.ByteOrder
 import java.security.MessageDigest
 
@@ -45,29 +50,40 @@ object AudioDecode {
      * in the private area, of which nothing is written down.
      */
     fun track(c: Context, uri: String, keep: Boolean, stop: () -> Boolean): Answer {
-        val file = if (keep) kept(c, uri) else null
+        return try {
+            Waiting.run(uri, stop) { w -> listenTo(c, uri, keep, w) } ?: Answer.Stopped
+        } catch (_: Exception) {
+            if (stop()) Answer.Stopped else Answer.Unusable
+        }
+    }
+
+    private fun listenTo(c: Context, uri: String, keep: Boolean, w: Waiting.Work): Answer {
+        val file = if (keep) kept(c, uri, w.signal) else null
         file?.let(::read)?.let { return Answer.Found(it) }
         return try {
             var out = BeatMath.Listener()
             val by = listen
-            if (by != null) by(c, uri, out, stop)
-            else if (!wav(c, uri, out, stop)) { out = BeatMath.Listener(); platform(c, uri, out, stop) }
-            if (stop()) return Answer.Stopped
+            if (by != null) by(c, uri, out, w::stopped)
+            else if (!wav(c, uri, out, w.signal, w::stopped)) { out = BeatMath.Listener(); platform(c, uri, out, w.signal, w::stopped) }
+            if (w.stopped()) return Answer.Stopped
             if (out.durationMs <= 0) return Answer.Unusable
+            // From here on it only counts: nobody else is waited for.
+            w.counting()
             val t = out.finish()
-            if (stop()) return Answer.Stopped
+            if (w.stopped()) return Answer.Stopped
             file?.let { write(it, t) }
             Answer.Found(t)
-        } catch (_: Exception) {
-            if (stop()) Answer.Stopped else Answer.Unusable
         } catch (_: OutOfMemoryError) {
             Answer.Unusable
         }
     }
 
+    private fun open(c: Context, uri: String, signal: CancellationSignal?) =
+        c.contentResolver.openAssetFileDescriptor(Uri.parse(uri), "r", signal) ?: throw java.io.IOException("no file")
+
     /** A WAV file, read without a decoder. False when it isn't one, or one of a kind [WavReader] doesn't read. */
-    private fun wav(c: Context, uri: String, out: BeatMath.Listener, stop: () -> Boolean): Boolean =
-        BufferedInputStream(c.contentResolver.openInputStream(Uri.parse(uri)) ?: throw java.io.IOException()).use { i ->
+    private fun wav(c: Context, uri: String, out: BeatMath.Listener, signal: CancellationSignal, stop: () -> Boolean): Boolean =
+        BufferedInputStream(open(c, uri, signal).createInputStream()).use { i ->
             i.mark(16)
             val head = ByteArray(12)
             var n = 0
@@ -78,11 +94,11 @@ object AudioDecode {
         }
 
     /** Anything Android can decode. */
-    internal fun platform(c: Context, uri: String, out: BeatMath.Listener, stop: () -> Boolean) {
+    internal fun platform(c: Context, uri: String, out: BeatMath.Listener, signal: CancellationSignal? = null, stop: () -> Boolean) {
         val x = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            x.setDataSource(c, Uri.parse(uri), null)
+            open(c, uri, signal).use { x.setDataSource(it) }
             // Protected: there is nothing to decode it with here.
             if (x.drmInitData != null) throw java.io.IOException("protected")
             val track = (0 until x.trackCount).firstOrNull { x.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
@@ -159,8 +175,8 @@ object AudioDecode {
     private fun dir(c: Context) = File(c.filesDir, "beats")
 
     /** `beats/<sha(uri|size)>.txt`; null when the song's size isn't known, as another could take its place unseen. */
-    internal fun kept(c: Context, uri: String): File? {
-        val size = runCatching { c.contentResolver.openAssetFileDescriptor(Uri.parse(uri), "r")?.use { it.length } }.getOrNull() ?: return null
+    private fun kept(c: Context, uri: String, signal: CancellationSignal): File? {
+        val size = runCatching { open(c, uri, signal).use { it.length } }.getOrNull() ?: return null
         if (size <= 0) return null
         val sha = MessageDigest.getInstance("SHA-256").digest("$uri|$size".toByteArray())
         return File(dir(c), sha.joinToString("") { "%02x".format(it) } + ".txt")
@@ -179,4 +195,78 @@ object AudioDecode {
             f.parentFile?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(KEEP)?.forEach { it.delete() }
         }
     }
+}
+
+/**
+ * ⏳ Work on a file that another app hands over. A cloud app may take as long as it likes, or never
+ * answer, and need not hear of being cancelled: the work is done on a thread of its own, which is
+ * told to stop and, if it can't be, left behind, so a night task or a screen never hangs with it.
+ */
+internal object Waiting {
+    /** Given up on after this long without a sign of life. */
+    private const val SILENT_MS = 30_000L
+    /** How long work told to stop has to end by itself. */
+    private const val GRACE_MS = 1_000L
+    /** For tests. */
+    @Volatile var silentMs = SILENT_MS
+
+    /** What was left behind and still hangs: not begun a second time, or each night would leave one more. */
+    private val left = HashSet<String>()
+
+    private fun now() = System.nanoTime() / 1_000_000
+
+    class Work {
+        val signal = CancellationSignal()
+        @Volatile private var halted = false
+        @Volatile private var seen = now()
+        /** Asked now and then by the work: a sign of life, and whether it is to end. */
+        fun stopped(): Boolean { if (seen != Long.MAX_VALUE) seen = now(); return halted }
+        /** Nothing of another app's is waited for any more. */
+        fun counting() { seen = Long.MAX_VALUE }
+        internal fun silent(ms: Long) = seen != Long.MAX_VALUE && now() - seen > ms
+        internal fun halt() { halted = true; runCatching { signal.cancel() } }
+    }
+
+    /** [f]'s answer; null once [stop] is true. Throws what [f] throws, or when [f] hangs. [key]: the file. */
+    fun <T : Any> run(key: String, stop: () -> Boolean, f: (Work) -> T): T? {
+        if (stop()) return null
+        synchronized(left) { if (key in left) throw java.io.IOException("still hangs") }
+        val w = Work()
+        val ended = CountDownLatch(1)
+        var out: Result<T>? = null
+        Thread({
+            out = runCatching { f(w) }
+            synchronized(left) { ended.countDown(); left.remove(key) }
+        }, "vb-reel-file").apply { isDaemon = true; start() }
+        while (!ended.await(50, TimeUnit.MILLISECONDS)) {
+            val stopped = stop()
+            if (!stopped && !w.silent(silentMs)) continue
+            w.halt()
+            if (!ended.await(GRACE_MS, TimeUnit.MILLISECONDS)) synchronized(left) { if (ended.count > 0) left += key }
+            if (stopped) return null
+            throw java.io.IOException("no answer")
+        }
+        return if (stop()) null else out!!.getOrThrow()
+    }
+
+    internal fun resetForTest() { silentMs = SILENT_MS; synchronized(left) { left.clear() } }
+
+    /** Android's own providers of files that are on this phone. */
+    private val here = setOf("com.android.externalstorage.documents", "com.android.providers.media.documents", "com.android.providers.downloads.documents")
+
+    /** Can opening [uri] make another app download it? Only Android's own providers (and VB Player's) are known not to. */
+    fun mayDownload(c: Context, uri: String): Boolean {
+        val u = Uri.parse(uri)
+        if (u.scheme != "content") return false
+        val by = u.authority.orEmpty()
+        // The photo picker's part of the gallery shows cloud pictures too.
+        if (by == "media") return u.pathSegments.firstOrNull()?.startsWith("picker") == true
+        return by !in here && !by.startsWith(c.packageName + ".")
+    }
+
+    /** Is the phone on a network that is paid by the amount (mobile data, as a rule)? */
+    fun metered(c: Context): Boolean = runCatching {
+        val cm = c.getSystemService(ConnectivityManager::class.java)
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+    }.getOrDefault(true)
 }

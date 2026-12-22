@@ -84,6 +84,8 @@ object ReelMaker {
         class Made(val edit: Edit, val private: Boolean, val steady: Boolean) : Outcome
         /** Too few clips (or none long enough for two beats, or too short a song): nothing saved. */
         data object TooFew : Outcome
+        /** An edit with that id is there already: left as it is. */
+        data object Taken : Outcome
         /** The private area locked meanwhile: nothing saved, nothing to say. */
         data object Locked : Outcome
         /** The Store refused it; [why] names nothing. */
@@ -99,10 +101,23 @@ object ReelMaker {
     fun songAllowed(c: Context, song: String): Boolean =
         song.startsWith("content://") && !Store.isPrivateUri(song) && runCatching { !VideoFiles.isPrivateFile(c, song) }.getOrDefault(false)
 
-    /** [chosen] without those whose file can't be read here. Off the main thread: it opens them. */
-    fun onPhone(c: Context, chosen: List<Chosen>): List<Chosen> {
+    /**
+     * [chosen] without those whose file can't be read here, ending early once [stop] is true. Off the
+     * main thread: it opens them. [fetch]: also those another app may have to download first.
+     */
+    fun onPhone(c: Context, chosen: List<Chosen>, fetch: Boolean = true, stop: () -> Boolean): List<Chosen> {
         val can = HashMap<String, Boolean>()
-        return chosen.filter { k -> can.getOrPut(k.key) { Store.get(k.key)?.ref?.let { it.onPhone && readable(c, it) } == true } }
+        return chosen.filter { k ->
+            !stop() && can.getOrPut(k.key) {
+                val v = Store.get(k.key)?.ref ?: return@getOrPut false
+                when {
+                    !v.onPhone -> false
+                    !Waiting.mayDownload(c, v.uri) -> readable(c, v)
+                    !fetch -> false
+                    else -> runCatching { Waiting.run(v.uri, stop) { readable(c, v) } }.getOrNull() == true
+                }
+            }
+        }
     }
 
     /**
@@ -112,6 +127,8 @@ object ReelMaker {
     fun save(c: Context, chosen: List<Chosen>, track: BeatMath.Track, limitMs: Long, song: String, id: String, name: String, privateToo: Boolean, min: Int = 1): Outcome {
         if (chosen.any { it.private } && !(privateToo && Privacy.unlocked && !Privacy.decoy)) return Outcome.Locked
         return Store.batch {
+            // Looked at in the same go as the save: a backup restored meanwhile may have brought it back.
+            if (Store.edit(id) != null) return@batch Outcome.Taken
             val picks = chosen.mapNotNull { k ->
                 val r = Store.get(k.key) ?: return@mapNotNull null
                 val clip = Store.clips(k.key).firstOrNull { it.id == k.clipId } ?: return@mapNotNull null
@@ -151,6 +168,8 @@ object ReelTask : NightTask {
     /** Fewer clips than this in a week: no reel, and no word of it. */
     const val MIN_CLIPS = 3
     const val STARS = 4
+    /** Said when the song comes from an app that may have to download it, and the phone is on mobile data. */
+    const val WAITS = "This song may have to be downloaded; waiting for Wi-Fi"
     private const val WEEK_MS = 7 * 24 * 60 * 60_000L
     private const val CHANNEL = "weekly_reel"
     internal const val NOTE = 39431
@@ -172,9 +191,13 @@ object ReelTask : NightTask {
         val week = week(now) ?: return false
         val editId = "reel-$week"
         if (Store.edit(editId) != null) { ReelSettings.setDone(c, week); return false }
-        val chosen = ReelMaker.onPhone(c, onMain(stop) { choose(c, now) } ?: return stop())
+        // Nobody is asked at night: nothing is downloaded over mobile data.
+        val fetch = !Waiting.metered(c)
+        val chosen = ReelMaker.onPhone(c, onMain(stop) { choose(c, now) } ?: return stop(), fetch, stop)
+        if (stop()) return true
         if (chosen.size < MIN_CLIPS) return false
         val song = ReelSettings.song(c)
+        if (!fetch && Waiting.mayDownload(c, song)) { NightState.setStatus(c, id, WAITS); return false }
         val track = when (val a = if (ReelMaker.songAllowed(c, song)) AudioDecode.track(c, song, keep = true, stop) else AudioDecode.Answer.Unusable) {
             is AudioDecode.Answer.Found -> a.track
             // It waits: the next run tries again, as does next week's.
@@ -185,6 +208,7 @@ object ReelTask : NightTask {
         // Turned off, or another song picked, while this one was listened to.
         if (!ReelSettings.on(c) || ReelSettings.song(c) != song) return false
         val made = ReelMaker.save(c, chosen, track, ReelSettings.length(c), song, editId, ReelMath.weekName(week), privateToo = false, min = MIN_CLIPS)
+        if (made is ReelMaker.Outcome.Taken) { ReelSettings.setDone(c, week); return false }
         if (made !is ReelMaker.Outcome.Made) return false
         ReelSettings.setDone(c, week)
         NightState.setStatus(c, id, if (made.steady) null else ReelMaker.NO_BEAT)
@@ -251,5 +275,5 @@ object ReelTask : NightTask {
         return out
     }
 
-    internal fun resetForTest() { clock = System::currentTimeMillis; zone = ZoneId::systemDefault; AudioDecode.listen = null; ReelMaker.resetForTest() }
+    internal fun resetForTest() { clock = System::currentTimeMillis; zone = ZoneId::systemDefault; AudioDecode.listen = null; Waiting.resetForTest(); ReelMaker.resetForTest() }
 }
