@@ -171,7 +171,7 @@ class RenderQueueTest {
         q.start(ask("My: trip?"))
         waitFor("again") { files(videos).size == 2 && q.rows.value.all { it.state == RenderQueue.State.DONE } }
         val s = renders().flatten().joinToString(" ")
-        for (w in listOf("QQ", "trip", mid)) assertFalse(w, w in s)
+        for (w in listOf("QQhidden", "QQname", "QQtitle", "QQwords", "trip", mid)) assertFalse(w, w in s)
         assertTrue(phone.calls.filter { it.path.startsWith("/v1/media/") }.all { it.header("X-VB-Bg") == "1" })
         // Onto the phone: under an id of its own, which goes when the phone has it.
         assertNull(q.toPhone(q.rows.value[0].id))
@@ -217,7 +217,7 @@ class RenderQueueTest {
         val now = files(Path.of(System.getProperty("java.io.tmpdir"))).toSet() - before
         assertTrue("$now", now.all { it.startsWith(tmp.root.name) || "junit" in it })
         val argv = rec.argv.flatten().joinToString(" ")
-        for (w in listOf("QQ", mid, hex, "3.000", "store", "videos")) assertFalse(w, w in argv)
+        for (w in listOf("QQhidden", "QQname", "QQtitle", "QQwords", mid, hex, "3.000", "store", "videos")) assertFalse(w, w in argv)
         // Its reads and its key were background work: it doesn't keep the area open.
         val calls = phone.calls.filter { it.path.startsWith("/v1/media/") || it.path == "/v1/filekey" }
         assertTrue(calls.isNotEmpty() && calls.all { it.header("X-VB-Bg") == "1" })

@@ -256,7 +256,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.editRows(edits: List<
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.gridRow(library: DeskLibrary, pick: () -> Unit) {
-    if (library.videos.size >= 2) item { OutlinedButton(onClick = pick, Modifier.padding(top = 12.dp)) { Text("🧩 Put 2 to 4 videos side by side") } }
+    if (library.videos.count { it.ref.durationMs > 0 } >= 2) item { OutlinedButton(onClick = pick, Modifier.padding(top = 12.dp)) { Text("🧩 Put 2 to 4 videos side by side") } }
 }
 
 /** 🧩 Picks 2 to 4 videos, in the order pressed, and whose sound is heard. */
@@ -264,7 +264,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.gridRow(library: Desk
 internal fun GridPicker(videos: List<DeskVideo>, close: () -> Unit, done: (List<DeskVideo>, Int) -> Unit) {
     var picked by remember { mutableStateOf<List<DeskVideo>>(emptyList()) }
     var sound by remember { mutableStateOf("") }
-    val list = remember(videos) { videos.sortedByDescending { it.ref.modified } }
+    // How long it gets is the shortest one's length, so one whose length the phone doesn't know can't be in it.
+    val list = remember(videos) { videos.filter { it.ref.durationMs > 0 }.sortedByDescending { it.ref.modified } }
     AlertDialog(
         onDismissRequest = close,
         text = {
@@ -351,8 +352,7 @@ sealed class Save {
     class OfGrid(private val videos: List<DeskVideo>, private val sound: Int) : Save() {
         override val name get() = "Grid"
         override val phone get() = PhoneJobs.What.OfGrid(videos.map { it.mid }, sound)
-        override fun here(o: JobOptions, hevc: Boolean, place: Boolean, keep: Boolean) = RenderQueue.Ask.grid(name, videos, videos.map { 0L }, videos.map { it.ref.durationMs }.filter { it > 0 }.minOrNull() ?: LONG, sound, o, keep)
-        private companion object { const val LONG = 24 * 3_600_000L }
+        override fun here(o: JobOptions, hevc: Boolean, place: Boolean, keep: Boolean) = RenderQueue.Ask.grid(name, videos, videos.map { 0L }, videos.minOf { it.ref.durationMs }, sound, o, keep)
     }
 }
 
