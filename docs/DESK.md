@@ -1699,6 +1699,168 @@ Events to the TV, 30 s lifetime, in that TV's mailbox only:
   second. Both carry `X-VB-Bg: 1`. A session with a private item ends when the private area locks or
   VB TV is no longer in front.
 
+### 8.22 Jobs, file keys, imports and the renders check (features `jobs` and `filekey`)
+
+Built as ROADMAP-5 §9.2 and §9.3 specify. Not served in `STORE_ONLY`. Every private request needs an
+open scope; without one, and for anything a device may not know of, the answer is an unknown route's
+404. DECOY answers as REAL with nothing private.
+
+- **`GET`, `POST /v1/jobs`, `POST /v1/jobs/{id}/cancel`, `GET /v1/jobs/{id}/result`**: saves on the
+  phone. The same edit asked for twice gives the same job only while what it makes is the same (its
+  parts, layers, name, looks and options); otherwise `409 conflict` until the first is over.
+  A save asked for from a private area shows only "Saving edits as videos" on the phone, and no
+  notification when it ends, whichever PIN opened the area.
+- **`POST /v1/filekey`**: `200 {"fileId","key"}`, or `409 no_vault_key`. The phone picks the id.
+- **`POST /v1/jobs/import`** `{"fileId","store":"render","area","name"}`: `204`, then the phone
+  fetches the file (§8.17). `name` is for `area=public` only and ignored for a private one, whose
+  name is sealed inside it. `store.delete` follows only once the video, its name and the phone's
+  record of it are on its disk. A file already in place is never fetched again.
+  A fragmented MP4 gets one ordinary index, checked against its samples afterwards. Its edit lists may
+  hold only waits and then one stretch at normal speed to the track's end (duration 0, or exactly
+  that long); any other list and the file is refused as `bad`.
+- **`POST /v1/jobs/import/status`** (the same body, the same access rules): `200 {"state"}` with
+  `fetching`, `done`, `unknown` (VB Player was closed since), or `failed` and a `reason`: `gone` (the
+  PC has no such file), `unreachable`, `room`, `bad` (not the whole video it should be), or `failed`.
+  A PC asks while it waits; asked with `X-VB-Bg: 1` it never keeps a private area open. A phone
+  without this route answers 404, which says nothing about the import.
+- **`POST /v1/renders/check`** `{"mids"}`: `200 {"private":[...]}`. A video renamed since is found by
+  the id that device had for it before, too.
+
+### 8.23 `/v1/offload/*`, `offload.due` and `store.forget` (feature `offload`)
+
+Videos kept only on the store PC (ROADMAP-5 §13; VB Desk's `OffloadWorker` and `OffloadStore`). The PC
+may hold **the only copy**. All three routes are for the store PC only (`409 not_store`), need no scope, never
+look at one, and are served in `STORE_ONLY` too. **Public videos only, for now:** the owner hasn't
+agreed to keep private ones only on the PC. Names are the same everywhere: `fileId` (32 hex), `size`,
+`sha256` (the whole file's `listHash`, 64 lower-case hex).
+
+**`GET /v1/offload/plan`** (phone to PC). The PC asks each time it reaches the phone (after `hello` lists `offload`), and
+on `offload.due {}` (public class, one key), which the phone queues when the plan has something new.
+
+```json
+{"items":[{"fileId":"<32 hex>","kind":"plain","area":"public","mid":"Qn3b…","size":1288490188,"sha256":"<64 hex>"}],
+ "expect":["<32 hex>"],"ackDeleted":["<32 hex>"],"ackForgotten":["<32 hex>"]}
+```
+
+- `items`: what the PC may fetch. `kind` must be `plain` **and** `area` must be `public`, and `mid` must be in this PC's
+  `/v1/library?area=public` with the same `size` and without `stored` (checked unless that answers 404, as in
+  the store window). Anything else is refused with `failed`, before a byte of it is read. At most 4,000 (and videos in all).
+  The phone makes `sha256`, and hands the PC an offer (`DeskSealed.offer`), before it lists a video. An item stays listed until its video
+  is stored **and** has passed its challenge, or is given up; meanwhile the PC reads its copy again in every window.
+- `expect`: every video the PC said it stored and whose record or move the phone still relies on: checked, moved,
+  brought back but not yet asked to delete. Not: only offered, waiting for deletion, or given up. **Required, `[]` when there is none:** without
+  it the PC takes nothing new.
+- `ackDeleted`, `ackForgotten`: ids the phone has seen under `deleted` and `forgotten` in an inventory. The PC then stops listing them.
+- A `fileId` is random and never used for a second file. An id for which a `store.delete` was ever queued stays retired on the phone for good,
+  also when the owner stops waiting or a `store.forget` is cancelled. The PC refuses (`failed`) an id it deleted (while it lists the deletion, and until VB Desk
+  is closed) and one it has a note of, for good.
+
+**`GET /v1/offload/file/{fileId}`** (phone to PC): the file's bytes, `200` with `Content-Length`; with
+`Range: bytes=<n·1 MiB>-`, `206` from there (the PC goes on after a break). `404 not_found` for an id
+not in this PC's plan, and for a video that is private **now** (checked at open and on every Store
+change; the stream is cut), whatever scope is open. One video at a time.
+
+**`POST /v1/stored`** (PC to phone) `{"store":"offload","fileId","size","sha256"}`. By then the PC has written
+the file, flushed it to the drive, read it back past Windows' memory, found it equal to the plan's
+`sha256`, renamed it into place, and written, flushed and read back its record. It can come more than once for one
+video. **Whatever the phone answers, the PC keeps the file.** Errors: `"error":"pc_full"`, or `"error":"failed"` (three
+pulls didn't match or couldn't be read back, the id is retired or has another, good video, or the item was refused).
+
+**The phone then** sends the challenge (`verify`, §8.18), **one video at a time**: its `reqId` starts running out when it is
+queued, and the PC reads the whole file again to answer. It deletes its own copy only when all of this holds, looked at right before the delete, and
+again right before Android's prompt opens and after it returns:
+
+- the phone file's whole hash is the plan's `sha256`, computed after `stored`; or its size, modified time and MediaStore generation (with the
+  same `MediaStore.getVersion`) are unchanged since such a hash. Without a generation (below Android 11): hash again;
+- a challenge for this id passed, made after `stored`, by the current store PC, in this process, under 1 hour ago (`SystemClock.elapsedRealtime`);
+- the newest inventory (`epoch`, `seq`) lists it as `ok` with the same `sha256`. The PC sends one after each video it stores;
+- its deletion was never asked, it is still public and not in use, and `Store.saveNow()` returned true with the moved record.
+
+Android 11 and later: into Recently deleted, hashed again there before the move counts as done. If the PC's copy turned out not ok meanwhile, the phone
+brings the video back from the trash, or tells the owner how, at once. Android 10 and older: every check again
+after the permission, with a new whole hash and a new challenge. If the PC can't be reached, nothing is deleted.
+
+**`POST /v1/offload/inventory`** (PC to phone): each time the PC reaches the phone (after it read the plan), after a video was stored,
+after `store.delete` and `store.forget`, and when something changed (looked at every 10 minutes). Answer `204`; after
+anything else the PC sends again. **Body cap 2 MiB**, read as a stream (about 200 bytes a video).
+
+```json
+{"epoch":"kT5…","seq":17,"folder":true,"freeBytes":812345678900,
+ "files":[{"fileId":"<32 hex>","state":"ok","size":1288490188,"sha256":"<64 hex>","checkedAt":1765800000000}],
+ "deleted":["<32 hex>"],"forgotten":["<32 hex>"]}
+```
+
+- `epoch`: random (22 characters), new each time VB Desk starts. `seq` goes up by one with each inventory. They are made and sent one at a time, the folder looked at
+  again for each. Only one VB Desk runs at a time for a Windows user (`OneDesk`), so no second `epoch` comes in between. The phone ignores a `seq` not above the last one of the same `epoch`, and an `epoch` it has already seen replaced.
+- `folder`: false while the PC's folder isn't here or can't be opened (unplugged, write-protected, in use by another VB Desk). The inventory
+  goes out all the same, with every video in it `away` (or `elsewhere`).
+- `freeBytes`: left out when it can't be read.
+- `files`: every video the PC has a record of, and every id of `expect` that isn't in `deleted`. **An id that isn't listed means nothing.**
+  - `fileId`.
+  - `state`: `ok` (its last whole read, at `checkedAt`, was right; read every 30 days), `unchecked` (here, to be read soon; plays),
+    `damaged` (its bytes changed, or can't be read; what is left can still be fetched), `missing` (the folder is open and has the video's own
+    record, without the video), `away` (its folder or drive isn't here; also when the folder that is here never had it, as an older copy of it),
+    `elsewhere` (it is in the folder of another phone on this PC: the owner moves it over in Backups), `unknown` (the folder is open, and
+    nothing is known of the id). Only `missing` means lost, and even that is shown as "can't be found", never acted on.
+  - `size`, `checkedAt` (0: not read yet): left out when the PC has no record of the video.
+  - `sha256`: also left out while the PC doesn't know it (its records were lost, and it wasn't read yet). **The phone compares it with its own:** a difference means damaged, whatever `state` says.
+- `deleted`: deletions that are done, kept until `ackDeleted`, also across a restart. A deletion is done only when it is listed here.
+- `forgotten`: videos given up as asked, kept until `ackForgotten`; also how the deletion of a `missing` one ends. The phone takes it as the end of a deletion too, and says a copy may still
+  be on that drive if the PC last called it away. An id can be in `files` too when the plan still expects it: `files` says what is there.
+- An id the phone doesn't know: never deleted by the phone on its own. It may be the only copy of a
+  video whose record was lost. The owner decides.
+
+**When the PC takes nothing new:** while any video it has a record of, or any id of `expect`, is `away`, `elsewhere` or `unknown`
+(an id of `items` the PC never had is no reason), or while its own list can't be read. It says why on its screen; the plan waits. `missing` and `damaged` don't stop it.
+
+**`store.delete {"store":"offload","fileId","sha256"}`** (event, public class, no scope, to the store PC only): the only thing that ever deletes a
+stored video. The phone sends it only while one of these is true, looked at **each time it asks**, not only the first:
+
+- (a) the phone file is there, public or private, and is what the PC's copy was made from;
+- (b) the brought-back file is there, was checked whole against `sha256`, synced to disk, published and recorded;
+- (c) the owner chose, in a dialog of its own, to delete this video for good;
+- (d) a newer id of the same video (same `sha256`) has passed every check for deleting the phone file, and is `ok` in the newest inventory.
+
+For (a) and (b) the phone file is published, not in Recently deleted (a trashed one is restored first), and unchanged since its whole hash (size, modified time, generation
+and `MediaStore.getVersion`), or hashed whole again. When none holds any more, the phone withdraws the delete and goes on relying on the PC's copy. **A video turning private is never a reason.** One whose only copy is on the PC can't be hidden: the phone says so and offers to bring it back first.
+
+- The PC deletes nothing unless `sha256` is the one in its record (or, without a good record, that of the file itself, read whole).
+  After a wrong one the id is in `files` with the PC's own `sha256`, whether `expect` has it or not: the phone stops asking, keeps its record, never uses that id
+  as proof, and shows the video under trouble. The same goes for `store.forget`.
+- **Neither this nor `store.forget` is ever sticky.** The phone withdraws one from its mailbox as soon as its reason ends. The PC drops one it has held for more than 2 minutes,
+  counted from before the poll that brought it, by the monotonic **and** the wall clock (a sleeping laptop can stop the first), or when the wall clock went back. It looks when it starts, and again right before
+  the file goes, after any reading. What it read for a deletion counts for 15 minutes while the file is unchanged, so a big video goes when the phone asks again.
+- While one may still be running (not confirmed, and withdrawn or last sent less than 5 minutes ago), VB Player itself doesn't delete, trash or replace the phone file, and says why.
+- **Several ids of the same video** (same `sha256`): before one goes, the PC reads the file of every other. If one has no good file, the file is renamed to that id instead of deleted
+  (a bad one stays beside it), and the id that was asked for is confirmed under `deleted`. A renamed file found in the folder goes first to an id whose deletion wasn't asked.
+- It deletes only a video that is here now. One that is `missing` (looked for under another name too) is confirmed under **`forgotten`**: nothing is deleted, and the PC leaves a note,
+  as for `store.forget`. So is one the PC has no trace of (no record, part, note or file: a move cancelled before anything came), but only with the folder open, its list readable and
+  nothing `away`; the PC refuses that id from then on. For one that is `away` or `elsewhere`, for any other without a trace, or while the folder can't be opened, it does nothing, confirms nothing **and keeps nothing of the request**.
+  So a file or drive that comes back never loses a video to an old event.
+- The phone asks again, quietly, until the id is under `deleted` or `forgotten` (a mailbox drops an event once it is picked up), each time only if (a), (b), (c) or (d) still
+  holds. The owner can stop waiting: that sends `store.forget`.
+
+**`store.forget {"store":"offload","fileId","sha256"}`** (event, public class, no scope, to the store PC only): the owner gave a video up. **It never deletes a video.**
+
+- The PC looks for the file first, also under another name in the folder. If it is there, nothing happens and it is listed with its state; the phone cancels the
+  forget, puts the id back in `expect`, and un-retires it unless a `store.delete` was ever queued for it. A `sha256` that isn't the one in the PC's record or note changes nothing either.
+- Otherwise (`missing`, `away`, `elsewhere`) the PC's record becomes a small note, the PC no longer waits for it, and the id goes under `forgotten`. One without a trace is confirmed only as for `store.delete`.
+- If the file turns up later, the PC keeps it, checks it against the `sha256` and size in its note (other bytes are `damaged`, never a new hash), takes the id out of `forgotten`, lists it with its true state, and shows it on its screen as here again.
+- The phone leaves the id out of `expect` from the moment the owner gives it up. While the PC can't write its list, or another VB Desk has the folder, nothing is confirmed: the phone asks again.
+
+**Playing and bringing back:** `fetch` and `put` (§8.17) with `"store":"offload"`, any range up to 8 MiB, also from a folder that can only be read.
+When it can't be had, `X-VB-Error` says what is known: `missing` only when the folder is open and has lost the file; `away` (not here now, or nothing is known of it);
+`io` (it is here and couldn't be read, or the range is past its end). **None of them means lost.** The PC serves a damaged file too, so
+the phone checks a whole file (`listHash`) before it publishes anything. Only the phone whose folder it is gets it.
+
+**On the PC's disk:** `offload\<fileId>.mp4` (or `.mov`, `.mkv`, `.webm`, `.avi`, `.ts`, `.3gp`, by what it is), the video as it was;
+`offload\index\<fileId>.json`, one record each (size, hash, date; no names); `offload\<fileId>.part`, on its
+way (reaped after a week); `offload\<fileId>.damaged-<n>.*`, a bad copy kept beside the good one that replaced it (it goes when the video is deleted);
+`offload\<fileId>.other-<n>.*`, another video that had the same name when two phones' folders became one (never deleted); and a note
+to whoever finds the folder. `offload-<phone>.json` in VB Desk's own folder is the second copy of the records, with `deleted`, `forgotten` and the notes, and how it
+knows of videos whose drive is unplugged. When that file is there and can't be read, VB Desk never writes over it, takes nothing new and deletes nothing.
+Unknown files are left alone; a video with no record is taken in again.
+
 ## 9. Routes kept for later milestones
 
 None of these exist in M1 to M3. Such a phone answers each with 404 `not_found` (the paths are not
@@ -1709,16 +1871,8 @@ are allowed only in a REAL scope (§8.7).
 
 - **`POST /v1/ops`** (M4): built; see §8.15. It has no global `baseRev`: each op carries its own
   `expect`. Edits through `trySaveEdit` (`edit.save`, M5) stay reserved.
-- **`/v1/jobs`** (M6): renders on the phone, through an adapter over `Exports.start`,
-  `startFile`, `startGrid` and `addListener`. A private job is cancelled when its scope ends.
-  Public results can be downloaded as MP4, and private ones only as sealed `.vbv`.
-- **`POST /v1/filekey`** (M7, specified in `docs/ROADMAP-5.md` §9.3): the request has no body and
-  the **phone** picks the `fileId`: `200 {"fileId","key"}` with a fresh random id, recorded as a
-  render id for that device and scope epoch, and `HKDF(K, fileId, "vbv1 file")`, so K never leaves
-  the phone and a PC can never get the key of a file it already stores. `409 no_vault_key` when the
-  phone has no PC-vault key. **DECOY gives the same answers as REAL-empty:** the same 409 without
-  K, and otherwise a fresh id with a key derived from a decoy key made when the desk server is
-  first set up. NONE and PENDING: 404, identical to an unknown route.
+- **`/v1/jobs`** (M6): built; see §8.22.
+- **`POST /v1/filekey`** (M7): built; see §8.22.
 - **`/v1/catalog`** (M8): Found scenes and Taste ops.
 
 ## 10. Logging

@@ -17,6 +17,8 @@ class VBApp : Application() {
         super.onCreate()
         CrashLog.install(this)
         app.videobrowser.player.pcvault.PcRemoteCut.discardInterruptedImports(this)
+        // 📥 And what an import of a PC's render left half made.
+        runCatching { app.videobrowser.player.desk.DeskImport.discardInterrupted(this) }
         // 📱 Side by side on a wide screen: the library on the left, the player on the right.
         app.videobrowser.player.data.Prefs.init(this)
         // 🔒 What was worked out from a video while it was public follows it into the private area (ROADMAP-5 §0.5).
@@ -27,6 +29,14 @@ class VBApp : Application() {
         runCatching { app.videobrowser.player.data.StoredRepo.start(this) }
         // ✨ Suggestions and scene cuts of a hidden video go; a renamed one's follow it.
         runCatching { app.videobrowser.player.suggest.SuggestStep.start(this) }
+        // 🖥 The ids PCs knew a video by before it was renamed, for the check of their saved videos (ROADMAP-5 §9.3).
+        runCatching { app.videobrowser.player.desk.PastNames.start(this) }
+        // 🛩 What is known of a hidden video's copies goes to the private side. (Never without this while CopiesTask runs.)
+        runCatching { app.videobrowser.player.dedupe.CopiesStep.start(this) }
+        // 🛩 Where a hidden drone video was flown goes to the private side; a renamed one's follows it.
+        runCatching { app.videobrowser.player.drone.FlightStore.start(this) }
+        // 🖼 What a copy of a map file that was cut short left behind goes: it may be GBs.
+        runCatching { app.videobrowser.player.map.MapBackground.tidy(this) }
         // 🔑 Private backups on the PC keep the vault key that opens them (ROADMAP-5 §16, decision 2).
         app.videobrowser.player.pcvault.KeyDependents.register(app.videobrowser.player.backup.BackupIndex.keyDependents)
         // 🖥 For the desk server's routes that need a context, before anything starts a server.

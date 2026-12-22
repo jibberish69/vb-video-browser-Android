@@ -157,6 +157,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                     .show()
             }
         }
+        // 🛩 What a drone video hidden since then left outside (nothing under the decoy PIN).
+        app.videobrowser.player.drone.DroneSiblings.offer(this, droneCopies)
         Walkthroughs.attach(this)
         library.postDelayed({ privateTips() }, 900)
         // Back from Android's "All files access" screen.
@@ -284,6 +286,12 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     /** The added folders as this session sees them: the real list, or under the decoy PIN its own. */
     private fun addedFolders(): Set<String> = if (Privacy.decoy) DecoyMemory.get(DECOY_FOLDERS) else Prefs.privateFolders
 
+    /** 🛩 The gallery's copies of a hidden drone video, hidden or deleted as any other video is. */
+    private val droneCopies = object : app.videobrowser.player.drone.DroneSiblings.Actions {
+        override fun hide(copies: List<VideoRef>) = actions.confirmHide(copies) { library.reload() }
+        override fun delete(copies: List<VideoRef>) = actions.confirmDelete(copies)
+    }
+
     override fun onMenu(anchor: View) {
         PopupMenu(this, anchor).apply {
             // 🎭 Every entry is here under the decoy PIN too (ROADMAP-5 §0.4 rule 2): each reads and
@@ -300,6 +308,9 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             // 🎭 Under the decoy PIN: the "make a key" screen, as for a real area with no key yet.
             menu.add(0, 12, 4, "🖥 PC vault: key, send videos")
             menu.add(0, 13, 4, "💾 Include the private area in PC backups")
+            menu.add(0, 14, 4, app.videobrowser.player.drone.DroneSiblings.TITLE)
+            menu.add(0, 15, 4, "🗺 Map")
+            menu.add(0, 16, 4, CacheCopiesActivity.TITLE)
             menu.add(0, 5, 5, "Change the PIN")
             menu.add(0, 6, 6, "🔒 Lock now")
             menu.add(0, 8, 8, "❓ Help")
@@ -317,6 +328,9 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                     11 -> startActivity(VaultStorageActivity.intent(this@PrivateActivity))
                     12 -> onSendToPc(library.shownVideos())
                     13 -> PrivateBackupDialog.open(this@PrivateActivity)
+                    16 -> startActivity(CacheCopiesActivity.intent(this@PrivateActivity, private = true))
+                    14 -> app.videobrowser.player.drone.DroneSiblings.show(this@PrivateActivity, droneCopies)
+                    15 -> startActivity(FlightMapActivity.intent(this@PrivateActivity, private = true))
                     10 -> startActivity(app.videobrowser.player.edits.JobsActivity.intent(this@PrivateActivity, private = true))
                     // The current PIN first, even in here: open with the 🎭 decoy PIN, nobody may set a real one.
                     5 -> PinDialogs.changePin(this@PrivateActivity)

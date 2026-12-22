@@ -37,6 +37,8 @@ class DeskVideo(
     val vaultFolder: String = "",
     /** Parts cut out of it, `[first, last]` in ms (`Store.removals`), as the phone sorts them. */
     val removals: List<Pair<Long, Long>> = emptyList(),
+    /** Kept only on this PC (ROADMAP-5 §13.5): its id in the store, "" for every other video. */
+    val storeId: String = "",
 ) {
     /** The clip called [clipId], or null. */
     fun clip(clipId: String): Clip? = clips.firstOrNull { it.id == clipId }
@@ -60,6 +62,8 @@ class DeskLibrary(
     val playlists: List<DeskPlaylist>,
     /** The private area's virtual folders, as the phone sorts them (empty for public). */
     val folders: List<String> = emptyList(),
+    /** The phone's edits whose videos are all here (ROADMAP-5 §9). */
+    val edits: List<app.videobrowser.desk.render.DeskEdit> = emptyList(),
 ) {
     val byMid: Map<String, DeskVideo> = videos.associateBy { it.mid }
     val playlistById: Map<String, DeskPlaylist> = playlists.associateBy { it.id }
@@ -90,7 +94,8 @@ class DeskLibrary(
                     DeskPlaylist(p.str("id"), p.str("name"), p.strings("videos").filter(DeskMath::validMid), p.long("created"), p.long("updated"))
                 }
             }
-            return DeskLibrary(o.str("rev"), o.long("generated"), videos, playlists, if (area == PRIVATE) o.strings("folders") else emptyList())
+            return DeskLibrary(o.str("rev"), o.long("generated"), videos, playlists, if (area == PRIVATE) o.strings("folders") else emptyList(),
+                app.videobrowser.desk.render.DeskEdit.all(o, videos.associateBy { it.mid }))
         }
 
         private fun video(v: JsonObject): DeskVideo? {
@@ -103,7 +108,7 @@ class DeskLibrary(
             return DeskVideo(
                 mid, ref, fav = v.bool("fav"), pos = v.long("pos"), views = v.int("views"), last = v.long("last"),
                 tags = v.strings("tags"), look = look, clips = v.arr("clips").mapNotNull { (it as? JsonObject)?.let(::clip) },
-                marks = v.longs("marks"), vaultFolder = v.str("vaultFolder"), removals = removals(v),
+                marks = v.longs("marks"), vaultFolder = v.str("vaultFolder"), removals = removals(v), storeId = v.str("storeId"),
             )
         }
 

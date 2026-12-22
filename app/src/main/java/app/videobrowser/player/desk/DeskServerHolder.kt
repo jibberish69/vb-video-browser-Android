@@ -185,6 +185,8 @@ class DeskServerHolder(
                 val app = context.applicationContext
                 val scopes = DeskScopes(clock = android.os.SystemClock::elapsedRealtime, lockAfterMs = { if (Prefs.ready) Prefs.lockAfterMs else 0L })
                 DeskServerHolder(scopes, watch = { at, _, lost -> StoreWindow.watch(app, at, lost) }) { sc ->
+                    // 🎭 Made whether or not a decoy PIN is set, so that nothing tells the two apart later.
+                    DecoyKey.ensure(app)
                     DeskServer(DeskIdentity.get(app), DeskPairing.get(app), PhoneLibrary(app), scopes = sc, storePc = { StoreWindow.storePcId(app) })
                 }.also { shared = it }
             }

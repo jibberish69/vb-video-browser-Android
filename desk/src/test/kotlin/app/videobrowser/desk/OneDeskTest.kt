@@ -55,6 +55,16 @@ class OneDeskTest {
         assertTrue(third.isAlive)
     }
 
+    @Test fun `VB Desk itself ends at once while another one runs, before it makes anything`() {
+        val one = OneDesk.start(emptyArray(), home)!!; one.listen {}
+        val before = home.toFile().walk().map { it.name }.toSet()
+        for (args in listOf(emptyArray(), arrayOf("--background"))) {
+            val p = java("app.videobrowser.desk.MainKt", *args); p.ends(); assertEquals(0, p.exitValue())
+        }
+        assertEquals(before, home.toFile().walk().map { it.name }.toSet())
+        one.release()
+    }
+
     @Test fun `when the first doesn't answer, the second says so`() {
         val one = OneDesk.start(emptyArray(), home)!!
         val second = desk()

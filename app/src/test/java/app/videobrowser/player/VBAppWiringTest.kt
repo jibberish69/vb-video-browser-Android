@@ -132,7 +132,7 @@ class VBAppWiringTest {
         assertTrue(DeskRoutes.appContext === app)
         val src = File(System.getProperty("user.dir"), "src/main/java/app/videobrowser/player/VBApp.kt").readText()
         val shift = src.indexOf("PrivacyShift.start(this)")
-        for (line in listOf("PrivacyShift.register(app.videobrowser.player.backup.BackupPrivacyStep)", "suggest.SuggestStep.start(this)",
+        for (line in listOf("PrivacyShift.register(app.videobrowser.player.backup.BackupPrivacyStep)", "suggest.SuggestStep.start(this)", "dedupe.CopiesStep.start(this)",
             "KeyDependents.register(app.videobrowser.player.backup.BackupIndex.keyDependents)"))
             assertTrue(line, src.indexOf(line) > shift)
     }

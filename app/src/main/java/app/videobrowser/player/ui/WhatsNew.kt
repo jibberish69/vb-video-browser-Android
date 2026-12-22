@@ -21,6 +21,11 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🎵", "Beat reels: select clips, then 🎵 Beat reel from these, and pick a song on your phone. The cuts land on the beat. Settings → 🎵 Weekly reel can make one from your best clips."),
+        Line("🗺", "Flight map: library ⋮ → 🗺 Map shows where your drone clips were filmed, from the flight files DJI drones save. It never goes online. Settings → 🗺 Map background adds a map file of your own."),
+        Line("🛩", "Smaller copies: 🧹 Clean up → 🛩 Smaller copies finds small copies of videos you also have in full quality, and moves their clips to the original. A copy is only ever deleted to 🗑 Recently deleted, after a close comparison."),
+        Line("💾", "Safer private backups on the PC: they no longer show how much private video there is. Update VB Desk too before you turn them on."),
+        Line("🔒", "A PC video hidden in VB Player no longer opens from another app's link."),
         Line("💾", "Backups to your PC: Settings → 💾 Backups to your PC. Pick the PC with VB Desk, leave VB Desk running, and your clips, edits and playlists are backed up at night while the phone charges on your home Wi-Fi. Private videos can go too, encrypted: private area → ⋮ → 💾 Include the private area in PC backups. VB Desk keeps 20 GB of the PC's disk for this."),
         Line("⌨", "Mark clips with the keyboard on the PC: in VB Desk's player, I and O set the start and end, S saves the clip, and ? shows every key. The clips are saved on the phone."),
         Line("✨", "Suggested clips: new videos are looked through overnight while the phone charges, and the best parts wait in ✨ Suggested to keep or reject. It starts once you've rated 5 clips. Private videos are never looked at."),

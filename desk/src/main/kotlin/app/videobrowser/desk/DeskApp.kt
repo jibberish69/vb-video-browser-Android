@@ -52,7 +52,7 @@ class DeskApp(
     privateCapMs: Long = DeskMath.SCOPE_CAP_MS,
     private val clientFor: (DesktopIdentity, PairedPhone) -> PhoneClient = { id, p -> PhoneClient(id, p) },
 ) : Players {
-    enum class Tab { VIDEOS, WALL, PRIVATE, BACKUPS }
+    enum class Tab { VIDEOS, WALL, PRIVATE, BACKUPS, JOBS, STORE }
 
     val scope = CoroutineScope(SupervisorJob() + main)
     private var sealer: Sealer = sealerFor()

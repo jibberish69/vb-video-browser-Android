@@ -57,6 +57,10 @@ object DeskRoutes {
             DeskSealed.shared.verify,
             app.videobrowser.player.remote.RemoteStateRoute.shared,
             *app.videobrowser.player.backup.BackupRoutes(app.videobrowser.player.backup.BackupHub.get(appContext)).all.toTypedArray(),
+            *DeskJobs.shared.all.toTypedArray(),
+            DeskImport.shared,
+            DeskFileKey.shared,
+            RendersCheck.shared,
         )
     }
 

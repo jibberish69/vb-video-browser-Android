@@ -473,7 +473,7 @@ object Prefs {
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
         "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
         "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
-        "skipLearned", "tasteChoices", "newBadge", "autoScan", "suggestClips", "deskLockOnScreenOff",
+        "skipLearned", "tasteChoices", "newBadge", "autoScan", "suggestClips", "reelOn", "reelSong", "reelSongName", "reelLength", "deskLockOnScreenOff",
     )
 
     /**

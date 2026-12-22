@@ -31,9 +31,13 @@ class WindowWiringTest {
         for (line in listOf(
             "backgroundFor(app, home).also(app::useBackground)",
             "it.register(bg)",
-            "if (s == Background.Status.CONNECTED) backups?.connected()",
+            "if (s == Background.Status.CONNECTED) { backups?.connected(); offload?.connected() }",
+            "b.onDeleteAsked(OffloadWorker.OFFLOAD, o::deleted)",
+            "jobs?.renders?.start(); offload?.start() }",
             "bg.attach(app.client, app.phone); backups?.start()",
-            "val quitAll = { bg.stop(); app.quit(); backups?.close();",
+            "val one = OneDesk.start(args) ?: return\n    desk(args, one)",
+            "one.listen { app.scope.launch { shown = true;",
+            "val quitAll = { one.quitting(); bg.stop(); app.quit(); jobs?.renders?.close(); offload?.close(); backups?.close();",
             "DeskApp.Tab.BACKUPS -> if (backups != null) BackupScreen(backups)",
         )) assertTrue(line, main.contains(line))
         // The tabs are drawn by their order.

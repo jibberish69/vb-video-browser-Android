@@ -22,6 +22,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import app.videobrowser.desk.screens.Jobs
+import app.videobrowser.desk.screens.PrivateJobs
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -50,7 +52,7 @@ private val PRIVATE_MEDIA = arrayOf(":no-media-library")
  * the phone took the real PIN or the decoy one, this looks the same: the PC can't tell.
  */
 @Composable
-internal fun PrivateScreen(app: DeskApp) {
+internal fun PrivateScreen(app: DeskApp, jobs: Jobs? = null) {
     val p = app.priv
     when (p.step) {
         PrivateArea.Step.LOCKED -> Message(
@@ -58,7 +60,7 @@ internal fun PrivateScreen(app: DeskApp) {
         ) { Button(onClick = { p.openPad() }) { Text("🔒 Unlock") } }
         PrivateArea.Step.PAD -> PinPadScreen(p)
         PrivateArea.Step.WAITING -> Waiting(p)
-        PrivateArea.Step.OPEN -> OpenArea(app, p)
+        PrivateArea.Step.OPEN -> OpenArea(app, p, jobs)
     }
 }
 
@@ -78,20 +80,21 @@ private fun Waiting(p: PrivateArea) {
 }
 
 @Composable
-private fun OpenArea(app: DeskApp, p: PrivateArea) {
+private fun OpenArea(app: DeskApp, p: PrivateArea, jobs: Jobs?) {
     val m = p.mirror ?: return
     val c = app.client ?: return
     val upstream = remember(c, m) { p.upstream(c, m) }
     p.playing?.let { v ->
         // Private media never goes through a link: callbacks only.
-        PlayerScreen(p, upstream, { null }, v, PRIVATE_MEDIA) { p.playing = null }
+        PlayerScreen(p, upstream, { null }, v, PRIVATE_MEDIA, jobs, { p.privateClient() }) { p.playing = null }
         return
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TabRow(selectedTabIndex = p.tab.ordinal, modifier = Modifier.width(260.dp)) {
+            TabRow(selectedTabIndex = p.tab.ordinal, modifier = Modifier.width(390.dp)) {
                 Tab(p.tab == PrivateArea.Tab.VIDEOS, onClick = { p.tab = PrivateArea.Tab.VIDEOS }, text = { Text("🎞 Videos") })
                 Tab(p.tab == PrivateArea.Tab.WALL, onClick = { p.tab = PrivateArea.Tab.WALL }, text = { Text("▦ Wall") })
+                Tab(p.tab == PrivateArea.Tab.JOBS, onClick = { p.tab = PrivateArea.Tab.JOBS }, text = { Text("🎬 Saves") })
             }
             Spacer(Modifier.weight(1f))
             FilledTonalButton(onClick = { p.lockByOwner() }) { Text("🔒 Lock") }
@@ -105,6 +108,7 @@ private fun OpenArea(app: DeskApp, p: PrivateArea) {
             // The find box reads keys itself, never through a text field (no IME, no clipboard).
             PrivateArea.Tab.VIDEOS -> VideosGrid(m.library, false, m, { mid -> p.picture(mid) }, "No private videos.", secureFind = true) { p.playing = it }
             PrivateArea.Tab.WALL -> WallScreen(p, m.library, upstream, { null }, PRIVATE_MEDIA)
+            PrivateArea.Tab.JOBS -> if (jobs != null) PrivateJobs(jobs, p, m.library, m.library.edits, c.phone.fp)
         }
     }
 }

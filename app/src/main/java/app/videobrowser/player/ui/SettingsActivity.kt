@@ -29,6 +29,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 
 /** ⚙ Settings for this phone. */
 class SettingsActivity : VBActivity() {
+    private val weeklyReel = WeeklyReelSettings(this) { build() }
     private lateinit var body: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var jumps: LinearLayout
@@ -437,6 +438,8 @@ class SettingsActivity : VBActivity() {
         val suggest = toggle("✨ Suggest clips from new videos", gate.hint(), gate.on(this)) { gate.set(this, it) }
         // Nothing to turn on before a few clips are rated.
         if (!gate.open()) { suggest.isEnabled = false; (suggest.parent as android.view.View).setOnClickListener(null) }
+        add(pill("🎵 Weekly reel") { weeklyReel.show() }, "weekly reel music song beat best clips", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(text(app.videobrowser.player.reel.ReelSettings.hint(this), 13f, R.color.muted), "weekly reel music song beat best clips")
         toggle("🧠 Skip what you usually skip", "Learned from what you jump over and how you rate clips, in videos looked through with 🔎: scenes you usually skip are jumped over as they play. A scene you seek into plays.", Prefs.skipLearned) { Prefs.skipLearned = it }
         add(pill("🧠 What you usually skip") { app.videobrowser.player.catalog.CatalogUi.showTaste(this) }, "learned skip dislike taste scenes ratings", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         toggle("★ Star ratings for clips", "Off: each clip shows ⬇ Save as a video and 🎬 edit buttons instead of stars", Prefs.clipStars) { Prefs.clipStars = it; Shortcuts.update(this) }
@@ -542,6 +545,12 @@ class SettingsActivity : VBActivity() {
         add(text(app.videobrowser.player.backup.BackupStatus.line(this), 13f, R.color.muted), "backup pc status last")
         add(pill("💾 Backups to your PC") { startActivity(BackupActivity.intent(this)) }.named("settings:pcBackups"),
             "backups to your pc vb desk restore keep nightly", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
+        section("🛩 Drone videos")
+        add(pill("🛩 Drone videos") { startActivity(DroneSettingsActivity.intent(this)) }.named("settings:drone"),
+            "drone videos dji flight srt takeoff landing gps folder", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("🗺 Map background") { startActivity(FlightMapActivity.backgroundIntent(this)) }.named("settings:mapBackground"),
+            "map background mbtiles offline flights openstreetmap", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         section("💡 Help and tips")
         add(text("Any time: tap ? on a screen to see what its buttons do. In the player it's next to ♡ on the first video, and in ⋯ → 💡 What the buttons do.", 13f, R.color.muted), "help tips question mark buttons")

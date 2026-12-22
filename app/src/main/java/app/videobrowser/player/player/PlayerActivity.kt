@@ -439,7 +439,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
      * and this screen would open it with VB Player's own access, so such links are refused.
      */
     private fun isOwnFile(uri: Uri): Boolean {
-        if (uri.scheme == "content") return uri.authority == "$packageName.files"
+        // ("0@name" is the same storage, for the phone's first user.)
+        if (uri.scheme == "content") return uri.authority?.substringAfterLast('@').let { it == "$packageName.files" || it == "$packageName.vault" }
         if (uri.scheme != "file") return false
         val path = uri.path ?: return false
         val f = runCatching { java.io.File(path).canonicalPath }.getOrNull() ?: return true
@@ -463,13 +464,20 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     private fun allowed(ref: VideoRef): Boolean {
         if (isPrivate) return Privacy.unlocked && !Privacy.decoy
         val u = Uri.parse(ref.uri)
-        val shared = u.scheme == "content" && u.authority == "$packageName.files"
+        val shared = u.scheme == "content" && u.authority?.substringAfterLast('@') == "$packageName.files"
         // isPrivateNow follows a video moved or renamed since this reference was made (a queued one, say).
         return !shared && !Store.isPrivate(ref.key) && !Store.isPrivateUri(ref.uri) && !Store.isPrivateNow(ref) &&
             !app.videobrowser.player.edits.VideoFiles.isPrivateFile(this, ref.uri)
     }
 
     private fun refusePrivate() {
+        // 🔒 What was looked up and turned down isn't said to be hidden. (Closing the last tile closes the player.)
+        waiting?.let { t ->
+            waiting = null
+            Toast.makeText(this, "That can't be opened right now", Toast.LENGTH_LONG).show()
+            onClose(t)
+            return
+        }
         Toast.makeText(this, "That video is in VB Player's private area. Open it there.", Toast.LENGTH_LONG).show()
         finish()
     }
@@ -479,23 +487,14 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         app.videobrowser.player.util.CrashLog.note("player: opened by ${i.action ?: "VB Player"} ${i.data?.scheme ?: ""} ${i.type ?: ""}".trim())
         when {
             // 🖥 A stored video's address is VB Player's own: no other app has one to open.
-            i.action == Intent.ACTION_VIEW && i.data?.scheme == "vbstore" -> return false
+            i.action == Intent.ACTION_VIEW && i.data?.scheme.equals("vbstore", ignoreCase = true) -> return false
             i.action == Intent.ACTION_VIEW && i.data != null -> {
-                val uri = i.data!!
-                if (isOwnFile(uri)) { refusePrivate(); return true }
-                val ref = MediaRepo.fromUri(this, uri, i.type)
-                if (!allowed(ref)) { refusePrivate(); return true }
-                openRefs(listOf(ref))
-                return true
+                return openFrom(LinkCheck.plain(i.data!!), i.type)
             }
             i.action == Intent.ACTION_SEND -> {
                 val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java) ?: return false
-                if (uri.scheme == "vbstore") return false
-                if (isOwnFile(uri)) { refusePrivate(); return true }
-                val ref = MediaRepo.fromUri(this, uri, i.type)
-                if (!allowed(ref)) { refusePrivate(); return true }
-                openRefs(listOf(ref))
-                return true
+                if (uri.scheme.equals("vbstore", ignoreCase = true)) return false
+                return openFrom(LinkCheck.plain(uri), i.type)
             }
             i.getStringExtra(EXTRA_MODE) == MODE_WALL -> {
                 return startWall(i.getIntExtra(EXTRA_MIN_STARS, 0), i.getStringExtra(EXTRA_QUERY) ?: "", i.getBooleanExtra(EXTRA_IN_ORDER, false), i.getStringExtra(EXTRA_TAG) ?: "")
@@ -504,9 +503,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         i.getStringExtra(EXTRA_EDIT)?.let { id ->
             val e = Store.edit(id) ?: return false
             // A private edit only plays from the private area.
-            if (Store.isPrivateEdit(e) && !isPrivate) return false
+            if (!isPrivate && (Store.isPrivateEdit(e) || e.parts.any { !allowed(it.video) })) return false
             if (e.hasLayers || (e.blend && e.fadeMs > 0 && e.parts.size > 1)) {
-                if (e.parts.any { !allowed(it.video) }) return false
                 startActivity(Intent(this, app.videobrowser.player.edits.LayerPreviewActivity::class.java)
                     .putExtra(EXTRA_EDIT, e.id).putExtra(EXTRA_PRIVATE, isPrivate).putExtra(EXTRA_EDIT_AT, i.getLongExtra(EXTRA_EDIT_AT, 0L)))
                 finish()
@@ -518,12 +516,57 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }
         val asked = IntentCompat.getParcelableArrayListExtra(i, EXTRA_REFS, VideoRef::class.java) ?: return false
         if (asked.isEmpty()) return false
+        // ⏭ Opened from a list: the videos after it there, for Up next.
+        val after = if (asked.size == 1) IntentCompat.getParcelableArrayListExtra(i, EXTRA_UP_NEXT, VideoRef::class.java)?.take(UpNextMath.MAX).orEmpty() else emptyList()
+        return checked(asked + after, LinkCheck.own(this, i)) { found -> openAsked(i, found.take(asked.size), found.drop(asked.size).filterNotNull()) }
+    }
+
+    /** "Open with" or Share, from another app. */
+    private fun openFrom(uri: Uri, type: String?): Boolean {
+        if (isOwnFile(uri)) { refusePrivate(); return true }
+        val ref = MediaRepo.fromUri(this, uri, type)
+        if (!allowed(ref)) { refusePrivate(); return true }
+        // (A file or another app's video: its name and size were asked for just now.)
+        return checked(listOf(ref), own = !ref.isRemote) { found -> found[0]?.let { openRefs(listOf(it)) } ?: refusePrivate(); true }
+    }
+
+    /**
+     * 🔒 The one way videos named by an intent get into this player: [open] is given each at its place, or null for one
+     * that mustn't open here. At once when all are known for sure; else they're looked up first, off the main
+     * thread ([LinkCheck]), and nothing opens before all of them have an answer.
+     */
+    private fun checked(refs: List<VideoRef>, own: Boolean, open: (List<VideoRef?>) -> Boolean): Boolean {
+        if (!LinkCheck.needed(refs, own)) return open(refs.map { r -> r.takeIf(::allowed) })
+        // An empty tile meanwhile: it can be closed, or given another video.
+        val tile = addTile(); val opens = tile.opens
+        val app = applicationContext
+        Thread({
+            val found = LinkCheck.look(app, refs, own, isPrivate, ::allowed, ::isOwnFile)
+            runOnUiThread {
+                // Closed, or something else was chosen for it: that stays.
+                if (isFinishing || isDestroyed || tile.parent == null || tile.opens != opens) return@runOnUiThread
+                if (privateRefused()) { finish(); return@runOnUiThread }
+                waiting = tile
+                // (Asked again: one may have been hidden since.)
+                if (!open(found.map { r -> r?.takeIf(::allowed) })) refusePrivate()
+                waiting = null
+                // Left the app meanwhile: opened, but not playing in the background.
+                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) grid.order.forEach { it.pause() }
+            }
+        }, "vb-open").start()
+        return true
+    }
+    /** The empty tile of [checked], while what was looked up goes into it. */
+    private var waiting: VideoTile? = null
+
+    /** [asked]: the intent's videos in order, null where one mustn't open here. */
+    private fun openAsked(i: Intent, asked: List<VideoRef?>, after: List<VideoRef>): Boolean {
         // ✂ An edit made elsewhere (🔎 Found's ▶), not saved yet: opened to check, like ✂ Keep the action.
         val starts = i.getLongArrayExtra(EXTRA_DRAFT_STARTS)
         val ends = i.getLongArrayExtra(EXTRA_DRAFT_ENDS)
         if (starts != null && ends != null) {
             if (starts.size != asked.size || ends.size != asked.size) return false
-            val parts = asked.indices.filter { allowed(asked[it]) && ends[it] > starts[it] }.map { EditPart(asked[it], starts[it], ends[it]) }
+            val parts = asked.indices.mapNotNull { n -> asked[n]?.takeIf { ends[n] > starts[n] }?.let { EditPart(it, starts[n], ends[n]) } }
             if (parts.isEmpty()) { refusePrivate(); return true }
             val name = EditPlan.freeName(i.getStringExtra(EXTRA_DRAFT_NAME)?.takeIf { it.isNotBlank() } ?: "Found", takenEditNames(), "found")
             val tile = addTile()
@@ -534,7 +577,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             Toast.makeText(this, "✂ ${parts.size} part${if (parts.size == 1) "" else "s"} from $videos video${if (videos == 1) "" else "s"}. Check it, then ⋯ → Save the edit as a video file", Toast.LENGTH_LONG).show()
             return true
         }
-        val refs = asked.filter { allowed(it) }
+        val refs = asked.filterNotNull()
         if (refs.isEmpty()) { refusePrivate(); return true }
         // 📃 A playlist: one tile, each video whole, one after another, round and round.
         i.getStringExtra(EXTRA_LIST)?.let { name ->
@@ -553,19 +596,24 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         }
         val loopEnd = i.getLongExtra(EXTRA_LOOP_END, -1)
         if (loopEnd > 0) {
-            val tile = addTile()
             val start = i.getLongExtra(EXTRA_LOOP_START, 0)
             val times = i.getIntExtra(EXTRA_LOOP_TIMES, -1)
-            tile.open(refs[0], loopSpec = VideoTile.Loop(start, loopEnd, times, i.getStringExtra(EXTRA_LOOP_LABEL) ?: "Clip"))
             val zs = i.getFloatExtra(EXTRA_ZOOM_S, 1f)
-            if (zs > 1.001f) tile.presetZoom(Zoom(zs, i.getFloatExtra(EXTRA_ZOOM_X, 0.5f), i.getFloatExtra(EXTRA_ZOOM_Y, 0.5f)))
-            paintAllSound()
+            // (A time is one video's: it never goes over to the next.)
+            openRefs(listOf(asked[0] ?: run { refusePrivate(); return true })) { tile, r ->
+                tile.open(r, loopSpec = VideoTile.Loop(start, loopEnd, times, i.getStringExtra(EXTRA_LOOP_LABEL) ?: "Clip"))
+                if (zs > 1.001f) tile.presetZoom(Zoom(zs, i.getFloatExtra(EXTRA_ZOOM_X, 0.5f), i.getFloatExtra(EXTRA_ZOOM_Y, 0.5f)))
+            }
+            return true
+        }
+        // 🗺 Tapped on the map: the video from that moment of its flight.
+        val at = i.getLongExtra(app.videobrowser.player.ui.FlightMapActivity.EXTRA_AT, -1)
+        if (at >= 0) {
+            openRefs(listOf(asked[0] ?: run { refusePrivate(); return true })) { tile, r -> tile.open(r, startMs = at) }
             return true
         }
         openRefs(refs, whole = i.getBooleanExtra(EXTRA_WHOLE, false))
-        // ⏭ Opened from a list: the videos after it there, for Up next.
-        upNext.clear()
-        if (refs.size == 1) IntentCompat.getParcelableArrayListExtra(i, EXTRA_UP_NEXT, VideoRef::class.java)?.let { upNext.addAll(it.take(UpNextMath.MAX)) }
+        upNext.clear(); upNext.addAll(after)
         // ✂ Opened to mark what to take out (a finished job's ✂): the clip tools, marking parts to remove.
         if (i.getBooleanExtra(EXTRA_MARK_REMOVE, false)) root.post {
             val t = tiles.firstOrNull() ?: return@post
@@ -576,33 +624,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         return true
     }
 
-    /** [whole]: play the whole videos even if they're set to loop their clips (My clips → Play the whole video). */
-    private fun openRefs(refs: List<VideoRef>, whole: Boolean = false) {
-        for (r in refs.take(TileMath.MAX_TILES)) {
-            val tile = addTile()
-            if (r.isRemote && r.size < 0) {
-                // Saved data follows name and size; a link doesn't say its size, so ask the PC first.
-                val asked = tile.opens
-                Thread {
-                    val sized = MediaRepo.withRemoteSize(r)
-                    runOnUiThread {
-                        // Skipped if the tile closed, or was given another video meanwhile (Add with the most showing).
-                        if (!isDestroyed && tile.parent != null && tile.opens == asked) {
-                            // Now that it's known which video this is: one hidden in VB Player stays in the private area.
-                            if (!allowed(sized)) {
-                                Toast.makeText(this, "That video is in VB Player's private area. Open it there.", Toast.LENGTH_LONG).show()
-                                onClose(tile)
-                                return@runOnUiThread
-                            }
-                            if (whole) tile.open(sized) else openRemembered(tile, sized)
-                            // Left the app while asking the PC: open it, but don't start playing in the background.
-                            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) tile.pause()
-                            paintAllSound()
-                        }
-                    }
-                }.start()
-            } else if (whole) tile.open(r) else openRemembered(tile, r)
-        }
+    /**
+     * [whole]: play the whole videos even if they're set to loop their clips (My clips → Play the whole video).
+     * [open] starts one in its tile. 🔒 Only for videos that came through [checked].
+     */
+    private fun openRefs(refs: List<VideoRef>, whole: Boolean = false, open: (VideoTile, VideoRef) -> Unit = { t, r -> if (whole) t.open(r) else openRemembered(t, r) }) {
+        for (r in refs.take(TileMath.MAX_TILES)) open(addTile(), r)
         paintAllSound()
     }
 
@@ -627,6 +654,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     }
 
     private fun addTile(): VideoTile {
+        waiting?.let { waiting = null; return it }
         app.videobrowser.player.util.CrashLog.note("player: video ${grid.order.size + 1} added${if (isPrivate) " (private area)" else ""}")
         val t = VideoTile(this, this)
         grid.add(t)
@@ -2655,7 +2683,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         private const val STATE_KIDS_LOCK = "vbplayer.kidsLock"
 
         fun intent(context: Context, refs: List<VideoRef>): Intent =
-            Intent(context, PlayerActivity::class.java).putParcelableArrayListExtra(EXTRA_REFS, ArrayList(refs))
+            LinkCheck.sign(context, Intent(context, PlayerActivity::class.java).putParcelableArrayListExtra(EXTRA_REFS, ArrayList(refs)))
 
         /** Loops one saved clip ([times] < 0 = until stopped). */
         fun clipIntent(context: Context, c: ClipRef, times: Int): Intent =

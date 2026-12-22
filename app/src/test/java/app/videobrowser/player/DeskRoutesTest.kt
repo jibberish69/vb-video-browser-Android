@@ -76,13 +76,15 @@ class DeskRoutesTest {
         assertEquals(listOf(DeskOps.route, DeskEvents.shared, DeskUpload.shared,
             DeskSealed.shared.sealed, DeskSealed.shared.stored, DeskSealed.shared.verify), DeskRoutes.all.take(6))
         // Wave 2 (§14.5): 2E's remote state and 2A's four backup routes.
-        assertEquals(listOf("remote", "backup", "backup", "backup", "backup"), DeskRoutes.all.drop(6).map { it.feature })
-        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup"),
+        assertEquals(listOf("remote", "backup", "backup", "backup", "backup"), DeskRoutes.all.drop(6).take(5).map { it.feature })
+        // Wave 3 (§14.6): 3G's jobs, imports, file keys and the renders check.
+        assertEquals(listOf("jobs", "filekey"), DeskRoutes.all.drop(11).map { it.feature }.distinct())
+        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup", "jobs", "filekey"),
             DeskRoutes.features(DeskRoutes.all))
         val r = rig(null)
         val c = r.conn()
         val hello = c.request("GET", "/v1/hello").json
-        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup"),
+        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup", "jobs", "filekey"),
             hello.getJSONArray("features").let { a -> List(a.length()) { a.getString(it) } })
         c.close()
         // A server with no routes still says what M3 always said.
@@ -107,6 +109,13 @@ class DeskRoutesTest {
         }
         assertEquals(listOf("remote"), owner("POST", "/v1/remote/state").map { it.feature })
         assertFalse(owner("POST", "/v1/remote/state").single().storeOnly)
+        val jobs = listOf("POST" to "/v1/jobs", "GET" to "/v1/jobs", "POST" to "/v1/jobs/AAAAAAAAAAAAAAAA/cancel", "GET" to "/v1/jobs/AAAAAAAAAAAAAAAA/result",
+            "POST" to "/v1/jobs/import", "POST" to "/v1/jobs/import/status", "POST" to "/v1/renders/check")
+        for ((m, p) in jobs) {
+            assertEquals("$m $p", listOf("jobs"), owner(m, p).map { it.feature })
+            assertFalse("the store window never serves $p", owner(m, p).single().storeOnly)
+        }
+        assertEquals(listOf("filekey"), owner("POST", "/v1/filekey").map { it.feature })
         // No two routes claim one request, and none claims the server's own paths.
         for (p in listOf("/v1/hello", "/v1/pair", "/v1/unlock", "/v1/lock", "/v1/library", "/v1/changes", "/v1/media/x", "/v1/thumb/x"))
             for (m in listOf("GET", "POST", "HEAD")) assertTrue("$m $p", owner(m, p).isEmpty())

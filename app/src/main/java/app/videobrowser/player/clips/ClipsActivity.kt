@@ -62,6 +62,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
     private val guard = Privacy.Guard(this)
     /** ⬇ Saving the clips shown as one video (a permission prompt in between doesn't lock the private clips away). */
     private val export = app.videobrowser.player.edits.ExportStarter(this) { if (isPrivate || withPrivate) guard.expectReturn() }
+    private val beatReel = app.videobrowser.player.ui.ReelDialog(this) { if (isPrivate || withPrivate) guard.expectReturn() }
 
     private fun Intent.keepPrivate(): Intent = if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
 
@@ -229,6 +230,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             if (Prefs.clipStars) addView(barButton("★", "Stars for the picked clips") { starsForPicked() }.apply { setTextColor(color(R.color.gold)) }.named("clips:pickstars"))
             addView(barButton("🏷", "Tags for the picked clips") { tagsForPicked() }.named("clips:picktags"))
             addView(barButton("🧩", "Add the picked clips to a timeline") { timelineForPicked() }.named("clips:picktimeline"))
+            addView(barButton("🎵", "Beat reel from these") { beatReel.start(pickedClips(), private = isPrivate || withPrivate) }.named("clips:pickreel"))
             addView(barButton("📺", "Play the picked clips on a TV") {
                 app.videobrowser.player.ui.TvRemoteActivity.playOnTv(this@ClipsActivity, pickedClips().map { app.videobrowser.player.remote.RemoteItem.of(it) }, private = isPrivate || withPrivate)
             }.named("clips:picktv"))

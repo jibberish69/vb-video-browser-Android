@@ -22,7 +22,7 @@ Wi-Fi with pinned mutual TLS (the protocol and threat model are in
 
 ### Without building it
 
-The `VB-Desk-1.2.0-windows.zip` build holds one jar with the Windows parts and
+The `VB-Desk-1.3.0-windows.zip` build holds one jar with the Windows parts and
 `Start VB Desk.bat` (from `desk/windows/`). Install VLC 3.x and Java 17 or newer (both 64-bit),
 unzip, and double-click `Start VB Desk.bat`. The jar is built on any machine with
 `./gradlew -p desk -Pvbdesk.windows packageUberJarForCurrentOS` (its file name says the build
@@ -147,6 +147,24 @@ Android's `Parcelable` and `@Parcelize`.
 These can't run headless on the Linux build host. Each desk lane adds its rows here when it lands
 (the full list is in [`docs/ROADMAP-5.md`](../docs/ROADMAP-5.md) §14.9) and runs them on a real
 Windows 10 or 11 PC before it is merged.
+
+Videos kept only on the PC (📦 Only here):
+
+- A video of over 4 GB moves here, plays on the phone with seeking, and comes back. Its file opens in Windows' own player.
+- Pull the plug (or the USB drive) while one is moving, and right after it is said to be stored: it is whole, or still on the phone.
+- Unplug the drive **while VB Desk runs**: within 10 minutes the tab says where the videos were last seen, and the phone says they can't be reached, not that they're lost. Plug it in, Look again: all there, and a new video still moves.
+- Pull the drive out and put it back **within a few seconds**, while VB Desk runs and again while a video is moving: within 10 minutes (or after Look again) all videos are there, the next one moves, and no second folder was made.
+- Start VB Desk with the folder on a write-protected drive: a video still plays on the phone.
+- Put an older copy of the folder in its place: the newer videos aren't called missing, and no new ones come. Put the newer one back: all there.
+- Give a video up on the phone while its drive is unplugged, then plug it in: it is there, and said to be here again.
+- Give the drive another letter, then choose the folder in Backups, Change folder: all there.
+- Rename a file in Explorer: it has its name back within 10 minutes. Delete one: said to be missing, on the phone too. Put it back from the Recycle Bin.
+- Start VB Desk twice, with `Start VB Desk.bat` and from the Start menu, in every mix: there is one window, and it comes to the front, also when it was minimized or only in the tray. End VB Desk in Task Manager: it starts again at once.
+- With Start with Windows on, sign in: one icon in the tray and no window. Starting VB Desk then opens that one's window.
+- Show the file picks out the right one, also when the folder's name has spaces.
+- Delete a video of over 20 GB from the PC on the phone: it goes, at the latest when the phone asks again.
+- With a laptop: ask on the phone to delete one, close the lid at once, and open it the next day away from home: nothing is deleted there.
+- Delete one from the phone while Windows' player has it open: it goes the next time the phone is reached.
 
 | Check | Lane |
 |---|---|
