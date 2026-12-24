@@ -1253,6 +1253,89 @@ class ScreensTest {
         assertTrue("the notice goes", note.visibility != View.VISIBLE)
     }
 
+    private fun pickedMenu(panel: LibraryPanel, r: VideoRef): String {
+        panel.selectForTest(listOf(r))
+        panel.selectionMenu(panel); idle()
+        val sheet = ShadowDialog.getLatestDialog()
+        return dialogText(sheet).also { sheet.dismiss(); idle() }
+    }
+
+    /** The vault has a copy of [r], and Android left the gallery's original where it was. */
+    private fun copiedButStillInTheGallery(r: VideoRef): VideoRef {
+        Store.setPrivate(listOf(r), true)
+        Vault.start(app, listOf(r), into = true)
+        waitForVault()
+        Vault.take()
+        return Vault.entries(app).single { it.from == r.uri }.ref
+    }
+
+    @Test fun aVideoInTheVaultCanBeTakenOutOfTheGalleryFromInsideTheVault() {
+        grant()
+        Privacy.setPin("2468")
+        FakeMedia.data = ByteArray(120_000) { 7 }
+        val copy = copiedButStillInTheGallery(ref(0))
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        val panel = findView(priv.window.decorView, LibraryPanel::class.java)!!
+        // The notice doesn't offer to move in what is in already.
+        val note = named(priv, "lib:ingallery")!!
+        assertEquals(View.VISIBLE, note.visibility)
+        assertTrue(treeText(note), treeText(note).contains("The vault has its copy already") && treeText(note).contains("Take it out of the gallery"))
+        // Picked in the vault: the way out of the gallery is in its menu.
+        assertTrue(pickedMenu(panel, copy).contains("🔒 Take out of the phone's gallery"))
+        panel.onSelectionAction(LibraryPanel.MENU_OUT_OF_GALLERY); idle()
+        val box = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        assertTrue(dialogText(box), dialogText(box).contains("the only copy"))
+        box.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        waitForVault()
+        assertEquals("only the gallery's original goes", listOf(ref(0).uri), FakeMedia.deleted.map { it.toString() })
+        val kept = Vault.entries(app).single()
+        assertEquals("the vault's copy is the same one, not a second", copy.uri, kept.ref.uri)
+        assertTrue("and whole", FakeMedia.data.contentEquals(kept.file.readBytes()))
+        assertTrue(Store.isPrivate(ref(0).key))
+        idle(60)
+        assertTrue("the notice goes", note.visibility != View.VISIBLE)
+        val after = pickedMenu(panel, kept.ref)
+        assertTrue("nothing left to take out", after.contains("🔓 Unhide") && !after.contains("🔒 Take out"))
+    }
+
+    @Test fun whenTheOriginalStaysInTheGalleryVBPlayerSaysWhyAndHowToFinish() {
+        grant()
+        Privacy.setPin("2468")
+        FakeMedia.data = ByteArray(120_000) { 7 }
+        FakeMedia.deleteAllowed = false
+        copiedButStillInTheGallery(ref(0))
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        fun takeOut(): String {
+            named(priv, "lib:movein")!!.performClick(); idle()
+            (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            waitForVault()
+            return dialogText(ShadowDialog.getLatestDialog())
+        }
+        // Android gives no question to ask.
+        val none = takeOut()
+        assertTrue(none, none.contains("wouldn't let VB Player ask") && none.contains("All files access"))
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick(); idle()
+        // Android asks, and the answer is no.
+        FakeMedia.trashConfirmation = PendingIntent.getActivity(app, 7, Intent("test.delete"), PendingIntent.FLAG_IMMUTABLE)
+        takeOut()
+        val asked = shadowOf(priv).lastIntentSenderRequest
+        assertNotNull("Android's question opens", asked)
+        priv.activityResultRegistry.dispatchResult(asked.requestCode, android.app.Activity.RESULT_CANCELED, null)
+        idle()
+        val no = dialogText(ShadowDialog.getLatestDialog())
+        assertTrue(no, no.contains("the answer wasn't Allow") && no.contains("tap Allow"))
+        // “All files access”, turned on in Android's settings: back in VB Player the original goes, with no question.
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        assertEquals(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, shadowOf(priv).nextStartedActivity.action)
+        assertTrue("nothing goes before that", FakeMedia.deleted.isEmpty())
+        assertEquals("the vault's copy is safe throughout", 1, Vault.entries(app).size)
+    }
+
     /** Types [name] into the open ✏ box and saves. */
     private fun typeName(name: String) {
         val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog

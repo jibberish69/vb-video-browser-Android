@@ -57,6 +57,8 @@ class VideoActions(
     private var waitingCopiesOf: VideoRef? = null
     /** 🔒 Gallery originals of videos copied into the vault, waiting for Android's OK to remove them. */
     private var removing: List<VideoRef> = emptyList()
+    /** 🔒 Waiting for “All files access”, turned on in Android's settings: then their originals go. */
+    private var afterAccess: List<VideoRef> = emptyList()
     private var progress: AlertDialog? = null
     private val vaultListener = { showVault() }
 
@@ -92,7 +94,13 @@ class VideoActions(
                 }
             }
             // 🔒 A move into the vault carries on while the screen is turned or left: show how it's going, or finish it.
-            override fun onResume(owner: androidx.lifecycle.LifecycleOwner) { if (onVaultChanged != null) { Vault.addListener(vaultListener); showVault() } }
+            override fun onResume(owner: androidx.lifecycle.LifecycleOwner) {
+                if (onVaultChanged != null) { Vault.addListener(vaultListener); showVault() }
+                val refs = afterAccess
+                afterAccess = emptyList()
+                // (Compared with the vault's copies once more: the owner was away.)
+                if (refs.isNotEmpty() && allFiles() && !app.videobrowser.player.data.Privacy.decoy) moveIntoVault(refs, ask = false)
+            }
             override fun onPause(owner: androidx.lifecycle.LifecycleOwner) { Vault.removeListener(vaultListener) }
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { progress?.dismiss(); progress = null }
         })
@@ -105,7 +113,7 @@ class VideoActions(
             // Android 11+: the system removed them (checked again). Android 10: allowed now, so try again.
             removeOriginals(refs, askAgain = Build.VERSION.SDK_INT < 30)
         } else {
-            stillInGallery(refs)
+            stillInGallery(refs, Still.NOT_ALLOWED)
         }
     }
 
@@ -554,14 +562,23 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         if (ask) {
             val n = list.size
             val what = if (n == 1) "it" else "them"
+            // Copied before, and Android didn't remove the gallery's then: only that is left to do.
+            val copied = Vault.copiedFrom(activity).let { have -> list.all { it.uri in have } }
             AlertDialog.Builder(activity)
-                .setTitle(if (n == 1) "🔒 Move “${list[0].name}” into the vault?" else "🔒 Move $n videos into the vault?")
+                .setTitle(
+                    if (copied) (if (n == 1) "🔒 Take “${list[0].name}” out of the gallery?" else "🔒 Take $n videos out of the gallery?")
+                    else if (n == 1) "🔒 Move “${list[0].name}” into the vault?" else "🔒 Move $n videos into the vault?",
+                )
                 .setMessage(
+                    if (copied) "The vault has ${if (n == 1) "its copy" else "their copies"} already. VB Player compares ${if (n == 1) "the two" else "each two"} once more, then removes the gallery's. " +
+                        (if (allFiles()) "" else "Android asks you first: tap Allow. ") +
+                        "Then the vault's is the only copy: uninstalling VB Player or clearing its storage deletes $what."
+                    else
                     "They leave the phone's gallery, so WhatsApp, Photos and other apps can't see $what. Android may ask you to allow removing $what from the gallery.\n\n" +
                         "In the vault, $what live${if (n == 1) "s" else ""} only in VB Player: uninstalling VB Player or clearing its storage deletes $what. " +
                         "🔓 Unhide puts a video back in the gallery.",
                 )
-                .setPositiveButton("Move into the vault") { _, _ -> moveIntoVault(list, ask = false) }
+                .setPositiveButton(if (copied) "Take out" else "Move into the vault") { _, _ -> moveIntoVault(list, ask = false) }
                 .setNegativeButton("Not now", null)
                 .show()
             return
@@ -693,7 +710,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                 when {
                     ask.isEmpty() -> movedMessage(list.size)
                     askAgain -> askToRemove(ask)
-                    else -> stillInGallery(ask)
+                    else -> stillInGallery(ask, Still.STAYED)
                 }
             }
         }
@@ -710,7 +727,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
             else if (Build.VERSION.SDK_INT == 29) Android10.deleteRequest(activity.contentResolver, uris[0])
             else null
         }.getOrNull()
-        if (sender == null) { stillInGallery(refs); return }
+        if (sender == null) { stillInGallery(refs, Still.NO_QUESTION); return }
         removing = refs
         beforeSystemPrompt()
         askRemove.launch(IntentSenderRequest.Builder(sender).build())
@@ -724,17 +741,48 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         ).show()
     }
 
-    /** Android wasn't allowed to remove them: the vault has its copies, the gallery still has them too. */
-    private fun stillInGallery(refs: List<VideoRef>) {
+    /** Why the gallery still has its originals. */
+    private enum class Still { NOT_ALLOWED, NO_QUESTION, STAYED }
+
+    private fun allFiles() = Build.VERSION.SDK_INT >= 30 && runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+
+    /** 🔒 Android's switch that lets VB Player take videos out of the gallery without a question each time. */
+    private fun askAllFiles(refs: List<VideoRef>) {
+        if (Build.VERSION.SDK_INT < 30) return
+        AlertDialog.Builder(activity)
+            .setTitle("Allow “All files access”")
+            .setMessage(
+                "With it VB Player can take videos out of the gallery itself, without Android asking each time. It also lets VB Player read and change the other shared files on this phone; you can turn it off again there.\n\n" +
+                    "On the next screen, turn on “Allow access to manage all files”, then come back: ${if (refs.size == 1) "the video leaves" else "the ${refs.size} videos leave"} the gallery then.",
+            )
+            .setPositiveButton("Continue") { _, _ ->
+                afterAccess = refs
+                beforeSystemPrompt()
+                val exact = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${activity.packageName}"))
+                runCatching { activity.startActivity(exact) }
+                    .onFailure { runCatching { activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    /** The gallery's originals weren't removed ([why]): the vault has its copies, the gallery still has them too. */
+    private fun stillInGallery(refs: List<VideoRef>, why: Still) {
         if (activity.isFinishing || activity.isDestroyed) return
         vaultChanged()
         val n = refs.size
         AlertDialog.Builder(activity)
             .setTitle(if (n == 1) "Still in the gallery" else "$n still in the gallery")
             .setMessage(
-                "Android didn't remove ${if (n == 1) "it" else "them"} from the phone's gallery, so other apps can still see ${if (n == 1) "it" else "them"} there. " +
-                    "The vault has ${if (n == 1) "its copy" else "their copies"}, safe. Try again now, or later from 🔒 Private → Move into the vault.",
+                when (why) {
+                    Still.NOT_ALLOWED -> "Android asked whether VB Player may delete ${if (n == 1) "it" else "them"} from the gallery, and the answer wasn't Allow"
+                    Still.NO_QUESTION -> "Android wouldn't let VB Player ask to remove ${if (n == 1) "it" else "them"} from the gallery"
+                    Still.STAYED -> "Android didn't remove ${if (n == 1) "it" else "them"} from the gallery, though it was allowed"
+                } + ", so other apps can still see ${if (n == 1) "it" else "them"} there. The vault has ${if (n == 1) "its copy" else "their copies"}, safe.\n\n" +
+                    (if (why == Still.NOT_ALLOWED) "Try again, and tap Allow in Android's box. " else "") +
+                    "Later: 🔒 Private → 🔒 Take ${if (n == 1) "it" else "them"} out of the gallery, at the top.",
             )
+            .apply { if (Build.VERSION.SDK_INT >= 30 && !allFiles()) setNeutralButton("All files access…") { _, _ -> askAllFiles(refs) } }
             .setPositiveButton("Try again") { _, _ -> removeOriginals(refs, askAgain = true) }
             .setNegativeButton("Later", null)
             .show()
