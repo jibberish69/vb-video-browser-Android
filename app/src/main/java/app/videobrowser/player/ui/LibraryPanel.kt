@@ -159,6 +159,9 @@ class LibraryPanel(
     private val galleryNote: LinearLayout
     private val galleryNoteText: TextView
     private var stillInGallery: List<VideoRef> = emptyList()
+    /** 🔒 The gallery's originals of videos the vault has copies of already, by the copy's address. */
+    private var originals: Map<String, VideoRef> = emptyMap()
+    private lateinit var galleryNoteButton: TextView
     /** How many may be picked: in the picker, the room left in the player. */
     var pickLimit = MAX_PICKS
         set(v) { field = v.coerceIn(1, MAX_PICKS) }
@@ -271,7 +274,8 @@ class LibraryPanel(
             setPadding(dp(14), dp(10), dp(14), dp(10))
             setBackgroundColor(context.color(R.color.surface2))
             addView(galleryNoteText, lp(MATCH, WRAP))
-            addView(context.pill("🔒 Move into the vault", primary = true) { listener.onMoveIntoVault(stillInGallery) }.named("lib:movein"),
+            galleryNoteButton = context.pill("🔒 Move into the vault", primary = true) { listener.onMoveIntoVault(stillInGallery) }
+            addView(galleryNoteButton.named("lib:movein"),
                 lp(WRAP, WRAP).apply { topMargin = dp(8) })
             visibility = GONE
             named("lib:ingallery")
@@ -491,7 +495,7 @@ class LibraryPanel(
         // 🎭 A decoy session: an empty private area (the phone isn't searched, nothing is changed).
         if (!Privacy.unlocked || Privacy.decoy) {
             spinner.visibility = GONE
-            stillInGallery = emptyList()
+            stillInGallery = emptyList(); originals = emptyMap()
             all = emptyList()
             loaded = true
             showGalleryNote()
@@ -516,7 +520,8 @@ class LibraryPanel(
                 VideoFiles.privateVideos(app) { f -> Store.get(VideoRef.keyOf(f.name, f.length()))?.ref?.durationMs ?: 0 }
             }.getOrDefault(emptyList())
             // Gallery videos the vault already has copies of (by the gallery entry, never by name).
-            val copied = runCatching { Vault.copiedFrom(app) }.getOrDefault(emptySet())
+            val copies = runCatching { Vault.entries(app).mapNotNull { e -> e.from?.let { it to e.ref.uri } } }.getOrDefault(emptyList())
+            val copied = copies.mapTo(HashSet()) { it.first }
             val phone = runCatching { if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList() }.getOrDefault(emptyList())
             main.post {
                 // The scan can finish after locking, switching PINs or requesting a newer list.
@@ -528,6 +533,8 @@ class LibraryPanel(
                 // 🔒 Hidden videos still in the gallery: other apps see them there. One already
                 // copied into the vault (Android wasn't allowed to remove the gallery's) shows once.
                 stillInGallery = phone.filter { Store.isPrivate(it.key) }
+                val there = stillInGallery.associateBy { it.uri }
+                originals = copies.mapNotNull { (from, copy) -> there[from]?.let { copy to it } }.toMap()
                 val inGallery = stillInGallery.filter { it.uri !in copied }
                 // Clips, edits and history point at the vault's copy, or at the gallery's video if it's only there.
                 Store.syncWithLibrary(made + inGallery)
@@ -632,10 +639,14 @@ class LibraryPanel(
 
     private fun showGalleryNote() {
         val n = stillInGallery.size
+        val done = originals.values.mapTo(HashSet()) { it.uri }
+        val allCopied = n > 0 && stillInGallery.all { it.uri in done }
         galleryNote.visibility = if (privateMode && n > 0 && !Vault.busy()) VISIBLE else GONE
         galleryNoteText.text = (if (n == 1) "⚠ 1 hidden video is" else "⚠ $n hidden videos are") +
             " still in the phone's gallery, where WhatsApp, Photos and other apps can see ${if (n == 1) "it" else "them"}. " +
-            "Move ${if (n == 1) "it" else "them"} into VB Player's vault to take ${if (n == 1) "it" else "them"} out of the gallery."
+            if (allCopied) "The vault has ${if (n == 1) "its copy" else "their copies"} already: only the gallery's ${if (n == 1) "has" else "have"} to go."
+            else "Move ${if (n == 1) "it" else "them"} into VB Player's vault to take ${if (n == 1) "it" else "them"} out of the gallery."
+        galleryNoteButton.text = if (allCopied) "🔒 Take ${if (n == 1) "it" else "them"} out of the gallery" else "🔒 Move into the vault"
     }
 
     /** 🏠 The shelves show over all the videos only (not a list, a folder, a search or while picking). */
@@ -977,6 +988,12 @@ class LibraryPanel(
     /** Only picks that still belong here: one moved into (or out of) the private area meanwhile is left out. */
     private fun pickedRefs(): List<VideoRef> = selected.mapNotNull { selectedRefs[it] }.filter { belongsHere(it) }
 
+    /** 🔒 The gallery's own videos behind [refs] (private ones): themselves, or the originals the vault's copies were made from. */
+    private fun inGallery(refs: List<VideoRef>): List<VideoRef> {
+        val there = stillInGallery.mapTo(HashSet()) { it.uri }
+        return refs.mapNotNull { r -> if (r.uri in there) r else originals[r.uri] }.distinctBy { it.uri }
+    }
+
     private fun belongsHere(r: VideoRef) = Store.isPrivate(r.key) == privateMode
 
     /** Drops picks that have moved into (or out of) the private area since they were picked. */
@@ -995,6 +1012,7 @@ class LibraryPanel(
             val allFav = refs.isNotEmpty() && refs.all { Store.isFavorite(it.key) }
             menu.add(0, MENU_FAV, 1, if (allFav) "♡ Remove from favorites" else "♥ Add to favorites")
             menu.add(0, MENU_PRIVATE, 2, if (privateMode) "🔓 Unhide (back to the gallery and library)" else "🔒 Hide (into the vault)")
+            if (privateMode && !pickMode && inGallery(refs).isNotEmpty()) menu.add(0, MENU_OUT_OF_GALLERY, 2, "🔒 Take out of the phone's gallery…")
             if (refs.size == 1) menu.add(0, MENU_INFO, 3, "ℹ️ Info")
             if (refs.size == 1 && refs[0].onPhone) menu.add(0, MENU_RENAME, 3, "✏ Rename…")
             if (!pickMode && refs.count { it.onPhone } > 1) menu.add(0, MENU_RENAME_ALL, 3, "✏ Rename all (Name 1, Name 2…)…")
@@ -1055,6 +1073,7 @@ class LibraryPanel(
         when (id) {
             MENU_FAV -> favSelected()
             MENU_PRIVATE -> privateSelected(!privateMode)
+            MENU_OUT_OF_GALLERY -> { val there = inGallery(refs); selected.clear(); selectedRefs.clear(); paintSelection(); listener.onMoveIntoVault(there) }
             MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
             MENU_RENAME -> refs.singleOrNull()?.let { listener.onRename(it) }
             MENU_RENAME_ALL -> { val local = refs.filter { it.onPhone }; selected.clear(); selectedRefs.clear(); paintSelection(); listener.onRenameAll(local) }
@@ -1604,6 +1623,7 @@ class LibraryPanel(
         const val ONLY_ON_PC = "🖥 Only on PC"
         const val MENU_FAV = 1
         const val MENU_PRIVATE = 2
+        const val MENU_OUT_OF_GALLERY = 36
         const val MENU_INFO = 3
         const val MENU_DELETE = 4
         const val MENU_LOOP = 5

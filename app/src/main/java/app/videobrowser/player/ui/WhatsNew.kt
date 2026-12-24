@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🔒", "Hidden videos still in the phone's gallery can be taken out of it from inside the private area: the notice at the top, or pick them and tap ⋯. If Android doesn't remove one, VB Player says why."),
         Line("🎵", "Beat reels: select clips, then 🎵 Beat reel from these, and pick a song on your phone. The cuts land on the beat. Settings → 🎵 Weekly reel can make one from your best clips."),
         Line("🗺", "Flight map: library ⋮ → 🗺 Map shows where your drone clips were filmed, from the flight files DJI drones save. It never goes online. Settings → 🗺 Map background adds a map file of your own."),
         Line("🛩", "Smaller copies: 🧹 Clean up → 🛩 Smaller copies finds small copies of videos you also have in full quality, and moves their clips to the original. A copy is only ever deleted to 🗑 Recently deleted, after a close comparison."),

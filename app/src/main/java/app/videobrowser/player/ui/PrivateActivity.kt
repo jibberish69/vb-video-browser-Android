@@ -351,7 +351,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                 .setTitle("Allow “All files access”")
                 .setMessage(
                     "Hidden videos sit in folders Android keeps out of the normal video list, so VB Player needs " +
-                        "“All files access” to look for them. It only reads: it never moves, changes or deletes your files.\n\n" +
+                        "“All files access” to look for them. Looking only reads: it changes nothing. With this access Android also no longer asks each time " +
+                        "when you delete videos here, or move them into the vault and out of the gallery.\n\n" +
                         "On the next screen, turn on “Allow access to manage all files”, then come back."
                 )
                 .setPositiveButton("Continue") { _, _ ->
