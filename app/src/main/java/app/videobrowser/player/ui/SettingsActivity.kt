@@ -618,7 +618,7 @@ class SettingsActivity : VBActivity() {
         }, "reset settings to defaults", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
-        body.addView(text("VB Player $version", 12f, R.color.muted).apply { setPadding(0, dp(28), 0, 0) })
+        body.addView(text("VB Player $version", 20f, R.color.text, bold = true).apply { setPadding(0, dp(28), 0, 0) })
         filter()
     }
 
