@@ -287,7 +287,7 @@ object Walkthroughs {
         Guide("wall", "Start a clip wall", listOf(
             Step("Tap the Clips tab.", "tab:clips") { it is ClipsActivity || player(it)?.isWall() == true },
             Step("Tap ▦ Clip wall.", "clips:wall") { player(it)?.isWall() == true },
-            Step("Each tile repeats its clip. Tap ⏭ on a tile for another clip. ⋯ → Repeat each clip, turned off, lets the tiles move on by themselves."),
+            Step("Each tile repeats its clip. On a tile, ⏭ shows another clip and ⏮ goes back. The strip at the bottom does it for all tiles; the button at its end sets when tiles move on by themselves."),
         )),
         Guide("hide", "Hide a video", listOf(
             Step("Long-press a video to pick it.", "lib:first") { (it as? MainActivity)?.picking() == true || privateCount() > (active?.privateAtStart ?: Int.MAX_VALUE) },

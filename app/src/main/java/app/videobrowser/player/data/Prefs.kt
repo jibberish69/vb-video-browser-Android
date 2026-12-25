@@ -250,6 +250,12 @@ object Prefs {
         get() = sp.getBoolean("wallRepeat", true)
         set(v) = sp.edit().putBoolean("wallRepeat", v).apply()
 
+    /** ⏱ Clip wall: when a tile moves on to another clip by itself ([wallRepeat] on: never). */
+    var wallAdvance: app.videobrowser.player.player.WallAdvance
+        get() = if (wallRepeat) app.videobrowser.player.player.WallAdvance.NEVER
+            else app.videobrowser.player.player.WallAdvance.of(sp.getString("wallAdvance", null) ?: "p1")
+        set(v) = sp.edit().putBoolean("wallRepeat", v.never).apply { if (!v.never) putString("wallAdvance", v.code) }.apply()
+
     /** ⏭ While a video plays, jump over the breaks the scene catalog found between the action. */
     var skipBreaks: Boolean
         get() = sp.getBoolean("skipBreaks", false)
@@ -471,7 +477,7 @@ object Prefs {
         "librarySwipeRight", "librarySwipeLeft", "compactClips", "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
-        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
+        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat", "wallAdvance",
         "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
         "skipLearned", "tasteChoices", "newBadge", "autoScan", "suggestClips", "reelOn", "reelSong", "reelSongName", "reelLength", "deskLockOnScreenOff",
     )

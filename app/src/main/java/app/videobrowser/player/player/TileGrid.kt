@@ -25,6 +25,9 @@ class TileGrid(context: Context, private val onActivity: () -> Unit) : ViewGroup
     val order = ArrayList<VideoTile>()
     var gap = dp(4)
         set(v) { field = v; requestLayout() }
+    /** ▦ The height at the bottom where the wall's All tiles strip lies over the tiles: those there keep their buttons above it. */
+    var barRoom = 0
+        set(v) { if (field == v) return; field = v; requestLayout() }
     var dividerShown = true
         set(v) { field = v; divider.visibility = if (v && order.size == 2) VISIBLE else GONE }
 
@@ -113,6 +116,7 @@ class TileGrid(context: Context, private val onActivity: () -> Unit) : ViewGroup
         order.forEachIndexed { i, tile ->
             val bx = boxes.getOrNull(i) ?: return@forEachIndexed
             tile.layout(bx.left, bx.top, bx.right, bx.bottom)
+            tile.barRoom = (bx.bottom - (h - barRoom)).coerceIn(0, barRoom)
         }
         if (order.size == 2) {
             val (dw, dh) = dividerSize(w, h)

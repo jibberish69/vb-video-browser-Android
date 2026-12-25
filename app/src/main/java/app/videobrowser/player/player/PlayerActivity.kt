@@ -240,6 +240,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         upNext.removeAll { it.key in keys }
         wallGone += keys
         wall?.drop(keys)
+        wallPicker?.refresh()
         grid.order.toList().forEach { t ->
             when (t.mode) {
                 VideoTile.Mode.CLIPS, VideoTile.Mode.EDIT -> if (!t.dropFromPlaylist(keys)) onClose(t)
@@ -281,7 +282,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         editPanel = EditPanel(this, this).apply { visibility = View.GONE }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(grid, lp(MATCH, 0, 1f))
+            // ▦ The All tiles strip lies over the bottom of the tiles: the grid keeps its size, so no
+            // tile moves (under a finger, even) when the controls come and go.
+            addView(FrameLayout(this@PlayerActivity).apply {
+                addView(grid, flp(MATCH, MATCH))
+                addView(buildWallBar().also { wallBar = it }, flp(MATCH, dp(WALL_BAR_DP), android.view.Gravity.BOTTOM))
+            }, lp(MATCH, 0, 1f))
             addView(clipPanel, lp(MATCH, WRAP))
             addView(editPanel, lp(MATCH, WRAP))
         }
@@ -693,7 +699,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** The clips the wall plays now: as asked when it began, or 🏷 / ▦ as chosen since. */
     private fun wallClips(): List<ClipRef> {
-        val words = wallQuery.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = WallClipPicker.wordsOf(wallQuery)
         // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
         val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
             (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
@@ -703,9 +709,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         return pool.filter { c ->
             (inList == null || c.video.key in inList) && c.video.key !in wallGone &&
             // ★ A shortcut made while ratings were on asks for stars: only counted while they still are.
-            c.clip.rating >= (if (Prefs.clipStars) wallMinStars else 0) && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && words.all { w ->
-                (!w.startsWith("#") && (w in c.video.name.lowercase() || w in c.clip.name.lowercase())) || TagMath.matches(c.clip.tags, w)
-            }
+            c.clip.rating >= (if (Prefs.clipStars) wallMinStars else 0) && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && c.matches(words)
         }.let { list -> if (wallInOrder) list.sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })) else list }
     }
 
@@ -725,6 +729,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             return
         }
         wall = WallQueue(clips, { it.video.key }, shuffle = !wallInOrder)
+        grid.order.filter { it.pinned }.forEach { it.forgetWallTrail() }
         grid.order.filter { !it.pinned }.forEach { t -> nextClip(t)?.let { t.openWall(it) } ?: onClose(t) }
         Toast.makeText(this, wallLabel(), Toast.LENGTH_SHORT).show()
     }
@@ -873,7 +878,102 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         d.show()
     }
 
-    override fun wallRepeats() = Prefs.wallRepeat && !wallInOrder
+    override fun wallAdvance() = if (wallInOrder) WallAdvance.ONCE else Prefs.wallAdvance
+
+    override fun onClipWall() = wall != null
+
+    override fun wallClipsOf(video: VideoRef) = wallClips().filter { it.video.key == video.key && allowed(it.video) }.sortedBy { it.clip.start }
+
+    /** ⏱ When the wall's tiles move on by themselves. */
+    internal fun chooseWallAdvance() {
+        val all = WallAdvance.choices
+        val d = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("⏱ When does a tile move on?")
+            .setSingleChoiceItems(all.map { it.label() }.toTypedArray(), all.indexOf(Prefs.wallAdvance)) { d, i -> d.dismiss(); setWallAdvance(all[i]) }
+            .setNegativeButton("Cancel", null)
+            .create()
+        shown(d)
+    }
+
+    internal fun setWallAdvance(a: WallAdvance) {
+        Prefs.wallAdvance = a
+        grid.order.forEach { it.wallAdvanceChanged() }
+        paintWallBar()
+    }
+
+    private var wallPicker: WallClipPicker? = null
+
+    /** ▤ A clip of the wall's, picked for [tile] (whatever it played before). Clips played in order go on from it. */
+    internal fun pickWallClip(tile: VideoTile): androidx.appcompat.app.AlertDialog? {
+        fun clips() = wallClips().filter { allowed(it.video) }
+        if (wall == null || clips().isEmpty()) return null
+        val picker = WallClipPicker(this, ::clips, grid.order.mapNotNull { it.wallClip }) { c ->
+            if (tile !in grid.order || !allowed(c.video) || c.video.key in wallGone) return@WallClipPicker
+            if (wallInOrder) wall?.goOnAfter { it.video.key == c.video.key && it.clip.id == c.clip.id }
+            tile.playWallClip(c, goesOnFrom = wallInOrder)
+            onUserActivity()
+        }
+        wallPicker = picker
+        return picker.show()
+    }
+
+    /* ---------- ▦ all tiles at once ---------- */
+
+    /** ⏮ ⏯ ⏭ for the whole wall, and ⏱ when tiles move on: a strip under the tiles, over their bottom edge while the controls show. */
+    private lateinit var wallBar: LinearLayout
+    private lateinit var wallBarPlay: android.widget.ImageView
+    private lateinit var wallBarPace: android.widget.TextView
+
+    private fun buildWallBar() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        setPadding(dp(12), 0, dp(4), 0)
+        // As dark as the bottom of the tiles' own bars, which end above it.
+        setBackgroundColor(0xCC000000.toInt())
+        // A touch between its buttons isn't one on the tile under it.
+        isClickable = true
+        visibility = View.GONE
+        named("wall:bar")
+        addView(text("All tiles", 13f, R.color.muted))
+        addView(iconButton(R.drawable.ic_prev, "All tiles: the clip before") { stepAll(-1) }.named("wall:allprev"), lp(0, WRAP, 1f))
+        wallBarPlay = iconButton(R.drawable.ic_pause, "Pause all tiles") { playPauseAll() }.apply { named("wall:allplay") }
+        addView(wallBarPlay, lp(0, WRAP, 1f))
+        addView(iconButton(R.drawable.ic_next, "All tiles: the next clip") { stepAll(1) }.named("wall:allnext"), lp(0, WRAP, 1f))
+        wallBarPace = barButton("", "When tiles move on by themselves") { chooseWallAdvance() }.apply { named("wall:pace") }
+        addView(wallBarPace, lp(WRAP, WRAP))
+    }
+
+    private fun paintWallBar() {
+        if (!::wallBar.isInitialized) return
+        val has = wall != null && grid.order.size > 1 && !isInPictureInPictureMode &&
+            clipPanel.visibility != View.VISIBLE && editPanel.visibility != View.VISIBLE
+        // (The tiles' buttons make room for it whether the controls show or not, so they're in place when they come.)
+        grid.barRoom = if (has) dp(WALL_BAR_DP) else 0
+        val show = has && controlsShown
+        wallBar.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        val playing = grid.order.any { it.isPlaying() }
+        wallBarPlay.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        wallBarPlay.contentDescription = if (playing) "Pause all tiles" else "Play all tiles"
+        wallBarPace.visibility = if (wallInOrder) View.GONE else View.VISIBLE
+        wallBarPace.text = Prefs.wallAdvance.short()
+    }
+
+    /** ⏭ (1) or ⏮ (-1) on every tile showing clips; 📌 pinned ones keep theirs. */
+    internal fun stepAll(by: Int) {
+        val withClips = grid.order.filter { it.mode == VideoTile.Mode.WALL || it.mode == VideoTile.Mode.CLIPS }
+        val tiles = withClips.filter { !it.pinned }
+        if (tiles.isEmpty()) Toast.makeText(this, if (withClips.isEmpty()) "No tile is playing clips now" else "📌 Every tile with clips is pinned", Toast.LENGTH_SHORT).show()
+        tiles.forEach { if (by > 0) it.next() else it.previous() }
+        onUserActivity()
+    }
+
+    /** ⏯ Any tile playing: all pause. None: all play. */
+    internal fun playPauseAll() {
+        if (grid.order.any { it.isPlaying() }) grid.order.forEach { it.pause() } else grid.order.forEach { it.play() }
+        paintWallBar()
+        onUserActivity()
+    }
 
     override fun nextClip(tile: VideoTile): ClipRef? {
         val q = wall ?: return null
@@ -1261,6 +1361,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     fun hideClips() {
         clipPanel.unbind()
         clipPanel.visibility = View.GONE
+        paintWallBar()
         scheduleHide()
     }
 
@@ -1295,6 +1396,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     fun hideEdit() {
         editPanel.unbind()
         editPanel.visibility = View.GONE
+        paintWallBar()
         scheduleHide()
     }
 
@@ -1473,6 +1575,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         if (tile.mode == VideoTile.Mode.NORMAL && hasClips) m.add(18, "🔁", "Loop this video's clips")
         if (tile.mode == VideoTile.Mode.CLIPS) {
             m.add(2, "⏭", "Next clip")
+            m.add(MORE_PREV, "⏮", "Clip before")
             m.add(20, "▶", "Play normally (stop the clips loop)")
             m.add(30, "🎬", "Save this loop as an edit")
             m.add(42, "⬇", "Save these clips as a video file…")
@@ -1496,10 +1599,16 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         PlayQueue.size(isPrivate).let { n -> if (n > 0 || tile.mode == VideoTile.Mode.NORMAL) m.add(MORE_QUEUE, "⏭", "Up next (the queue)…", if (n > 0) "$n" else null) }
         if (tile.mode == VideoTile.Mode.WALL) {
             m.add(2, "⏭", "Next clip")
-            if (!wallInOrder) m.add(21, "🔁", "Repeat each clip until ⏭", MoreMenu.onOff(Prefs.wallRepeat))
+            m.add(MORE_PREV, "⏮", "Clip before")
+            tile.wallClip?.let { c ->
+                val n = wallClipsOf(c.video).size
+                if (n > 1 || tile.sameVideo) m.add(MORE_SAME_VIDEO, "🎞", "Same video only (its $n clips)", MoreMenu.onOff(tile.sameVideo))
+            }
+            if (!wallInOrder) m.add(21, "⏱", "When tiles move on…", Prefs.wallAdvance.short())
             m.add(MORE_PIN, "📌", if (tile.pinned) "Unpin this tile" else "Pin this tile (keeps its clip)")
             m.add(MORE_WALL_SHOW, "🏷", "Show a category or playlist…", wallLabel())
         }
+        if (wall != null) m.add(MORE_WALL_PICK, "▤", "Pick a clip from the wall…")
 
         m.add(MORE_AUTOFRAME, "🎯", "Auto-frame: follow the action (test)", MoreMenu.onOff(tile.autoFrame))
         if (tile.mode == VideoTile.Mode.NORMAL && tile.ref != null) {
@@ -1618,6 +1727,12 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             MORE_AUTOFRAME_ALL -> setAutoFrame(grid.order, !grid.order.all { it.autoFrame })
             MORE_PIN -> { tile.pinned = !tile.pinned; Toast.makeText(this, if (tile.pinned) "📌 This tile keeps its clip" else "This tile moves on again", Toast.LENGTH_SHORT).show() }
             MORE_WALL_SHOW -> chooseWallShow()
+            MORE_PREV -> tile.previous()
+            MORE_WALL_PICK -> pickWallClip(tile)
+            MORE_SAME_VIDEO -> {
+                tile.sameVideo = !tile.sameVideo
+                Toast.makeText(this, if (tile.sameVideo) "🎞 ⏮ and ⏭ on this tile stay with this video's clips" else "This tile shows clips of every video again", Toast.LENGTH_SHORT).show()
+            }
             MORE_SAVED_EDITS -> tile.ref?.let { video ->
                 if (tile.mode == VideoTile.Mode.NORMAL && !privateRefused() && allowed(video)) {
                     leavingForOwnScreen = true
@@ -1669,11 +1784,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
                 app.videobrowser.player.ui.TvRemoteActivity.playOnTv(this, listOf(item), isPrivate, at)
             }
             25 -> tile.ref?.let { share(it) }
-            21 -> {
-                Prefs.wallRepeat = !Prefs.wallRepeat
-                grid.order.forEach { t -> t.setWallRepeat(wallRepeats()) }
-                Toast.makeText(this, if (Prefs.wallRepeat) "Each clip repeats until you tap ⏭" else "Each tile moves on when its clip ends", Toast.LENGTH_SHORT).show()
-            }
+            21 -> chooseWallAdvance()
         }
     }
 
@@ -1791,6 +1902,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         struggleHandled = false
         dropRates.clear()
         if (::struggleBar.isInitialized) struggleBar.visibility = View.GONE
+        paintWallBar()
     }
 
     /** Every couple of seconds: are the videos' decoders dropping pictures (the phone can't keep up)? */
@@ -2469,6 +2581,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         grid.gap = if (show) dp(4) else 1
         grid.order.forEach { it.setIdle(!show) }
         grid.dividerShown = show
+        paintWallBar()
         if (show) scheduleHide() else removeCallbacksHide()
     }
 
@@ -2493,6 +2606,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         if (controlsShown) scheduleHide()
+        paintWallBar()
         clipPanel.onTileChanged()
         editPanel.onTileChanged()
     }
@@ -2607,6 +2721,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         Store.removeRelocateListener(relocated)
         app.videobrowser.player.edits.Exports.removeListener(jobsChanged)
         Store.removeListener(privacyWatch)
+        wallPicker?.close()
         root.removeCallbacks(syncTick)
         root.removeCallbacks(watchDecoders)
         root.removeCallbacks(hide)
@@ -2632,6 +2747,11 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         internal const val MORE_AUTOFRAME = 76
         internal const val MORE_AUTOFRAME_ALL = 77
         internal const val MORE_CATALOG = 78
+        /** ▦ How high the wall's All tiles strip is. */
+        private const val WALL_BAR_DP = 44
+        internal const val MORE_PREV = 83
+        internal const val MORE_WALL_PICK = 84
+        internal const val MORE_SAME_VIDEO = 85
         /** 📉 How often the decoders are looked at. */
         private const val WATCH_MS = 2_000L
         /** 🔗 How often the videos in sync are brought together. */

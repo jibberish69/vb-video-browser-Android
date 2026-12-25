@@ -28,6 +28,7 @@ import app.videobrowser.player.util.Format
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Random
@@ -1331,6 +1332,97 @@ class LogicTest {
         repeat(200) { x = FocusMath.glide(x, 0.8f) }
         assertEquals(0.8f, x, 0.0001f)
         assertEquals(100, FocusMath.grey(intArrayOf(0xff646464.toInt()))[0])
+    }
+
+    @Test fun aWallSwipeLeftIsTheNextClipAndRightTheOneBefore() {
+        assertEquals(1, WallMath.step(-100f, 400))
+        assertEquals(-1, WallMath.step(100f, 400))
+        assertEquals(0, WallMath.step(99f, 400))
+        assertEquals(0, WallMath.step(-99f, 400))
+        assertEquals(0, WallMath.step(-500f, 0))
+    }
+
+    @Test fun aWallTileRemembersItsWayBackAndForward() {
+        val t = app.videobrowser.player.player.WallTrail<String>()
+        val all = { _: String -> true }
+        assertFalse(t.canGoBack("a", all))
+        assertNull(t.back("a", emptyList(), all))
+        // a, b, c shown; d is queued behind c.
+        t.passed("a"); t.passed("b")
+        assertEquals("b", t.back("c", listOf("d"), all))
+        assertEquals("a", t.back("b", emptyList(), all))
+        assertNull("nothing before the first", t.back("a", emptyList(), all))
+        // Forward again: the same clips, in the same order, then new ones.
+        assertEquals(listOf("b", "c", "d", null), List(4) { t.nextAhead(all) })
+    }
+
+    @Test fun theWayBackLeavesOutWhatMayNotShowAndFollowsRenames() {
+        val t = app.videobrowser.player.player.WallTrail<String>(most = 3)
+        for (c in listOf("a", "b", "c", "d")) t.passed(c)
+        t.passed("d") // the same clip again: once
+        val notD = { c: String -> c != "d" }
+        assertEquals("c", t.back("e", emptyList(), notD))
+        t.replace { if (it == "b") "B" else it }
+        assertEquals("B", t.back("c", emptyList()) { true })
+        assertFalse("only the last three were kept", t.canGoBack("B") { true })
+        t.drop { it == "c" }
+        assertEquals("c is gone from the way forward too", "e", t.nextAhead { true })
+        // The one showing isn't its own clip before.
+        t.clear(); t.passed("x")
+        assertFalse(t.canGoBack("x") { true })
+        // Changed or gone meanwhile: as they are now, both ways.
+        t.clear(); t.passed("a"); t.passed("b"); t.putAhead(listOf("c", "d"))
+        t.refresh { when (it) { "a" -> null; "b" -> "B"; "c" -> null; else -> it } }
+        assertEquals("d", t.nextAhead { true })
+        assertEquals("B", t.back("e", emptyList()) { true })
+        assertFalse(t.canGoBack("B") { true })
+        t.dropAhead()
+        assertNull(t.nextAhead { true })
+        t.clear(); t.passed("x")
+        assertNull(t.back("x", emptyList()) { true })
+    }
+
+    @Test fun aWallInOrderGoesOnAfterTheClipPicked() {
+        val q = WallQueue(listOf("a", "b", "c", "d"), { it }, shuffle = false)
+        assertEquals("a", q.next(emptyList()))
+        q.goOnAfter { it == "c" }
+        assertEquals("d", q.next(emptyList()))
+        assertEquals("round again", "a", q.next(emptyList()))
+        q.goOnAfter { it == "d" }
+        assertEquals("a", q.next(emptyList()))
+        q.goOnAfter { it == "gone" }
+        assertEquals("b", q.next(emptyList()))
+    }
+
+    @Test fun clipsStepRoundAVideosClipsAndPastRepeats() {
+        val CS = app.videobrowser.player.player.ClipSteps
+        assertEquals(0, CS.beside(3, 2, 1))
+        assertEquals(2, CS.beside(3, 0, -1))
+        assertEquals(1, CS.beside(3, 0, 1))
+        assertEquals("not in the list any more", 0, CS.beside(3, -1, 1))
+        assertEquals(2, CS.beside(3, -1, -1))
+        assertEquals(-1, CS.beside(0, -1, 1))
+        // A clip that repeats takes several places: a a b c c c
+        val loop = "aabccc"
+        fun before(at: Int) = CS.clipBefore(loop.length, at) { a, b -> loop[a] == loop[b] }
+        assertEquals(3, before(0)); assertEquals(3, before(1))
+        assertEquals(0, before(2))
+        assertEquals(2, before(3)); assertEquals(2, before(5))
+        assertEquals("only one clip: its start", 0, CS.clipBefore(3, 2) { _, _ -> true })
+        assertEquals(0, CS.clipBefore(1, 0) { a, b -> a == b })
+        assertEquals(0, CS.clipBefore(0, 0) { a, b -> a == b })
+    }
+
+    @Test fun aWallTileMovesOnAfterSoManyPlaysOrSeconds() {
+        val W = app.videobrowser.player.player.WallAdvance
+        assertFalse(W.NEVER.lastPlay(100))
+        assertTrue(W.ONCE.lastPlay(1))
+        val three = app.videobrowser.player.player.WallAdvance(plays = 3)
+        assertEquals(listOf(false, false, true, true), (1..4).map { three.lastPlay(it) })
+        assertFalse("seconds are counted, not plays", app.videobrowser.player.player.WallAdvance(secs = 10).lastPlay(9))
+        for (a in W.choices) assertEquals(a, W.of(a.code))
+        for (bad in listOf("", "p", "p0", "p-1", "sx", "x3", "s99999")) assertEquals(bad, W.NEVER, W.of(bad))
+        assertEquals("each choice reads differently", W.choices.size, W.choices.map { it.label() }.toSet().size)
     }
 
     @Test fun aWallSwipeSkipsPastAQuarterAndAPlaylistWallStartsWithItsRememberedTiles() {

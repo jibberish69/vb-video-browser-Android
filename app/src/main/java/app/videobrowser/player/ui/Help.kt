@@ -119,7 +119,7 @@ object Help {
 • ⋯ → <b>⏬ Play next</b> queues another video after this one. Each plays its clips (or all of it, if it has none), round and round. ⏭ goes to the next clip.<br>
 • <b>The queue</b>: in the library, long-press videos, then ⋯ → <b>⏭ Play next</b> (before the rest) or <b>➕ Add to the queue</b> (after them). When the video playing ends, the next one in the queue starts. In the player, ⋯ → <b>⏭ Up next</b> shows them, moves one up, takes one off or clears them all.<br>
 • In the library, long-press videos, then ⋯ → <b>🔁 Loop their clips</b> to play them like that one after another.<br>
-• <b>▦ Clip wall</b> (Clips tab) fills four tiles with your clips (⚙ Settings → Clips: from 1 to 12; ＋ adds more). Each tile repeats its clip until you tap ⏭. To have them move on by themselves, turn off ⋯ → Repeat each clip.
+• <b>▦ Clip wall</b> (Clips tab) fills four tiles with your clips (⚙ Settings → Clips: from 1 to 12; ＋ adds more). Each tile repeats its clip until you tap ⏭; ⏮ goes back. More on it: ❓ The Wall tab.
 """),
         Topic("wall", "▦", "The Wall tab", """
 • <b>▦ Wall</b> (the tab at the bottom) starts the clip wall: <b>🔀 Shuffled</b> or <b>▶ In order</b>, and <b>▦ N at once</b> sets how many clips play together (1 to 12).<br>
@@ -127,7 +127,12 @@ object Help {
 • <b>📱📱 Upright pairs</b> turns on or off two upright videos sharing one place side by side.<br>
 • Each <b>📃 playlist</b> has <b>▦ Wall</b> (a wall of only its videos' clips), <b>⊞ Grid</b> (its videos side by side, up to 12), <b>▶</b> (one after another) and <b>🔀</b> (shuffled).<br>
 • A playlist's wall remembers how many tiles it had: the next time it starts with that many (the number shows on its ▦ Wall button).<br>
-• <b>While the wall plays</b>: swipe a tile sideways to skip to its next clip (⚙ Settings can turn that off). Tap a tile's ⋯ for <b>📌 Pin this tile</b> (it keeps its clip, round and round, while the others move on) and <b>🏷 Show a category or playlist…</b> (switch what the wall plays without leaving it; pinned tiles stay).<br>
+• <b>Clip by clip</b>: on a tile, <b>⏭</b> or a swipe to the left shows another clip; <b>⏮</b> or a swipe to the right goes back to the one before, as far as the tile has been (⚙ Settings can turn the swipes off). On a very small tile, ⏮ is in ⋯.<br>
+• <b>▤ Pick a clip from the wall…</b> (a tile's ⋯): the list of the wall's clips, with a search over names and #tags. The one you tap plays in that tile. (When clips play in order, they go on from it.)<br>
+• <b>🎞 Same video only</b> (a tile's ⋯, when its video has more clips): ⏮ and ⏭ step through that video's clips, in order, round and round.<br>
+• <b>All tiles</b>: the strip under the tiles (it shows with the controls) has ⏮, ▶ or ⏸, and ⏭ for the whole wall. 📌 Pinned tiles keep their clip.<br>
+• <b>⏱ Moving on</b>: the button at the end of that strip (also a tile's ⋯, and ⚙ Settings → Clips) sets when tiles change clips by themselves: never (🔁 each clip repeats), after 1, 2, 3 or 5 plays, or after 10, 20, 30 or 60 seconds. A paused or 📌 pinned tile stays.<br>
+• <b>While the wall plays</b>, a tile's ⋯ also has <b>📌 Pin this tile</b> (it keeps its clip, round and round, while the others move on) and <b>🏷 Show a category or playlist…</b> (switch what the wall plays without leaving it; pinned tiles stay).<br>
 • In 🔒 private mode, the Wall tab shows the private area's clips and playlists.
 """),
         Topic("playlists", "📃", "Playlists", """
