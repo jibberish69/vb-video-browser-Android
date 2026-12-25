@@ -98,6 +98,7 @@ import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.PlayQueue
 import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
+import app.videobrowser.player.player.WallAdvance
 import app.videobrowser.player.player.TileGrid
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.pcvault.PcVaultSelection
@@ -1692,7 +1693,8 @@ class ScreensTest {
         assertNull(a.window.decorView.findNamed("mini:controls"))
         assertEquals(View.VISIBLE, findView(a.window.decorView, EditPanel::class.java)!!.visibility)
         val grid = findView(a.window.decorView, TileGrid::class.java)!!
-        assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, (grid.parent as View).layoutParams.height)
+        // (The grid shares its place with the wall's All tiles strip; the player's column is around both.)
+        assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, (grid.parent.parent as View).layoutParams.height)
     }
 
     @Test fun privateFolderChooserAndRenameKeepThePanicGestureAndScreenshotBlock() {
@@ -3430,11 +3432,466 @@ class ScreensTest {
         assertEquals(androidx.media3.common.Player.REPEAT_MODE_ONE, t.player.repeatMode)
         // Turned off: tiles move on by themselves again.
         Prefs.wallRepeat = false
-        wall.tiles.forEach { it.setWallRepeat(false) }
+        wall.tiles.forEach { it.wallAdvanceChanged() }
         idle()
         assertTrue(wall.tiles.all { it.player.repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF })
         assertTrue("next clips queued", wall.tiles.all { it.player.mediaItemCount == 2 })
         wall.finish()
+    }
+
+    /* ---------- ▦ wall controls: ⏮, ▤ pick, 🎞 same video, all tiles, ⏱ moving on ---------- */
+
+    /** ref(0) has three clips, ref(1) two, ref(2) to ref(7) one each. */
+    private fun wallOf(tiles: Int, clips: Int = 8): PlayerActivity {
+        for (at in listOf(20_000L, 1_000L, 10_000L)) Store.addClip(ref(0), at, at + 4_000, 1, 0, null)
+        for (at in listOf(1_000L, 9_000L)) Store.addClip(ref(1), at, at + 4_000, 1, 0, null)
+        for (i in 2 until clips) Store.addClip(ref(i), 1_000, 5_000, 1, 0, null)
+        Prefs.wallTiles = tiles
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle(); tick(300); idle()
+        assertEquals(tiles, a.tiles.size)
+        return a
+    }
+    private fun VideoTile.at() = wallClip!!.let { it.video.key to it.clip.start }
+    private fun clipAt(i: Int, start: Long) = Store.allClips().single { it.video.key == ref(i).key && it.clip.start == start }
+
+    @Test fun aWallTileGoesBackToTheClipsItShowedAndForwardAgain() {
+        val a = wallOf(2)
+        val t = a.tiles[0]
+        val first = t.at()
+        assertFalse("nothing before the first", t.previous())
+        assertEquals(first, t.at())
+        t.next(); idle(); val second = t.at()
+        t.next(); idle(); val third = t.at()
+        assertEquals(3, setOf(first, second, third).size)
+        // ⏮ the button, then a swipe to the right.
+        (t.findNamed("tile:wallprev") ?: t.findNamed("tile:prev"))!!.performClick(); idle()
+        assertEquals(second, t.at())
+        drag({ t.dispatchTouchEvent(it) }, t.width * 0.1f, t.height / 2f, t.width * 0.8f, t.height / 2f); idle()
+        assertEquals(first, t.at())
+        // Forward: the same clips again, in order. The player holds just the one clip.
+        t.next(); idle(); assertEquals(second, t.at())
+        drag({ t.dispatchTouchEvent(it) }, t.width * 0.8f, t.height / 2f, t.width * 0.1f, t.height / 2f); idle()
+        assertEquals(third, t.at())
+        assertEquals(1, t.player.mediaItemCount)
+        // A swipe too short to count changes nothing.
+        drag({ t.dispatchTouchEvent(it) }, t.width * 0.4f, t.height / 2f, t.width * 0.55f, t.height / 2f); idle()
+        assertEquals(third, t.at())
+        a.finish()
+    }
+
+    @Test fun goingBackOnTheWallLeavesOutDeletedAndHiddenVideosAndFollowsRenames() {
+        val a = wallOf(1)
+        val t = a.tiles[0]
+        for ((i, at) in listOf(2 to 1_000L, 3 to 1_000L, 4 to 1_000L, 5 to 1_000L)) { t.playWallClip(clipAt(i, at)); idle() }
+        // The one before (4) is renamed, 3 deleted, 2 hidden in the private area.
+        val now = ref(4).copy(uri = "file:///data/moved/Four.mp4", name = "Four, renamed.mp4")
+        Store.relocate(ref(4), now, private = false)
+        a.javaClass.getDeclaredMethod("renamed", VideoRef::class.java, VideoRef::class.java).apply { isAccessible = true }.invoke(a, ref(4), now)
+        a.onVideosDeleted(listOf(ref(3))); idle()
+        Store.setPrivate(listOf(ref(2)), true); idle()
+        assertTrue(t.previous()); idle()
+        assertEquals(now.uri, t.wallClip!!.video.uri)
+        // Before that only the clip the wall began with is left, if that wasn't one of them.
+        t.previous(); idle()
+        assertTrue("${t.at()}", t.wallClip!!.video.key != ref(3).key && t.wallClip!!.video.key != ref(2).key)
+        a.finish()
+    }
+
+    @Test fun deletingTheVideoShowingOnTheWallNeverLeadsBackToIt() {
+        val a = wallOf(1)
+        val t = a.tiles[0]
+        t.playWallClip(clipAt(2, 1_000)); idle()
+        t.playWallClip(clipAt(0, 10_000)); idle()
+        t.sameVideo = true
+        a.onVideosDeleted(listOf(ref(0))); idle()
+        assertTrue(t in a.tiles)
+        assertTrue(t.wallClip!!.video.key != ref(0).key)
+        assertFalse("its video is gone: clips of the others again", t.sameVideo)
+        repeat(6) { t.previous(); idle(); assertTrue(t.wallClip!!.video.key != ref(0).key) }
+        a.finish()
+    }
+
+    @Test fun aWallTileKeptToItsVideoStepsThroughThatVideosClips() {
+        val a = wallOf(2)
+        val t = a.tiles[0]
+        t.playWallClip(clipAt(0, 10_000)); idle()
+        val item = a.moreMenu(t).find(PlayerActivity.MORE_SAME_VIDEO)!!
+        assertTrue(item.label, item.label.contains("3 clips"))
+        a.onMoreItem(t, PlayerActivity.MORE_SAME_VIDEO, View(a)); idle()
+        assertTrue(t.sameVideo)
+        assertTrue(treeText(t).contains("🎞"))
+        // In time order, round and round, either way.
+        fun starts(n: Int, step: () -> Unit) = List(n) { step(); idle(); assertEquals(ref(0).key, t.at().first); t.at().second }
+        assertEquals(listOf(20_000L, 1_000L, 10_000L, 20_000L), starts(4) { t.next() })
+        assertEquals(listOf(10_000L, 1_000L, 20_000L), starts(3) { t.previous() })
+        // Moving on by itself stays with the video too.
+        Prefs.wallRepeat = false
+        t.wallAdvanceChanged(); idle()
+        assertEquals(ref(0).key, t.upcomingClip()!!.video.key)
+        assertEquals(1_000L, t.upcomingClip()!!.clip.start)
+        // Off again: other videos' clips come, and the way back still works.
+        a.onMoreItem(t, PlayerActivity.MORE_SAME_VIDEO, View(a)); idle()
+        assertFalse(t.sameVideo)
+        val seen = List(8) { t.next(); idle(); t.at().first }
+        assertTrue("$seen", seen.any { it != ref(0).key })
+        // A one-clip video has nothing to step through: not offered.
+        t.playWallClip(clipAt(5, 1_000)); idle()
+        assertTrue(a.moreMenu(t).find(PlayerActivity.MORE_SAME_VIDEO) == null)
+        a.finish()
+    }
+
+    @Test fun aClipPickedFromTheWallPlaysInThatTile() {
+        val a = wallOf(2)
+        val (t, other) = a.tiles
+        // (Not the clip picked below, which a shuffled wall may begin with: then there'd be nothing to go back to.)
+        t.playWallClip(clipAt(4, 1_000)); idle()
+        val before = t.at(); val others = other.at()
+        a.onMoreItem(t, PlayerActivity.MORE_WALL_PICK, View(a)); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val list = d.window!!.decorView.findNamed("wallpick:list") as androidx.recyclerview.widget.RecyclerView
+        assertEquals("every clip of the wall", 11, list.adapter!!.itemCount)
+        // Search: the tag, or a word of a name.
+        Store.updateClip(ref(0).key, clipAt(0, 20_000).clip.copy(tags = listOf("goals"), name = "The last one"))
+        d.dismiss()
+        val d2 = a.pickWallClip(t)!!; idle()
+        val list2 = d2.window!!.decorView.findNamed("wallpick:list") as androidx.recyclerview.widget.RecyclerView
+        (d2.window!!.decorView.findNamed("wallpick:search") as android.widget.EditText).setText("#goals"); idle()
+        assertEquals(1, list2.adapter!!.itemCount)
+        list2.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+        list2.layout(0, 0, 800, 800)
+        assertTrue(treeText(list2), treeText(list2).contains("The last one"))
+        list2.getChildAt(0).performClick(); idle()
+        assertFalse(d2.isShowing)
+        assertEquals(ref(0).key to 20_000L, t.at())
+        assertEquals("only that tile", others, other.at())
+        // ⏮ leads back to what it showed.
+        assertTrue(t.previous()); idle()
+        assertEquals(before, t.at())
+        a.finish()
+    }
+
+    @Test fun allTilesStepAndPauseTogetherAndPinnedOnesKeepTheirClip() {
+        val a = wallOf(4)
+        val bar = a.findViewById<View>(android.R.id.content).findNamed("wall:bar")!!
+        assertEquals(View.VISIBLE, bar.visibility)
+        val pinned = a.tiles[1]
+        a.onMoreItem(pinned, PlayerActivity.MORE_PIN, View(a)); idle()
+        // One tile loops one video's clips instead: it steps with the others.
+        val loop = a.tiles[2]
+        loop.openClips(listOf(ref(0)))
+        // Paused: the stand-in video is shorter than its clips, so they'd end at once and the loop go on by itself.
+        loop.player.playWhenReady = false; idle()
+        shot(a, "72-wall-all-tiles")
+        fun part() = loop.player.currentMediaItem!!.clippingConfiguration.startPositionMs
+        val kept = pinned.at()
+        val before = listOf(a.tiles[0].at(), a.tiles[3].at()); val part0 = part()
+        bar.findNamed("wall:allnext")!!.performClick(); idle()
+        assertEquals(kept, pinned.at())
+        assertTrue(a.tiles[0].at() != before[0] && a.tiles[3].at() != before[1])
+        assertEquals(1_000L, part0)
+        assertEquals(10_000L, part())
+        bar.findNamed("wall:allprev")!!.performClick(); idle()
+        assertEquals(before, listOf(a.tiles[0].at(), a.tiles[3].at()))
+        assertEquals(part0, part())
+        assertEquals(kept, pinned.at())
+        // ⏯ all of them, the pinned one too.
+        a.tiles.forEach { it.player.playWhenReady = false }
+        a.playPauseAll(); idle()
+        assertTrue(a.tiles.all { it.player.playWhenReady })
+        // Down to one tile: its own buttons do.
+        a.tiles.drop(1).forEach { a.onClose(it) }; idle()
+        assertEquals(View.GONE, bar.visibility)
+        a.finish()
+    }
+
+    @Test fun wallTilesMoveOnAfterSoManyPlaysOrSeconds() {
+        val a = wallOf(2)
+        val (t, pinned) = a.tiles
+        a.onMoreItem(pinned, PlayerActivity.MORE_PIN, View(a)); idle()
+        val one = androidx.media3.common.Player.REPEAT_MODE_ONE
+        val off = androidx.media3.common.Player.REPEAT_MODE_OFF
+        // ⏱ After 3 plays: it repeats, and on the third the next clip is ready behind it.
+        a.onMoreItem(t, 21, View(a)); idle()
+        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val at = WallAdvance.choices.indexOf(WallAdvance(plays = 3))
+        d.listView.performItemClick(d.listView.adapter.getView(at, null, d.listView), at, at.toLong()); idle()
+        assertEquals(WallAdvance(plays = 3), Prefs.wallAdvance)
+        assertEquals(one, t.player.repeatMode)
+        t.wallClipAgain(); idle()
+        assertEquals("the second play", one, t.player.repeatMode); assertEquals(1, t.player.mediaItemCount)
+        t.wallClipAgain(); idle()
+        assertEquals("the last play", off, t.player.repeatMode); assertEquals(2, t.player.mediaItemCount)
+        val coming = t.upcomingClip()!!
+        t.next(); idle()
+        assertEquals(coming.clip.id, t.wallClip!!.clip.id)
+        assertEquals("the new clip's first play", one, t.player.repeatMode)
+        repeat(5) { pinned.wallClipAgain() }; idle()
+        assertEquals("📌 stays", one, pinned.player.repeatMode); assertEquals(1, pinned.player.mediaItemCount)
+        // ⏱ After 10 seconds of playing.
+        a.setWallAdvance(WallAdvance(secs = 10)); idle()
+        assertEquals(one, t.player.repeatMode)
+        val now = t.at()
+        t.wallPlayed(9_900, 10); idle()
+        assertEquals(now, t.at())
+        t.wallPlayed(200, 10); idle()
+        assertTrue(t.at() != now)
+        // Counted afresh for the new clip.
+        val then = t.at()
+        t.wallPlayed(9_900, 10); idle()
+        assertEquals(then, t.at())
+        // Reset to defaults: repeats again.
+        Prefs.resetSettings()
+        assertTrue(Prefs.wallAdvance.never)
+        Prefs.wallRepeat = false
+        assertEquals(WallAdvance.ONCE, Prefs.wallAdvance)
+        a.finish()
+    }
+
+    @Test fun aSmallWallTileHasRoomForTheClipBefore() {
+        val upright = Prefs.gridUpright
+        Prefs.gridUpright = true
+        val a = wallOf(4)
+        idle(); tick(300); idle()
+        val t = a.tiles[1]
+        shot(a, "73-wall-2x2")
+        // ⏮ ▶ ⏭ ✕ ⋯ in one row, 🔊 with the jumps below: nothing squeezed, nothing left out.
+        for (n in listOf("tile:wallprev", "tile:wallplay", "tile:wallnext", "tile:close", "tile:more", "tile:back", "tile:ahead")) {
+            val b = t.findNamed(n)!!
+            assertTrue("$n is ${b.width} wide", b.width >= 30 * a.resources.displayMetrics.density)
+        }
+        // A tile with no room below leaves ⏮ to ⋯ and the swipe.
+        assertTrue(a.moreMenu(t).find(PlayerActivity.MORE_PREV) != null)
+        a.finish()
+        Prefs.gridUpright = upright
+    }
+
+    private fun PlayerActivity.showControls(show: Boolean) =
+        javaClass.getDeclaredMethod("setControls", Boolean::class.java).apply { isAccessible = true }.invoke(this, show)
+
+    /** Where every tile is, with the controls away and with them (and the All tiles strip) showing. */
+    private fun theStripMovesNoTile(tiles: Int, shot: String) {
+        // (More clips than tiles: 11 of wallOf's, and these.)
+        for (i in 2 until 8) Store.addClip(ref(i), 9_000, 12_000, 1, 0, null)
+        val a = wallOf(tiles)
+        val bar = a.findViewById<View>(android.R.id.content).findNamed("wall:bar")!!
+        fun places() = a.tiles.map { listOf(it.left, it.top, it.width, it.height) }
+        a.showControls(false); idle(); tick(400); idle()
+        assertEquals(View.GONE, bar.visibility)
+        val away = places()
+        a.showControls(true); idle(); tick(400); idle()
+        assertEquals(View.VISIBLE, bar.visibility)
+        shot(a, shot)
+        // (The gap between tiles is a few pixels wider while the controls show.)
+        val slack = 4 * a.resources.displayMetrics.density
+        places().zip(away).forEachIndexed { i, (now, was) ->
+            now.zip(was).forEach { (x, y) -> assertTrue("tile $i went from $was to $now", kotlin.math.abs(x - y) <= slack) }
+        }
+        // The bottom tiles' buttons are above the strip, and none is taller than its tile.
+        val top = middleOf(bar).second - bar.height / 2f
+        for (t in a.tiles) {
+            val more = t.findNamed("tile:more")!!
+            assertTrue(middleOf(more).second + more.height / 2f <= maxOf(top, middleOf(t).second + t.height / 2f) + 1)
+            if (middleOf(t).second + t.height / 2f > top + 1) assertTrue(middleOf(more).second + more.height / 2f <= top + 1)
+        }
+        a.finish()
+    }
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi") fun theAllTilesStripMovesNoTileOfEightSideways() = theStripMovesNoTile(8, "74-wall-8-sideways")
+    @Test @Config(qualifiers = "w891dp-h411dp-land-xhdpi") fun theAllTilesStripMovesNoTileOfFourSideways() = theStripMovesNoTile(4, "75-wall-4-sideways")
+    @Test fun theAllTilesStripMovesNoTileOfFourUpright() = theStripMovesNoTile(4, "76-wall-4-upright")
+    @Test @Config(qualifiers = "w360dp-h780dp-xhdpi") fun theAllTilesStripMovesNoTileOfTwelveUpright() = theStripMovesNoTile(12, "77-wall-12-upright")
+
+    @Test @Config(qualifiers = "w360dp-h780dp-xxhdpi") fun aNarrowWallTilesJumpsStayOnOneLine() {
+        val upright = Prefs.gridUpright
+        Prefs.gridUpright = true
+        val a = wallOf(4)
+        idle(); tick(300); idle()
+        shot(a, "78-wall-2x2-narrow")
+        for (n in listOf("tile:back", "tile:ahead")) {
+            val b = a.tiles[0].findNamed(n) as android.widget.TextView
+            val room = b.width - b.paddingLeft - b.paddingRight
+            assertEquals(1, b.lineCount)
+            assertTrue("$n needs ${b.paint.measureText(b.text.toString())} and has $room", b.paint.measureText(b.text.toString()) <= room)
+        }
+        a.finish()
+        Prefs.gridUpright = upright
+    }
+
+    @Test fun theOpenClipPickerFollowsWhatsHiddenAndDeleted() {
+        val a = wallOf(2)
+        val t = a.tiles[0]
+        val d = a.pickWallClip(t)!!; idle()
+        val list = d.window!!.decorView.findNamed("wallpick:list") as androidx.recyclerview.widget.RecyclerView
+        assertEquals(11, list.adapter!!.itemCount)
+        Store.setPrivate(listOf(ref(5)), true); idle()
+        assertEquals("hidden: gone from the list", 10, list.adapter!!.itemCount)
+        a.onVideosDeleted(listOf(ref(6))); idle()
+        assertEquals("deleted too", 9, list.adapter!!.itemCount)
+        // What was typed still counts.
+        (d.window!!.decorView.findNamed("wallpick:search") as android.widget.EditText).setText(ref(1).name.lowercase()); idle()
+        val found = list.adapter!!.itemCount
+        assertTrue("$found", found in 1..8)
+        Store.setPrivate(listOf(ref(7)), true); idle()
+        assertEquals(found, list.adapter!!.itemCount)
+        // Nothing left to pick: it closes.
+        a.onVideosDeleted((0 until 8).map { ref(it) }); idle()
+        assertFalse(d.isShowing)
+        a.finish()
+    }
+
+    @Test fun afterSoManyPlaysCountsFromWhenItsChosen() {
+        val a = wallOf(2)
+        val (t, pinned) = a.tiles
+        a.onMoreItem(pinned, PlayerActivity.MORE_PIN, View(a)); idle()
+        val one = androidx.media3.common.Player.REPEAT_MODE_ONE
+        val off = androidx.media3.common.Player.REPEAT_MODE_OFF
+        repeat(15) { t.wallClipAgain(); pinned.wallClipAgain() }; idle()
+        a.setWallAdvance(WallAdvance(plays = 3)); idle()
+        assertEquals("the play under way is the first of three", one, t.player.repeatMode)
+        t.wallClipAgain(); idle(); assertEquals(one, t.player.repeatMode)
+        t.wallClipAgain(); idle(); assertEquals(off, t.player.repeatMode)
+        // 📌 off: counted from then.
+        repeat(5) { pinned.wallClipAgain() }
+        a.onMoreItem(pinned, PlayerActivity.MORE_PIN, View(a)); idle()
+        assertEquals(one, pinned.player.repeatMode)
+        a.setWallAdvance(WallAdvance.ONCE); idle()
+        assertEquals(off, pinned.player.repeatMode)
+        a.finish()
+    }
+
+    @Test fun aClipThatFailsAfterGoingBackLosesNoClipOfTheWay() {
+        val a = wallOf(1)
+        val t = a.tiles[0]
+        t.playWallClip(clipAt(2, 1_000)); idle()
+        t.playWallClip(clipAt(3, 1_000)); idle()
+        a.setWallAdvance(WallAdvance.ONCE); idle()
+        assertTrue(t.previous()); idle()
+        assertEquals(ref(2).key, t.at().first)
+        assertEquals("the clip it came from is ready behind it", ref(3).key, t.upcomingClip()!!.video.key)
+        // As a failure leaves the player: stopped where it is, meaning to play. (The next clip then repeats, or
+        // the stand-in video, shorter than its clips, would go on by itself.)
+        t.player.stop()
+        Prefs.wallAdvance = WallAdvance.NEVER
+        t.handleError(androidx.media3.common.PlaybackException("busy", null, androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED))
+        tick(1_600); idle()
+        assertEquals("on to the clip it came from, not past it", ref(3).key, t.at().first)
+        a.finish()
+    }
+
+    @Test fun aPinnedTileGivenAnotherVideoStepsWithTheOthersAgain() {
+        val a = wallOf(2)
+        val t = a.tiles[0]
+        a.onMoreItem(t, PlayerActivity.MORE_PIN, View(a)); idle()
+        a.onMoreItem(a.tiles[1], PlayerActivity.MORE_PIN, View(a)); idle()
+        a.stepAll(1); idle()
+        assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().contains("pinned"))
+        t.openClips(listOf(ref(0)))
+        t.player.playWhenReady = false; idle()
+        assertFalse(t.pinned)
+        assertEquals(1_000L, t.player.currentMediaItem!!.clippingConfiguration.startPositionMs)
+        a.stepAll(1); idle()
+        assertEquals(10_000L, t.player.currentMediaItem!!.clippingConfiguration.startPositionMs)
+        // Whole videos in every tile: nothing to step, and it says so.
+        a.tiles.toList().forEach { it.open(ref(4)) }; idle()
+        assertFalse(a.tiles[1].pinned)
+        a.stepAll(1); idle()
+        assertEquals("No tile is playing clips now", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        a.finish()
+    }
+
+    @Test fun theWayBackFollowsClipsDeletedSwitchedOffAndChanged() {
+        val a = wallOf(1)
+        val t = a.tiles[0]
+        for (i in 2..5) { t.playWallClip(clipAt(i, 1_000)); idle() }
+        Store.updateClip(ref(4).key, clipAt(4, 1_000).clip.copy(start = 2_000))
+        Store.deleteClip(ref(3).key, clipAt(3, 1_000).clip.id)
+        Store.updateClip(ref(2).key, clipAt(2, 1_000).clip.copy(on = false)); idle()
+        assertTrue(t.previous()); idle()
+        assertEquals("its new start", ref(4).key to 2_000L, t.at())
+        t.previous(); idle()
+        assertTrue("${t.at()}", t.at().first != ref(3).key && t.at().first != ref(2).key)
+        a.finish()
+    }
+
+    @Test fun aClipPickedOnAWallPlayedInOrderGoesOnFromThere() {
+        for (i in 0 until 8) Store.addClip(ref(i), 1_000, 5_000, 1, 0, null)
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = true)))
+        idle(); tick(300); idle()
+        val t = a.tiles.single()
+        val order = Store.allClips().sortedWith(compareBy({ it.video.name.lowercase() }, { it.clip.start })).map { it.video.key }
+        t.player.playWhenReady = false
+        a.pickWallClip(t)!!.let { d ->
+            idle()
+            val list = d.window!!.decorView.findNamed("wallpick:list") as androidx.recyclerview.widget.RecyclerView
+            list.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(4_000, View.MeasureSpec.EXACTLY))
+            list.layout(0, 0, 800, 4_000)
+            list.getChildAt(5).performClick(); idle()
+        }
+        assertEquals(order[5], t.at().first)
+        t.next(); idle(); assertEquals(order[6], t.at().first)
+        t.next(); idle(); assertEquals(order[7], t.at().first)
+        a.finish()
+    }
+
+    @Test fun aPinnedTileKeptToItsVideoDropsTheOldCategorysClips() {
+        val a = wallOf(2)
+        val t = a.tiles[0]
+        Store.updateClip(ref(0).key, clipAt(0, 10_000).clip.copy(tags = listOf("goals")))
+        Store.updateClip(ref(5).key, clipAt(5, 1_000).clip.copy(tags = listOf("goals", "five")))
+        a.setWallAdvance(WallAdvance.ONCE)
+        t.playWallClip(clipAt(0, 1_000)); idle()
+        a.onMoreItem(t, PlayerActivity.MORE_SAME_VIDEO, View(a)); idle()
+        assertNotNull(t.upcomingClip())
+        a.onMoreItem(t, PlayerActivity.MORE_PIN, View(a)); idle()
+        a.showOnWall("goals", null); idle()
+        assertTrue(t.pinned && t.sameVideo)
+        t.next(); idle()
+        assertEquals("only that category's clip of the video", ref(0).key to 10_000L, t.at())
+        // A category without its video: not kept to it any more.
+        a.showOnWall("five", null); idle()
+        assertFalse(t.sameVideo)
+        assertFalse(treeText(t).contains("🎞"))
+        t.next(); idle()
+        assertEquals(ref(5).key, t.at().first)
+        a.finish()
+    }
+
+    @Test fun aZoomedInClipsLoopOnTheWallIsMovedNotSkipped() {
+        val a = wallOf(2)
+        val t = a.tiles[0]
+        t.openClips(listOf(ref(0)))
+        t.player.playWhenReady = false; idle(); tick(300); idle()
+        fun part() = t.player.currentMediaItem!!.clippingConfiguration.startPositionMs
+        fun swipeOn() { drag({ t.dispatchTouchEvent(it) }, t.width * 0.8f, t.height / 2f, t.width * 0.1f, t.height / 2f); idle() }
+        val first = part()
+        val (x, y) = t.width / 2f to t.height * 0.4f
+        tapAt({ t.dispatchTouchEvent(it) }, x, y); tick(100); tapAt({ t.dispatchTouchEvent(it) }, x, y); idle()
+        assertTrue("${t.zoom.k}", t.zoom.k > 1.01f)
+        val was = t.zoom.tx
+        swipeOn()
+        assertEquals("the same clip", first, part())
+        assertTrue("moved", t.zoom.tx != was)
+        t.resetZoom(); idle()
+        t.player.playWhenReady = false
+        swipeOn()
+        assertTrue(part() != first)
+        a.finish()
+    }
+
+    @Test fun aWallWithOneClipKeepsPlayingIt() {
+        Store.addClip(ref(0), 1_000, 5_000, 1, 0, null)
+        Prefs.wallTiles = 1
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle()
+        val t = a.tiles[0]
+        val item = t.player.currentMediaItem!!.mediaId
+        t.wallPlayed(60_000, 10); idle()
+        assertEquals("not started over half way", item, t.player.currentMediaItem!!.mediaId)
+        assertFalse(t.previous())
+        t.next(); idle()
+        assertFalse("the same clip isn't one to go back to", t.hasPrevious())
+        a.finish()
     }
 
     @Test fun loopingAVideosClipsPlaysThemInOrderAndIsRemembered() {

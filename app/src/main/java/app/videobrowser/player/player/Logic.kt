@@ -331,6 +331,8 @@ class ZoomState {
 object WallMath {
     /** A sideways swipe on a wall tile moves it on once it's gone a quarter of the tile's width. */
     fun skips(dx: Float, width: Int): Boolean = width > 0 && kotlin.math.abs(dx) >= width * 0.25f
+    /** 👉 What a sideways swipe does: 1 to the next clip (to the left), -1 to the one before (to the right), 0 too short. */
+    fun step(dx: Float, width: Int): Int = if (!skips(dx, width)) 0 else if (dx < 0) 1 else -1
 
     /** How many tiles a wall starts with: what this playlist had last ([remembered], 0 if none), else [usual]; never more than the clips. */
     fun startTiles(remembered: Int, usual: Int, clips: Int, max: Int): Int =
@@ -365,6 +367,12 @@ class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private v
         }
         // Nothing avoids the screen (fewer videos than tiles): just the next one.
         return list[i++]
+    }
+
+    /** ▤ One was picked by hand: this round goes on after it. */
+    fun goOnAfter(picked: (T) -> Boolean) {
+        val at = list.indexOfFirst(picked)
+        if (at >= 0) i = at + 1
     }
 
     /** 🗑 Videos deleted while the wall plays: their clips go from this round and every one after. */
