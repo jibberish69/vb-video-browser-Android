@@ -20,6 +20,10 @@ Build it from the repository:
 # → tv/build/outputs/apk/debug/tv-debug.apk
 ```
 
+The APK sent to the owner (from 1.2.1) is `:tv:assembleRelease`, signed with VB Player 2's key, so
+each one installs over the last. Earlier ones had a debug key that is gone: uninstall those first
+(and pair again).
+
 The debug APK is signed with this computer's debug key. A later update installs over it only
 if it is signed with the same key, so keep building it on the same computer, or uninstall
 VB TV first and pair again.
