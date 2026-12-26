@@ -68,6 +68,9 @@ class PcVaultActivity : VBActivity() {
     private var archiveGeneration: String? = null
     private var folderGeneration: String? = null
     private var pendingFolder: Uri? = null
+    private var importGeneration: String? = null
+    /** 🎭 A decoy session's own try at bringing videos back: seen on its screen only. */
+    private var decoyImport: PcVaultImport.Job? = null
     /** Opened under the decoy PIN: the key below is the decoy session's, and nothing real is shown. */
     private var decoy = false
     private val keys: KeyBox by lazy { if (decoy) DecoyKeyBox else RealKeyBox(applicationContext) }
@@ -230,6 +233,33 @@ class PcVaultActivity : VBActivity() {
         }.start()
     }
 
+    private val importFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) bringBack { open -> PcVaultImport.start(this, open, tree = tree, keep = !decoy) }
+    }
+
+    private val importFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
+        if (picked.isNotEmpty()) bringBack { open -> PcVaultImport.start(this, open, files = picked, keep = !decoy) }
+    }
+
+    private fun bringBack(start: (List<ByteArray>) -> PcVaultImport.Job?) {
+        val generation = importGeneration
+        importGeneration = null
+        if (generation == null || !session() || keys.generation() != generation) return
+        // Files saved before a change of key open with the earlier one.
+        val open = listOfNotNull(keys.get() ?: return, keys.earlier())
+        val job = try { start(open) } finally { open.forEach { it.fill(0) } }
+        if (decoy) decoyImport = job
+        if (::list.isInitialized) paint()
+    }
+
+    /** 📥 Opens a picker for the encrypted files; the key in use now is the one they're opened with. */
+    private fun chooseImport(pick: () -> Unit) {
+        if (!canOperate()) return
+        importGeneration = keys.generation() ?: return
+        guard.expectReturn()
+        pick()
+    }
+
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree == null || !session()) return@registerForActivityResult
         pendingFolder = tree
@@ -261,6 +291,7 @@ class PcVaultActivity : VBActivity() {
         readGeneration = savedInstanceState?.getString("readGeneration")
         archiveGeneration = savedInstanceState?.getString("archiveGeneration")
         folderGeneration = savedInstanceState?.getString("folderGeneration")
+        importGeneration = savedInstanceState?.getString("importGeneration")
         pendingFolder = savedInstanceState?.getString("pendingFolder")?.let(Uri::parse)
         val selection = intent.getStringExtra(EXTRA_SELECTION)
         if (selection != null) {
@@ -315,6 +346,7 @@ class PcVaultActivity : VBActivity() {
         backupGeneration?.let { outState.putString("backupGeneration", it) }
         outState.putBoolean("backupRecorded", backupRecorded)
         folderGeneration?.let { outState.putString("folderGeneration", it) }
+        importGeneration?.let { outState.putString("importGeneration", it) }
         pendingFolder?.let { outState.putString("pendingFolder", it.toString()) }
         readGeneration?.let { outState.putString("readGeneration", it) }
         archiveGeneration?.let { outState.putString("archiveGeneration", it) }
@@ -327,6 +359,7 @@ class PcVaultActivity : VBActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         // 🎭 The real area's sending is no business of a decoy session's screen.
         if (!decoy) PcVaultExport.addListener(changed)
+        PcVaultImport.addListener(changed)
         if (::list.isInitialized) paint()
     }
 
@@ -340,6 +373,7 @@ class PcVaultActivity : VBActivity() {
         sensitiveDialog?.dismiss()
         sensitiveDialog = null
         PcVaultExport.removeListener(changed)
+        PcVaultImport.removeListener(changed)
         guard.stop()
     }
 
@@ -351,6 +385,44 @@ class PcVaultActivity : VBActivity() {
     }
 
     private fun head(s: String) = list.addView(text(s, 15f, R.color.text, bold = true).apply { setPadding(0, dp(14), 0, dp(4)) })
+    /** 📥 Bringing videos back from encrypted files, how it's going, or how it went. True while it's going: nothing else is offered then. */
+    private fun paintImport(): Boolean {
+        val job = if (decoy) decoyImport else PcVaultImport.current
+        val going = job != null && !job.finished
+        // A phone that goes to sleep can hold up the reading of a cloud folder.
+        if (going) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        head("📥 Bring videos back")
+        if (job != null && going) {
+            val where = if (job.total == 0) "⏳ Looking in the folder…"
+                else "⏳ Video ${job.index + 1} of ${job.total}" + (if (job.name.isEmpty()) ": opening…" else ": ${job.name} · ${Format.size(job.bytes)}" + (if (job.size > 0) " of ${Format.size(job.size)}" else ""))
+            list.addView(text(where, 14f, R.color.text).named("pcv:importProgress"))
+            list.addView(pill("✕ Stop") { job.cancelled = true }.named("pcv:importStop"), lp(WRAP, WRAP).apply { topMargin = dp(6) })
+            note("\nKeep VB Player open until it's done. If it's interrupted, start it again: videos already back are skipped.")
+            return true
+        }
+        if (job != null) list.addView(text(importResult(job), 14f, R.color.text).named("pcv:importResult"), lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+        note("From the encrypted .vbv files saved with this key, in Google Drive, on a USB drive or on the phone. Each video goes into the private area with its clips, marks and tags. Ones already here are skipped, and the files stay where they are.")
+        list.addView(pill("📂 Bring back a whole folder…") { chooseImport { importFolder.launch(null) } }.named("pcv:importFolder"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
+        list.addView(pill("📄 Pick the files…") { chooseImport { importFiles.launch(arrayOf("*/*")) } }.named("pcv:importFiles"), lp(WRAP, WRAP))
+        return false
+    }
+
+    private fun importResult(job: PcVaultImport.Job): String {
+        if (job.unreadable) return "⚠ The folder couldn't be read. Check the internet connection, or try 📄 Pick the files."
+        if (job.total == 0) return if (job.cancelled) "Stopped" else "⚠ There are no .vbv files in that folder."
+        fun n(p: PcVaultImport.Problem) = job.problems[p] ?: 0
+        fun files(n: Int) = if (n == 1) "1 file" else "$n files"
+        val left = job.total - job.back - job.here - job.problems.values.sum()
+        return listOfNotNull(
+            "${job.back} of ${job.total} brought back" + (if (job.here > 0) ", ${job.here} already here" else "") + (if (job.cancelled) ", stopped" else ""),
+            if (job.short > 0) "⚠ Not enough room on the phone: free up ${Format.size(job.short)} for the next one, then start again. $left left." else null,
+            n(PcVaultImport.Problem.KEY).takeIf { it > 0 }?.let { "⚠ ${files(it)} not locked with this key. Compare the key's 8 characters above with those in the app that saved them." },
+            n(PcVaultImport.Problem.EMPTY).takeIf { it > 0 }?.let { "⚠ ${files(it)} empty: the video in it was never saved there. Send it again from the app that has it." },
+            n(PcVaultImport.Problem.DAMAGED).takeIf { it > 0 }?.let { "⚠ ${files(it)} damaged or cut short. Send the video again from the app that has it." },
+            n(PcVaultImport.Problem.READ).takeIf { it > 0 }?.let { "⚠ ${files(it)} couldn't be read. Check the internet connection and start again." },
+        ).joinToString("\n")
+    }
+
     private fun note(s: String) = list.addView(text(s, 13f, R.color.muted), lp(MATCH, WRAP).apply { bottomMargin = dp(6) })
 
     private fun paint() {
@@ -363,7 +435,7 @@ class PcVaultActivity : VBActivity() {
             !has -> {
                 note("Videos sent to the PC are locked with one key, made on this phone. The PC vault needs the same key to open them, so it is backed up two ways: a small file locked with a passphrase, and a list of words to write down.")
                 list.addView(pill("🔑 Make the key", primary = true) { makeKey() }.named("pcv:make"), lp(WRAP, WRAP))
-                note("\nHave a key already (another phone, or a reinstall)?")
+                note("\nHave a key already (another phone, a reinstall, or VB Player beside VB Player 2)? Restore it here. Then this screen can also bring back the videos you saved as encrypted files.")
                 list.addView(pill("📂 Restore from a backup file…") { chooseBackupFile() }.named("pcv:restoreFile"), lp(WRAP, WRAP).apply { bottomMargin = dp(6) })
                 list.addView(pill("🔤 Restore from the words…") { askWords() }.named("pcv:restoreWords"), lp(WRAP, WRAP))
                 return
@@ -391,6 +463,8 @@ class PcVaultActivity : VBActivity() {
 
         list.addView(pill("Check an encrypted video file…") { chooseArchive() }.named("pcv:checkArchive"), lp(WRAP, WRAP))
         note("Choose an exported .vbv file to verify its contents without saving a decrypted copy.")
+
+        if (paintImport()) return
 
         head("📤 Send to the PC vault")
         val job = if (decoy) null else PcVaultExport.current
