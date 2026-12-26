@@ -34,15 +34,18 @@ internal object SuggestRig {
         Store.init(app)
         Taste.resetForTest()
         Inbox.resetForTest()
+        VaultInbox.resetForTest()
         if (openGate) rate(rated, 5)
     }
 
     fun tearDown() {
         SuggestTask.resetForTest()
+        VaultSuggestTask.resetForTest()
         SuggestStep.resetForTest()
         PrivacyShift.resetForTest()
         SceneFinder.resetForTest()
         Inbox.resetForTest()
+        VaultInbox.resetForTest()
         Taste.resetForTest()
         Store.resetForTest()
         Privacy.resetForTest()
@@ -54,13 +57,14 @@ internal object SuggestRig {
         shadowOf(Looper.getMainLooper()).idle()
         PrivacyShift.awaitIdle()
         Inbox.awaitForTest()
+        VaultInbox.awaitForTest()
         shadowOf(Looper.getMainLooper()).idle()
     }
 
     /** Runs the task on another thread, the main one free to answer. */
-    fun run(stop: () -> Boolean = { false }): Boolean {
+    fun run(task: SuggestLook = SuggestTask, stop: () -> Boolean = { false }): Boolean {
         var out: Result<Boolean>? = null
-        val t = Thread { out = runCatching { SuggestTask.run(app, stop) } }.apply { start() }
+        val t = Thread { out = runCatching { task.run(app, stop) } }.apply { start() }
         val end = System.nanoTime() + 20_000_000_000
         while (t.isAlive) {
             shadowOf(Looper.getMainLooper()).idle()

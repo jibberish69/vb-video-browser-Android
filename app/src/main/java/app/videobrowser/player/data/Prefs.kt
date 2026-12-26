@@ -66,7 +66,7 @@ object Prefs {
         set(v) = sp.edit().putBoolean("resume", v).apply()
 
     var startMuted: Boolean
-        get() = sp.getBoolean("startMuted", false)
+        get() = sp.getBoolean("startMuted", true)
         set(v) = sp.edit().putBoolean("startMuted", v).apply()
 
     /** Where the divider sits with two videos, as a share of the screen (0.15..0.85). */

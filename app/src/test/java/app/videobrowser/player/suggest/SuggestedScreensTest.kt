@@ -142,8 +142,8 @@ class SuggestedScreensTest {
         assertEquals(3, sh.count)
     }
 
-    @Test fun itNeverOpensForThePrivateArea() {
+    @Test fun itDoesNotOpenForThePrivateAreaWhileThatIsLocked() {
         val c = Robolectric.buildActivity(SuggestedActivity::class.java, SuggestedActivity.intent(app).putExtra(PlayerActivity.EXTRA_PRIVATE, true)).also { open = it }
-        assertTrue(c.create().get().isFinishing)
+        assertTrue(c.create().start().get().isFinishing)
     }
 }

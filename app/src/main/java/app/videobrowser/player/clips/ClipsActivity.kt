@@ -197,9 +197,9 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             addView(pill("🔎 Found") {
                 startActivity(app.videobrowser.player.catalog.FoundActivity.intent(this@ClipsActivity, private = isPrivate))
             }.named("clips:found"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
-            // ✨ What was suggested overnight from new public videos.
-            if (!isPrivate) addView(pill("✨ Suggested") {
-                startActivity(app.videobrowser.player.ui.SuggestedActivity.intent(this@ClipsActivity))
+            // ✨ What was suggested overnight from new videos (🔒 here: from private ones, if turned on there).
+            addView(pill("✨ Suggested") {
+                startActivity(app.videobrowser.player.ui.SuggestedActivity.intent(this@ClipsActivity, isPrivate))
             }.named("clips:suggested"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
             addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })

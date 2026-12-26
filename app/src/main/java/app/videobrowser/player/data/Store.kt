@@ -25,6 +25,8 @@ object Store {
     private val records = LinkedHashMap<String, VideoRecord>()
     /** Videos that belong to the private area: hidden everywhere else. */
     private val privateKeys = LinkedHashSet<String>()
+    /** 📂 The private area's folders by name, those with nothing in them (yet, or any more) too. */
+    private val folderNames = LinkedHashSet<String>()
     /** 🎬 Edits, by id. */
     private val edits = LinkedHashMap<String, Edit>()
     /** 📃 Playlists, by id. */
@@ -109,6 +111,7 @@ object Store {
         val bin: Map<String, VideoRecord>,
         val storedLater: Map<String, String>,
         val merges: List<StoreMerge.Undo>,
+        val folders: List<String> = emptyList(),
     )
 
     private fun stage(text: String): StagedDocument = try {
@@ -120,13 +123,13 @@ object Store {
                 PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "$name must be an object.", path = name),
             )
         }
-        for (name in listOf("private", "edits", "playlists")) {
+        for (name in listOf("private", "edits", "playlists", "vaultFolders")) {
             if (root.has(name) && root.opt(name) !is JSONArray) throw PersistenceException(
                 PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "$name must be an array.", path = name),
             )
         }
         StagedDocument(Codec.decode(text), Codec.decodePrivate(text), Codec.decodeEdits(text),
-            Codec.decodePlaylists(text), Codec.decodeDays(text), Codec.decodeBin(text), Codec.decodeStoredLater(text), Codec.decodeMerges(text))
+            Codec.decodePlaylists(text), Codec.decodeDays(text), Codec.decodeBin(text), Codec.decodeStoredLater(text), Codec.decodeMerges(text), Codec.decodeFolders(text))
     } catch (failure: PersistenceException) {
         throw failure
     } catch (_: Exception) {
@@ -188,6 +191,7 @@ object Store {
             keepOriginal(f)
             records.putAll(staged.records)
             privateKeys.addAll(staged.privateKeys)
+            folderNames.addAll(staged.folders)
             staged.edits.forEach { edits[it.id] = it }
             staged.playlists.forEach { playlists[it.id] = it }
             days.putAll(staged.days)
@@ -349,7 +353,7 @@ object Store {
             healEdits()
             System.currentTimeMillis().let { now -> dropMerges { !it.live(now) } }
             val text = try {
-                Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin, storedLater, merges)
+                Codec.encode(records, privateKeys, edits.values.toList(), playlists.values.toList(), days, bin, storedLater, merges, folderNames)
             } catch (failure: PersistenceException) {
                 lastError = failure.problem
                 return done(false)
@@ -737,6 +741,22 @@ object Store {
 
     /** The clips a loop plays: the ones that are on, in time order. */
     fun loopableClips(key: String): List<Clip> = clips(key).filter { it.on }.sortedBy { it.start }
+
+    /** ▦ The clips of this video the clip wall may show. */
+    fun wallClips(key: String): List<Clip> = loopableClips(key).filter { !it.offWall }
+
+    /** ▦ These clips off the clip wall, or back on it. They stay saved, and still loop with their videos. */
+    fun setOffWall(clips: Collection<ClipRef>, off: Boolean) {
+        var any = false
+        synchronized(this) {
+            for (c in clips) {
+                val list = records[c.video.key]?.clips ?: continue
+                val i = list.indexOfFirst { it.id == c.clip.id }
+                if (i >= 0 && list[i].offWall != off) { list[i] = list[i].copy(offWall = off); any = true }
+            }
+        }
+        if (any) changed()
+    }
 
     /** Does this video open playing its clips in a loop? */
     fun loopsClips(key: String): Boolean = synchronized(this) { records[key]?.loopClips == true }
@@ -1273,16 +1293,64 @@ object Store {
 
     fun vaultFolders(): List<String> = if (!Privacy.unlocked) emptyList() else vaultFolders(Viewer(true, Privacy.decoy))
 
-    /** The private area's folders as [v] sees them: none unless it's the real private area. */
-    fun vaultFolders(v: Viewer): List<String> = synchronized(this) {
-        if (!v.private || v.decoy) emptyList()
-        else privateKeys.mapNotNull { records[it]?.vaultFolder?.takeIf(String::isNotBlank) }.distinct().sortedBy { it.lowercase() }
+    /** The private area's folders as [v] sees them, empty ones too. 🎭 The decoy's are those made in that session. */
+    fun vaultFolders(v: Viewer): List<String> = when {
+        !v.private -> emptyList()
+        v.decoy -> DecoyMemory.get(DECOY_FOLDERS).sortedBy { it.lowercase() }
+        else -> synchronized(this) {
+            (folderNames + privateKeys.mapNotNull { records[it]?.vaultFolder?.takeIf(String::isNotBlank) }).distinct().sortedBy { it.lowercase() }
+        }
+    }
+
+    private val DECOY_FOLDERS = DecoyMemory.Slot("vaultFolders", { emptyList<String>() })
+
+    /** The folder there already is by this name, whatever its capitals. */
+    private fun folderLike(name: String): String? = vaultFolders().firstOrNull { it.equals(name, ignoreCase = true) }
+
+    /** 📂 A new folder in the private area, empty for now. Returns its name (the one there is, if there is one by that name). */
+    fun addVaultFolder(name: String): String? {
+        val n = name.trim().take(80)
+        if (n.isEmpty() || !Privacy.unlocked) return null
+        folderLike(n)?.let { return it }
+        if (Privacy.decoy) { DecoyMemory.update(DECOY_FOLDERS) { it + n }; return n }
+        synchronized(this) { folderNames += n }
+        changed()
+        return n
+    }
+
+    /** ✏ The folder [from] is called [to]; if there's a folder by that name already, the two become one. */
+    fun renameVaultFolder(from: String, to: String): String? {
+        val n = to.trim().take(80)
+        if (n.isEmpty() || !Privacy.unlocked) return null
+        val name = folderLike(n)?.takeIf { it != from && !it.equals(from, ignoreCase = true) } ?: n
+        if (Privacy.decoy) { DecoyMemory.update(DECOY_FOLDERS) { l -> (l - from + name).distinct() }; return name }
+        synchronized(this) {
+            folderNames -= from
+            folderNames += name
+            records.values.forEach { if (it.vaultFolder == from) it.vaultFolder = name }
+        }
+        changed()
+        return name
+    }
+
+    /** 🗑 The folder goes; its videos stay in the private area, in no folder. */
+    fun deleteVaultFolder(name: String) {
+        if (!Privacy.unlocked) return
+        if (Privacy.decoy) { DecoyMemory.update(DECOY_FOLDERS) { it - name }; return }
+        synchronized(this) {
+            folderNames -= name
+            records.values.forEach { if (it.vaultFolder == name) it.vaultFolder = "" }
+        }
+        changed()
     }
 
     fun fileInVaultFolder(refs: Collection<VideoRef>, folder: String) {
         if (!Privacy.unlocked || Privacy.decoy) return
-        val name = folder.trim().take(80)
-        synchronized(this) { refs.filter { it.key in privateKeys }.forEach { touch(it).vaultFolder = name } }
+        val name = folder.trim().take(80).let { n -> folderLike(n) ?: n }
+        synchronized(this) {
+            if (name.isNotEmpty()) folderNames += name
+            refs.filter { it.key in privateKeys }.forEach { touch(it).vaultFolder = name }
+        }
         changed()
     }
 
@@ -1577,6 +1645,7 @@ object Store {
         return Codec.encode(
             records.filterKeys { it in privateKeys }, privateKeys,
             edits.values.filter { isPrivateEdit(it) && editProblem(it) == null }, playlists.values.filter { isPrivatePlaylist(it) },
+            folders = folderNames,
         )
     }
 
@@ -1599,7 +1668,7 @@ object Store {
         val eds = all - left.toSet()
         val lists = playlists.values.filter { withPrivate || (!it.private && it.videos.none { v -> v.key in privateKeys }) }
         val text = try {
-            Codec.encode(recs, if (withPrivate) privateKeys else emptySet(), eds, lists, days)
+            Codec.encode(recs, if (withPrivate) privateKeys else emptySet(), eds, lists, days, folders = if (withPrivate) folderNames else emptySet())
         } catch (failure: PersistenceException) {
             lastError = failure.problem
             throw failure
@@ -1665,20 +1734,87 @@ object Store {
      * All sections and all edits are staged first; a rejected import changes no live collections
      * and never writes the source backup. A successful restore clears an initial-load write block.
      */
-    fun restore(text: String): BackupCount? {
+    fun restore(text: String): BackupCount? = mergeIn(text, emptyList(), keepPlace = false)
+
+    /** 💾 Some videos' clip info, as [clipInfo] writes it: [text] for a file, and how much is in it. */
+    class ClipInfo(val text: String, val videos: Int, val clips: Int)
+
+    /**
+     * 💾 What was made of [refs], to keep in a file: their clips (with stars, names, tags and zooms),
+     * marks, tags, favorites, picture and sound choices, and the timelines made only of them. Not
+     * when or how much they were watched. In the form [restore] and [bringBackClipInfo] read. Only
+     * [private] ones, or only ones that aren't. Null: nothing is saved for any of them.
+     */
+    @Synchronized
+    fun clipInfo(refs: Collection<VideoRef>, private: Boolean): ClipInfo? {
+        blockedProblem?.let { lastError = it; throw PersistenceException(it) }
+        healEdits()
+        val keys = refs.mapTo(HashSet()) { it.key }.filterTo(HashSet()) { (it in privateKeys) == private }
+        val eds = edits.values.filter { e -> e.parts.isNotEmpty() && e.parts.all { it.video.key in keys } && editProblem(e) == null }
+        val inEdits = eds.flatMapTo(HashSet()) { e -> e.parts.map { it.video.key } }
+        val recs = records.filter { (key, r) ->
+            key in keys && (key in inEdits || r.clips.isNotEmpty() || r.marks.isNotEmpty() || r.tags.isNotEmpty() || r.fav ||
+                r.removals.isNotEmpty() || r.vaultFolder.isNotEmpty() || r.speed > 0f || !r.look.isPlain || r.sound > 0)
+        }
+        if (recs.isEmpty()) return null
+        val root = JSONObject(Codec.encode(recs, recs.keys.filterTo(HashSet()) { it in privateKeys }, eds))
+        val vids = root.getJSONObject("videos")
+        for (key in vids.keys()) for (watched in listOf("pos", "last", "views", "playMs", "done", "log")) vids.getJSONObject(key).remove(watched)
+        root.put("what", CLIP_INFO)
+        return ClipInfo(root.toString(), recs.size, recs.values.sumOf { it.clips.size })
+    }
+
+    /** Marks a file of [clipInfo]'s (a whole backup has no such mark, and is read just the same). */
+    const val CLIP_INFO = "clip info"
+
+    /**
+     * 📥 Clip info from a file of [clipInfo]'s, or a whole backup, added to what's here. Whether a
+     * video is private stays as it is for the ones among [here] (the videos the screen has); one that
+     * isn't here yet gets its clips when it is. Null on failure, with [lastError].
+     */
+    fun bringBackClipInfo(text: String, here: List<VideoRef>): BackupCount? = mergeIn(text, here, keepPlace = true)
+
+    /** What's in a backup or a clip info file, changing nothing; null when it's neither. */
+    fun videosIn(text: String): List<VideoRef>? = runCatching { stage(text).records.values.map { it.ref } }.getOrNull()
+
+    /**
+     * 📥 The videos of [saved] that are here under another name: moved between apps, Android adds
+     * " (1)" to a name that's taken. The same number of bytes (and length), one such video there and
+     * one here, and neither under its own name on the other side: nothing less is taken for the same.
+     */
+    internal fun renamedSince(saved: Collection<VideoRef>, here: Collection<VideoRef>): List<Pair<VideoRef, VideoRef>> {
+        val hereKeys = here.mapTo(HashSet()) { it.key }
+        val savedKeys = saved.mapTo(HashSet()) { it.key }
+        val lost = saved.filter { it.size > 0 && it.key !in hereKeys }.distinctBy { it.key }.groupBy { it.size }
+        val spare = here.filter { it.size > 0 && it.onPhone && it.key !in savedKeys }.distinctBy { it.key }.groupBy { it.size }
+        return lost.mapNotNull { (size, l) ->
+            val from = l.singleOrNull() ?: return@mapNotNull null
+            val to = spare[size]?.singleOrNull() ?: return@mapNotNull null
+            if (from.durationMs > 0 && to.durationMs > 0 && kotlin.math.abs(from.durationMs - to.durationMs) > LENGTH_SLACK_MS) null else from to to
+        }
+    }
+
+    private fun mergeIn(text: String, screen: List<VideoRef>, keepPlace: Boolean): BackupCount? {
         val staged = try {
             stage(text)
         } catch (failure: PersistenceException) {
             lastError = failure.problem
             return null
         }
-        val (recs, priv, eds, lists, dayMs) = staged
+        val (recs, saidPrivate, eds, lists, dayMs) = staged
         if (recs.isEmpty() && eds.isEmpty() && lists.isEmpty()) {
             lastError = PersistenceProblem(ProblemKind.INVALID_DOCUMENT, "This backup contains no videos, edits or playlists.")
             return null
         }
         var e = 0
         var p = 0
+        // What is here now: the screen's videos, the phone's, and the vault's (by their own files).
+        val here = synchronized(this) {
+            (screen + lastLibrary.orEmpty() + records.values.map { it.ref }.filter { it.key in privateKeys && it.uri.startsWith("file:") }).distinctBy { it.key }
+        }
+        val renamed = renamedSince(recs.values.map { it.ref }, here)
+        val hereKeys = here.mapTo(HashSet()) { it.key }
+        val priv = if (!keepPlace) saidPrivate else synchronized(this) { saidPrivate.filterTo(HashSet()) { it !in hereKeys || it in privateKeys } }
         synchronized(this) {
             for ((key, r) in recs) {
                 val have = records[key]
@@ -1692,6 +1828,7 @@ object Store {
                 have.playMs = play
             }
             privateKeys.addAll(priv)
+            folderNames.addAll(staged.folders)
             records.filterKeys { it !in privateKeys }.values.forEach { it.vaultFolder = "" }
             for (x in eds) if (x.id !in edits) { edits[x.id] = x; e++ }
             for (x in lists) if (x.id !in playlists) { playlists[x.id] = x; p++ }
@@ -1699,6 +1836,11 @@ object Store {
             blockedProblem = null
             lastError = null
             writeGeneration++
+        }
+        // 📥 Here under another name: what was saved goes to that one, which stays where it is.
+        for ((from, to) in renamed) {
+            val hidden = synchronized(this) { to.key in privateKeys } || (!keepPlace && from.key in saidPrivate)
+            relocate(from, to, private = hidden)
         }
         // From another phone or install: the same videos have other addresses here.
         lastLibrary?.let { syncWithLibrary(it) }
@@ -1736,6 +1878,7 @@ object Store {
         writeGeneration++
         records.clear()
         privateKeys.clear()
+        folderNames.clear()
         edits.clear()
         playlists.clear()
         days.clear()
@@ -1796,7 +1939,7 @@ object Store {
             records: Map<String, VideoRecord>, privateKeys: Set<String> = emptySet(), edits: List<Edit> = emptyList(),
             playlists: List<Playlist> = emptyList(), days: Map<String, Long> = emptyMap(), bin: Map<String, VideoRecord> = emptyMap(),
             storedLater: Map<String, String> = emptyMap(),
-            merges: List<StoreMerge.Undo> = emptyList(),
+            merges: List<StoreMerge.Undo> = emptyList(), folders: Collection<String> = emptyList(),
         ): String {
             // Validate the entire output document before constructing any per-part extension.
             for (edit in edits) editProblem(edit)?.let { throw PersistenceException(it) }
@@ -1834,6 +1977,7 @@ object Store {
             }
             return JSONObject().put("version", 1).put("videos", vids).put("private", JSONArray(privateKeys.toList()))
                 .put("edits", ed).put("playlists", pl).put("days", JSONObject().apply { days.forEach { (d, ms) -> put(d, ms) } })
+                .apply { if (folders.isNotEmpty()) put("vaultFolders", JSONArray(folders)) }
                 .apply { if (bin.isNotEmpty()) put("bin", videosJson(bin)) }
                 .apply { if (storedLater.isNotEmpty()) put("storedLater", JSONObject(storedLater)) }
                 .apply {
@@ -1880,6 +2024,7 @@ object Store {
                     if (includeEmptyLabels || clip.name.isNotEmpty()) item.put("name", clip.name)
                     if (includeEmptyLabels || clip.tags.isNotEmpty()) item.put("tags", JSONArray(clip.tags))
                     clip.zoom?.let { item.put("zoom", zoomJson(it)) }
+                    if (clip.offWall) item.put("offWall", true)
                     put(item)
                 }
             }
@@ -1897,6 +2042,7 @@ object Store {
                 created = c.optLong("created"),
                 name = c.optString("name"),
                 tags = c.optJSONArray("tags")?.let { t -> (0 until t.length()).map { t.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(),
+                offWall = c.optBoolean("offWall", false),
             )
         }
 
@@ -2053,6 +2199,12 @@ object Store {
         fun decodePrivate(text: String): Set<String> {
             val arr = JSONObject(text).optJSONArray("private") ?: return emptySet()
             return (0 until arr.length()).map { arr.getString(it) }.toSet()
+        }
+
+        /** 📂 The private area's folders (those with videos in them are named by the videos too). */
+        internal fun decodeFolders(text: String): List<String> {
+            val arr = JSONObject(text).optJSONArray("vaultFolders") ?: return emptyList()
+            return (0 until arr.length()).map { arr.optString(it).trim().take(80) }.filter { it.isNotEmpty() }
         }
 
         fun decode(text: String): Map<String, VideoRecord> {

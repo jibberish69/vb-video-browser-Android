@@ -96,6 +96,7 @@ import app.videobrowser.player.player.KidsLock
 import app.videobrowser.player.player.PlaybackService
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.PlayQueue
+import app.videobrowser.player.player.PlayOutcome
 import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.player.WallAdvance
@@ -214,7 +215,9 @@ class ScreensTest {
         Store.resetForTest()
         Store.init(app)
         Prefs.init(app)
-        app.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).putBoolean("tips", false).putLong("seenVersion", Long.MAX_VALUE).commit()
+        app.getSharedPreferences("prefs", 0).edit().clear().putBoolean("helpSeen", true).putBoolean("tips", false).putLong("seenVersion", Long.MAX_VALUE)
+            // Many of these tests are about sound that's on. That videos start muted has a test of its own.
+            .putBoolean("startMuted", false).commit()
         Walkthroughs.stop()
         Privacy.resetForTest()
     }
@@ -4879,11 +4882,243 @@ class ScreensTest {
         grid.getChildAt(0).performLongClick(); idle()
         for (i in 1 until 8) { grid.layoutManager!!.scrollToPosition(i); idle(); grid.findViewHolderForAdapterPosition(i)!!.itemView.performClick(); idle() }
         val text = treeText(home.window.decorView)
-        assertTrue(text, text.contains("8 picked") && text.contains("Tap up to 4 more"))
+        assertTrue(text, text.contains("8 picked") && text.contains("Tap more"))
         named(home, "lib:playpicked")!!.performClick(); idle()
         val started = shadowOf(home).nextStartedActivity
         val refs = androidx.core.content.IntentCompat.getParcelableArrayListExtra(started, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!
         assertEquals(8, refs.size)
+    }
+
+    /** [n] videos on the phone, small ones. */
+    private fun many(n: Int): List<VideoRef> = (0 until n).map { i ->
+        VideoRef("content://media/external/video/media/${i + 1}", "clip %02d.mp4".format(i + 1), 1_000L * (i + 1), 60_000, 1920, 1080,
+            folder = "Camera", modified = 1_790_000_000_000 - i * 60_000L, mediaId = (i + 1).toLong())
+    }.also { FakeMedia.refs = it }
+
+    private fun gridOf(a: Activity) = findView(a.window.decorView, androidx.recyclerview.widget.RecyclerView::class.java)!!
+    /** The bar for picked videos is there. */
+    private fun barShows(a: Activity) = named(a, "lib:pickclear").let { v -> v != null && generateSequence(v as View?) { it.parent as? View }.all { it.visibility == View.VISIBLE } }
+    private fun pickAll(a: Activity) { gridOf(a).getChildAt(0).performLongClick(); idle(5); named(a, "lib:pickall")!!.performClick(); idle(5) }
+    /** The latest dialog's list, and a tap on one of its rows. */
+    private fun choices() = (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).listView.let { l -> (0 until l.adapter.count).map { l.adapter.getItem(it).toString() } }
+    private fun choose(i: Int) { (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).listView.let { it.performItemClick(it, i, i.toLong()) }; idle(5) }
+    private fun press(which: Int) { (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(which).performClick(); idle(5) }
+
+    @Test fun anyNumberCanBePickedAndPickedVideosStayPickedUntilTheyPlayed() {
+        grant()
+        many(15)
+        val c = Robolectric.buildActivity(MainActivity::class.java)
+        val home = open(c)
+        idle(40)
+        pickAll(home)
+        assertTrue(treeText(home.window.decorView), treeText(home.window.decorView).contains("15 picked"))
+        shot(home, "95-picked-all")
+        // More than fit side by side: the first twelve, or all of them in a row.
+        named(home, "lib:playpicked")!!.performClick(); idle(5)
+        val ask = choices()
+        assertEquals(2, ask.size)
+        assertTrue("$ask", ask[0].contains("12") && ask[1].contains("15"))
+        choose(1)
+        val started = shadowOf(home).nextStartedActivity
+        assertEquals(PlayerActivity::class.java.name, started.component!!.className)
+        // Back from a play that failed: still picked. From one that worked: done with.
+        c.pause().stop()
+        PlayOutcome.failed()
+        c.start().resume(); idle()
+        home.window.decorView.dispatchWindowVisibilityChanged(View.VISIBLE); idle(5)
+        assertTrue("still picked", treeText(home.window.decorView).contains("15 picked"))
+        named(home, "lib:playpicked")!!.performClick(); idle(5)
+        choose(0)
+        assertEquals(12, androidx.core.content.IntentCompat.getParcelableArrayListExtra(shadowOf(home).nextStartedActivity, PlayerActivity.EXTRA_REFS, VideoRef::class.java)!!.size)
+        PlayOutcome.started()
+        home.window.decorView.dispatchWindowVisibilityChanged(View.VISIBLE); idle(5)
+        assertFalse("played, so unpicked", barShows(home))
+    }
+
+    @Test fun aBatchGoesIntoTheVaultWithItsClipsAndTheOnesThatFailStayPickedAndPublic() {
+        grant()
+        Privacy.setPin("2468")
+        val all = many(15)
+        val bytes = ByteArray(20_000) { (it * 31 % 251).toByte() }
+        // Two of them can't be read.
+        for (r in all) if (r.mediaId != 3L && r.mediaId != 9L) FakeMedia.dataOf[r.mediaId] = bytes
+        val clips = all.associate { it.key to Store.addClip(it, 1_000, 4_000, 1, 0, null).id }
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        pickAll(home)
+        named(home, "lib:hide")!!.performClick(); idle(5)
+        press(android.content.DialogInterface.BUTTON_POSITIVE)
+        waitForVault()
+        val bad = all.filter { it.mediaId == 3L || it.mediaId == 9L }
+        assertEquals((all - bad.toSet()).map { it.key }.toSet(), Vault.entries(app).map { it.ref.key }.toSet())
+        for (r in all) {
+            assertEquals(r.name, r !in bad, Store.isPrivate(r.key))
+            assertEquals("${r.name}: its clip came along", listOf(clips[r.key]), Store.clips(r.key).map { it.id })
+        }
+        val said = dialogText(ShadowDialog.getLatestDialog())
+        assertTrue(said, said.contains("Moved 13 of 15") && said.contains("2 videos couldn't be moved") && said.contains("still picked"))
+        val text = treeText(home.window.decorView)
+        assertTrue(text, text.contains("2 picked") && bad.all { text.contains(it.name.substringBeforeLast('.')) })
+        // They can be read now: the same picks, tried again.
+        bad.forEach { FakeMedia.dataOf[it.mediaId] = bytes }
+        FakeMedia.refs = bad
+        named(home, "lib:hide")!!.performClick(); idle(5)
+        press(android.content.DialogInterface.BUTTON_POSITIVE)
+        waitForVault()
+        assertTrue(all.all { Store.isPrivate(it.key) })
+        assertEquals(15, Vault.entries(app).size)
+        assertFalse("nothing left to pick", barShows(home))
+    }
+
+    @Test fun clipInfoIsSavedToAFileAndBroughtBackInTheVault() {
+        grant()
+        Privacy.setPin("2468")
+        FakeMedia.data = ByteArray(50_000) { (it % 113).toByte() }
+        Store.setPrivate(listOf(ref(0), ref(1)), true)
+        Store.addClip(ref(0), 1_000, 4_000, 1, 0, null)
+        Store.addClip(ref(1), 2_000, 5_000, 1, 0, null)
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(40)
+        val file = File(app.cacheDir, "info.json")
+        shadowOf(app.contentResolver).registerOutputStreamSupplier(Uri.fromFile(file)) { file.outputStream() }
+        shadowOf(app.contentResolver).registerInputStreamSupplier(Uri.fromFile(file)) { file.inputStream() }
+        priv.clipInfo.write(Uri.fromFile(file), listOf(ref(0), ref(1)))
+        val text = file.readText()
+        assertTrue(text, text.contains(ref(0).name) && text.contains(ref(1).name))
+        Store.clips(ref(0).key).forEach { Store.deleteClip(ref(0).key, it.id) }
+        priv.clipInfo.add(text); idle(5)
+        assertEquals("its clip is back", listOf(1_000L), Store.clips(ref(0).key).map { it.start })
+        assertEquals("not twice", 1, Store.clips(ref(1).key).size)
+        assertTrue("still private", Store.isPrivate(ref(0).key) && Store.isPrivate(ref(1).key))
+        val said = dialogText(ShadowDialog.getLatestDialog())
+        assertTrue(said, said.contains("Added to 2 of the videos here"))
+        // 🎭 Under the decoy PIN nothing is written and nothing is added.
+        Privacy.unlock(decoy = true)
+        file.delete()
+        priv.clipInfo.save(listOf(ref(0))); idle(5)
+        assertFalse(file.exists())
+        Store.clips(ref(0).key).forEach { Store.deleteClip(ref(0).key, it.id) }
+        priv.clipInfo.add(text); idle(5)
+        assertTrue("the real clips aren't touched", Store.clips(ref(0).key).isEmpty())
+    }
+
+    @Test fun vaultFoldersAreMadeFilledRenamedAndDeletedAndShowFirst() {
+        Privacy.setPin("2468")
+        Store.setPrivate(listOf(ref(0), ref(1), ref(2)), true)
+        grant()
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(40)
+        fun type(text: String) {
+            val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+            findView(d.window!!.decorView, android.widget.EditText::class.java)!!.setText(text)
+            d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle(5)
+        }
+        named(priv, "chip:newfolder")!!.performClick(); idle(5)
+        type("Trips")
+        assertEquals(listOf("Trips"), Store.vaultFolders())
+        var text = treeText(priv.window.decorView)
+        assertTrue(text, text.contains("📂 Trips · 0 videos") && text.contains("This folder is empty"))
+        // Two videos into it.
+        named(priv, "chip:all")!!.performClick(); idle(5)
+        gridOf(priv).getChildAt(0).performLongClick(); idle(5)
+        gridOf(priv).getChildAt(1).performClick(); idle(5)
+        named(priv, "lib:tofolder")!!.performClick(); idle(5)
+        assertEquals(listOf("＋ New folder…", "🗃 No folder", "📂 Trips"), choices())
+        choose(2)
+        assertEquals(2, listOf(ref(0), ref(1), ref(2)).count { Store.get(it.key)?.vaultFolder == "Trips" })
+        text = treeText(priv.window.decorView)
+        assertTrue(text, text.contains("📂 Trips (2)") && text.contains("🗃 In no folder (1)") && text.contains("📂 Folders"))
+        shot(priv, "96-vault-folders")
+        assertTrue("under the shelf", gridOf(priv).top > 0)
+        // In sections by folder: its own folders, what's in none last.
+        Prefs.libraryGroup = "folder"
+        val library = findView(priv.window.decorView, LibraryPanel::class.java)!!
+        library.refresh(); idle(5)
+        assertEquals(listOf("Trips", "In no folder"), library.rowsForTest().filterIsInstance<LibraryMath.Header>().map { it.title })
+        Prefs.libraryGroup = "none"
+        named(priv, "chip:vaultfolder:Trips")!!.performClick(); idle(5)
+        assertTrue(treeText(priv.window.decorView).contains("📂 Trips · 2 videos"))
+        shot(priv, "97-vault-folder-open")
+        assertEquals("no gap where the shelf was", 0, gridOf(priv).top)
+        library.onFolderAction(LibraryPanel.MENU_FOLDER_RENAME, "Trips"); idle(5)
+        type("Holidays")
+        assertEquals(listOf("Holidays"), Store.vaultFolders())
+        assertTrue(treeText(priv.window.decorView).contains("📂 Holidays · 2 videos"))
+        library.onFolderAction(LibraryPanel.MENU_FOLDER_DELETE, "Holidays"); idle(5)
+        press(android.content.DialogInterface.BUTTON_POSITIVE)
+        assertTrue(Store.vaultFolders().isEmpty())
+        assertTrue("its videos stay, private", listOf(ref(0), ref(1), ref(2)).all { Store.isPrivate(it.key) })
+        assertTrue(treeText(priv.window.decorView).contains("All private (3)"))
+    }
+
+    @Test fun videosStartMutedUntilTheirSoundIsTurnedOn() {
+        app.getSharedPreferences("prefs", 0).edit().remove("startMuted").commit()
+        assertTrue("the default", Prefs.startMuted)
+        val a = player(0)
+        assertEquals(0f, a.tiles[0].player.volume, 0f)
+        a.toggleSound(a.tiles[0])
+        assertEquals("🔊 turns it on", 1f, a.tiles[0].player.volume, 0f)
+        a.finish()
+        // Two, muted: closing one, or keeping only one, doesn't start sound nobody asked for.
+        val two = player(0, 1)
+        two.onSolo(two.tiles[1])
+        assertEquals(1, two.tiles.size)
+        assertEquals(0f, two.tiles[0].player.volume, 0f)
+        two.finish()
+    }
+
+    @Test fun clipsAndVideosCanBeTakenOffTheWallAndPutBack() {
+        val a = wallOf(4)
+        val t = a.tiles[0]
+        val c = t.wallClip!!
+        assertEquals("Take this clip off the wall", a.moreMenu(t).find(PlayerActivity.MORE_WALL_OFF)?.label)
+        a.onMoreItem(t, PlayerActivity.MORE_WALL_OFF, t); idle(5)
+        assertTrue("saved as off", Store.clips(c.video.key).first { it.id == c.clip.id }.offWall)
+        assertEquals("the tile goes on with another", 4, a.tiles.size)
+        assertTrue(a.tiles.none { it.wallClip?.clip?.id == c.clip.id })
+        assertTrue("still loops with its video", Store.loopableClips(c.video.key).any { it.id == c.clip.id })
+        repeat(20) { a.stepAll(1) }; idle(5)
+        assertTrue("never comes back round", a.tiles.none { it.wallClip?.clip?.id == c.clip.id })
+        // The whole of a video with several clips.
+        a.pickWallClip(t)!!.dismiss()
+        t.playWallClip(ClipRef(ref(0), Store.wallClips(ref(0).key).first())); idle(5)
+        a.onMoreItem(t, PlayerActivity.MORE_WALL_VIDEO_OFF, t); idle(5)
+        assertTrue(Store.wallClips(ref(0).key).isEmpty())
+        repeat(20) { a.stepAll(1) }; idle(5)
+        assertTrue(a.tiles.none { it.wallClip?.video?.key == ref(0).key })
+        // ↩ Back, from the wall's ⋯.
+        a.onMoreItem(t, PlayerActivity.MORE_WALL_BACK, t); idle(5)
+        val list = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+        val row = list.window!!.decorView.findNamed("wallpick:0")!!
+        val before = Store.wallClips(ref(0).key).size + Store.wallClips(c.video.key).size
+        row.performClick(); idle(5)
+        assertTrue("one back", Store.wallClips(ref(0).key).size + Store.wallClips(c.video.key).size > before)
+        assertEquals("the list stays open while there are more", a.moreMenu(t).find(PlayerActivity.MORE_WALL_BACK) != null, list.isShowing)
+        list.dismiss()
+        a.finish()
+        // The Wall tab counts what the wall has, and brings the rest back.
+        val left = Store.allClips().count { it.clip.offWall }
+        val tab = open(Robolectric.buildActivity(WallActivity::class.java))
+        idle(5)
+        if (left > 0) assertTrue(treeText(tab.window.decorView).contains("Taken off the wall ($left)"))
+    }
+
+    @Test fun withFewerClipsThanTilesATakenOffClipsTileCloses() {
+        for (i in 0 until 3) Store.addClip(ref(i), 1_000, 5_000, 1, 0, null)
+        Prefs.wallTiles = 3
+        val a = open(Robolectric.buildActivity(PlayerActivity::class.java, PlayerActivity.wallIntent(app, 0, "", inOrder = false)))
+        idle()
+        assertEquals(3, a.tiles.size)
+        val t = a.tiles[1]
+        val gone = t.wallClip!!
+        a.onMoreItem(t, PlayerActivity.MORE_WALL_OFF, t); idle(5)
+        assertEquals("two clips, two tiles", 2, a.tiles.size)
+        assertEquals(2, a.tiles.mapNotNull { it.wallClip?.clip?.id }.toSet().size)
+        a.putOnWall(listOf(gone)); idle(5)
+        assertFalse(Store.clips(gone.video.key).single().offWall)
+        a.finish()
     }
 
     @Test fun theClipWallStartsWithTheNumberOfTilesChosen() {
@@ -7739,6 +7974,8 @@ class ScreensTest {
         val am = app.getSystemService(android.media.AudioManager::class.java)
         val a = player(0, 1)
         idle()
+        // (With videos starting muted, the only one left stays muted as well: videosStartMutedUntilTheirSoundIsTurnedOn.)
+        Prefs.startMuted = false
         // Another app holds the sound (a call, say) when the muted second video becomes the only one.
         shadowOf(am).setNextFocusRequestResponse(android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         val t = a.tiles[1]

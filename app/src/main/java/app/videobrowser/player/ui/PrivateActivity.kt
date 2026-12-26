@@ -59,7 +59,9 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
     private var preparingPcSelection = false
     private var waitingForFilesAccess = false
     private var reportNextScan = false
-    private val actions = VideoActions(this, beforeSystemPrompt = { guard.expectReturn() }, onVaultChanged = { library.reload() }) { library.removeDeleted(it) }
+    private val actions = VideoActions(this, beforeSystemPrompt = { guard.expectReturn() }, onVaultChanged = { moved -> library.unpick(moved); library.reload() }) { library.removeDeleted(it) }
+    /** 💾 Private clips, marks and tags kept in a file, and brought back from one. */
+    internal val clipInfo = ClipInfoFiles(this, private = true, beforePicker = { guard.expectReturn() }) { library.reload() }
     /** 🔄 Saving a turned copy, kept private. */
     private val export = app.videobrowser.player.edits.ExportStarter(this) { guard.expectReturn() }
     @Suppress("unused") private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions, { true })
@@ -105,6 +107,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
         Store.init(this)
         guard.create()
         library = LibraryPanel(this, pickMode = false, listener = this, privateMode = true)
+        clipInfo.here = { library.allVideos() }
         val banner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -248,6 +251,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
 
     override fun onRename(ref: VideoRef) = actions.rename(ref)
     override fun onRenameAll(refs: List<VideoRef>) = actions.renameAll(refs)
+    override fun onSaveClipInfo(refs: List<VideoRef>) = clipInfo.save(refs)
 
     /** 💡 What's where in the private area: when ? is tapped ([force]), or once if tips are on. */
     private fun privateTips(force: Boolean = false) {
@@ -301,12 +305,14 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 2, 2, "📂 Add a folder…")
             if (addedFolders().isNotEmpty()) menu.add(0, 3, 3, "Forget the added folders")
             menu.add(0, 4, 4, "✂ Private clips")
+            menu.add(0, 18, 4, "✨ Suggested clips, found at night")
             menu.add(0, 7, 4, "🎬 Private edits")
             menu.add(0, 9, 4, "📷 Pictures (${app.videobrowser.player.data.Privacy.shown(app.videobrowser.player.data.PrivatePictures.list(this@PrivateActivity)).size})")
             menu.add(0, 10, 4, "⬇ Private jobs (saving videos)")
             menu.add(0, 11, 4, "💾 Storage: space used, duplicates")
             // 🎭 Under the decoy PIN: the "make a key" screen, as for a real area with no key yet.
             menu.add(0, 12, 4, "🖥 PC vault: key, send videos")
+            menu.add(0, 17, 4, "📥 Bring clip info back from a file…")
             menu.add(0, 13, 4, "💾 Include the private area in PC backups")
             menu.add(0, 14, 4, app.videobrowser.player.drone.DroneSiblings.TITLE)
             menu.add(0, 15, 4, "🗺 Map")
@@ -328,6 +334,8 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
                     11 -> startActivity(VaultStorageActivity.intent(this@PrivateActivity))
                     12 -> onSendToPc(library.shownVideos())
                     13 -> PrivateBackupDialog.open(this@PrivateActivity)
+                    17 -> clipInfo.bringBack()
+                    18 -> startActivity(SuggestedActivity.intent(this@PrivateActivity, private = true))
                     16 -> startActivity(CacheCopiesActivity.intent(this@PrivateActivity, private = true))
                     14 -> app.videobrowser.player.drone.DroneSiblings.show(this@PrivateActivity, droneCopies)
                     15 -> startActivity(FlightMapActivity.intent(this@PrivateActivity, private = true))

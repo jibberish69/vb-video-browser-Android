@@ -31,6 +31,8 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     /** 🔄 Saving a turned copy (asks for what Android needs first). */
     private val export = app.videobrowser.player.edits.ExportStarter(this)
     @Suppress("unused") private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions)
+    /** 💾 Clips, marks and tags kept in a file, and brought back from one. */
+    private val clipInfo = ClipInfoFiles(this, private = false) { library.privacyChanged() }
 
     private val askAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         library.reload()
@@ -65,6 +67,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
         Store.init(this)
         Secure.apply(this)
         library = LibraryPanel(this, pickMode = false, listener = this)
+        clipInfo.here = { library.allVideos() }
         val rootView = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             if (Store.writeBlocked) addView(android.widget.TextView(this@MainActivity).apply {
@@ -214,6 +217,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     override fun onInfo(ref: VideoRef) = actions.showInfo(ref, canRename = true)
     override fun onRename(ref: VideoRef) = actions.rename(ref)
     override fun onRenameAll(refs: List<VideoRef>) = actions.renameAll(refs)
+    override fun onSaveClipInfo(refs: List<VideoRef>) = clipInfo.save(refs)
 
     override fun onLoopClips(refs: List<VideoRef>) {
         startActivity(PlayerActivity.loopIntent(this, refs))
@@ -229,6 +233,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
             menu.add(0, 3, 3, "🔗 Open a link…")
             menu.add(0, 4, 4, "🖥 Videos on your PC")
             menu.add(0, 13, 4, "📡 Network videos (NAS, shared folders)")
+            menu.add(0, 15, 4, "📥 Bring clip info back from a file…")
             menu.add(0, 8, 4, "🧹 Find videos kept twice")
             menu.add(0, 9, 4, "📊 Watch stats")
             menu.add(0, 14, 4, "🗺 Map")
@@ -248,6 +253,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
                     8 -> startActivity(DuplicatesActivity.intent(this@MainActivity))
                     9 -> startActivity(StatsActivity.intent(this@MainActivity))
                     14 -> startActivity(FlightMapActivity.intent(this@MainActivity))
+                    15 -> clipInfo.bringBack()
                     10 -> startActivity(TrashActivity.intent(this@MainActivity))
                     11 -> startActivity(ShrinkActivity.intent(this@MainActivity))
                     12 -> startActivity(CleanupActivity.intent(this@MainActivity))

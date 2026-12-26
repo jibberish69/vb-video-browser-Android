@@ -376,11 +376,21 @@ class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private v
     }
 
     /** 🗑 Videos deleted while the wall plays: their clips go from this round and every one after. */
-    fun drop(videos: Set<String>) {
-        all = all.filter { videoOf(it) !in videos }
-        i -= list.take(i).count { videoOf(it) in videos }
-        list.removeAll { videoOf(it) in videos }
+    fun drop(videos: Set<String>) = dropWhere { videoOf(it) in videos }
+
+    /** ✕ Clips taken off the wall while it plays: gone from this round and every one after. */
+    fun dropWhere(gone: (T) -> Boolean) {
+        all = all.filterNot(gone)
+        i -= list.take(i).count(gone)
+        list.removeAll { gone(it) }
         i = i.coerceIn(0, list.size)
+    }
+
+    /** ↩ Clips put back on the wall: they come in this round still. */
+    fun add(items: List<T>) {
+        val new = items.filter { it !in all }
+        all = all + new
+        for (item in new) list.add(if (shuffle) i + random.nextInt(list.size - i + 1) else list.size, item)
     }
 
     /** ✏ A video renamed while the wall plays: its clips, in this round and every later one, as [change] makes them. */

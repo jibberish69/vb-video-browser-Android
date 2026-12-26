@@ -54,6 +54,7 @@ import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.pill
 import app.videobrowser.player.util.named
 import app.videobrowser.player.util.text
+import app.videobrowser.player.util.undoBar
 
 /** The player: one to twelve videos at once, a clip wall, or a looping clip. */
 class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, app.videobrowser.player.util.Looks.AlwaysDark {
@@ -697,16 +698,19 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         return true
     }
 
+    /** Every clip this wall could show, those ✕ taken off it too. */
+    private fun wallPool(): List<ClipRef> =
+        // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
+        if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
+            (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
+        else Store.allClips(private = isPrivate)
+
     /** The clips the wall plays now: as asked when it began, or 🏷 / ▦ as chosen since. */
     private fun wallClips(): List<ClipRef> {
         val words = WallClipPicker.wordsOf(wallQuery)
-        // From the Clips tab with the private clips showing: those and the ordinary ones (this player is private).
-        val pool = if (isPrivate && intent.getBooleanExtra(EXTRA_ALL_CLIPS, false))
-            (Store.allClips(private = false) + Store.allClips(private = true)).sortedByDescending { it.clip.created }
-            else Store.allClips(private = isPrivate)
         val inList = wallPlaylist?.let { id -> Store.playlist(id)?.videos?.map { it.key }?.toSet() ?: emptySet() }
         val tag = wallTag
-        return pool.filter { c ->
+        return wallPool().filter { c -> !c.clip.offWall &&
             (inList == null || c.video.key in inList) && c.video.key !in wallGone &&
             // ★ A shortcut made while ratings were on asks for stars: only counted while they still are.
             c.clip.rating >= (if (Prefs.clipStars) wallMinStars else 0) && (tag.isEmpty() || TagMath.matches(c.clip.tags, "#$tag")) && c.matches(words)
@@ -732,6 +736,61 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         grid.order.filter { it.pinned }.forEach { it.forgetWallTrail() }
         grid.order.filter { !it.pinned }.forEach { t -> nextClip(t)?.let { t.openWall(it) } ?: onClose(t) }
         Toast.makeText(this, wallLabel(), Toast.LENGTH_SHORT).show()
+    }
+
+    /** ✕ Every clip the owner took off the wall (this area's), the newest first. */
+    private fun clipsOffWall(): List<ClipRef> = wallPool().filter { it.clip.offWall && allowed(it.video) }
+
+    /**
+     * ✕ These clips leave the wall, now and every time after. They stay saved, and still loop with
+     * their videos; a tile showing one moves on, or closes if the wall has nothing else for it.
+     */
+    internal fun takeOffWall(clips: List<ClipRef>, said: String) {
+        if (wall == null || clips.isEmpty()) return
+        val ids = clips.mapTo(HashSet()) { it.video.key to it.clip.id }
+        val showing = grid.order.mapNotNull { t -> t.wallClip?.takeIf { (it.video.key to it.clip.id) in ids }?.let { t to it } }
+        Store.setOffWall(clips, true)
+        val gone: (ClipRef) -> Boolean = { (it.video.key to it.clip.id) in ids }
+        wall?.dropWhere(gone)
+        wallPicker?.refresh()
+        // No more tiles than clips left: the one emptied closes rather than repeat what another shows.
+        val left = wallClips().count { allowed(it.video) }
+        var walls = grid.order.count { it.mode == VideoTile.Mode.WALL }
+        val emptied = showing.mapTo(HashSet()) { it.first }
+        val shut = grid.order.toList().filter { t -> ((t in emptied && walls > left) || !t.dropWallClips(gone)).also { if (it) walls-- } }
+        if (shut.size == grid.order.size) Toast.makeText(this, "That was the last clip on the wall. ▦ Wall has “Taken off the wall” to bring clips back.", Toast.LENGTH_LONG).show()
+        shut.forEach { onClose(it) }
+        if (isFinishing) return
+        grid.undoBar("✕ $said") {
+            putOnWall(clips)
+            // Back where they were, on the tiles still there.
+            for ((t, c) in showing) if (t in grid.order && t.mode == VideoTile.Mode.WALL && allowed(c.video)) t.playWallClip(c.copy(clip = c.clip.copy(offWall = false)))
+        }
+        onUserActivity()
+    }
+
+    /** ↩ Clips taken off the wall earlier come back to it. */
+    internal fun putOnWall(clips: List<ClipRef>) {
+        Store.setOffWall(clips, false)
+        val ids = clips.mapTo(HashSet()) { it.video.key to it.clip.id }
+        wall?.add(wallClips().filter { (it.video.key to it.clip.id) in ids })
+        wallPicker?.refresh()
+    }
+
+    /** ✕ from the picker or ⋯: one clip off the wall. */
+    private fun takeClipOff(c: ClipRef) = takeOffWall(listOf(c), "Off the wall: ${ClipNames.shown(c.video, c.clip)}")
+
+    /** ✕ from ⋯: every clip of this video off the wall. */
+    private fun takeVideoOff(v: VideoRef) = takeOffWall(Store.wallClips(v.key).map { ClipRef(v, it) }, "Off the wall: ${v.name}")
+
+    /** ➖ On a playlist's wall: the video leaves the playlist, and this wall with it. Its clips stay on the wall of every clip. */
+    private fun takeOutOfList(v: VideoRef) {
+        val p = wallPlaylist?.let { Store.playlist(it) } ?: return
+        Store.removeFromPlaylist(p.id, setOf(v.key))
+        wall?.drop(setOf(v.key))
+        wallPicker?.refresh()
+        grid.order.toList().filter { !it.dropWallVideos(setOf(v.key)) }.forEach { onClose(it) }
+        Toast.makeText(this, "Out of 📃 ${p.name}: ${v.name}", Toast.LENGTH_SHORT).show()
     }
 
     private fun wallLabel(): String = listOfNotNull(
@@ -864,8 +923,8 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
 
     /** 🏷 / ▦ Choose what the wall shows: every clip, a category, or a playlist. */
     private fun chooseWallShow() {
-        val tags = Store.allClips(private = isPrivate).flatMap { it.clip.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
-        val lists = Store.playlists(private = isPrivate).filter { p -> p.videos.any { Store.loopableClips(it.key).isNotEmpty() } }
+        val tags = Store.allClips(private = isPrivate).filter { !it.clip.offWall }.flatMap { it.clip.tags }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
+        val lists = Store.playlists(private = isPrivate).filter { p -> p.videos.any { Store.wallClips(it.key).isNotEmpty() } }
         val labels = ArrayList<String>(); val picks = ArrayList<Pair<String, String?>>()
         labels += "✂ Every clip"; picks += "" to null
         tags.forEach { (t, n) -> labels += "🏷 #$t ($n)"; picks += t to null }
@@ -907,7 +966,7 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     internal fun pickWallClip(tile: VideoTile): androidx.appcompat.app.AlertDialog? {
         fun clips() = wallClips().filter { allowed(it.video) }
         if (wall == null || clips().isEmpty()) return null
-        val picker = WallClipPicker(this, ::clips, grid.order.mapNotNull { it.wallClip }) { c ->
+        val picker = WallClipPicker(this, ::clips, grid.order.mapNotNull { it.wallClip }, onTakeOff = ::takeClipOff) { c ->
             if (tile !in grid.order || !allowed(c.video) || c.video.key in wallGone) return@WallClipPicker
             if (wallInOrder) wall?.goOnAfter { it.video.key == c.video.key && it.clip.id == c.clip.id }
             tile.playWallClip(c, goesOnFrom = wallInOrder)
@@ -1283,8 +1342,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
     override fun onMove(tile: VideoTile) = grid.moveOn(tile)
 
     override fun onSolo(tile: VideoTile) {
+        // 🔇 Everything muted (as videos start): so is the one kept.
+        val sound = audible != null
         grid.order.filter { it !== tile }.forEach { onClose(it) }
-        audible = tile
+        audible = tile.takeIf { sound || !Prefs.startMuted }
         paintAllSound()
     }
 
@@ -1555,8 +1616,15 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             if (many) {
                 m.add(7, "", "Move one place", icon = R.drawable.ic_swap)
                 m.add(8, "", "Only this video", icon = R.drawable.ic_solo)
-                m.add(11, "✕", "Close this video")
+                m.add(11, "✕", if (tile.mode == VideoTile.Mode.WALL) "Close this tile (its clip stays on the wall)" else if (wall != null) "Remove this video from the wall" else "Close this video")
             }
+            if (tile.mode == VideoTile.Mode.WALL) tile.wallClip?.let { c ->
+                m.add(MORE_WALL_OFF, "✕", "Take this clip off the wall")
+                val n = Store.wallClips(c.video.key).size
+                if (n > 1) m.add(MORE_WALL_VIDEO_OFF, "✕", "Take this whole video off the wall ($n clips)")
+                wallPlaylist?.let { Store.playlist(it) }?.let { p -> m.add(MORE_WALL_UNLIST, "➖", "Take this video out of 📃 ${p.name}") }
+            }
+            if (wall != null) clipsOffWall().size.let { n -> if (n > 0) m.add(MORE_WALL_BACK, "↩", "Put clips back on the wall…", "$n") }
             if (gridTiles().size in 2..4) m.add(MORE_GRID, "🧩", "Save the grid as one video…")
         }
         val videosFirst = many || wall != null
@@ -1727,6 +1795,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
             MORE_AUTOFRAME_ALL -> setAutoFrame(grid.order, !grid.order.all { it.autoFrame })
             MORE_PIN -> { tile.pinned = !tile.pinned; Toast.makeText(this, if (tile.pinned) "📌 This tile keeps its clip" else "This tile moves on again", Toast.LENGTH_SHORT).show() }
             MORE_WALL_SHOW -> chooseWallShow()
+            MORE_WALL_OFF -> tile.wallClip?.let { takeClipOff(it) }
+            MORE_WALL_VIDEO_OFF -> tile.wallClip?.let { takeVideoOff(it.video) }
+            MORE_WALL_UNLIST -> tile.wallClip?.let { takeOutOfList(it.video) }
+            MORE_WALL_BACK -> WallOff.show(this, isPrivate, ::clipsOffWall) { putOnWall(listOf(it)) }
             MORE_PREV -> tile.previous()
             MORE_WALL_PICK -> pickWallClip(tile)
             MORE_SAME_VIDEO -> {
@@ -2752,6 +2824,10 @@ class PlayerActivity : app.videobrowser.player.ui.VBActivity(), VideoTile.Host, 
         internal const val MORE_PREV = 83
         internal const val MORE_WALL_PICK = 84
         internal const val MORE_SAME_VIDEO = 85
+        internal const val MORE_WALL_OFF = 86
+        internal const val MORE_WALL_VIDEO_OFF = 87
+        internal const val MORE_WALL_UNLIST = 88
+        internal const val MORE_WALL_BACK = 89
         /** 📉 How often the decoders are looked at. */
         private const val WATCH_MS = 2_000L
         /** 🔗 How often the videos in sync are brought together. */

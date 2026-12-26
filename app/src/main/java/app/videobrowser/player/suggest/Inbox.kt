@@ -19,7 +19,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-/** ✨ One suggested clip of the public video [key]. [why]: see [SuggestMath.label]. */
+/** ✨ One suggested clip of the video [key]. [why]: see [SuggestMath.label]. */
 data class Suggestion(val key: String, val start: Long, val end: Long, val score: Double, val why: String, val made: Long) {
     val range: LongRange get() = start..end
     val id: String get() = "$start-$end@$key"
@@ -56,14 +56,31 @@ object SuggestGate {
     else "Looks at new videos while the phone charges, and suggests parts to keep as clips. Nothing leaves the phone."
 }
 
+/** ✨ The public videos' suggestions, for the library's home and the ✨ Suggested screen. */
+object Inbox : SuggestBox(private = false)
+
 /**
- * ✨ The suggestions waiting for an answer: `filesDir/suggest/inbox.json`, public videos only, the
- * best [MAX], each for [KEEP_MS]. Every read leaves out videos that are private now, whatever the
- * file still says. Any thread, except [keep] and [reject] (main thread).
+ * 🔒 The private videos' suggestions, from the overnight look the owner turned on in the private area
+ * ([VaultSuggestTask]). Files of their own, read only by private screens, and the owner's answers
+ * there teach nothing that shows outside.
  */
-object Inbox {
-    const val MAX = 50
-    const val KEEP_MS = 30L * 24 * 60 * 60_000
+object VaultInbox : SuggestBox(private = true)
+
+/** A suggestion with its video. */
+data class SuggestItem(val video: VideoRef, val s: Suggestion)
+
+/**
+ * ✨ The suggestions waiting for an answer: `filesDir/suggest/inbox.json` for public videos,
+ * `vault.json` there for [private] ones; the best [MAX], each for [KEEP_MS]. Every read leaves out
+ * videos that are on the other side now, whatever the file still says. Any thread, except [keep]
+ * and [reject] (main thread).
+ */
+sealed class SuggestBox(val private: Boolean) {
+    val MAX = 50
+    val KEEP_MS = 30L * 24 * 60 * 60_000
+
+    /** Is [v] on this box's side of the private area now? */
+    internal fun has(v: VideoRef): Boolean = if (private) Store.isPrivate(v.key) else !Store.isPrivate(v.key) && !Store.isPrivateNow(v)
 
     private val lock = Any()
     private var cache: List<Suggestion>? = null
@@ -74,8 +91,15 @@ object Inbox {
     /** Where the pictures for narrowing a kept clip come from (tests put a stand-in here). */
     @Volatile internal var frames: (Context, VideoRef) -> FrameSource = { c, r -> FrameSource.Retriever(c, r.uri) }
 
-    internal fun file(c: Context) = File(File(c.filesDir, "suggest"), "inbox.json")
-    fun scenes(c: Context) = SceneFiles(File(c.filesDir, "scenes"))
+    internal fun file(c: Context) = File(File(c.filesDir, "suggest"), if (private) "vault.json" else "inbox.json")
+    fun scenes(c: Context) = SceneFiles(File(c.filesDir, if (private) "scenes-vault" else "scenes"))
+
+    /** Everything kept of these videos goes: their suggestions, and what was found of their scenes. */
+    fun forget(c: Context, keys: Set<String>) {
+        drop(c, keys)
+        val files = scenes(c)
+        keys.forEach { files.delete(it) }
+    }
 
     /** As saved. Call with [lock] held. */
     private fun saved(c: Context): List<Suggestion> {
@@ -92,38 +116,35 @@ object Inbox {
         runCatching {
             val to = file(c)
             to.parentFile?.mkdirs()
-            val tmp = File(to.parentFile, "inbox.tmp")
+            val tmp = File(to.parentFile, to.name + ".tmp")
             tmp.writeText(encode(now))
             if (!tmp.renameTo(to)) tmp.delete()
         }
     }
 
-    /** Everything waiting, the best first: not too old, and of videos that are public now. */
+    /** Everything waiting, the best first: not too old, and of videos still on this side. */
     fun all(c: Context, now: Long = System.currentTimeMillis()): List<Suggestion> {
         val list = synchronized(lock) { saved(c) }
-        return list.filter { now - it.made < KEEP_MS && !Store.isPrivate(it.key) }
+        return list.filter { now - it.made < KEEP_MS && Store.isPrivate(it.key) == private }
     }
 
     /** 🙈 In a folder the owner left out of the library. */
     internal fun leftOut(v: VideoRef): Boolean = v.folder.isNotEmpty() && v.folder in Prefs.hiddenFolders
 
-    /** A suggestion with its video. */
-    data class Item(val video: VideoRef, val s: Suggestion)
-
     /**
      * What to show, given the phone's [library]: only videos in it (a deleted one's suggestions
      * wait for the next night to go) and not in a folder left out of it (those wait for it to be
-     * shown again), none private now, none already covered by a clip.
+     * shown again), none on the other side now, none already covered by a clip.
      */
-    fun shown(c: Context, library: Collection<VideoRef>, now: Long = System.currentTimeMillis()): List<Item> {
+    fun shown(c: Context, library: Collection<VideoRef>, now: Long = System.currentTimeMillis()): List<SuggestItem> {
         val list = all(c, now)
         if (list.isEmpty()) return emptyList()
         val keys = list.mapTo(HashSet()) { it.key }
-        val byKey = library.filter { it.key in keys && it.onPhone && !leftOut(it) }.associateBy { it.key }
-        val private = Store.privateIndex()
+        val byKey = library.filter { it.key in keys && it.onPhone && (private || !leftOut(it)) }.associateBy { it.key }
+        val hidden = Store.privateIndex()
         return list.mapNotNull { s ->
             val v = byKey[s.key] ?: return@mapNotNull null
-            if (private.isPrivateNow(v) || SuggestMath.covered(s.range, ranges(s.key)) > 0.5) null else Item(v, s)
+            if ((hidden.isPrivate(v.key) || hidden.isPrivateNow(v)) != private || SuggestMath.covered(s.range, ranges(s.key)) > 0.5) null else SuggestItem(v, s)
         }
     }
 
@@ -142,10 +163,10 @@ object Inbox {
     /** Everything of these videos goes. */
     fun drop(c: Context, keys: Set<String>) = change(c) { l -> l.filterNot { it.key in keys } }
 
-    /** ✏ The video was renamed or moved, and is still public. */
+    /** ✏ The video was renamed or moved, and is still on this side. */
     fun moved(c: Context, from: String, to: String) = change(c) { l -> l.map { if (it.key == from) it.copy(key = to) else it } }
 
-    /** Too old ones go, and with [library] (the keys of every public video there is) those of videos gone. */
+    /** Too old ones go, and with [library] (the keys of every video there is on this side) those of videos gone. */
     fun prune(c: Context, library: Set<String>?, now: Long) = change(c) { l ->
         l.filter { now - it.made < KEEP_MS && (library == null || it.key in library) }
     }
@@ -157,46 +178,49 @@ object Inbox {
 
     /**
      * ✓ Keep: a clip, and a 👍 on that stretch. Its two cuts are then narrowed down to the exact frame
-     * in the background. Null when the video is private now (nothing is kept, and it goes).
+     * in the background. Null when the video changed sides (nothing is kept, and it goes).
      */
-    fun keep(c: Context, i: Item): Clip? {
+    fun keep(c: Context, i: SuggestItem): Clip? {
         if (gone(c, i)) return null
         remove(c, i.s)
         val clip = Store.addClip(i.video, i.s.start, i.s.end, 1, 0, null)
-        Taste.judge(c, i.video, stretch(i.s), true)
+        judge(c, i, true)
         refine(c.applicationContext, i, clip)
         return clip
     }
 
     /** ✕ Reject: gone, and a 👎 on that stretch. */
-    fun reject(c: Context, i: Item) {
+    fun reject(c: Context, i: SuggestItem) {
         if (gone(c, i)) return
         remove(c, i.s)
-        Taste.judge(c, i.video, stretch(i.s), false)
+        judge(c, i, false)
     }
 
     /** ↩ An answer taken back ([kept]: the clip it made). */
-    fun undo(c: Context, i: Item, kept: Clip?) {
+    fun undo(c: Context, i: SuggestItem, kept: Clip?) {
         if (kept != null) Store.deleteClip(i.video.key, kept.id)
         if (gone(c, i)) return
-        Taste.judge(c, i.video, stretch(i.s), null)
+        judge(c, i, null)
         add(c, listOf(i.s))
     }
 
-    private fun gone(c: Context, i: Item): Boolean {
-        if (!Store.isPrivate(i.s.key) && !Store.isPrivateNow(i.video)) return false
+    /** (What's liked in private videos stays out of 🧠 what VB Player learned: that shows outside.) */
+    private fun judge(c: Context, i: SuggestItem, up: Boolean?) { if (!private) Taste.judge(c, i.video, stretch(i.s), up) }
+
+    private fun gone(c: Context, i: SuggestItem): Boolean {
+        if (has(i.video)) return false
         drop(c, setOf(i.s.key))
         return true
     }
 
     /** The clip's ends that are scene changes, moved to their exact frames, unless the owner changed the clip (or hid the video) meanwhile. */
-    private fun refine(c: Context, i: Item, clip: Clip) {
+    private fun refine(c: Context, i: SuggestItem, clip: Clip) {
         worker.execute {
             runCatching {
                 val key = i.video.key
                 val f = scenes(c).found(key) ?: return@runCatching
                 val ends = listOf(clip.start, clip.end).map { it in f.cuts }
-                if (ends.none { it } || Store.isPrivateNow(i.video)) return@runCatching
+                if (ends.none { it } || !has(i.video)) return@runCatching
                 val (a, b) = frames(c, i.video).use { fr ->
                     fun at(t: Long, cut: Boolean) = if (cut) SceneScan.refineCut(fr, t, f.durationMs) ?: t else t
                     at(clip.start, ends[0]) to at(clip.end, ends[1])
@@ -238,30 +262,42 @@ object Inbox {
 
 /**
  * 🔒 A video that became private loses its suggestions and what was found of its scenes (docs/ROADMAP-5.md
- * §0.5, §5.4): nothing of them is kept for the private area. A video renamed keeps them.
+ * §0.5, §5.4), and one that left the private area loses what the look at private videos found: neither
+ * side keeps anything of the other's. A video renamed keeps them.
  */
 object SuggestStep : PrivacyShift.Step {
     override val name = "suggest"
 
-    override fun becamePrivate(context: Context, keys: Set<String>) = forget(context, keys)
-    override fun gone(context: Context, keys: Set<String>) = forget(context, keys)
+    override fun becamePrivate(context: Context, keys: Set<String>) = Inbox.forget(context, keys)
+    override fun becamePublic(context: Context, keys: Set<String>) = VaultInbox.forget(context, keys)
+    override fun gone(context: Context, keys: Set<String>) { Inbox.forget(context, keys); VaultInbox.forget(context, keys) }
 
-    fun forget(c: Context, keys: Set<String>) {
-        Inbox.drop(c, keys)
-        val files = Inbox.scenes(c)
-        keys.forEach { files.delete(it) }
+    /** Renamed inside the private area: what was found there goes along (whichever hears of it first, this or [relocated]). */
+    override fun renamed(context: Context, fromKey: String, toKey: String) {
+        Inbox.forget(context, setOf(fromKey))
+        if (!Store.isPrivate(toKey)) { VaultInbox.forget(context, setOf(fromKey)); return }
+        VaultInbox.moved(context, fromKey, toKey)
+        VaultInbox.scenes(context).move(fromKey, toKey)
+        // Unhidden while it was being moved.
+        if (!Store.isPrivate(toKey)) VaultInbox.forget(context, setOf(toKey))
     }
 
     @Volatile private var app: Context? = null
     private val moved: (VideoRef, VideoRef) -> Unit = { from, to -> app?.let { relocated(it, from, to) } }
 
     private fun relocated(c: Context, from: VideoRef, to: VideoRef) {
-        if (Store.isPrivate(to.key)) { forget(c, setOf(from.key, to.key)); return }
+        if (Store.isPrivate(to.key)) {
+            Inbox.forget(c, setOf(from.key, to.key))
+            // Renamed inside the private area: what was found there goes along.
+            if (from.key != to.key) renamed(c, from.key, to.key)
+            return
+        }
+        VaultInbox.forget(c, setOf(from.key, to.key))
         if (from.key == to.key) return
         Inbox.moved(c, from.key, to.key)
         Inbox.scenes(c).move(from.key, to.key)
         // Hidden while it was being moved: its own shift may have run before this.
-        if (Store.isPrivate(to.key)) forget(c, setOf(to.key))
+        if (Store.isPrivate(to.key)) Inbox.forget(c, setOf(to.key))
     }
 
     /** Once, as the app starts (after [PrivacyShift.start]). Again: nothing more. */

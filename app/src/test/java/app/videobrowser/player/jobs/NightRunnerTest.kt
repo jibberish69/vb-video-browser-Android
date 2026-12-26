@@ -101,8 +101,8 @@ class NightRunnerTest {
     }
 
     @Test fun theListedTasksAreTheBackupTheOwnersTapsAndTheSuggestions() {
-        assertEquals(listOf("backup", "backup.now", "suggest", "copies", "flight", "reel"), NightTasks.all.map { it.id })
-        assertEquals(listOf(NightRunner.HOME, NightRunner.HOME, NightRunner.QUIET, NightRunner.QUIET, NightRunner.QUIET, NightRunner.QUIET), NightTasks.all.map { NightRunner.jobFor(it) })
+        assertEquals(listOf("backup", "backup.now", "suggest", "suggest-vault", "copies", "flight", "reel"), NightTasks.all.map { it.id })
+        assertEquals(listOf(NightRunner.HOME, NightRunner.HOME, NightRunner.QUIET, NightRunner.QUIET, NightRunner.QUIET, NightRunner.QUIET, NightRunner.QUIET), NightTasks.all.map { NightRunner.jobFor(it) })
         assertFalse("only a tap starts it", NightTasks.find("backup.now")!!.due(ctx, 0))
         NightRunner.apply(ctx)
         assertNotNull(js.getPendingJob(NightRunner.QUIET))

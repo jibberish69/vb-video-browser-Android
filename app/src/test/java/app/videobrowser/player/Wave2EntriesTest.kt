@@ -95,7 +95,7 @@ class Wave2EntriesTest {
         assertNotNull(ShadowDialog.getLatestDialog())
     }
 
-    @Test fun suggestedIsOnTheLibrarysHomeAndInClipsButNeverInThePrivateArea() {
+    @Test fun suggestedIsOnTheLibrarysHomeAndInClipsAndThePrivateAreaHasItsOwn() {
         Inbox.add(app, listOf(Suggestion(v.key, 0, 10_000, 0.9, SuggestMath.WHY_LIVELY, System.currentTimeMillis())))
         val a = open(Robolectric.buildActivity(MainActivity::class.java))
         val shelf = a.window.decorView.findNamed("lib:suggested")
@@ -111,8 +111,16 @@ class Wave2EntriesTest {
             assertTrue(Privacy.open(pin))
             val private = open(Robolectric.buildActivity(PrivateActivity::class.java))
             assertNull(private.window.decorView.findNamed("lib:suggested"))
-            assertNull(open(Robolectric.buildActivity(ClipsActivity::class.java, Intent(app, ClipsActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true))).window.decorView.findNamed("clips:suggested"))
-            controllers.takeLast(2).forEach { c -> runCatching { c.pause().stop().destroy() } }
+            // Its button there opens the private area's own, alike under both PINs, and nothing public is in it.
+            shadowOf(app).clearNextStartedActivities()
+            open(Robolectric.buildActivity(ClipsActivity::class.java, Intent(app, ClipsActivity::class.java).putExtra(PlayerActivity.EXTRA_PRIVATE, true))).window.decorView.findNamed("clips:suggested")!!.performClick()
+            val to = shadowOf(app).nextStartedActivity
+            assertEquals(SuggestedActivity::class.java.name, to.component!!.className)
+            assertTrue(to.getBooleanExtra(PlayerActivity.EXTRA_PRIVATE, false))
+            val s = open(Robolectric.buildActivity(SuggestedActivity::class.java, to))
+            repeat(20) { shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(5) }
+            assertTrue(s.shownForTest().isEmpty())
+            controllers.takeLast(3).forEach { c -> runCatching { c.pause().stop().destroy() } }
             Privacy.lock()
         }
     }

@@ -13,6 +13,7 @@ import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.suggest.Inbox
 import app.videobrowser.player.suggest.SuggestGate
+import app.videobrowser.player.suggest.SuggestItem
 import app.videobrowser.player.suggest.SuggestMath
 import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
@@ -143,7 +144,7 @@ class SuggestCard(context: Context) : LinearLayout(context) {
         }, lp(MATCH, WRAP).apply { topMargin = dp(4) })
     }
 
-    fun show(i: Inbox.Item) {
+    fun show(i: SuggestItem, private: Boolean = false) {
         val s = i.s
         val len = s.end - s.start
         // Not the very ends: a picture there is often still the scene next to it.
@@ -153,7 +154,8 @@ class SuggestCard(context: Context) : LinearLayout(context) {
         why.text = SuggestMath.label(s.why)
         contentDescription = "${title.text}, ${Format.dur(s.start)}, ${length.text}, ${why.text}"
         setOnClickListener {
-            context.startActivity(PlayerActivity.partIntent(context, i.video, s.start, s.end, "✨ Suggested ${Format.dur(s.start)}–${Format.dur(s.end)}"))
+            context.startActivity(PlayerActivity.partIntent(context, i.video, s.start, s.end, "✨ Suggested ${Format.dur(s.start)}–${Format.dur(s.end)}")
+                .apply { if (private) putExtra(PlayerActivity.EXTRA_PRIVATE, true) })
         }
     }
 

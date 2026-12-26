@@ -10,6 +10,7 @@ object NightTasks {
         // Never due by itself: what the owner taps (Back up now, restores).
         app.videobrowser.player.backup.BackupNow,
         app.videobrowser.player.suggest.SuggestTask,
+        app.videobrowser.player.suggest.VaultSuggestTask,
         app.videobrowser.player.dedupe.CopiesTask,
         app.videobrowser.player.drone.FlightTask,
         app.videobrowser.player.reel.ReelTask,
