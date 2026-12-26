@@ -1368,6 +1368,15 @@ object Store {
     }
 
     /**
+     * 📥 A private video is back in the vault as [to] (from its encrypted file): its record, if a
+     * backup brought that already, points there now, and [saved] with it is added to what's here.
+     */
+    internal fun broughtBack(to: VideoRef, saved: VideoRecord) = batch {
+        records[to.key]?.let { relocate(it.ref, to, private = true) } ?: setPrivate(listOf(to), true)
+        records[to.key]?.let { absorb(it, saved) }
+    }
+
+    /**
      * 🖥 A phone copy ([from] to [to]) of the video [kept] on the PC was renamed, moved into or out of
      * the vault, or deleted as an extra copy of [to]. [kept], its timelines and its playlists stay as
      * they are. Under another name the file is a video of its own, with a copy of what was saved, so

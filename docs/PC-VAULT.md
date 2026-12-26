@@ -77,7 +77,9 @@ outside 1 byte to 64 MiB and `metaLen` outside 16 bytes to 4 MiB.
 `tags`, `fav`, `marks` and `clips` are present only when the phone has them. Unknown fields must
 be ignored.
 
-Files written to a folder are named `<fileId hex>.vbv`, so names reveal nothing.
+Files written to a folder are named `<fileId hex>.vbv`, so names reveal nothing. The phone opens them
+again with the same key (📥 Bring videos back, `PcVaultImport.kt`): the video goes into its vault, and what
+`meta` holds is added to its saved data.
 
 ## 3. Over the home network
 

@@ -192,18 +192,21 @@ object VaultCrypto {
     /** What [open] found at the start of a file: its id and description. */
     class Opened(val fileId: ByteArray, val meta: ByteArray)
 
-    /** Decrypts a .vbv from [input] to [out] (the video). Throws [Damaged] for a wrong key, or a changed, cut-short or lengthened file. */
-    fun open(vaultKey: ByteArray, input: InputStream, out: OutputStream, maxChunkBytes: Int = 64 shl 20): Opened =
-        openFile(input, out, maxChunkBytes) { fileId -> fileKey(vaultKey, fileId) }
+    /**
+     * Decrypts a .vbv from [input] to [out] (the video). Throws [Damaged] for a wrong key, or a changed, cut-short or lengthened file.
+     * [described] gets the checked description before any of the video; what it throws ends the reading there.
+     */
+    fun open(vaultKey: ByteArray, input: InputStream, out: OutputStream, maxChunkBytes: Int = 64 shl 20, described: (Opened) -> Unit = {}): Opened =
+        openFile(input, out, maxChunkBytes, described) { fileId -> fileKey(vaultKey, fileId) }
 
     /**
      * [open] for whoever holds only this file's key [fileKey] (a PC checking the render it sealed).
      * A file of another id is refused as [Damaged], as a wrong key would be.
      */
     fun openWithFileKey(fileKey: ByteArray, input: InputStream, out: OutputStream, maxChunkBytes: Int = 64 shl 20): Opened =
-        openFile(input, out, maxChunkBytes) { fileKey.copyOf() }
+        openFile(input, out, maxChunkBytes, {}) { fileKey.copyOf() }
 
-    private fun openFile(input: InputStream, out: OutputStream, maxChunkBytes: Int, keyFor: (ByteArray) -> ByteArray): Opened {
+    private fun openFile(input: InputStream, out: OutputStream, maxChunkBytes: Int, described: (Opened) -> Unit, keyFor: (ByteArray) -> ByteArray): Opened {
         val head = ByteArray(HEADER_BYTES)
         if (readFully(input, head) != head.size || !head.copyOfRange(0, 4).contentEquals(MAGIC)) throw Damaged("not a VB vault file")
         val fileId = head.copyOfRange(4, 20)
@@ -212,13 +215,14 @@ object VaultCrypto {
         if (chunk <= 0 || chunk > (64 shl 20) || metaLen < TAG_BYTES || metaLen > MAX_META) throw Damaged("not a VB vault file")
         if (chunk > maxChunkBytes) throw UnsupportedChunkSize()
         val key = keyFor(fileId)
-        try { return openBody(key, fileId, chunk, metaLen, input, out) } finally { key.fill(0) }
+        try { return openBody(key, fileId, chunk, metaLen, input, out, described) } finally { key.fill(0) }
     }
 
-    private fun openBody(key: ByteArray, fileId: ByteArray, chunk: Int, metaLen: Int, input: InputStream, out: OutputStream): Opened {
+    private fun openBody(key: ByteArray, fileId: ByteArray, chunk: Int, metaLen: Int, input: InputStream, out: OutputStream, described: (Opened) -> Unit): Opened {
         val mc = ByteArray(metaLen)
         if (readFully(input, mc) != metaLen) throw Damaged("cut short")
         val meta = try { gcm(Cipher.DECRYPT_MODE, key, fileId, META_COUNTER, true).doFinal(mc) } catch (e: Exception) { throw Damaged("wrong key, or the file was changed") }
+        described(Opened(fileId, meta))
         val size = chunk + TAG_BYTES
         var cur = ByteArray(size); var curLen = readFully(input, cur)
         var next = ByteArray(size)

@@ -21,6 +21,7 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("📥", "Bring private videos back from encrypted files: 🔒 private area, ⋮ → 🖥 PC vault → Bring videos back. Pick the folder (Google Drive works) where the .vbv files were saved, with the same vault key. Their clips, marks and tags come along."),
         Line("▦", "Clip wall controls: ⏮ on each tile goes back to the clip before (or swipe right; left is the next one). A tile's ⋯ has ▤ Pick a clip from the wall and 🎞 Same video only. The strip at the bottom steps or pauses all tiles at once, and sets ⏱ when tiles move on by themselves: after so many plays or seconds, or never."),
         Line("🔒", "Hidden videos still in the phone's gallery can be taken out of it from inside the private area: the notice at the top, or pick them and tap ⋯. If Android doesn't remove one, VB Player says why."),
         Line("🎵", "Beat reels: select clips, then 🎵 Beat reel from these, and pick a song on your phone. The cuts land on the beat. Settings → 🎵 Weekly reel can make one from your best clips."),
