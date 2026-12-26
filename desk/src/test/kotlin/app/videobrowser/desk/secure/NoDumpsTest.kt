@@ -28,7 +28,10 @@ class NoDumpsTest {
             }
         }
         assertTrue(titles.isNotEmpty())
-        for (t in titles) assertTrue("a window titled otherwise: $t", t.contains("title = WINDOW_TITLE"))
+        // (title = { … } is a heading drawn inside the window, which Windows never sees.)
+        for (t in titles) assertTrue("a window titled otherwise: $t", t.contains("title = WINDOW_TITLE") || Regex("""\btitle\s*=\s*\{""").containsMatchIn(t))
+        val all = Files.walk(src).use { s -> s.filter { it.toString().endsWith(".kt") }.toList().joinToString("\n") { Files.readString(it) } }
+        assertEquals("one window, and no box that is a window of its own", 1, Regex("""(?<![A-Za-z.])(Window|DialogWindow|SwingWindow|JFrame|JDialog)\(""").findAll(all).count())
         // The hidden window that hears Windows' messages is named the same.
         assertTrue(Files.readString(src.resolve("app/videobrowser/desk/secure/SessionWatch.kt")).contains("\"VB Desk\""))
     }

@@ -23,7 +23,8 @@ class WindowWiringTest {
 
     @Test fun `Ctrl+L on the window is the owner's lock and other keys still count as use`() {
         assertTrue(Regex("""e\.isCtrlPressed && e\.key == Key\.L && app\.priv\.lockKey\(\)""").containsMatchIn(main))
-        assertTrue(main.contains("else { app.priv.touch(); false }"))
+        // Every other key is use, first of all, whatever it then does.
+        assertTrue(Regex("""app\.priv\.lockKey\(\)\) true\s*else \{\s*app\.priv\.touch\(\)""").containsMatchIn(main))
     }
 
     /** ROADMAP-5 §14.5, Z2: the background drives the ops' phone and the backups, and quitting closes them. */
@@ -43,5 +44,11 @@ class WindowWiringTest {
         // The tabs are drawn by their order.
         val drawn = Regex("""Tab\(app\.tab == DeskApp\.Tab\.(\w+)""").findAll(main).map { it.groupValues[1] }.toList()
         assertEquals(DeskApp.Tab.entries.map { it.name }, drawn)
+    }
+
+    /** The start file in the Windows zip opens the program beside it, by its versioned name. */
+    @Test fun `the Windows start file names this version`() {
+        val version = Regex("""(?m)^version = "([\d.]+)"""").find(Files.readString(Path.of("build.gradle.kts")))!!.groupValues[1]
+        assertTrue(Files.readString(Path.of("windows/Start VB Desk.bat")).contains("-jar \"VB-Desk-$version-windows-x64.jar\""))
     }
 }
