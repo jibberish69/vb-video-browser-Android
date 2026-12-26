@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The icon's own colour, to tell it from VB Player's. -->
+    <color name="icon_bg">#FF1F4E9E</color>
+</resources>

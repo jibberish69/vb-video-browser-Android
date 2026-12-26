@@ -8,7 +8,9 @@ import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.data.Zoom
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -278,6 +280,41 @@ class StoreTest {
         Store.syncWithLibrary(listOf(here))
         Store.restore(backup)
         assertEquals("the clip plays this phone's file", here.uri, Store.get(here.key)!!.ref.uri)
+    }
+
+    /** Moving to VB Player 2: the backup first, then the private videos, out of one app's own storage and into the other's. */
+    @Test fun aPrivateVideoMovedFromAnotherVBPlayerFindsItsClipsAndStaysPrivate() {
+        val there = VideoRef("file:///data/user/0/app.videobrowser.player/files/vault/ab12/Lake.mp4", "Lake.mp4", 88_000, durationMs = 60_000)
+        Store.addClip(there, 1_000, 5_000, 1, 0, null)
+        Store.addMark(there, 9_000)
+        Store.setFavorite(there, true)
+        Store.setPrivate(listOf(there), true)
+        val other = VideoRef("content://media/external/video/media/31", "Street.mp4", 99_000, durationMs = 60_000)
+        Store.addClip(other, 2_000, 3_000, 1, 0, null)
+        val backup = Store.backupText(withPrivate = true)
+        Store.resetForTest()
+        Store.syncWithLibrary(listOf(other))
+        assertNotNull(Store.restore(backup))
+        // Not here yet: kept, and private.
+        assertTrue(Store.isPrivate(there.key))
+        assertEquals(1, Store.get(there.key)!!.clips.size)
+        // Put back in the gallery by the other app: private from the moment it's seen here, with all that's its own.
+        val gallery = there.copy(uri = "content://media/external/video/media/77", mediaId = 77)
+        Store.syncWithLibrary(listOf(other, gallery))
+        val r = Store.get(gallery.key)!!
+        assertEquals(gallery.uri, r.ref.uri)
+        assertTrue(Store.isPrivate(gallery.key))
+        // Moved into this app's own storage.
+        val vault = there.copy(uri = "file:///data/user/0/app.videobrowser.player.second/files/vault/cd34/Lake.mp4")
+        Store.relocate(gallery, vault, private = true)
+        Store.syncWithLibrary(listOf(other))
+        val kept = Store.get(vault.key)!!
+        assertEquals(vault.uri, kept.ref.uri)
+        assertTrue(Store.isPrivate(vault.key))
+        assertEquals(listOf(1_000L to 5_000L), kept.clips.map { it.start to it.end })
+        assertEquals(listOf(9_000L), kept.marks)
+        assertTrue(kept.fav)
+        assertFalse(Store.isPrivate(other.key))
     }
 
     @Test fun aVideoWithAStretchCutOutKeepsItsClipsAndMarksWhereTheyAreNow() {
