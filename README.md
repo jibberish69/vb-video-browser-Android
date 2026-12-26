@@ -258,6 +258,8 @@ Needs JDK 17+ and the Android SDK (platform 35, Build Tools 34.0.0).
 
 **Signing.** The key is never in this repository. Release builds read a `keystore.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) from the path in the `VBPLAYER_SIGNING` environment variable, or from `keystore.properties` next to `settings.gradle.kts` (git-ignored). Without one, release builds fall back to the debug key. Android only installs an update over an existing install when it is signed with the same key, so keep using the key that signed 1.0.
 
+**VB Player 2** is the same app built to install beside VB Player (`./gradlew :app:assembleSecond`, package `app.videobrowser.player.second`), with its own key, storage and private area. Its key is read the same way from the path in `VBPLAYER2_SIGNING`; without it the APK is unsigned. Certificate SHA-256: `2a684214a912d45c24694a9d69a6b65819e84ef7d63367315f9c83e91306754d`. To move over: 💾 Save a backup in VB Player with the private area unlocked, 📂 Restore it in VB Player 2, then 🔓 Unhide the private videos a few at a time and 🔒 Hide them in VB Player 2. Their clips, marks and history find them by name and size.
+
 ## Tests
 
 - `LogicTest`: tile layouts (1 to 4, upright and sideways, divider), tap sides, side-tap jump totals, zoom (pinch keeps the point under the fingers, no empty edges, saved zoom round trip), clip wall order, an edit's timeline at its parts' speeds, cuts within and across parts, trims, export size, zoom crop and file names, formats.
