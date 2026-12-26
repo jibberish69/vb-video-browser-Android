@@ -28,8 +28,21 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <!-- 🎧 Sound playing on in the background (when chosen in Settings) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- 🖥 Desktop access (VB Desk on a PC on the same Wi-Fi): the server's notification, and which Wi-Fi address it listens on -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 🔒 Other apps' windows hidden over the screen that allows a PC's or TV's request (Android 12+) -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 🖥 A backup or a move to the PC the owner started (Android 14+: a user-initiated data transfer job) -->
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
+
+    <!-- ⬆ Updating VB Player from an APK file the owner picked (Android always asks first) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- 🛩 Where a drone video was filmed (asked only when drone features are turned on) -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <!-- To open the Video Browser app from the menu -->
     <queries>
@@ -37,6 +50,12 @@
         <!-- 🔐 The apps a private video may be opened in (their signing keys are checked). -->
         <package android:name="com.robert.astra.vbplayer" />
         <package android:name="com.robert.clipcutter" />
+        <!-- 🛩 So Android says which videos DJI's apps saved. -->
+        <package android:name="dji.go.v5" />
+        <package android:name="dji.go.v4" />
+        <package android:name="dji.pilot" />
+        <!-- ☁ To open it from the private area's check of what other apps can see. -->
+        <package android:name="com.google.android.apps.photos" />
     </queries>
 
     <application
@@ -102,6 +121,45 @@
             android:exported="false" />
         <activity
             android:name=".catalog.FoundActivity"
+            android:exported="false" />
+
+        <!-- ✨ Clips suggested overnight, and 💾 backups to the PC. -->
+        <activity
+            android:name=".ui.SuggestedActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.BackupActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.CacheCopiesActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.ExposedActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.DroneSettingsActivity"
+            android:exported="false" />
+        <!-- 🗺 Turned or resized, the map stays where it is (and no place goes into what Android keeps of a screen). -->
+        <activity
+            android:name=".ui.FlightMapActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false" />
+
+        <!-- 📺 The phone as the TV's remote, and its notification's buttons. -->
+        <activity
+            android:name=".ui.TvRemoteActivity"
+            android:exported="false" />
+        <receiver
+            android:name=".remote.RemoteNotification$Receiver"
+            android:exported="false" />
+
+        <!-- ⬆ Update from an APK file, and where Android says how the install went. -->
+        <activity
+            android:name=".ui.UpdateActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <receiver
+            android:name=".update.UpdateStatusReceiver"
             android:exported="false" />
 
         <activity
@@ -182,11 +240,30 @@
 
         <service android:name=".data.BackupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <service android:name=".catalog.AutoScanJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <service android:name=".jobs.NightJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <service android:name=".jobs.UserTransferJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
 
         <service
             android:name=".edits.ExportService"
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaProcessing" />
+
+        <!-- 🔒 Allowing a PC's or TV's request to open the private area: never over the lock screen
+             (no showWhenLocked, no turnScreenOn), so the owner unlocks the phone first. -->
+        <activity
+            android:name=".desk.DeskConfirmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="" />
+        <receiver
+            android:name=".desk.DeskDenyReceiver"
+            android:exported="false" />
+
+        <!-- 🖥 Desktop access: on only while turned on in Settings, with a notification and Stop. -->
+        <service
+            android:name=".desk.DeskService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

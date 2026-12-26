@@ -52,7 +52,6 @@ class ClipSelectionDeviceTest {
             .putBoolean("helpSeen", true).putBoolean("tips", false)
             .putLong("seenVersion", Long.MAX_VALUE).commit()
         Prefs.init(context)
-        Prefs.askMainPart = false
         Prefs.compactClips = false
         Store.init(context)
     }

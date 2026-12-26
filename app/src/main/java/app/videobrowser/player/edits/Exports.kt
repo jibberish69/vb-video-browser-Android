@@ -3,11 +3,14 @@ package app.videobrowser.player.edits
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import app.videobrowser.player.data.Clip
 import app.videobrowser.player.data.Edit
 import app.videobrowser.player.data.EditPart
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.VideoRef
+import app.videobrowser.player.player.ClipNames
+import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.ExportPlan
 
 /**
@@ -27,6 +30,12 @@ object Exports {
         original: VideoRef? = null,
         /** 🔄 Degrees to turn it, clockwise. */
         val turn: Int = 0,
+        /**
+         * 🖥 Asked for by a paired PC ([startJob]) from the private area: is that area still open
+         * there? It stands in for the phone's own lock, which has nothing to do with the PC's.
+         * Null for everything else (a public save that turns private goes by the phone's lock).
+         */
+        internal val openThere: (() -> Boolean)? = null,
     ) {
         /** What it's made from, followed when a video in it is renamed or moved before it starts. */
         @Volatile var grid: List<EditPart>? = grid
@@ -56,6 +65,10 @@ object Exports {
         @Volatile internal var parts: List<EditPart> = emptyList()
         /** Frozen before entering the queue; later saved edits cannot replace its content. */
         @Volatile internal var render: AcceptedRender? = null
+        /** 🖥 A PC follows this one ([startJob]): how it went stays here, whatever happens to [history]. */
+        internal var followed = false
+        /** 🖥 How a [followed] one went, once it's over; its video is followed when it's renamed or moved. */
+        internal var ended: Done? = null
         /**
          * The file it is made in, its own: a cancelled attempt still being put in place cleans up
          * after itself later, and must never delete a newer attempt's file for the same edit.
@@ -105,9 +118,14 @@ object Exports {
     const val CANCELLED = "cancelled"
 
     private val waiting = ArrayDeque<Job>()
+    /** The last one taken off the waiting list to be made: the one [last] is about. */
+    private var taken: Job? = null
+    /** 🖥 The jobs a PC follows, newest first ([startJob]). */
+    private val followed = ArrayDeque<Job>()
     var current: Job? = null
         internal set(v) {
             field = v
+            if (v != null) taken = v
             if (v != null && v.startedAt == 0L) v.startedAt = android.os.SystemClock.elapsedRealtime()
         }
     /** How the last one went; each also goes in [history]. */
@@ -115,6 +133,7 @@ object Exports {
         internal set(v) {
             field = v
             if (v != null) {
+                taken?.takeIf { it.editId == v.editId }?.let { if (it.followed && it.ended == null) it.ended = v }
                 done.addFirst(v); while (done.size > HISTORY) done.removeLast()
                 if (v.editId in autoReplace) {
                     pendingReplace.removeAll { it.editId == v.editId }
@@ -152,6 +171,7 @@ object Exports {
             done[i] = privateDone(done[i])
         }
         for (i in pendingReplace.indices) pendingReplace[i] = privateDone(pendingReplace[i])
+        for (j in followed) j.ended = j.ended?.let(::privateDone)
         return any
     }
 
@@ -166,7 +186,14 @@ object Exports {
         var any = false
         // Waiting ones: made from the video where it is now (and private from now on if it went there).
         fun moved(v: VideoRef) = v.key == from.key || v.uri == from.uri
-        fun follow(parts: List<EditPart>?) = parts?.map { p -> if (moved(p.video)) p.copy(video = to) else p }
+        // ⏱ The new place's listed length (a vault or gallery header) can be short of what a part
+        // reaches, which a save took as the video's length (Store.mendLengths): never below that,
+        // as Store.relocate keeps a saved timeline's copies, or the job's check refuses it here.
+        fun follow(parts: List<EditPart>?) = parts?.map { p ->
+            if (!moved(p.video)) return@map p
+            val reach = maxOf(p.end, p.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
+            p.copy(video = if (to.durationMs in 1 until reach) to.copy(durationMs = reach) else to)
+        }
         for (j in waiting) {
             val accepted = j.render
             if (j.grid?.any { moved(it.video) } != true && j.source?.any { moved(it.video) } != true && j.original?.let(::moved) != true && accepted?.edit?.parts?.any { moved(it.video) } != true) continue
@@ -199,6 +226,7 @@ object Exports {
         }
         for (i in done.indices) done[i] = followDone(done[i])
         for (i in pendingReplace.indices) pendingReplace[i] = followDone(pendingReplace[i])
+        for (j in followed) j.ended = j.ended?.let(::followDone)
         if (any) changed()
     }
 
@@ -232,7 +260,7 @@ object Exports {
         changed()
     }
 
-    internal fun next(): Job? = if (paused) null else waiting.removeFirstOrNull()
+    internal fun next(): Job? = if (paused) null else waiting.removeFirstOrNull()?.also { taken = it; heldBack = false }
 
     /** Pause between files: the current export finishes, and waiting jobs keep their order. */
     @Volatile var paused = false
@@ -273,14 +301,24 @@ object Exports {
         val privateInput = stillPrivate(job, parts) || parts.any { VideoFiles.isPrivateFile(context, it.video.uri) } ||
             job.render?.edit?.layers?.music?.takeIf { it.isNotBlank() }?.let { VideoFiles.isPrivateFile(context, it) } == true
         if (privateInput) job.private = true
-        return if (privateInput && (!Privacy.unlocked || Privacy.decoy))
-            "Unlock the private area and queue this export again." else null
+        // 🖥 From a PC's private area: open while it is there, and never while the phone shows its decoy.
+        val open = job.openThere?.let { it() && !Privacy.decoy } ?: (Privacy.unlocked && !Privacy.decoy)
+        return if (privateInput && !open)
+            "Unlock the private area and queue this export again." else onlyOnPc(parts)
     }
+
+    /**
+     * 🖥 Why nothing can be saved from [parts]: one of their videos is kept only on the PC
+     * (never named: a notification can say this). Null when none is.
+     */
+    fun onlyOnPc(parts: List<EditPart>): String? =
+        if (parts.any { it.video.isStored }) "This uses a video that is only on your PC. Bring it back to the phone, then save." else null
 
     /** Saves [e] as a video file (or a GIF), after any already waiting, in the background with a notification. */
     fun start(context: Context, e: Edit, options: ExportPlan.Options = ExportPlan.Options()): Boolean {
         if (job(e.id) != null) return false
-        val captured = runCatching { AcceptedRender.capture(e) }.getOrElse {
+        // ⏱ A saved edit is already so; one not saved (or saved before 4.20.1) gets its videos' lengths brought up to date.
+        val captured = runCatching { AcceptedRender.capture(Store.mendLengths(e)) }.getOrElse {
             android.widget.Toast.makeText(context, "Cannot queue this edit: ${it.message}", android.widget.Toast.LENGTH_LONG).show()
             return false
         }
@@ -331,6 +369,147 @@ object Exports {
         return job
     }
 
+    /* ---------- 🖥 asked for from a paired PC ---------- */
+
+    /** 🖥 What a PC asks to save ([startJob]). */
+    sealed class Target {
+        /** A saved edit. */
+        class OfEdit(val edit: Edit) : Target()
+        /** One clip of a video, saved as an edit of that one part. */
+        class OfClip(val video: VideoRef, val clip: Clip) : Target()
+        /** 🧩 Videos side by side from their starts, for as long as the shortest, with the sound of number [sound]. */
+        class OfGrid(val videos: List<VideoRef>, val sound: Int) : Target()
+    }
+
+    /** 🖥 What came of [startJob]. */
+    sealed class Started {
+        class Queued(val job: Job) : Started()
+        /** The same edit is being saved already; not [same]: as it was before it was changed. */
+        class Already(val job: Job, val same: Boolean) : Started()
+        /** It can't be saved as it is; [why] is for the phone's own screens only. */
+        class Refused(val why: String) : Started()
+    }
+
+    /**
+     * 🖥 Starts a save a paired PC asked for (docs/ROADMAP-5.md §9.2): as the phone's own buttons do,
+     * on the main thread and by the same private rules, but with nothing said on the phone's screen.
+     * [openThere]: given for the private area, whether it's still open on that PC.
+     *
+     * When Android won't let the work start with VB Player closed, the job waits ([needsPhone]) and
+     * starts when the owner next opens VB Player.
+     */
+    fun startJob(context: Context, target: Target, options: ExportPlan.Options, openThere: (() -> Boolean)? = null): Started {
+        val private = openThere != null
+        val job = when (target) {
+            is Target.OfEdit, is Target.OfClip -> {
+                val e = when (target) {
+                    is Target.OfEdit -> target.edit
+                    is Target.OfClip -> target.clip.let { c ->
+                        Edit("clip-" + c.id.filter { it.isLetterOrDigit() || it == '-' }.take(40), ClipNames.shown(target.video, c),
+                            listOf(EditPart(target.video, c.start, maxOf(c.end, c.start + EditPlan.MIN_PART_MS), zoom = c.zoom)), loop = false)
+                    }
+                    is Target.OfGrid -> error("not an edit")
+                }
+                job(e.id)?.let { j -> return Started.Already(j, runCatching { sameContent(j, AcceptedRender.capture(Store.mendLengths(e))) }.getOrDefault(false)) }
+                if (e.parts.isEmpty()) return Started.Refused("Add a clip before exporting.")
+                if (options.gif && e.hasLayers) return Started.Refused("Choose MP4 to include titles, captions and music.")
+                val captured = runCatching { AcceptedRender.capture(Store.mendLengths(e)) }.getOrElse { return Started.Refused("Cannot queue this edit.") }
+                Job(e.id, e.name, private || Store.isPrivateEdit(e), options, openThere = openThere).apply { render = captured; parts = captured.edit.parts }
+            }
+            is Target.OfGrid -> {
+                if (target.videos.size !in 2..4 || target.sound !in target.videos.indices || options.gif) return Started.Refused("A grid takes 2 to 4 videos.")
+                val lengths = target.videos.map { maxOf(it.durationMs, Store.knownLength(it)) }
+                val length = ExportPlan.gridLength(lengths.map { 0L }, lengths, Long.MAX_VALUE)
+                if (length < EditPlan.MIN_PART_MS) return Started.Refused("A video's length isn't known.")
+                val all = target.videos.map { EditPart(it, 0, length) }
+                Job("grid-" + Store.newEditId(), "🧩 " + target.videos.joinToString(" + ") { it.name.substringBeforeLast('.').take(20) },
+                    private || all.any { Store.isPrivateNow(it.video) }, ExportPlan.Options(), grid = all, sound = target.sound, openThere = openThere).apply { parts = all }
+            }
+        }
+        authorizationError(job, context)?.let { return Started.Refused(it) }
+        job.followed = true
+        followed.addFirst(job)
+        while (followed.size > FOLLOWED) followed.removeLast()
+        waiting.addLast(job)
+        changed()
+        if (!paused && current == null) wake(context)
+        return Started.Queued(job)
+    }
+
+    /**
+     * 🖥 Whether [j] makes what [now] would: the same videos, cuts, framing, captions, music and
+     * looks under the same name. A video's address and its listed length say nothing of that (a link
+     * to a PC is renewed, a length is learned), nor does when the edit was last saved.
+     */
+    private fun sameContent(j: Job, now: AcceptedRender): Boolean {
+        val was = j.render ?: return false
+        fun same(a: EditPart, b: EditPart) = a.video.key == b.video.key && a.copy(video = b.video) == b
+        fun rest(e: Edit) = e.copy(parts = emptyList(), created = 0, updated = 0)
+        return rest(was.edit) == rest(now.edit) && was.edit.parts.size == now.edit.parts.size &&
+            was.edit.parts.zip(now.edit.parts).all { (a, b) -> same(a, b) } &&
+            now.edit.parts.all { (was.looks[it.video.key] ?: app.videobrowser.player.data.Look()) == (now.looks[it.video.key] ?: app.videobrowser.player.data.Look()) }
+    }
+
+    /** More than any PC keeps a list of. */
+    private const val FOLLOWED = 200
+
+    /** Android refused to start the work while VB Player is closed: it starts when VB Player is next opened. */
+    private var heldBack = false
+
+    /** 🖥 [job] waits only for VB Player to be opened on the phone. */
+    fun needsPhone(job: Job): Boolean = heldBack && current == null && !paused && job in waiting
+
+    /** Starts [ExportService], or leaves the waiting ones for the next time a screen of VB Player opens. */
+    private fun wake(context: Context) {
+        try {
+            starter(context)
+            heldBack = false
+        } catch (_: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException (Android 12 and later), or Android 8's own refusal.
+            heldBack = true
+            (context.applicationContext as? android.app.Application)?.let(::watchScreens)
+            changed()
+        }
+    }
+
+    /** Replaceable in tests, to refuse as Android does. */
+    internal var starter: (Context) -> Unit = ::startService
+
+    private fun startService(context: Context) {
+        ContextCompat.startForegroundService(context, Intent(context, ExportService::class.java).setAction(ExportService.ACTION_START))
+    }
+
+    private var watching: android.app.Application.ActivityLifecycleCallbacks? = null
+
+    private fun watchScreens(app: android.app.Application) {
+        if (watching != null) return
+        watching = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: android.app.Activity) {
+                app.unregisterActivityLifecycleCallbacks(this)
+                watching = null
+                if (heldBack && waiting.isNotEmpty() && current == null && !paused) wake(app) else heldBack = false
+            }
+            override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) {}
+            override fun onActivityStarted(activity: android.app.Activity) {}
+            override fun onActivityPaused(activity: android.app.Activity) {}
+            override fun onActivityStopped(activity: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) {}
+            override fun onActivityDestroyed(activity: android.app.Activity) {}
+        }.also(app::registerActivityLifecycleCallbacks)
+    }
+
+    /**
+     * 🖥 Stops [job] and no other: a save of the same edit started later on the phone goes on.
+     */
+    fun cancel(context: Context, job: Job) {
+        if (waiting.remove(job)) {
+            job.ended = Done(job.editId, job.name, job.private, null, CANCELLED)
+            changed()
+        } else if (current === job) {
+            runCatching { context.startService(Intent(context, ExportService::class.java).setAction(ExportService.ACTION_CANCEL).putExtra(ExportService.EXTRA_JOB, job.madeName)) }
+        }
+    }
+
     /** Stops the export of this edit (or takes it off the waiting list). */
     /** ✏ ⬇ Jobs: a new name for the file a waiting (or running) job will save. False if it's done already or the name is blank. */
     fun rename(editId: String, name: String): Boolean {
@@ -351,6 +530,7 @@ object Exports {
     fun partsOf(j: Job): List<EditPart> = j.grid ?: j.source ?: j.render?.edit?.parts ?: j.parts.takeIf { it.isNotEmpty() } ?: Store.edit(j.editId)?.parts.orEmpty()
 
     fun cancel(context: Context, editId: String) {
+        waiting.filter { it.editId == editId && it.followed }.forEach { it.ended = Done(it.editId, it.name, it.private, null, CANCELLED) }
         if (waiting.removeAll { it.editId == editId }) changed()
         // Names the attempt: if it finishes and the next starts before this arrives, the next one goes on.
         current?.takeIf { it.editId == editId }?.let { job ->
@@ -368,6 +548,11 @@ object Exports {
         takeName.clear()
         pendingReplace.clear()
         paused = false
+        taken = null
+        followed.clear()
+        heldBack = false
+        watching = null
+        starter = ::startService
         swapListeners.clear()
         listeners.clear()
     }

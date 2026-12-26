@@ -19,9 +19,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import app.videobrowser.player.R
+import app.videobrowser.player.data.Exposed
+import app.videobrowser.player.data.MediaRepo
+import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.Trash
 import app.videobrowser.player.data.Vault
+import app.videobrowser.player.data.VaultBatch
 import app.videobrowser.player.data.VideoRef
 import app.videobrowser.player.edits.VideoFiles
 import app.videobrowser.player.util.Format
@@ -39,8 +43,14 @@ class VideoActions(
     private val activity: AppCompatActivity,
     /** Runs just before Android's own "allow deleting" screen opens (the private area must not lock for it). */
     private val beforeSystemPrompt: () -> Unit = {},
-    /** 🔒 Videos moved into the vault or back to the gallery: the screen's list changes. Null: this screen leaves moves to the library screens. */
-    private val onVaultChanged: (() -> Unit)? = null,
+    /**
+     * 🔒 Videos moved into the vault or back to the gallery: the screen's list changes. Given the ones
+     * now dealt with (out of the gallery, or back in it), which needn't stay picked. Null: this screen
+     * leaves moves to the library screens.
+     */
+    private val onVaultChanged: ((List<VideoRef>) -> Unit)? = null,
+    /** 🔍 After a move into the vault, look for other copies still in the gallery and say so ([Exposed]). */
+    private val looksAfter: Boolean = true,
     private val onDeleted: (List<VideoRef>) -> Unit,
 ) {
     private val io = Executors.newSingleThreadExecutor()
@@ -57,6 +67,8 @@ class VideoActions(
     private var waitingCopiesOf: VideoRef? = null
     /** 🔒 Gallery originals of videos copied into the vault, waiting for Android's OK to remove them. */
     private var removing: List<VideoRef> = emptyList()
+    /** 🔒 Waiting for “All files access”, turned on in Android's settings: then their originals go. */
+    private var afterAccess: List<VideoRef> = emptyList()
     private var progress: AlertDialog? = null
     private val vaultListener = { showVault() }
 
@@ -92,7 +104,13 @@ class VideoActions(
                 }
             }
             // 🔒 A move into the vault carries on while the screen is turned or left: show how it's going, or finish it.
-            override fun onResume(owner: androidx.lifecycle.LifecycleOwner) { if (onVaultChanged != null) { Vault.addListener(vaultListener); showVault() } }
+            override fun onResume(owner: androidx.lifecycle.LifecycleOwner) {
+                if (onVaultChanged != null) { Vault.addListener(vaultListener); showVault() }
+                val refs = afterAccess
+                afterAccess = emptyList()
+                // (Compared with the vault's copies once more: the owner was away.)
+                if (refs.isNotEmpty() && allFiles() && !app.videobrowser.player.data.Privacy.decoy) moveIntoVault(refs, ask = false, join = true)
+            }
             override fun onPause(owner: androidx.lifecycle.LifecycleOwner) { Vault.removeListener(vaultListener) }
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { progress?.dismiss(); progress = null }
         })
@@ -105,7 +123,7 @@ class VideoActions(
             // Android 11+: the system removed them (checked again). Android 10: allowed now, so try again.
             removeOriginals(refs, askAgain = Build.VERSION.SDK_INT < 30)
         } else {
-            stillInGallery(refs)
+            stillInGallery(refs, Still.NOT_ALLOWED)
         }
     }
 
@@ -138,7 +156,11 @@ class VideoActions(
      */
     fun confirmDelete(refs: List<VideoRef>, copiesOf: VideoRef? = null) {
         val links = refs.filter { it.isRemote }
-        val local = refs - links.toSet()
+        val local = refs.filter { it.onPhone }
+        if (local.isEmpty() && refs.any { it.isStored }) {
+            Toast.makeText(activity, "There's no file on the phone to delete: ${if (refs.size == 1) "it is" else "they are"} only on your PC", Toast.LENGTH_LONG).show()
+            return
+        }
         if (local.isEmpty()) {
             Toast.makeText(activity, "Videos on the PC can only be deleted in Video Browser", Toast.LENGTH_LONG).show()
             return
@@ -365,6 +387,7 @@ class VideoActions(
     fun rename(ref: VideoRef) {
         val u = Uri.parse(ref.uri)
         val why = when {
+            ref.isStored -> "This video is only on your PC. Bring it back to the phone, then rename it."
             ref.isRemote -> "Videos on the PC are renamed in Video Browser on the PC."
             u.scheme == "file" && !app.videobrowser.player.edits.VideoFiles.isPrivateFile(activity, ref.uri) && Store.isPrivate(ref.key) ->
                 "Another app hid this one, so rename it in that app (VB Player would lose track of it for that app)."
@@ -380,7 +403,7 @@ class VideoActions(
 
     /** ✏ One name for several videos, numbered in the order given: "Name 1", "Name 2"… */
     fun renameAll(refs: List<VideoRef>) {
-        val local = refs.filter { !it.isRemote && !it.uri.startsWith("android.resource") }
+        val local = refs.filter { it.onPhone && !it.uri.startsWith("android.resource") }
         if (local.isEmpty()) return
         Rename.ask(activity, "✏ Rename ${local.size} videos", "", "Name (each gets a number after it)") { typed ->
             val names = app.videobrowser.player.player.RenameMath.numbered(typed, local.size)
@@ -410,11 +433,14 @@ private fun renamePending(pending: List<Pair<VideoRef, String>>) {
 internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Boolean = false, log: Boolean = false) {
         val app = activity.applicationContext
         io.execute {
+            // 🔒 The gallery's original of a vault video, if Android left it there, is known by the old name: it stays hidden.
+            val original = Vault.entryAt(app, ref.uri)?.let { e -> MediaRepo.load(app).firstOrNull { Vault.madeFrom(e, it) } }
             val result = runCatching { renameFile(app, ref, name) }
             main.post {
                 // The file has its new name: its clips, edits and history follow it, whatever became of this screen.
                 result.onSuccess { to ->
                     Store.relocate(ref, to, private = Store.isPrivate(ref.key))
+                    if (original != null) Store.setPrivate(listOf(original), true)
                     if (!quiet || log) Store.addLog(to, "✏ Renamed from “${ref.name}”")
                 }
                 if (activity.isDestroyed) return@post
@@ -512,9 +538,11 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
     /**
      * 🔒 Hide: videos from the phone's gallery move into the vault, out of the gallery, so other apps
      * can't see them; the rest (PC links, files hidden by other apps) are hidden in VB Player.
-     * [after]: the screen's list, once they're hidden.
+     * Each becomes private once it's in the vault, so one that couldn't be moved is still in the list
+     * and still picked. [after]: the screen's list, once some are hidden.
      */
     fun confirmHide(refs: List<VideoRef>, after: () -> Unit) {
+        if (Vault.busy()) { stillMoving(); return }
         val gallery = refs.filter { Vault.canMoveIn(it) }
         val n = gallery.size
         val what = if (n == 1) "it" else "them"
@@ -524,12 +552,13 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                 "VB Player moves ${if (n == 1) "the video" else "the $n videos"} out of the phone's gallery into its vault, " +
                     "so WhatsApp, Photos, the Files app and other apps can't see $what. Android may ask you to allow removing $what from the gallery.\n\n" +
                     "In the vault, $what live${if (n == 1) "s" else ""} only in VB Player: uninstalling VB Player or clearing its storage deletes $what. " +
-                    "🔓 Unhide puts a video back in the gallery." +
+                    "🔓 Unhide puts a video back in the gallery.\n\nCopies online (Google Photos) or already sent to someone stay where they are." +
                     (if (refs.size > n) "\n\n${refs.size - n} of them ${if (refs.size - n == 1) "isn't" else "aren't"} in the gallery, so ${if (refs.size - n == 1) "it's" else "they're"} just hidden in VB Player." else ""),
             )
             .setPositiveButton("Move into the vault") { _, _ ->
-                Store.setPrivate(refs, true)
-                after()
+                // The rest (PC links, files hidden by other apps) have nothing to move.
+                val rest = refs.filterNot { Vault.canMoveIn(it) }
+                if (rest.isNotEmpty()) { Store.setPrivate(rest, true); after() }
                 moveIntoVault(gallery, ask = false)
             }
             .setNeutralButton("Only hide in VB Player") { _, _ ->
@@ -541,42 +570,64 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
             .show()
     }
 
-    /** 🔒 Moves gallery videos (already hidden) into the vault, after saying what that means unless [ask] is false. */
-    fun moveIntoVault(refs: List<VideoRef>, ask: Boolean = true) {
+    /**
+     * 🔒 Moves gallery videos (already hidden) into the vault, after saying what that means unless [ask]
+     * is false. [join]: one the vault has already, every byte, under any name, only leaves the gallery.
+     */
+    fun moveIntoVault(refs: List<VideoRef>, ask: Boolean = true, join: Boolean = false) {
         val list = refs.filter { Vault.canMoveIn(it) }
         if (list.isEmpty()) return
-        if (Vault.busy()) { Toast.makeText(activity, "Still moving the last ones…", Toast.LENGTH_SHORT).show(); return }
+        if (Vault.busy()) { stillMoving(); return }
         if (ask) {
             val n = list.size
             val what = if (n == 1) "it" else "them"
+            // Copied before, and Android didn't remove the gallery's then: only that is left to do.
+            val copied = Vault.copiedFrom(activity).let { have -> list.all { it.uri in have } }
             AlertDialog.Builder(activity)
-                .setTitle(if (n == 1) "🔒 Move “${list[0].name}” into the vault?" else "🔒 Move $n videos into the vault?")
+                .setTitle(
+                    if (copied || join) (if (n == 1) "🔒 Take “${list[0].name}” out of the gallery?" else "🔒 Take $n videos out of the gallery?")
+                    else if (n == 1) "🔒 Move “${list[0].name}” into the vault?" else "🔒 Move $n videos into the vault?",
+                )
                 .setMessage(
+                    if (join) "${if (n == 1) "It's" else "Each is"} compared with what's in the vault, byte for byte. If the vault has it already, it just leaves the gallery; if not, it's moved into the vault first. " +
+                        (if (allFiles()) "" else "Android asks you first: tap Allow. ") +
+                        "Then the vault's is the only copy on this phone: uninstalling VB Player or clearing its storage deletes it."
+                    else if (copied) "The vault has ${if (n == 1) "its copy" else "their copies"} already. VB Player compares ${if (n == 1) "the two" else "each two"} once more, then removes the gallery's. " +
+                        (if (allFiles()) "" else "Android asks you first: tap Allow. ") +
+                        "Then the vault's is the only copy: uninstalling VB Player or clearing its storage deletes $what."
+                    else
                     "They leave the phone's gallery, so WhatsApp, Photos and other apps can't see $what. Android may ask you to allow removing $what from the gallery.\n\n" +
                         "In the vault, $what live${if (n == 1) "s" else ""} only in VB Player: uninstalling VB Player or clearing its storage deletes $what. " +
                         "🔓 Unhide puts a video back in the gallery.",
                 )
-                .setPositiveButton("Move into the vault") { _, _ -> moveIntoVault(list, ask = false) }
+                .setPositiveButton(if (copied || join) "Take out" else "Move into the vault") { _, _ -> moveIntoVault(list, ask = false, join = join) }
                 .setNegativeButton("Not now", null)
                 .show()
             return
         }
         // The copies are made before the gallery's go, so for a while both take room.
-        val need = Vault.bytesToCopy(activity, list)
+        val need = Vault.bytesToCopy(activity, list, join)
         val free = Vault.freeBytes(activity)
         if (need > 0 && need + ROOM_TO_SPARE > free) {
+            // As many as there is room for, in the order picked; each batch's originals go, which makes room for the next.
+            val copied = Vault.copiedFrom(activity)
+            val fit = VaultBatch.fitting(list.map { if (it.uri in copied) 0L else it.size }, free - ROOM_TO_SPARE).map { list[it] }
+            val rest = list.size - fit.size
             AlertDialog.Builder(activity)
-                .setTitle("Not enough room to move them")
+                .setTitle(if (list.size == 1) "Not enough room to move it" else "Not enough room to move them all at once")
                 .setMessage(
                     "Moving makes a copy first, then removes the gallery's: it needs ${Format.size(need + ROOM_TO_SPARE)} free, and the phone has ${Format.size(free)}. " +
-                        "Free up some space, or move fewer at once. Until then they're hidden in VB Player only, and still in the gallery.",
+                        (if (fit.isEmpty()) "Free up some space, then try again. " else "There's room for ${fit.size} of them now. The other $rest can go after that, once these have left the gallery. ") +
+                        "Nothing is unpicked until it has moved.",
                 )
-                .setPositiveButton("OK", null)
+                .apply {
+                    if (fit.isEmpty()) setPositiveButton("OK", null)
+                    else setPositiveButton("Move ${fit.size} now") { _, _ -> moveIntoVault(fit, ask = false, join = join) }.setNegativeButton("Not now", null)
+                }
                 .show()
-            vaultChanged()
             return
         }
-        Vault.start(activity, list, into = true)
+        Vault.start(activity, list, into = true, join = join)
         showVault()
     }
 
@@ -584,7 +635,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
     fun confirmPutBack(refs: List<VideoRef>) {
         val list = refs.filter { app.videobrowser.player.edits.VideoFiles.isPrivateFile(activity, it.uri) }
         if (list.isEmpty()) return
-        if (Vault.busy()) { Toast.makeText(activity, "Still moving the last ones…", Toast.LENGTH_SHORT).show(); return }
+        if (Vault.busy()) { stillMoving(); return }
         val n = list.size
         AlertDialog.Builder(activity)
             .setTitle(if (n == 1) "🔓 Put “${list[0].name}” back in the gallery?" else "🔓 Put $n videos back in the gallery?")
@@ -606,7 +657,25 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
             .show()
     }
 
-    private fun vaultChanged() { onVaultChanged?.invoke() }
+    private fun stillMoving() = Toast.makeText(activity, "Still moving the last ones. These stay picked: try again when that's done.", Toast.LENGTH_LONG).show()
+
+    private fun vaultChanged(dealtWith: List<VideoRef> = emptyList()) { onVaultChanged?.invoke(dealtWith) }
+
+    /** 🔒 Some couldn't be moved: how many and why. They're as they were, and still picked. */
+    private fun couldntMove(job: Vault.Job) {
+        val n = job.failed.size
+        val left = job.refs.size - job.done.size - n
+        AlertDialog.Builder(activity)
+            .setTitle(if (job.refs.size == 1) "Couldn't move it" else "Moved ${job.done.size} of ${job.refs.size}")
+            .setMessage(
+                (if (n > 0) "${if (n == 1) "1 video" else "$n videos"} couldn't be moved: ${job.problem ?: "a problem copying"}. " else "") +
+                    (if (left > 0) "${if (left == 1) "1 video was" else "$left videos were"} left when you stopped. " else "") +
+                    (if (job.into) "${if (n + left == 1) "It's" else "They're"} still in the gallery, and still picked, so you can try again."
+                    else "${if (n + left == 1) "It's" else "They're"} still in the vault, and still picked, so you can try again."),
+            )
+            .setPositiveButton("OK", null)
+            .show()
+    }
 
     /** How the move is going (a box with a bar), or, once it's done, what happened. */
     private fun showVault() {
@@ -645,19 +714,12 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         if (!activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         val done = Vault.take() ?: return
         vaultChanged()
+        if (done.done.size < done.refs.size) couldntMove(done)
         if (done.into) {
-            if (done.failed.isNotEmpty()) {
-                Toast.makeText(activity, "Couldn't move ${done.failed.size}: ${done.problem ?: "a problem copying"}. ${if (done.failed.size == 1) "It's" else "They're"} still in the gallery.", Toast.LENGTH_LONG).show()
-            }
             removeOriginals(done.done.map { it.first }, askAgain = true)
         } else {
             val n = done.done.size
-            val msg = when {
-                done.failed.isEmpty() -> "🔓 ${if (n == 1) "1 video" else "$n videos"} back in the gallery"
-                n == 0 -> "Couldn't put ${if (done.failed.size == 1) "it" else "them"} back: ${done.problem ?: "a problem copying"}"
-                else -> "🔓 $n back in the gallery; couldn't put back ${done.failed.size}"
-            }
-            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+            if (n > 0) Toast.makeText(activity, "🔓 ${if (n == 1) "1 video" else "$n videos"} back in the gallery", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -667,7 +729,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
      */
     private fun removeOriginals(refs: List<VideoRef>, askAgain: Boolean) {
         val list = refs.filter { Vault.canMoveIn(it) }
-        if (list.isEmpty()) { if (refs.isNotEmpty()) movedMessage(refs.size); return }
+        if (list.isEmpty()) { if (refs.isNotEmpty()) { vaultChanged(refs); moved(refs) }; return }
         val app = activity.applicationContext
         io.execute {
             val gone = ArrayList<VideoRef>()
@@ -684,11 +746,11 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
             }
             main.post {
                 if (activity.isDestroyed) return@post
-                if (gone.isNotEmpty()) { onDeleted(gone); told(gone); vaultChanged() }
+                if (gone.isNotEmpty()) { onDeleted(gone); told(gone); vaultChanged(gone) }
                 when {
-                    ask.isEmpty() -> movedMessage(list.size)
+                    ask.isEmpty() -> moved(list)
                     askAgain -> askToRemove(ask)
-                    else -> stillInGallery(ask)
+                    else -> stillInGallery(ask, Still.STAYED)
                 }
             }
         }
@@ -705,31 +767,99 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
             else if (Build.VERSION.SDK_INT == 29) Android10.deleteRequest(activity.contentResolver, uris[0])
             else null
         }.getOrNull()
-        if (sender == null) { stillInGallery(refs); return }
+        if (sender == null) { stillInGallery(refs, Still.NO_QUESTION); return }
         removing = refs
         beforeSystemPrompt()
         askRemove.launch(IntentSenderRequest.Builder(sender).build())
     }
 
+    /** [refs], the gallery's originals, are gone from it. Whether another copy is still there is looked at, never taken for granted. */
+    private fun moved(refs: List<VideoRef>) {
+        movedMessage(refs.size)
+        if (looksAfter) lookForCopies(refs)
+    }
+
+    /** 🔍 Other copies in the gallery of videos that just went into the vault. Names none: this can be the public library. */
+    private fun lookForCopies(refs: List<VideoRef>) {
+        val app = activity.applicationContext
+        val uris = refs.mapTo(HashSet()) { it.uri }
+        Exposed.later {
+            val moved = Vault.entries(app).filter { it.from in uris }.mapTo(HashSet()) { it.ref.uri }
+            if (moved.isEmpty()) return@later
+            val r = Exposed.look(app, { it.uri in moved }, Exposed.QUICK_MS, { activity.isDestroyed }) ?: return@later
+            // (An original of theirs Android left there has had its own question.)
+            val n = r.finds.count { it.copy.uri !in uris }
+            if (n > 0) main.post { otherCopies(n) }
+        }
+    }
+
+    private fun otherCopies(n: Int) {
+        if (activity.isFinishing || activity.isDestroyed || Privacy.decoy) return
+        val open = Privacy.unlocked
+        AlertDialog.Builder(activity)
+            .setTitle(if (n == 1) "⚠ Another copy is still in the gallery" else "⚠ $n other copies are still in the gallery")
+            .setMessage(
+                "What you moved is in the vault. But the phone's gallery also has ${if (n == 1) "a video that is" else "videos that are"} the same, or very like it, under another name or in another folder. " +
+                    "WhatsApp, Messages and other apps can still see ${if (n == 1) "that one" else "those"}." +
+                    (if (open) "" else "\n\nTo look at ${if (n == 1) "it" else "them"}: 🔒 Private → ⋮ → ${ExposedActivity.TITLE}"),
+            )
+            .setPositiveButton(if (open) "Show me" else "OK") { _, _ ->
+                if (open && Privacy.unlocked) activity.startActivity(ExposedActivity.intent(activity))
+            }
+            .apply { if (open) setNegativeButton("Later", null) }
+            .show()
+    }
+
     private fun movedMessage(n: Int) {
         Toast.makeText(
             activity,
-            "🔒 ${if (n == 1) "1 video" else "$n videos"} moved into the vault: no longer in the gallery or other apps. Type your PIN in Search to see ${if (n == 1) "it" else "them"}.",
+            "🔒 ${if (n == 1) "1 video" else "$n videos"} moved into the vault and out of the gallery. Type your PIN in Search to see ${if (n == 1) "it" else "them"}.",
             Toast.LENGTH_LONG,
         ).show()
     }
 
-    /** Android wasn't allowed to remove them: the vault has its copies, the gallery still has them too. */
-    private fun stillInGallery(refs: List<VideoRef>) {
+    /** Why the gallery still has its originals. */
+    private enum class Still { NOT_ALLOWED, NO_QUESTION, STAYED }
+
+    private fun allFiles() = Build.VERSION.SDK_INT >= 30 && runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+
+    /** 🔒 Android's switch that lets VB Player take videos out of the gallery without a question each time. */
+    private fun askAllFiles(refs: List<VideoRef>) {
+        if (Build.VERSION.SDK_INT < 30) return
+        AlertDialog.Builder(activity)
+            .setTitle("Allow “All files access”")
+            .setMessage(
+                "With it VB Player can take videos out of the gallery itself, without Android asking each time. It also lets VB Player read and change the other shared files on this phone; you can turn it off again there.\n\n" +
+                    "On the next screen, turn on “Allow access to manage all files”, then come back: ${if (refs.size == 1) "the video leaves" else "the ${refs.size} videos leave"} the gallery then.",
+            )
+            .setPositiveButton("Continue") { _, _ ->
+                afterAccess = refs
+                beforeSystemPrompt()
+                val exact = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${activity.packageName}"))
+                runCatching { activity.startActivity(exact) }
+                    .onFailure { runCatching { activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    /** The gallery's originals weren't removed ([why]): the vault has its copies, the gallery still has them too. */
+    private fun stillInGallery(refs: List<VideoRef>, why: Still) {
         if (activity.isFinishing || activity.isDestroyed) return
         vaultChanged()
         val n = refs.size
         AlertDialog.Builder(activity)
             .setTitle(if (n == 1) "Still in the gallery" else "$n still in the gallery")
             .setMessage(
-                "Android didn't remove ${if (n == 1) "it" else "them"} from the phone's gallery, so other apps can still see ${if (n == 1) "it" else "them"} there. " +
-                    "The vault has ${if (n == 1) "its copy" else "their copies"}, safe. Try again now, or later from 🔒 Private → Move into the vault.",
+                when (why) {
+                    Still.NOT_ALLOWED -> "Android asked whether VB Player may delete ${if (n == 1) "it" else "them"} from the gallery, and the answer wasn't Allow"
+                    Still.NO_QUESTION -> "Android wouldn't let VB Player ask to remove ${if (n == 1) "it" else "them"} from the gallery"
+                    Still.STAYED -> "Android didn't remove ${if (n == 1) "it" else "them"} from the gallery, though it was allowed"
+                } + ", so other apps can still see ${if (n == 1) "it" else "them"} there. The vault has ${if (n == 1) "its copy" else "their copies"}, safe.\n\n" +
+                    (if (why == Still.NOT_ALLOWED) "Try again, and tap Allow in Android's box. " else "") +
+                    "Later: 🔒 Private → 🔒 Take ${if (n == 1) "it" else "them"} out of the gallery, at the top.",
             )
+            .apply { if (Build.VERSION.SDK_INT >= 30 && !allFiles()) setNeutralButton("All files access…") { _, _ -> askAllFiles(refs) } }
             .setPositiveButton("Try again") { _, _ -> removeOriginals(refs, askAgain = true) }
             .setNegativeButton("Later", null)
             .show()
@@ -742,6 +872,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         val app = activity.applicationContext
         io.execute {
             val rows = infoRows(ref, app)
+            val onMap = FlightMapActivity.forVideo(app, ref)
             main.post {
                 // Closed, or recreated (turned) while reading the file: there's no window to show it on.
                 if (activity.isFinishing || activity.isDestroyed) return@post
@@ -756,7 +887,8 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                     .setTitle("ℹ️ ${ref.name}")
                     .setView(ScrollView(activity).apply { addView(tv) })
                     .setPositiveButton("OK", null)
-                    .apply { if (canRename && !ref.isRemote) setNeutralButton("✏ Rename") { _, _ -> rename(ref) } }
+                    .apply { if (canRename && ref.onPhone) setNeutralButton("✏ Rename") { _, _ -> rename(ref) } }
+                    .apply { if (onMap != null) setNegativeButton("🗺 Map") { _, _ -> activity.startActivity(onMap) } }
                     .show()
             }
         }
@@ -773,7 +905,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         if (ref.size > 0) rows += "Size" to "${Format.size(ref.size)} (${String.format(Locale.US, "%,d", ref.size)} bytes)"
         // Tracks: codecs, picture, frame rate.
         var dur = ref.durationMs
-        if (!ref.isRemote) runCatching {
+        if (ref.onPhone) runCatching {
             val ex = MediaExtractor()
             try {
                 ex.setDataSource(context, uri, null)
@@ -801,6 +933,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         if (dur > 0) rows += "Length" to Format.dur(dur)
         if (dur > 0 && ref.size > 0) rows += "Bit rate" to String.format(Locale.US, "%.1f Mbit/s", ref.size * 8.0 / (dur / 1000.0) / 1_000_000)
         if (ref.modified > 0) rows += "Date" to Format.date(ref.modified)
+        app.videobrowser.player.drone.FlightStore.info(context, ref)?.let { rows += it }
         val rec = Store.get(ref.key)
         if (rec != null) {
             if (rec.views > 0) rows += "Watched" to "${rec.views} time${if (rec.views == 1) "" else "s"}" + (if (rec.last > 0) ", last on ${Format.date(rec.last)}" else "")
@@ -819,6 +952,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
     private fun where(ref: VideoRef, context: android.content.Context): String {
         val uri = Uri.parse(ref.uri)
         return when {
+            ref.isStored -> "Only on your PC (VB Desk)"
             ref.isRemote -> "Video Browser on the PC (${uri.host})"
             uri.scheme == "file" -> uri.path ?: ref.uri
             ref.uri.startsWith("content://media/") -> runCatching {

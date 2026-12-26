@@ -43,7 +43,7 @@ class GridMaker(private val context: Context) : Maker {
         val c = composition(parts, sound)
         val (cols, rows) = ExportPlan.gridLayout(parts.size)
         val cell = cell(parts)
-        val t = Transformer.Builder(context)
+        val t = mp4Transformer(context)
             .setEncoderFactory(
                 DefaultEncoderFactory.Builder(context)
                     .setRequestedVideoEncoderSettings(
@@ -90,7 +90,7 @@ class GridMaker(private val context: Context) : Maker {
     private fun findCell(parts: List<EditPart>) = ExportPlan.gridCell(parts.all { p ->
         // The file's own turn first (a phone films upright videos as wide pictures turned a quarter), then
         // VB Player's. A video from the PC isn't opened for it (never over the network on the main thread).
-        val (fw, fh) = (if (p.video.isRemote) null else Exporter.shownSize(context, p.video.uri).takeIf { it.first > 0 }) ?: (p.video.width to p.video.height)
+        val (fw, fh) = (if (!p.video.onPhone) null else Exporter.shownSize(context, p.video.uri).takeIf { it.first > 0 }) ?: (p.video.width to p.video.height)
         val (w, h) = app.videobrowser.player.player.LookMath.shownSize(fw, fh, app.videobrowser.player.data.Store.look(p.video.key))
         h > w && w > 0
     })

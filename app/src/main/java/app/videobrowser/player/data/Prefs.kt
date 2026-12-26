@@ -9,6 +9,8 @@ object Prefs {
 
     fun init(context: Context) {
         sp = context.applicationContext.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+        // ✂ Was: the videos already asked where they really start and end. Nothing asks by itself any more.
+        if (sp.contains("mainAsked")) sp.edit().remove("mainAsked").apply()
     }
 
     /** Whether [init] has run (the saved-data code also runs in tests without settings). */
@@ -64,7 +66,7 @@ object Prefs {
         set(v) = sp.edit().putBoolean("resume", v).apply()
 
     var startMuted: Boolean
-        get() = sp.getBoolean("startMuted", false)
+        get() = sp.getBoolean("startMuted", true)
         set(v) = sp.edit().putBoolean("startMuted", v).apply()
 
     /** Where the divider sits with two videos, as a share of the screen (0.15..0.85). */
@@ -117,6 +119,16 @@ object Prefs {
         get() = (sp.getString("wrongPinTimes", "") ?: "").split(',').mapNotNull { it.toLongOrNull() }
         set(v) = sp.edit().putString("wrongPinTimes", v.takeLast(20).joinToString(",")).apply()
 
+    /** 🚨 Which wrong PINs came from a PC or a TV: "<time>\t<PC or TV name>" lines, the last twenty. */
+    var wrongPinFrom: List<String>
+        get() = (sp.getString("wrongPinFrom", "") ?: "").split('\n').filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString("wrongPinFrom", v.takeLast(20).joinToString("\n")).apply()
+
+    /** 🖥 The phone's screen turning off also locks the private area on PCs and TVs (off: only the lock button does). */
+    var deskLockOnScreenOff: Boolean
+        get() = sp.getBoolean("deskLockOnScreenOff", false)
+        set(v) = sp.edit().putBoolean("deskLockOnScreenOff", v).apply()
+
     /** 🚨 Wrong PINs up to this moment have been shown to the owner. */
     var wrongPinSeen: Long
         get() = sp.getLong("wrongPinSeen", 0)
@@ -144,19 +156,6 @@ object Prefs {
 
     /** The stars a clip needs to show, while ★ ratings are on. */
     val clipMinStarsNow: Int get() = if (clipStars) clipMinStars else 0
-
-    /** ✂ The first time a video opens: set where it really starts and ends (its "Main part" clip). */
-    var askMainPart: Boolean
-        get() = sp.getBoolean("askMainPart", true)
-        set(v) = sp.edit().putBoolean("askMainPart", v).apply()
-
-    /** ✂ Videos already asked about (kept, or skipped for good), by key. */
-    fun mainPartAsked(key: String): Boolean = key in sp.getStringSet("mainAsked", emptySet()).orEmpty()
-
-    fun setMainPartAsked(key: String) {
-        val now = sp.getStringSet("mainAsked", emptySet()).orEmpty().toMutableSet()
-        if (now.add(key)) sp.edit().putStringSet("mainAsked", now).apply()
-    }
 
     /** ✂ The nudge buttons' steps (ms), for whole videos ([fine] false) or inside a clip. */
     fun nudgeSteps(fine: Boolean): List<Long> = app.videobrowser.player.player.NudgeMath.decode(
@@ -237,7 +236,10 @@ object Prefs {
     /** 🙈 Folders left out of the library (their names, as the phone gives them). The videos stay on the phone. */
     var hiddenFolders: Set<String>
         get() = sp.getStringSet("hiddenFolders", emptySet())?.toSet() ?: emptySet()
-        set(v) = sp.edit().putStringSet("hiddenFolders", v).apply()
+        set(v) { sp.edit().putStringSet("hiddenFolders", v).apply(); hiddenFoldersChanged.forEach { runCatching { it() } } }
+
+    /** Told when [hiddenFolders] changes (VB Desk leaves those folders out at once). */
+    val hiddenFoldersChanged = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
     var privateFolders: Set<String>
         get() = sp.getStringSet("privateFolders", emptySet())?.toSet() ?: emptySet()
@@ -247,6 +249,12 @@ object Prefs {
     var wallRepeat: Boolean
         get() = sp.getBoolean("wallRepeat", true)
         set(v) = sp.edit().putBoolean("wallRepeat", v).apply()
+
+    /** ⏱ Clip wall: when a tile moves on to another clip by itself ([wallRepeat] on: never). */
+    var wallAdvance: app.videobrowser.player.player.WallAdvance
+        get() = if (wallRepeat) app.videobrowser.player.player.WallAdvance.NEVER
+            else app.videobrowser.player.player.WallAdvance.of(sp.getString("wallAdvance", null) ?: "p1")
+        set(v) = sp.edit().putBoolean("wallRepeat", v.never).apply { if (!v.never) putString("wallAdvance", v.code) }.apply()
 
     /** ⏭ While a video plays, jump over the breaks the scene catalog found between the action. */
     var skipBreaks: Boolean
@@ -469,9 +477,9 @@ object Prefs {
         "librarySwipeRight", "librarySwipeLeft", "compactClips", "skipSecs", "skipBackSecs", "skipFwdSecs", "middleDoubleTap", "holdSpeed", "swipeBrightness", "swipeVolume",
         "swipeBoost", "swipeSeek", "maxZoom", "resume", "startMuted", "defaultSpeed", "atEnd", "exactJumps", "pipOnLeave",
         "backgroundSound", "decoder", "subsSize", "subsStyle", "subsMyLanguage", "soundMyLanguage", "hideMs", "orientation",
-        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat",
+        "showRemaining", "kidsPin", "enlargeIdle", "fill", "gridUpright", "pairUpright", "wallTiles", "wallSwipeSkip", "quickClipSecs", "wallRepeat", "wallAdvance",
         "nightSound", "sideBySide", "oneHand", "rememberSpeed", "askMainPart", "clipStars", "nudgeFine", "nudgeCoarse", "skipBreaks",
-        "skipLearned", "tasteChoices", "newBadge", "autoScan",
+        "skipLearned", "tasteChoices", "newBadge", "autoScan", "suggestClips", "reelOn", "reelSong", "reelSongName", "reelLength", "deskLockOnScreenOff",
     )
 
     /**

@@ -15,6 +15,12 @@ val signingProps = Properties().apply {
     if (f.isFile) f.inputStream().use { load(it) }
 }
 
+// VB Player 2 ("second" below) has a key of its own, named by VBPLAYER2_SIGNING in the same way.
+// Without it that build comes out unsigned, never signed with another key.
+val secondSigningProps = Properties().apply {
+    System.getenv("VBPLAYER2_SIGNING")?.let { path -> file(path).inputStream().use { load(it) } }
+}
+
 android {
     namespace = "app.videobrowser.player"
     compileSdk = 35
@@ -26,8 +32,8 @@ android {
         applicationId = "app.videobrowser.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 73
-        versionName = "4.16.1"
+        versionCode = 91
+        versionName = "4.26.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -38,6 +44,14 @@ android {
                 storePassword = signingProps.getProperty("storePassword")
                 keyAlias = signingProps.getProperty("keyAlias")
                 keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+        if (secondSigningProps.getProperty("storeFile") != null) {
+            create("second") {
+                storeFile = file(secondSigningProps.getProperty("storeFile"))
+                storePassword = secondSigningProps.getProperty("storePassword")
+                keyAlias = secondSigningProps.getProperty("keyAlias")
+                keyPassword = secondSigningProps.getProperty("keyPassword")
             }
         }
     }
@@ -56,6 +70,14 @@ android {
             // Phones are ARM: the detector's native library for those two only (the emulators the tests use take the debug build).
             ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+        // VB Player 2: the release as an app of its own, beside VB Player, with its own key, storage
+        // and private area. For when VB Player itself can't be updated: its key is needed for that.
+        create("second") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".second"
+            signingConfig = signingConfigs.findByName("second")
+            matchingFallbacks += "release"
         }
     }
 

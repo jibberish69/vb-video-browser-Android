@@ -122,6 +122,7 @@ object PcVaultExport {
                 }
             }
             if (written != plainSize) throw java.io.IOException("Video length changed during export")
+            VaultKey.recordExported(context, key)
             return VaultCrypto.sealedSize(written, m.size)
         } catch (e: Exception) {
             // Half a file is no use to the PC vault: taken away again.
@@ -250,7 +251,7 @@ object PcVaultExport {
                     if (job.cancelled) break
                     job.index = i; job.bytes = 0; tell()
                     // Only what is private right now leaves this way.
-                    if (!Store.isPrivate(r.key) || r.isRemote) { job.skipped++; continue }
+                    if (!Store.isPrivate(r.key) || !r.onPhone) { job.skipped++; continue }
                     try {
                         // A name/size match cannot verify either the bytes or the current clip metadata.
                         var last = 0L

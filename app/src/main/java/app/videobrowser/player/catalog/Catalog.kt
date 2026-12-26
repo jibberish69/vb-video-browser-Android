@@ -3,10 +3,10 @@ package app.videobrowser.player.catalog
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import app.videobrowser.player.data.StoredUnavailable
 import app.videobrowser.player.data.VideoRef
 import java.io.File
 import java.security.MessageDigest
@@ -115,6 +115,8 @@ object Catalog {
         worker.execute {
             var lastTold = 0L
             try {
+                // 🖥 Only on the PC: not looked through (a picture every second would be read over the network).
+                if (ref.isStored) throw StoredUnavailable()
                 detector(app).use { d ->
                     frames(app, ref).use { f ->
                         val duration = ref.durationMs
@@ -153,14 +155,7 @@ object Catalog {
 
     /** The phone's own frame reader: the picture at a time, small (it's only looked at, not shown). */
     private class RetrieverFrames(c: Context, ref: VideoRef) : Frames {
-        private val r = MediaMetadataRetriever().apply {
-            val u = Uri.parse(ref.uri)
-            when {
-                u.scheme == "file" -> setDataSource(u.path)
-                ref.isRemote -> setDataSource(ref.uri, HashMap())
-                else -> setDataSource(c, u)
-            }
-        }
+        private val r = MediaMetadataRetriever().apply { app.videobrowser.player.data.MediaOpener.setSource(this, c, ref.uri) }
 
         override fun at(ms: Long): Bitmap? {
             val size = CatalogMath.SIZE

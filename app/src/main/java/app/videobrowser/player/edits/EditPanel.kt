@@ -264,8 +264,10 @@ class EditPanel(context: Context, private val activity: PlayerActivity) : Linear
     private fun change(e: Edit, atMs: Long, note: String?) {
         val t = tile ?: return
         val wasDraft = t.editDraft
-        t.changeEdit(e, atMs)
+        val accepted = t.changeEdit(e, atMs)
         a = null; b = null; target = 'A'
+        // ⏱ Refused: the reason is already on screen, and nothing changed or was saved to say so.
+        if (!accepted) { paint(force = true); return }
         val saved = t.edit
         val msg = when {
             wasDraft && saved != null -> (note?.let { "$it. " } ?: "") + "Saved as “${saved.name}” in 🎬 My edits"

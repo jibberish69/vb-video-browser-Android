@@ -42,7 +42,7 @@ object VideoFiles {
             ext = fromMime?.takeIf { it in videoExtensions } ?: "mp4"
         }
         // A long name is shortened before its extension, which it always keeps (the private list needs it).
-        n = n.take(120).trimEnd().trimEnd('.').ifEmpty { "Video" }
+        n = ExportPlan.fit(n, 120, 220).trimEnd().trimEnd('.').ifEmpty { "Video" }
         return "$n.$ext"
     }
 
@@ -116,14 +116,68 @@ object VideoFiles {
     /** A video it was made from was hidden while it was being put in place: it must be kept privately instead. */
     class BecamePrivate : Exception("a video in it was hidden meanwhile")
 
+    /** What became of something [publish] said it created. */
+    enum class Left { GONE, HALF, WHOLE }
+
+    /**
+     * What became of [created] (as [publish] told it) for a video of [size] bytes: whole in its
+     * place, half made (nobody sees it), or not there. Throws when that can't be told now.
+     */
+    fun look(context: Context, created: String, size: Long): Left {
+        if (!created.startsWith("content:")) return File(created).let { if (!it.isFile) Left.GONE else if (isPart(it)) Left.HALF else if (it.length() == size) Left.WHOLE else Left.GONE }
+        if (Build.VERSION.SDK_INT < 29) return Left.GONE
+        @Suppress("DEPRECATION")
+        val u = MediaStore.setIncludePending(Uri.parse(created))
+        val pending = context.contentResolver.query(u, arrayOf(MediaStore.Video.Media.IS_PENDING), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getInt(0) == 1 else null.also { return Left.GONE } } ?: throw java.io.IOException("the media library didn't answer")
+        if (pending) return Left.HALF
+        return try {
+            context.contentResolver.openFileDescriptor(Uri.parse(created), "r")!!.use { if (it.statSize == size) Left.WHOLE else Left.GONE }
+        } catch (_: java.io.FileNotFoundException) { Left.GONE }
+    }
+
+    /** Takes away what [publish] left half made as [created], and only that: never a video in its place. */
+    fun discard(context: Context, created: String) {
+        if (look(context, created, -1) != Left.HALF) return
+        if (created.startsWith("content:")) context.contentResolver.delete(Uri.parse(created), null, null) else File(created).delete()
+    }
+    private fun isPart(f: File) = f.name.startsWith(".vb-") && f.name.endsWith(".part")
+
+    /** Waits until the video at [uri], [size] bytes long, is on the disk itself, safe from the phone stopping. Throws when that can't be said. */
+    fun settle(context: Context, uri: String, size: Long) {
+        val u = Uri.parse(uri)
+        if (u.scheme == "file") return settle(File(u.path!!), size, folderToo = false)
+        context.contentResolver.openFileDescriptor(u, "r")!!.use { p ->
+            if (p.statSize != size) throw java.io.IOException("not all of it is there")
+            p.fileDescriptor.sync()
+        }
+    }
+
+    /** The same for [f] and its name in its folder. Without [folderToo], a folder that can't be synced (some memory cards) is let pass. */
+    fun settle(f: File, size: Long, folderToo: Boolean = true) {
+        if (f.length() != size) throw java.io.IOException("not all of it is there")
+        java.io.RandomAccessFile(f, "r").use { it.fd.sync() }
+        try {
+            // The folder may be new itself: its own name is in the one above.
+            for (d in listOfNotNull(f.parentFile, f.parentFile?.parentFile.takeIf { folderToo }))
+                java.nio.channels.FileChannel.open(d.toPath(), java.nio.file.StandardOpenOption.READ).use { it.force(true) }
+        } catch (e: java.io.IOException) { if (folderToo) throw e }
+    }
+
     /**
      * Puts a made video in the phone's Movies/VB Player folder, in Android's media library, so the
      * library, the gallery and other apps (Drive, a TV app…) see it. Android 8 and 9 need the
      * storage permission for this (asked for before exporting).
+     *
+     * [created]: told what this makes in shared storage (an address in the media library, or a
+     * hidden file's path) before anything is written in it, and the place it then gets if that is
+     * another one, so it can be found again ([look]) and what is half made taken away ([discard]) if
+     * VB Player is closed in the middle.
      */
     fun publish(
         context: Context, made: File, fileName: String, durationMs: Long, w: Int, h: Int,
         staysPrivate: () -> Boolean = { false }, cancelled: () -> Boolean = { false },
+        created: (String) -> Unit = {},
     ): VideoRef {
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = context.contentResolver
@@ -136,6 +190,7 @@ object VideoFiles {
             val uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
                 ?: throw IllegalStateException("Android didn't make room for the video")
             try {
+                created(uri.toString())
                 resolver.openOutputStream(uri)?.use { out -> made.inputStream().use { it.copyTo(out) } }
                     ?: throw IllegalStateException("Android didn't open the new video for writing")
                 // Cancelled while it was being copied: it never shows up (it's still pending, so unseen).
@@ -168,14 +223,17 @@ object VideoFiles {
         // alone (a cancelled attempt still copying mustn't share it with the next), then given its
         // own name only if no video it's made from was hidden meanwhile (see above). The name is
         // chosen at that moment, so two attempts can't pick the same one.
-        val part = File.createTempFile(".vb-", ".part", dir)
+        val part = File(dir, ".vb-${java.util.UUID.randomUUID()}.part")
         lateinit var f: File
         try {
+            created(part.path)
             made.copyTo(part, overwrite = true)
             if (cancelled()) throw java.util.concurrent.CancellationException("cancelled")
             synchronized(Store) {
                 if (staysPrivate()) throw BecamePrivate()
                 f = File(dir, ExportPlan.unique(fileName) { File(dir, it).exists() })
+                // Its place too, before it is there.
+                created(f.path)
                 if (!part.renameTo(f)) throw java.io.IOException("couldn't name the new video")
             }
         } catch (e: Exception) {

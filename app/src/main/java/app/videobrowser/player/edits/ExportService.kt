@@ -104,8 +104,13 @@ class ExportService : Service() {
             stopAll()
             return
         }
-        // 🧩 A grid isn't an edit: what it's made of came with it.
-        val saved = (job.grid ?: job.source)?.let { app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false) } ?: job.render?.edit ?: Store.edit(job.editId)
+        // 🧩 A grid isn't an edit: what it's made of came with it. ✂ Nor is a file made from the clip
+        // tools (Keep the Main part for good, Trim the file to a clip, a cut From the file, Split, a
+        // batch trim): its parts carry the tile's or library's own copy of the video, whose listed
+        // length can be a little short of what the player plays. Brought up to date as a save would
+        // (Store.mendLengths) before the check, so B at the player's end is no reason to refuse it.
+        val saved = (job.grid ?: job.source)?.let { Store.mendLengths(app.videobrowser.player.data.Edit(job.editId, job.name, it, loop = false)) }
+            ?: job.render?.edit ?: Store.edit(job.editId)
         if (saved == null) {
             finish(job, null, "the edit was deleted")
             return
@@ -221,7 +226,9 @@ class ExportService : Service() {
         val ex = Exporter(applicationContext)
         exporter = ex
         runCatching { ex.start(accepted, size, out, object : Exporter.Listener {
-            override fun onDone(result: ExportResult) = save(job, e.parts, out, result)
+            // ⏱ The parts as the file was made: one that ran past its file's real end ends there,
+            // so the new file's clips, marks and "Cut down to" go by what it holds.
+            override fun onDone(result: ExportResult) = save(job, ex.made?.edit?.parts ?: e.parts, out, result)
             override fun onError(message: String) = finish(job, null, message)
         }, bitrate = bitrate) }.onFailure {
             ex.cancel()
@@ -288,9 +295,8 @@ class ExportService : Service() {
                         val baked = r.videoConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSCODED
                         if ((job.made == Exports.Made.TRIM || job.made == Exports.Made.CUT) && part != null) {
                             Store.carryOverKept(o, ref, parts.map { it.start..it.end }, baked = baked)
-                            // ✂ It is its own main part now: no "Main part" clip, and never asked where it starts and ends.
+                            // ✂ It is its own main part now: no "Main part" clip.
                             Store.clips(ref.key).filter { it.name == ClipNames.MAIN }.forEach { Store.deleteClip(ref.key, it.id) }
-                            if (Prefs.ready) Prefs.setMainPartAsked(ref.key)
                         } else Store.carryOver(o, ref, turned = job.made == Exports.Made.TURN, baked = baked && job.made != Exports.Made.TURN)
                         what?.let { Store.addLog(ref, it) }
                     }
@@ -356,7 +362,7 @@ class ExportService : Service() {
         if (Exports.current === job) Exports.current = null
         Exports.last = Exports.Done(job.editId, job.name, job.private, video, error, gif = gif, original = job.original, made = job.made, source = job.source)
         Exports.changed()
-        post(NOTE_DONE, doneNote(job, video, error, gif))
+        done(job, video, error, gif)
         startNext()
     }
 
@@ -371,7 +377,7 @@ class ExportService : Service() {
         if (Exports.current === job) Exports.current = null
         Exports.last = Exports.Done(job.editId, job.name, job.private, null, error)
         Exports.changed()
-        post(NOTE_DONE, doneNote(job, null, error))
+        done(job, null, error)
         startNext()
     }
 
@@ -447,11 +453,13 @@ class ExportService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val p = job?.progress ?: -1
+        val secret = job?.private == true && job.openThere == null
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_cut)
             .setContentTitle(
                 when {
-                    job == null -> "Saving edits as videos"
+                    // 🖥 From a PC's private area: nothing on the phone says so, whichever PIN it is under.
+                    job == null || job.openThere != null -> "Saving edits as videos"
                     job.private -> "Saving a private video"
                     else -> "Saving “${job.name}” as a video"
                 },
@@ -460,10 +468,15 @@ class ExportService : Service() {
             .setProgress(100, p.coerceAtLeast(0), p < 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(if (job?.private == true) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
-            .setContentIntent(pending(openList(job?.private == true), 2))
+            .setVisibility(if (secret) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(pending(openList(secret), 2))
             .apply { if (job != null) addAction(0, "Cancel", cancel) }
             .build()
+    }
+
+    /** How it went, unless a PC's private area asked for it: that PC is told, and the phone says nothing. */
+    private fun done(job: Exports.Job, video: VideoRef?, error: String?, gif: Boolean = false) {
+        if (job.openThere == null) post(NOTE_DONE, doneNote(job, video, error, gif))
     }
 
     private fun doneNote(job: Exports.Job, video: VideoRef?, error: String?, gif: Boolean = false): Notification {

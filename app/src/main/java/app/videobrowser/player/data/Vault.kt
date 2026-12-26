@@ -70,6 +70,23 @@ object Vault {
         return entries(context).filter { it.from == ref.uri }.firstOrNull { sameBytes(context, Uri.parse(ref.uri), it.file) }
     }
 
+    /** [g], a gallery video, is what [e] was copied from (still there, whatever the vault's copy is called now). */
+    fun madeFrom(e: Entry?, g: VideoRef): Boolean = e != null && e.from == g.uri && e.ref.size == g.size
+
+    /**
+     * The vault's own copy of [ref] whatever gallery entry it came from: the same name and size, or
+     * with [anyName] any name; and every byte the same. Then a second copy isn't made.
+     */
+    private fun twinOf(context: Context, ref: VideoRef, anyName: Boolean): VideoRef? =
+        VideoFiles.privateVideos(context) { 0L }.firstOrNull { p -> ref.size > 0 && p.size == ref.size && (anyName || p.key == ref.key) && sameFile(context, p.uri, ref.uri) }
+            ?.let { p -> Store.get(p.key)?.ref?.takeIf { it.uri == p.uri } ?: p }
+
+    /** Whether two videos on the phone are the same file, byte for byte. False when either can't be read. */
+    internal fun sameFile(context: Context, a: String, b: String): Boolean = runCatching {
+        fun open(uri: String) = Uri.parse(uri).let { u -> if (u.scheme == "file") java.io.FileInputStream(u.path!!) else context.contentResolver.openInputStream(u)!! }
+        open(a).use { x -> open(b).use { y -> x.read().let { it >= 0 && it == y.read() } && sameStreams(x, y) } }
+    }.getOrDefault(false)
+
     private fun sameBytes(context: Context, src: Uri, f: File): Boolean = runCatching {
         val pfd = context.contentResolver.openFileDescriptor(src, "r") ?: return false
         ParcelFileDescriptor.AutoCloseInputStream(pfd).use { a ->
@@ -137,9 +154,10 @@ object Vault {
     }
 
     /** Bytes still to be copied for these videos (at most: ones already copied in need none). */
-    fun bytesToCopy(context: Context, refs: List<VideoRef>): Long {
+    fun bytesToCopy(context: Context, refs: List<VideoRef>, join: Boolean = false): Long {
         val have = entries(context).mapNotNullTo(HashSet()) { it.from }
-        return refs.filter { canMoveIn(it) && it.uri !in have }.sumOf { maxOf(0L, it.size) }
+        val sizes = if (join) VideoFiles.privateVideos(context) { 0L }.mapTo(HashSet()) { it.size } else emptySet()
+        return refs.filter { canMoveIn(it) && it.uri !in have && it.size !in sizes }.sumOf { maxOf(0L, it.size) }
     }
 
     /** The gallery entries the vault has copies of (their originals may still be in the gallery). */
@@ -174,11 +192,13 @@ object Vault {
     /**
      * Copies a gallery video into the vault and gives the vault's copy (the same name and size, so
      * the same saved clips and history). The gallery's original is left for the screen to remove.
+     * [join]: one the vault has already, under any name, isn't copied again: that one is given.
      */
-    fun copyIn(context: Context, ref: VideoRef, progress: (Long) -> Unit = {}, cancelled: () -> Boolean = { false }): VideoRef {
+    fun copyIn(context: Context, ref: VideoRef, progress: (Long) -> Unit = {}, join: Boolean = false, cancelled: () -> Boolean = { false }): VideoRef {
         require(canMoveIn(ref)) { "not a video in the phone's library" }
         // Already copied from this very gallery entry (Android wasn't allowed to remove it then).
         copyOf(context, ref)?.let { return it.ref }
+        twinOf(context, ref, anyName = join)?.let { return it }
         val src = Uri.parse(ref.uri)
         val d = details(context, src)
         val folder = File(dir(context), UUID.randomUUID().toString().substring(0, 12))
@@ -375,15 +395,16 @@ object Vault {
 
     /**
      * Starts moving [refs] into the vault ([into]) or back to the gallery. Call on the main thread;
-     * null if a move is already going. Saved data follows each video as it moves.
+     * null if a move is already going. Saved data follows each video as it moves, and each becomes
+     * private once it is in the vault: one that couldn't be moved stays where it was, as it was.
+     * [join]: see [copyIn].
      */
-    fun start(context: Context, refs: List<VideoRef>, into: Boolean): Job? {
+    fun start(context: Context, refs: List<VideoRef>, into: Boolean, join: Boolean = false): Job? {
         if (busy()) return null
         val app = context.applicationContext
         val list = if (into) refs.filter { canMoveIn(it) } else refs.filter { VideoFiles.isPrivateFile(app, it.uri) }
         val job = Job(into, list, list.sumOf { maxOf(0L, it.size) })
         current = job
-        if (into) Store.setPrivate(list, true)
         io.execute {
             if (into) tidy(app)
             var lastTold = 0L
@@ -396,7 +417,7 @@ object Vault {
                 if (job.cancelled) break
                 job.index = i
                 try {
-                    val after = if (into) copyIn(app, r, step) { job.cancelled } else putBack(app, r, step)
+                    val after = if (into) copyIn(app, r, step, join) { job.cancelled } else putBack(app, r, step)
                     job.done += r to after
                     // Its clips, edits and history follow it (on the main thread, like all saved-data changes).
                     main.post { Store.relocate(r, after, private = into) }

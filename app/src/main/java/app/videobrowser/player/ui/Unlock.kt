@@ -24,7 +24,7 @@ object Unlock {
     /** Asks for your face (or fingerprint) if it's on, else the PIN; then unlocks and runs [onOpen]. */
     fun open(activity: FragmentActivity, onOpen: () -> Unit) {
         if (!fingerprintOn(activity)) { PinDialogs.askPin(activity, onOpen); return }
-        fingerprint(activity, "🔒 Private area", onOk = { Privacy.unlock(); onOpen() }, onPin = { PinDialogs.askPin(activity, onOpen) })
+        fingerprint(activity, "🔒 Private area", onOk = { Privacy.unlock(); app.videobrowser.player.data.PinAttempts.succeeded(); onOpen() }, onPin = { PinDialogs.askPin(activity, onOpen) })
     }
 
     /**
