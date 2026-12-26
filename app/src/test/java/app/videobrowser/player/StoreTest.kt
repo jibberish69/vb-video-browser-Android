@@ -628,4 +628,103 @@ class StoreTest {
         Store.clearHistory()
         assertEquals(e, Store.edit(e.id))
     }
+
+    /* ---------- 💾 clip info in a file, and the old app's backup after its videos were moved here ---------- */
+
+    private fun video(name: String, size: Long, uri: String = "content://media/external/video/media/$size", ms: Long = 60_000) =
+        VideoRef(uri = uri, name = name, size = size, durationMs = ms)
+
+    private fun freshApp() { Store.resetForTest(); Store.init(ApplicationProvider.getApplicationContext()) }
+
+    @Test fun clipInfoHasTheClipsButNotTheWatchingAndComesBackOnce() {
+        val a = video("a.mp4", 11); val b = video("b.mp4", 22); val none = video("none.mp4", 33)
+        val clip = Store.addClip(a, 1_000, 4_000, 2, 5, null).let { it.copy(name = "Goal", tags = listOf("goals")).also { c -> Store.updateClip(a.key, c) } }
+        Store.addMark(a, 7_000)
+        Store.setTags(b, listOf("Family"))
+        Store.savePosition(a, 30_000, 60_000)
+        Store.touch(none)
+        val info = Store.clipInfo(listOf(a, b, none), private = false)!!
+        assertEquals(2, info.videos)
+        assertEquals(1, info.clips)
+        assertFalse(info.text, info.text.contains("none.mp4"))
+        assertNull("nothing saved: no file", Store.clipInfo(listOf(none), private = false))
+        assertNull("not the other side's", Store.clipInfo(listOf(a), private = true))
+        freshApp()
+        assertEquals(2, Store.bringBackClipInfo(info.text, listOf(a, b))!!.videos)
+        assertEquals(listOf(clip.copy(id = clip.id)), Store.clips(a.key))
+        assertEquals(listOf(7_000L), Store.marks(a.key).toList())
+        assertEquals("not where it was watched to", 0L, Store.get(a.key)!!.pos)
+        Store.bringBackClipInfo(info.text, listOf(a, b))
+        assertEquals("twice is the same as once", 1, Store.clips(a.key).size)
+    }
+
+    @Test fun clipInfoLeavesEachVideoOnItsSideOfThePrivateArea() {
+        val hid = video("hid.mp4", 11); val seen = video("seen.mp4", 22); val away = video("away.mp4", 33)
+        listOf(hid, seen, away).forEach { Store.addClip(it, 0, 2_000, 1, 0, null) }
+        Store.setPrivate(listOf(hid, seen, away), true)
+        val text = Store.clipInfo(listOf(hid, seen, away), private = true)!!.text
+        freshApp()
+        // Here now: one private, one not; the third isn't here.
+        Store.setPrivate(listOf(hid), true)
+        Store.touch(seen)
+        Store.bringBackClipInfo(text, listOf(hid, seen))
+        assertTrue(Store.isPrivate(hid.key))
+        assertFalse("public here, so it stays public", Store.isPrivate(seen.key))
+        assertTrue("saved from the private area and not here: private when it comes", Store.isPrivate(away.key))
+        assertTrue(listOf(hid, seen, away).all { Store.clips(it.key).size == 1 })
+    }
+
+    @Test fun videosMovedToThisAppFirstGetTheirClipsFromTheOldAppsBackup() {
+        // The old app: its vault, with clips; one of them renamed on its way through the gallery.
+        val a = video("a.mp4", 1_111, "file:///data/old/files/private/moved/1/a.mp4")
+        val b = video("b.mp4", 2_222, "file:///data/old/files/private/moved/2/b.mp4")
+        for (v in listOf(a, b)) { Store.setPrivate(listOf(v), true); Store.addClip(v, 1_000, 4_000, 1, 0, null); Store.addMark(v, 9_000) }
+        val backup = Store.backup(withPrivate = true).text
+        // The new app, the videos already in its vault.
+        freshApp()
+        val a2 = a.copy(uri = "file:///data/new/files/private/moved/8/a.mp4")
+        val b2 = b.copy(uri = "file:///data/new/files/private/moved/9/b (1).mp4", name = "b (1).mp4")
+        Store.setPrivate(listOf(a2, b2), true)
+        Store.restore(backup)
+        for (v in listOf(a2, b2)) {
+            assertEquals(v.name, listOf(1_000L to 4_000L), Store.clips(v.key).map { it.start to it.end })
+            assertEquals(v.name, listOf(9_000L), Store.marks(v.key).toList())
+            assertTrue(v.name, Store.isPrivate(v.key))
+            assertEquals("plays from this app's vault", v.uri, Store.get(v.key)!!.ref.uri)
+        }
+        assertNull("the old name is gone", Store.get(b.key))
+    }
+
+    @Test fun aClipOffTheWallAndAnEmptyFolderAreSaved() {
+        app.videobrowser.player.data.Privacy.resetForTest()
+        app.videobrowser.player.data.Privacy.unlock()
+        val c = Store.addClip(ref, 0, 2_000, 1, 0, null); val d = Store.addClip(ref, 5_000, 8_000, 1, 0, null)
+        Store.setOffWall(listOf(app.videobrowser.player.data.ClipRef(ref, c)), true)
+        assertEquals(listOf(d.id), Store.wallClips(ref.key).map { it.id })
+        assertEquals("both still loop", 2, Store.loopableClips(ref.key).size)
+        assertEquals("Trips", Store.addVaultFolder(" Trips "))
+        assertEquals("one folder by that name", "Trips", Store.addVaultFolder("trips"))
+        assertNull(Store.addVaultFolder("  "))
+        Store.flush()
+        Store.awaitWritesForTest()
+        freshApp()
+        assertEquals(listOf(true, false), Store.clips(ref.key).sortedBy { it.start }.map { it.offWall })
+        assertEquals(listOf("Trips"), Store.vaultFolders())
+        // Renamed to one there is: they become one.
+        Store.setPrivate(listOf(other), true)
+        Store.fileInVaultFolder(listOf(other), "Beach")
+        assertEquals("Trips", Store.renameVaultFolder("Beach", "TRIPS"))
+        assertEquals(listOf("Trips"), Store.vaultFolders())
+        assertEquals("Trips", Store.get(other.key)!!.vaultFolder)
+        // 🎭 The decoy session has its own, gone at the next lock, and doesn't touch the real ones.
+        app.videobrowser.player.data.Privacy.unlock(decoy = true)
+        assertTrue(Store.vaultFolders().isEmpty())
+        Store.addVaultFolder("Mine")
+        assertEquals(listOf("Mine"), Store.vaultFolders())
+        Store.deleteVaultFolder("Trips"); Store.renameVaultFolder("Trips", "Gone")
+        app.videobrowser.player.data.Privacy.lock()
+        app.videobrowser.player.data.Privacy.unlock()
+        assertEquals(listOf("Trips"), Store.vaultFolders())
+        app.videobrowser.player.data.Privacy.resetForTest()
+    }
 }

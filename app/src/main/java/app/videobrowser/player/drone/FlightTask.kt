@@ -253,7 +253,7 @@ object FlightTask : NightTask {
             .map { Suggestion(v.key, it.range.first, it.range.last, it.why.score, it.why.label, now) })
         FlightStore.mark(c, v, Flight.SUGGESTED)
         // Hidden meanwhile: what was just written goes (its privacy shift may have run before it was).
-        if (isPrivate(v)) SuggestStep.forget(c, setOf(v.key))
+        if (isPrivate(v)) Inbox.forget(c, setOf(v.key))
     }
 
     /** Public and private videos are never taken for one flight: a place on one side would tell of the other. */

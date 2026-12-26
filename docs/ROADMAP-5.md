@@ -1271,6 +1271,13 @@ video becomes private, its suggestions are dropped at once (a Store listener), a
 `Store.isPrivateNow` is checked again on every read. The ✨ Suggested tab and shelf are hidden in
 the library's private mode under REAL and DECOY alike.
 
+As built since 4.25.0, at the owner's request: private videos can be looked at too, by a task of
+its own (`VaultSuggestTask`), off until turned on in the private area (⋮ → ✨ Suggested clips) and
+only while there is a PIN. It keeps its results apart (`suggest/vault.json`, `scenes-vault/`), shows
+them only in the private area under REAL, teaches `Taste` nothing, and drops them when a video
+leaves the private area. Under DECOY the screen is that of an empty area and its switch is the
+session's own (`DecoyMemory`). The public task still never looks at a private video.
+
 ### 5.6 Failures
 
 No detector model: suggestions use scene cuts and liveliness only, and say "A lively part". A

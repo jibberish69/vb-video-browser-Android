@@ -798,7 +798,10 @@ class ClipPanel(context: Context, private val activity: PlayerActivity) : Linear
             removalsLoad(t.ref?.key)
             scenes = emptyList(); sceneChips.removeAllViews(); sceneStrip.visibility = GONE; saveScenes.visibility = GONE
             sceneLabel.text = ""; sceneButton.text = "🎬 Find scenes"; trim.setScenes(emptyList())
-            t.ref?.let { r -> SceneFinder.known(r.uri, t.duration())?.let { showScenes(it, t.duration()) } }
+            t.ref?.let { r ->
+                SceneFinder.fromTheNight(context, r, t.duration())
+                SceneFinder.known(r.uri, t.duration())?.let { showScenes(it, t.duration()) }
+            }
         }
         trim.setVideo(t.ref?.uri, t.duration())
         paint()

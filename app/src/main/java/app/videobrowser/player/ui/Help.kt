@@ -82,10 +82,10 @@ object Help {
 • ⋯ → <b>🔈 Sound track</b> picks another language when a video has several.<br>
 • ⋯ → <b>🔊 Volume boost</b>: up to 200 % for quiet videos.<br>
 • Subtitles, the sound track and the picture's shape are remembered for each video.<br>
-• Only one video plays sound: tap the speaker on the one you want to hear.
+• Videos start muted (⚙ Settings → Playback → Start videos muted). Only one video plays sound: tap the speaker on the one you want to hear.
 """),
         Topic("several", "▦", "Up to 12 videos at once", """
-• In the library, <b>long-press</b> a video, tap up to three more, then <b>▦ Play</b>.<br>
+• In the library, <b>long-press</b> a video, tap more (or <b>☑ All</b>), then <b>▦ Play</b>. Up to 12 play side by side; with more picked, play the first 12 or all of them one after another. They stay picked until they have played.<br>
 • Or, while a video plays, tap <b>＋</b> to add another, up to 12. With 12 playing, a new one replaces the last.<br>
 • Each video zooms, jumps, pauses and changes speed on its own.<br>
 • With two videos, drag the bar between them to give one more room. Double-tap the bar to even them up.<br>
@@ -126,6 +126,7 @@ object Help {
 • <b>🏷 One category</b>: tap a category (bj, doggy, …) for a wall of only those clips.<br>
 • <b>📱📱 Upright pairs</b> turns on or off two upright videos sharing one place side by side.<br>
 • Each <b>📃 playlist</b> has <b>▦ Wall</b> (a wall of only its videos' clips), <b>⊞ Grid</b> (its videos side by side, up to 12), <b>▶</b> (one after another) and <b>🔀</b> (shuffled).<br>
+• <b>✕ Take off the wall</b>: a tile's ⋯ → <b>Take this clip off the wall</b>, or <b>this whole video</b>; or ✕ in ⋯ → ▤ Pick a clip from the wall. The clips stay saved and still loop with their videos. <b>↩ Taken off the wall</b> here (or in a tile's ⋯) puts them back. On a playlist's wall, ➖ takes the video out of the playlist. ✕ on a tile only closes that tile.<br>
 • A playlist's wall remembers how many tiles it had: the next time it starts with that many (the number shows on its ▦ Wall button).<br>
 • <b>Clip by clip</b>: on a tile, <b>⏭</b> or a swipe to the left shows another clip; <b>⏮</b> or a swipe to the right goes back to the one before, as far as the tile has been (⚙ Settings can turn the swipes off). On a very small tile, ⏮ is in ⋯.<br>
 • <b>▤ Pick a clip from the wall…</b> (a tile's ⋯): the list of the wall's clips, with a search over names and #tags. The one you tap plays in that tile. (When clips play in order, they go on from it.)<br>
@@ -177,6 +178,10 @@ object Help {
 • <b>💾 Storage</b> (⋮): how much room the private area takes and how much is free on the phone, the videos biggest first (🗑 to delete one), and the same video kept twice, with <b>Delete the extra copies</b>.<br>
 • <b>Private mode</b>: once it's open, the tabs at the bottom (Videos, Clips, Wall, Timeline, Edits, Jobs) are the private area's own, so you can go between them without unlocking again. <b>Lock</b> on the bar closes it and goes back to the main library; leaving VB Player locks it too. You can also type the PIN in the library's search box, and ⚙ Settings can hide the button.<br>
 • To hide videos, long-press them in the library, then <b>🔒 Hide</b> → <b>Move into the vault</b>. Videos from the phone's gallery move into VB Player's own storage, so WhatsApp, Photos, the Files app and other apps can't see them (Android may ask you to allow removing them from the gallery). They leave the library, Recent, Favorites and Clips, and only show here, with their clips and history. <b>🔓 Unhide</b> here puts a video back in the gallery.<br>
+• <b>☑ Many at once</b>: long-press one, tap more or <b>☑ All</b>, then <b>🔒 Hide</b>. Any that can't be moved stay where they were and stay picked, and VB Player says why. With too little room, it offers to move as many as fit.<br>
+• <b>📂 Folders</b>: tap <b>＋ New folder</b> at the top of the private area. Pick videos, then <b>📂 Folder</b> puts them in one. Tap a folder to open it: <b>▶ Play</b>, <b>🔀 Shuffle</b>, and ⋯ to rename or delete it (its videos stay). <b>🗃 In no folder</b> shows what's left to sort. The sort button orders the videos, or shows them in sections by folder.<br>
+• <b>🌙 Scene changes found overnight</b>: ⋮ → <b>✨ Suggested clips</b> has a switch, off until you turn it on. While the phone charges and isn't in use (locked too), VB Player looks through private videos, suggests parts to keep as clips, and marks the scene changes in their clip tools. It stays in VB Player's own storage and shows only in the private area.<br>
+• <b>💾 Clip info in a file</b>: pick videos, then ⋯ → <b>Save clip info to a file</b>; ⋮ → <b>📥 Bring clip info back</b> adds it again. The file isn't locked: it has the videos' names, clip times, marks and tags.<br>
 • In the vault, videos live only in VB Player: uninstalling VB Player or clearing its storage deletes them. Unhide the ones you want to keep first.<br>
 • <b>⋮ → Find hidden videos</b> looks through the phone for videos other apps have hidden. It needs “All files access”; looking only reads your files. With it on, Android also no longer asks before VB Player deletes videos or takes them out of the gallery.<br>
 • No screenshots in the private area (⚙ Settings → Private area can allow them), and leaving the app locks it again.<br>

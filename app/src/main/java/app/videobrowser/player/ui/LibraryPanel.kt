@@ -113,6 +113,8 @@ class LibraryPanel(
         fun onRename(ref: VideoRef) {}
         /** 🖥 Private videos to send to the PC vault, encrypted. */
         fun onSendToPc(refs: List<VideoRef>) {}
+        /** 💾 The clips, marks and tags of [refs], to keep in a file. */
+        fun onSaveClipInfo(refs: List<VideoRef>) {}
         /** ✏ One name for all of [refs], numbered. */
         fun onRenameAll(refs: List<VideoRef>) {}
         /** 📃 A playlist's ▶ Play or 🔀 Shuffle: its videos, whole, one after another in one tile. */
@@ -153,7 +155,7 @@ class LibraryPanel(
     /** ✨ Clips suggested overnight: never in the private area, whichever PIN opened it. */
     private val suggested: SuggestedShelf? = if (pickMode || privateMode) null else SuggestedShelf(context)
     /** 🏠 Continue watching, recent clips, timelines, favorites: above the videos, scrolling away with them. */
-    private val shelves: Shelves? = if (pickMode) null else Shelves(context, privateMode) { listener.onPlay(it) }
+    private val shelves: Shelves? = if (pickMode) null else Shelves(context, privateMode, onFolder = { filter = "vaultfolder:$it"; refresh() }) { listener.onPlay(it) }
     private var shelfBar: com.google.android.material.appbar.AppBarLayout? = null
     /** 🔒 Private area: hidden videos still in the phone's gallery, where other apps see them. */
     private val galleryNote: LinearLayout
@@ -261,7 +263,7 @@ class LibraryPanel(
             addView(listLabel, lp(0, WRAP, 1f))
             addView(context.pill("▶ Play", primary = true) { playList(shuffle = false) }.named("lib:listplay"), lp(WRAP, WRAP).apply { marginEnd = dp(6) })
             addView(context.pill("🔀 Shuffle") { playList(shuffle = true) }.named("lib:listshuffle"), lp(WRAP, WRAP).apply { marginEnd = dp(2) })
-            addView(context.iconButton(R.drawable.ic_more, "More for this playlist: rename, delete") { listMenu(it) }.named("lib:listmore"))
+            addView(context.iconButton(R.drawable.ic_more, "More for this list: rename, delete") { listMenu(it) }.named("lib:listmore"))
             visibility = GONE
             named("lib:listbar")
         }
@@ -336,27 +338,39 @@ class LibraryPanel(
         body.addView(spinner, flp(WRAP, WRAP, Gravity.CENTER))
         addView(body, lp(MATCH, 0, 1f))
 
-        // Selection bar: long-press tiles to pick up to twelve, then play them together, or hide them.
+        // Selection bar: long-press tiles to pick as many as you like (☑ All: everything shown), then
+        // hide, file or play them. Two rows, so what can be done with them is in view.
         selectLabel = context.text("", 15f, R.color.text, bold = true)
         selectHint = context.text("", 12f, R.color.muted)
         selectBar = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(6), dp(8))
+            orientation = VERTICAL
+            setPadding(dp(14), dp(6), dp(6), dp(8))
             setBackgroundColor(context.color(R.color.surface))
             addView(LinearLayout(context).apply {
-                orientation = VERTICAL
-                addView(selectLabel)
-                addView(selectHint)
-            }, lp(0, WRAP, 1f))
-            // 🔒 Hide (🔓 Unhide in the private area), right there, not only under ⋯.
-            if (!pickMode) addView(context.pill(if (privateMode) "🔓 Unhide" else "🔒 Hide") { privateSelected(!privateMode) }.named("lib:hide"),
-                lp(WRAP, WRAP).apply { marginEnd = dp(6) })
-            if (!pickMode) addView(context.pill("▦ Play", primary = true) { playSelected() }.named("lib:playpicked"))
-            if (!pickMode) addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, hide, info, delete") { selectionMenu(it) }.named("lib:pickmore"))
-            // Adding videos to the player: all the picked ones at once.
-            if (pickMode) addView(addPicked, lp(WRAP, WRAP))
-            addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { selected.clear(); selectedRefs.clear(); paintSelection() })
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    addView(selectLabel)
+                    addView(selectHint)
+                }, lp(0, WRAP, 1f))
+                if (!pickMode) addView(context.pill("☑ All") { pickAll() }.named("lib:pickall"))
+                // Adding videos to the player: all the picked ones at once.
+                if (pickMode) addView(addPicked, lp(WRAP, WRAP))
+                addView(context.iconButton(R.drawable.ic_close, "Clear the selection") { clearSelection() }.named("lib:pickclear"))
+            }, lp(MATCH, WRAP))
+            if (!pickMode) addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                // 🔒 Hide (🔓 Unhide in the private area), right there, not only under ⋯.
+                addView(context.pill(if (privateMode) "🔓 Unhide" else "🔒 Hide") { privateSelected(!privateMode) }.named("lib:hide"),
+                    lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                if (privateMode) addView(context.pill("📂 Folder") { chooseVaultFolder(pickedRefs()) }.named("lib:tofolder"),
+                    lp(WRAP, WRAP).apply { marginEnd = dp(6) })
+                addView(context.pill("▦ Play", primary = true) { playSelected() }.named("lib:playpicked"))
+                addView(View(context), lp(0, 1, 1f))
+                addView(context.iconButton(R.drawable.ic_more, "More for the picked videos: favorites, clip info, rename, delete") { selectionMenu(it) }.named("lib:pickmore"))
+            }, lp(MATCH, WRAP))
             visibility = GONE
         }
         // 🖐 One-hand mode: search, the tools and the chips sit under the videos, in thumb's reach.
@@ -376,6 +390,7 @@ class LibraryPanel(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) backFromPlaying()
         if (visibility == VISIBLE && dirty && loaded) {
             dirty = false
             refresh(keepScroll = true)
@@ -613,7 +628,7 @@ class LibraryPanel(
                         if (app.videobrowser.player.player.KeptMath.whole(range.first, range.last, r.durationMs)) null else Triple(r, range.first, range.last)
                     }
                     if (trims.isEmpty()) android.widget.Toast.makeText(context, "Nothing to trim (too short, or their length isn't known)", android.widget.Toast.LENGTH_LONG).show()
-                    else listener.onTrimFiles(trims)
+                    else { clearSelection(); listener.onTrimFiles(trims) }
                     return@setPositiveButton
                 }
                 for (r in refs) {
@@ -623,6 +638,7 @@ class LibraryPanel(
                     Store.updateClip(r.key, c.copy(name = app.videobrowser.player.player.ClipNames.MAIN))
                     done++
                 }
+                if (done == refs.size) clearSelection()
                 android.widget.Toast.makeText(context, "✓ Main part set for $done of ${refs.size}" + if (done < refs.size) " (the others are too short, or their length isn't known)" else "", android.widget.Toast.LENGTH_LONG).show()
                 refresh(keepScroll = true)
             }
@@ -654,13 +670,33 @@ class LibraryPanel(
         val s = shelves ?: return
         val bar = shelfBar ?: return
         if (filter != "all" || query.isNotEmpty() || selected.isNotEmpty()) {
-            bar.visibility = GONE
+            showShelves(bar, false)
             return
         }
         if (byKey.size != shelvesFor) { shelvesFor = byKey.size; s.forget() }
-        s.refresh({ r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote || it.uri in readable } }, byKey.values)
+        s.refresh({ r -> byKey[r.ref.key] ?: r.ref.takeIf { it.isRemote || it.uri in readable } }, byKey.values, folderCards(byKey.values))
         suggested?.refresh(byKey.values)
-        bar.visibility = if (s.rows > 0 || (suggested?.count ?: 0) > 0) VISIBLE else GONE
+        showShelves(bar, s.rows > 0 || (suggested?.count ?: 0) > 0)
+    }
+
+    /**
+     * The shelves over the videos, or the videos right from the top. A shelf that's only gone still counts
+     * with its old height where the grid is told to stay under it, so the grid isn't told that meanwhile.
+     */
+    private fun showShelves(bar: View, on: Boolean) {
+        bar.visibility = if (on) VISIBLE else GONE
+        val lp = grid.layoutParams as? androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams ?: return
+        if ((lp.behavior != null) == on) return
+        lp.behavior = if (on) com.google.android.material.appbar.AppBarLayout.ScrollingViewBehavior() else null
+        grid.requestLayout()
+    }
+
+    /** 📂 The private area's folders with what's in them, for the shelf: the name, how many, and the newest's picture. */
+    private fun folderCards(videos: Collection<VideoRef>): List<Shelves.Folder> {
+        val names = if (privateMode) Store.vaultFolders() else return emptyList()
+        if (names.isEmpty()) return emptyList()
+        val inside = videos.groupBy { Store.get(it.key)?.vaultFolder.orEmpty() }
+        return names.map { n -> inside[n].orEmpty().let { l -> Shelves.Folder(n, l.size, l.maxByOrNull { it.modified }) } }
     }
 
     /** How many videos the shelves were last filled from (a change refills them). */
@@ -677,9 +713,11 @@ class LibraryPanel(
         refresh(keepScroll = true)
     }
 
-    /** After 🔒 Hide or 🔓 Unhide (or a move into the vault): the picked videos are dealt with. */
+    /**
+     * After 🔒 Hide or 🔓 Unhide (or a move into the vault): the videos that moved are no longer
+     * picked (they don't belong here now); ones that couldn't be moved stay picked, to try again.
+     */
     fun privacyChanged() {
-        selected.clear(); selectedRefs.clear()
         buildChips()
         refresh(keepScroll = true)
         paintSelection()
@@ -736,10 +774,17 @@ class LibraryPanel(
             visible().filterNot { it.isStored }.groupingBy { places.sourceOf(it) }.eachCount()
         } else emptyMap()
         val stored = visible().count { it.isStored }
-        val vaultFolders = if (privateMode) Store.vaultFolders().map { "vaultfolder:$it" to "📂 $it" } else emptyList()
+        // 📂 The owner's own folders come first in the private area, then what's in none, and a way to make one.
+        val vaultFolders = if (!privateMode) emptyList() else {
+            val inside = visible().groupingBy { Store.get(it.key)?.vaultFolder.orEmpty() }.eachCount()
+            val names = Store.vaultFolders()
+            names.map { "vaultfolder:$it" to "📂 $it (${inside[it] ?: 0})" } +
+                (if (names.isNotEmpty() && (inside[""] ?: 0) > 0) listOf("nofolder" to "🗃 In no folder (${inside[""]})") else emptyList()) +
+                (if (!pickMode) listOf("newfolder" to "＋ New folder") else emptyList())
+        }
         val wanted = (if (f.any) listOf("filters" to "🔎 ${LibraryMath.summary(f)}   ✕") else emptyList()) + listOf(
             "all" to (if (privateMode) "All private (${visible().size})" else "All videos (${visible().size})"),
-        ) + app.videobrowser.player.data.VaultStorage.Source.entries.mapNotNull { s ->
+        ) + vaultFolders + app.videobrowser.player.data.VaultStorage.Source.entries.mapNotNull { s ->
             sources[s]?.let { n -> "source:${s.name}" to "${s.glyph} ${s.label} ($n)" }
         } + (if (stored > 0) listOf("stored" to "$ONLY_ON_PC ($stored)") else emptyList()) + listOf(
             "fav" to "♥ Favorites",
@@ -748,7 +793,7 @@ class LibraryPanel(
             "most" to "🔥 Most viewed",
         ) + smartChips() + Store.videoTags(privateMode).map { (t, n) -> "tag:$t" to "🏷 $t ($n)" } + Store.playlists(privateMode).map { "list:${it.id}" to "📃 ${it.name} (${it.videos.size})" } +
             (if (privateMode) listOf("clips" to "✂ Private clips") else emptyList()) +
-            vaultFolders + folders.map { (f, n) -> "folder:$f" to "📁 $f ($n)" }
+            folders.map { (f, n) -> "folder:$f" to "📁 $f ($n)" }
         if (wanted == chipsBuilt && chips.childCount == wanted.size) {
             // The same chips: only which one is on can have changed.
             if (chips.findViewWithTag<View>(filter) == null) filter = "all"
@@ -762,13 +807,16 @@ class LibraryPanel(
                 text = label
                 tag = id
                 named("chip:$id")
-                isCheckable = id != "clips" && id != "private" && id != "filters"
+                isCheckable = id != "clips" && id != "private" && id != "filters" && id != "newfolder"
                 isChecked = id == filter
                 // 🙈 Hold a folder's chip to leave it out of the library.
                 if (id.startsWith("folder:") && !privateMode) setOnLongClickListener { askHideFolder(id.removePrefix("folder:")); true }
+                // 📂 Hold one of your own folders to rename or delete it.
+                if (id.startsWith("vaultfolder:")) setOnLongClickListener { folderMenu(it, id.removePrefix("vaultfolder:")); true }
                 setOnClickListener {
                     if (id == "clips") { listener.onClips(); return@setOnClickListener }
                     if (id == "private") { listener.onPrivateButton(); return@setOnClickListener }
+                    if (id == "newfolder") { newFolder(); return@setOnClickListener }
                     if (id == "filters") { Prefs.libraryFilters = LibraryMath.Filters(); refresh(); return@setOnClickListener }
                     filter = id
                     refresh()
@@ -801,6 +849,7 @@ class LibraryPanel(
                 .mapNotNull { saved(it) }
             filter == "stored" -> all.filter { it.isStored }
             filter.startsWith("folder:") -> all.filter { it.folder == filter.removePrefix("folder:") }
+            filter == "nofolder" && privateMode -> all.filter { Store.get(it.key)?.vaultFolder.isNullOrBlank() }
             filter.startsWith("vaultfolder:") && privateMode -> fromRecords { it.vaultFolder == filter.removePrefix("vaultfolder:") }
             filter.startsWith("smart:") -> { val now = System.currentTimeMillis(); all.filter { app.videobrowser.player.player.SmartLists.keep(filter.removePrefix("smart:"), it, known(it), now) } }
             filter.startsWith("tag:") -> { val want = filter.removePrefix("tag:").lowercase(); all.filter { v -> Store.tags(v.key).any { it.lowercase() == want } } }
@@ -831,7 +880,9 @@ class LibraryPanel(
         shown = list
         // 🗂 In sections (not the watch lists, which are in the order watched, nor playlists, in theirs).
         val group = if (ownOrder) "none" else Prefs.libraryGroup
-        rows = LibraryMath.rows(list, group, System.currentTimeMillis(), oldestFirst = Prefs.sort == "oldest")
+        rows = LibraryMath.rows(list, group, System.currentTimeMillis(), oldestFirst = Prefs.sort == "oldest",
+            // 📂 In the private area, by the owner's own folders.
+            folderOf = if (privateMode) { v -> Store.get(v.key)?.vaultFolder.orEmpty() } else LibraryMath::folderSection)
         paintShelves(byKey, readable)
         paintListBar()
         if (!pickMode && !privateMode) howTo.visibility = if (Prefs.tutorialMode) VISIBLE else GONE
@@ -927,6 +978,8 @@ class LibraryPanel(
     internal fun shownForTest() = shown
     /** The videos on show now (after the chip, filters and search). */
     fun shownVideos(): List<VideoRef> = shown
+    /** Every video this library has, whatever the chip and search show. */
+    fun allVideos(): List<VideoRef> = visible()
     internal fun searchForTest(q: String) { search.setText(q) }
 
     private fun paintMessage() {
@@ -939,6 +992,7 @@ class LibraryPanel(
                     filter == "fav" -> "No private favorites yet."
                     filter == "recent" || filter == "most" -> "Nothing watched here yet."
                     filter.startsWith("list:") -> EMPTY_LIST
+                    currentFolder() != null -> "This folder is empty.\n\nGo to All private, hold a video, tap the others you want (or ☑ All), then tap 📂 Folder."
                     else -> "No private videos yet.\n\nFind the videos other apps have hidden on this phone, or add a folder with ⋮. " +
                         "You can also hide videos from the main library: long-press them there and tap the lock."
                 }
@@ -974,12 +1028,18 @@ class LibraryPanel(
     }
 
     private fun paintSelection() {
+        // (Picked again since: what a play started before this did no longer decides.)
+        if (selected.isEmpty()) playing = null
         if (selected.isEmpty()) {
             selectBar.visibility = GONE
         } else {
             selectBar.visibility = VISIBLE
             selectLabel.text = "${selected.size} picked"
-            selectHint.text = if (selected.size >= pickLimit) (if (pickMode) "No room for more" else "The most at once") else "Tap up to ${pickLimit - selected.size} more"
+            selectHint.text = when {
+                !pickMode -> if (selected.size > MAX_PICKS) "$MAX_PICKS can play side by side" else "Tap more, or ☑ All"
+                selected.size >= pickLimit -> "No room for more"
+                else -> "Tap up to ${pickLimit - selected.size} more"
+            }
             if (pickMode) addPicked.text = "＋ Add ${selected.size}"
         }
         adapter.notifyItemRangeChanged(0, rows.size, PAYLOAD_SELECTION)
@@ -1018,6 +1078,7 @@ class LibraryPanel(
             if (!pickMode && refs.count { it.onPhone } > 1) menu.add(0, MENU_RENAME_ALL, 3, "✏ Rename all (Name 1, Name 2…)…")
             if (!pickMode && privateMode && Privacy.unlocked && !Privacy.decoy) menu.add(0, MENU_VAULT_FOLDER, 1, "📂 Move to private folder…")
             if (!pickMode) menu.add(0, MENU_TAGS, 1, "🏷 Tags…")
+            if (!pickMode) menu.add(0, MENU_CLIP_INFO, 1, "💾 Save clip info to a file…")
             if (!pickMode && privateMode && !Privacy.decoy && refs.any { it.onPhone }) menu.add(0, MENU_SEND_PC, 3, "🖥 Send to the PC vault…")
             if (!pickMode) menu.add(0, MENU_LOOP, 0, if (refs.size == 1) "🔁 Loop its clips" else "🔁 Loop their clips, one after another")
             if (!pickMode && refs.any { it.onPhone }) menu.add(0, MENU_TV, 0, "📺 Play on TV…")
@@ -1055,11 +1116,13 @@ class LibraryPanel(
             Store.fileInVaultFolder(refs, name)
             clearSelection()
             refresh(keepScroll = true)
+            val n = if (refs.size == 1) "1 video" else "${refs.size} videos"
+            android.widget.Toast.makeText(context, if (name.isEmpty()) "$n out of the folder" else "$n moved to 📂 $name", android.widget.Toast.LENGTH_SHORT).show()
         }
-        val labels = listOf("Create a folder…", "Remove from folder") + folders
-        val dialog = androidx.appcompat.app.AlertDialog.Builder(context).setTitle("Private folder").setItems(labels.toTypedArray()) { _, index ->
+        val labels = listOf("＋ New folder…", "🗃 No folder") + folders.map { "📂 $it" }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(context).setTitle("Move ${if (refs.size == 1) "1 video" else "${refs.size} videos"} to").setItems(labels.toTypedArray()) { _, index ->
             when (index) {
-                0 -> Rename.ask(context, "New private folder", "", "Folder name") { place(it) }
+                0 -> newFolder { place(it) }
                 1 -> place("")
                 else -> place(folders[index - 2])
             }
@@ -1073,10 +1136,12 @@ class LibraryPanel(
         when (id) {
             MENU_FAV -> favSelected()
             MENU_PRIVATE -> privateSelected(!privateMode)
-            MENU_OUT_OF_GALLERY -> { val there = inGallery(refs); selected.clear(); selectedRefs.clear(); paintSelection(); listener.onMoveIntoVault(there) }
+            // (Still picked while they move: the ones that couldn't leave stay so.)
+            MENU_OUT_OF_GALLERY -> listener.onMoveIntoVault(inGallery(refs))
             MENU_INFO -> refs.firstOrNull()?.let { listener.onInfo(it) }
             MENU_RENAME -> refs.singleOrNull()?.let { listener.onRename(it) }
-            MENU_RENAME_ALL -> { val local = refs.filter { it.onPhone }; selected.clear(); selectedRefs.clear(); paintSelection(); listener.onRenameAll(local) }
+            MENU_RENAME_ALL -> listener.onRenameAll(refs.filter { it.onPhone })
+            MENU_CLIP_INFO -> listener.onSaveClipInfo(refs)
             MENU_TAGS -> askTags(refs)
             MENU_CATALOG -> (context as? android.app.Activity)?.let { a ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
@@ -1086,7 +1151,7 @@ class LibraryPanel(
             MENU_TV -> (context as? android.app.Activity)?.let { a ->
                 TvRemoteActivity.playOnTv(a, refs.filterNot { it.isStored }.map { app.videobrowser.player.remote.RemoteItem.of(it) }, privateMode)
             }
-            MENU_SEND_PC -> { selected.clear(); selectedRefs.clear(); paintSelection(); listener.onSendToPc(refs) }
+            MENU_SEND_PC -> listener.onSendToPc(refs)
             MENU_DELETE -> refs.filterNot { it.isStored }.takeIf { it.isNotEmpty() }?.let { listener.onDelete(it) }
             MENU_PICK_CLIP -> refs.singleOrNull()?.let { r ->
                 selected.clear(); selectedRefs.clear(); paintSelection()
@@ -1101,8 +1166,9 @@ class LibraryPanel(
                 }
             }
             MENU_LOOP -> if (refs.isNotEmpty()) {
-                selected.clear(); selectedRefs.clear(); paintSelection()
-                listener.onLoopClips(refs)
+                if (refs.size > MAX_IN_A_ROW) toast("The first $MAX_IN_A_ROW: that's the most that can play in a row")
+                askedToPlay()
+                listener.onLoopClips(refs.take(MAX_IN_A_ROW))
             }
             MENU_ADD_LIST -> if (refs.isNotEmpty()) addToList(refs)
             MENU_MAIN_BATCH -> {
@@ -1110,7 +1176,7 @@ class LibraryPanel(
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 app.videobrowser.player.player.MainBatch.start(local, privateMode)?.let { listener.onPlayWhole(it) }
             }
-            MENU_SERIES -> { val local = refs.filter { it.onPhone }; selected.clear(); selectedRefs.clear(); paintSelection(); askSeriesTrim(local) }
+            MENU_SERIES -> askSeriesTrim(refs.filter { it.onPhone })
             MENU_PLAY_NEXT, MENU_QUEUE -> if (refs.isNotEmpty()) {
                 selected.clear(); selectedRefs.clear(); paintSelection()
                 app.videobrowser.player.player.PlayQueue.add(refs, privateMode, next = id == MENU_PLAY_NEXT)
@@ -1153,24 +1219,77 @@ class LibraryPanel(
     private fun currentList(): app.videobrowser.player.data.Playlist? =
         filter.takeIf { it.startsWith("list:") }?.let { Store.playlist(it.removePrefix("list:")) }?.takeIf { Store.isPrivatePlaylist(it) == privateMode }
 
+    /** 📂 The private folder open now, or null. */
+    private fun currentFolder(): String? = filter.takeIf { privateMode && it.startsWith("vaultfolder:") }?.removePrefix("vaultfolder:")
+
     private fun paintListBar() {
-        val p = if (pickMode) null else currentList()
-        listBar.visibility = if (p != null) VISIBLE else GONE
-        if (p != null) listLabel.text = "📃 ${p.name} · ${if (shown.size == 1) "1 video" else "${shown.size} videos"}"
+        val name = if (pickMode) null else currentList()?.let { "📃 ${it.name}" } ?: currentFolder()?.let { "📂 $it" }
+        listBar.visibility = if (name != null) VISIBLE else GONE
+        if (name != null) listLabel.text = "$name · ${if (shown.size == 1) "1 video" else "${shown.size} videos"}"
+    }
+
+    /** 📂 ＋ A new folder in the private area; with [then], what to do with it (else it opens). */
+    fun newFolder(then: ((String) -> Unit)? = null) {
+        if (!privateMode || !Privacy.unlocked) return
+        Rename.ask(context, "📂 New private folder", "", "Folder name") { typed ->
+            val name = Store.addVaultFolder(typed) ?: return@ask
+            if (then != null) then(name) else { filter = "vaultfolder:$name"; refresh() }
+        }
+    }
+
+    /** ⋯ on an open folder's bar, or a held folder chip. */
+    private fun folderMenu(anchor: View, name: String) {
+        PopupMenu(context, anchor).apply {
+            menu.add(0, MENU_FOLDER_RENAME, 0, "✏ Rename the folder…")
+            menu.add(0, MENU_FOLDER_DELETE, 1, "🗑 Delete the folder… (its videos stay)")
+            setOnMenuItemClickListener { onFolderAction(it.itemId, name); true }
+            show()
+        }
+    }
+
+    fun onFolderAction(id: Int, name: String) {
+        if (!privateMode || !Privacy.unlocked) return
+        // (Asked before it changes: the saved data's own news makes the screen look for a folder that's gone.)
+        when (id) {
+            MENU_FOLDER_RENAME -> Rename.ask(context, "✏ Rename the folder", name, "Folder name") { typed ->
+                val open = currentFolder() == name
+                val now = Store.renameVaultFolder(name, typed) ?: return@ask
+                if (open) filter = "vaultfolder:$now"
+                refresh(keepScroll = true)
+            }
+            MENU_FOLDER_DELETE -> {
+                val n = visible().count { Store.get(it.key)?.vaultFolder == name }
+                fun delete() {
+                    val open = currentFolder() == name
+                    Store.deleteVaultFolder(name)
+                    if (open) filter = "all"
+                    refresh()
+                }
+                if (n == 0) { delete(); return }
+                val d = androidx.appcompat.app.AlertDialog.Builder(context)
+                    .setMessage("Delete the folder “$name”? ${if (n == 1) "Its video stays" else "Its $n videos stay"} in the private area, in no folder.")
+                    .setPositiveButton("Delete the folder") { _, _ -> delete() }
+                    .setNegativeButton("Keep", null)
+                    .create()
+                PrivacyDialogs.protect(d, context)
+                d.show()
+            }
+        }
     }
 
     /** ▶ or 🔀 on the playlist bar: what it shows (those VB Player can play), in its order or shuffled. */
     private fun playList(shuffle: Boolean) {
-        val p = currentList() ?: return
+        val name = currentList()?.name ?: currentFolder() ?: return
         if (shown.isEmpty()) {
-            android.widget.Toast.makeText(context, "Nothing in this playlist yet", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(context, if (currentFolder() != null) "Nothing in this folder yet" else "Nothing in this playlist yet", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
-        listener.onPlayList(if (shuffle) shown.shuffled() else shown, p.name)
+        listener.onPlayList(if (shuffle) shown.shuffled() else shown, name)
     }
 
     /** ⋯ on the playlist bar. Ids are public so tests can press them. */
     fun listMenu(anchor: View) {
+        currentFolder()?.let { folderMenu(anchor, it); return }
         PopupMenu(context, anchor).apply {
             menu.add(0, MENU_LIST_RENAME, 0, "✏ Rename the playlist…")
             menu.add(0, MENU_LIST_DELETE, 1, "🗑 Delete the playlist…")
@@ -1282,7 +1401,8 @@ class LibraryPanel(
             return
         }
         Store.setPrivate(movable, private)
-        selected.clear(); selectedRefs.clear()
+        // (Only these are dealt with: ones going back into the gallery stay picked until they're there.)
+        unpick(movable)
         if (!private) all = all.filterNot { r -> movable.any { it.uri == r.uri } }
         buildChips()
         refresh(keepScroll = true)
@@ -1299,19 +1419,65 @@ class LibraryPanel(
         return u.scheme == "file" || (u.scheme == "content" && u.pathSegments.firstOrNull() == "tree")
     }
 
+    /**
+     * ▦ The picked videos side by side; more than fit are asked about. They stay picked until they
+     * have really played ([backFromPlaying]), so a play that fails doesn't cost the selection.
+     */
     private fun playSelected() {
         val refs = pickedRefs()
-        selected.clear(); selectedRefs.clear()
-        paintSelection()
-        if (refs.isNotEmpty()) listener.onPlay(refs)
+        if (refs.isEmpty()) return
+        if (refs.size <= MAX_PICKS) { askedToPlay(); listener.onPlay(refs); return }
+        val row = minOf(refs.size, MAX_IN_A_ROW)
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(context)
+            .setTitle("▦ Play ${refs.size} videos")
+            .setItems(arrayOf(
+                "▦ The first $MAX_PICKS side by side",
+                if (row == refs.size) "▶ All ${refs.size}, one after another" else "▶ The first $row, one after another",
+            )) { _, which ->
+                askedToPlay()
+                if (which == 0) listener.onPlay(refs.take(MAX_PICKS)) else listener.onPlayList(refs.take(row), "${refs.size} picked videos")
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+        if (privateMode) PrivacyDialogs.protect(dialog, context)
+        dialog.show()
     }
+
+    /** What the player has said since these picks were sent to it; null: nothing was. */
+    private var playing: app.videobrowser.player.player.PlayOutcome.Mark? = null
+    private fun askedToPlay() { playing = app.videobrowser.player.player.PlayOutcome.mark() }
+
+    /** Back from the player: videos that played are dealt with. If any couldn't, they all stay picked. */
+    internal fun backFromPlaying() {
+        val asked = playing ?: return
+        playing = null
+        if (asked.played()) clearSelection()
+    }
+
+    /** ☑ Everything the list shows now (its filter and search), after what was picked already. */
+    private fun pickAll() {
+        for (r in shown) if (selected.add(r.uri)) selectedRefs[r.uri] = r
+        paintSelection()
+    }
+
+    /** These are dealt with (moved, unhidden): no longer picked. By name and size, as a move changes the address. */
+    fun unpick(refs: Collection<VideoRef>) {
+        val keys = refs.mapTo(HashSet()) { it.key }
+        val gone = selectedRefs.filterValues { it.key in keys }.keys.toList()
+        if (gone.isEmpty()) return
+        gone.forEach { selected.remove(it); selectedRefs.remove(it) }
+        paintSelection()
+    }
+
+    private fun toast(text: String) = android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
 
     private fun toggleSelect(ref: VideoRef) {
         if (selected.remove(ref.uri)) {
             selectedRefs.remove(ref.uri)
         } else {
-            if (selected.size >= pickLimit) {
-                android.widget.Toast.makeText(context, if (pickMode) "Room for $pickLimit more" else "Up to $MAX_PICKS videos at once", android.widget.Toast.LENGTH_SHORT).show()
+            // Only the player has a most: a selection can be any size.
+            if (pickMode && selected.size >= pickLimit) {
+                android.widget.Toast.makeText(context, "Room for $pickLimit more", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
             selected += ref.uri
@@ -1356,7 +1522,7 @@ class LibraryPanel(
         }
     }
 
-    /** Long-press picks videos to play together (up to twelve); tapping then adds more. */
+    /** Long-press picks a video; tapping then adds more. */
     @Suppress("UNUSED_PARAMETER")
     private fun onTileLongPress(ref: VideoRef, anchor: View) {
         anchor.buzz(strong = true)
@@ -1642,7 +1808,12 @@ class LibraryPanel(
         const val MENU_TURN = 15
         const val MENU_MAIN_BATCH = 18
         const val MENU_SERIES = 19
+        /** The most videos handed to the player to play one after another (Android limits what one screen can pass to another). */
+        const val MAX_IN_A_ROW = 500
         const val MENU_TAGS = 30
+        const val MENU_CLIP_INFO = 37
+        const val MENU_FOLDER_RENAME = 38
+        const val MENU_FOLDER_DELETE = 39
         const val MENU_VAULT_FOLDER = 33
         const val MENU_CATALOG = 34
         const val MENU_TV = 35
@@ -1800,21 +1971,21 @@ object LibraryMath {
      * or "none" for no headers). Inside a section they keep their order. Date sections go newest
      * first ([oldestFirst]: the other way); folder sections go by name.
      */
-    fun rows(list: List<VideoRef>, group: String, now: Long, oldestFirst: Boolean = false): List<Any> {
+    fun rows(list: List<VideoRef>, group: String, now: Long, oldestFirst: Boolean = false, folderOf: (VideoRef) -> String = ::folderSection): List<Any> {
         if (group != "date" && group != "folder" || list.isEmpty()) return list
         val sections = LinkedHashMap<String, MutableList<VideoRef>>()
         val newest = HashMap<String, Long>()
         for (v in list) {
-            val key = if (group == "date") dateSection(v.modified, now) else folderSection(v)
+            val key = if (group == "date") dateSection(v.modified, now) else folderOf(v)
             sections.getOrPut(key) { ArrayList() } += v
             newest[key] = maxOf(newest[key] ?: Long.MIN_VALUE, v.modified)
         }
-        val order = if (group == "folder") sections.keys.sortedBy { it.lowercase() }
+        val order = if (group == "folder") sections.keys.sortedWith(compareBy({ it.isEmpty() }, { it.lowercase() })) // (In no folder: last.)
         else sections.keys.sortedBy { if (oldestFirst) newest[it] ?: 0 else -(newest[it] ?: 0) }
         val out = ArrayList<Any>(list.size + order.size)
         for (k in order) {
             val vs = sections.getValue(k)
-            out.add(Header(k, vs.size))
+            out.add(Header(k.ifEmpty { "In no folder" }, vs.size))
             out.addAll(vs)
         }
         return out

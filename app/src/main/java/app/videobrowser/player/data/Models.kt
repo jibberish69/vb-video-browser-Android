@@ -84,6 +84,8 @@ data class Clip(
     val name: String = "",
     /** 🏷 Tags ("goals", "funny"): lower case, without the #. */
     val tags: List<String> = emptyList(),
+    /** ▦ Taken off the clip wall by the owner (it's still a saved clip, and still loops with its video). */
+    val offWall: Boolean = false,
 ) {
     val length: Long get() = end - start
 }

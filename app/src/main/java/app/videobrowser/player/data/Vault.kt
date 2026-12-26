@@ -375,7 +375,8 @@ object Vault {
 
     /**
      * Starts moving [refs] into the vault ([into]) or back to the gallery. Call on the main thread;
-     * null if a move is already going. Saved data follows each video as it moves.
+     * null if a move is already going. Saved data follows each video as it moves, and each becomes
+     * private once it is in the vault: one that couldn't be moved stays where it was, as it was.
      */
     fun start(context: Context, refs: List<VideoRef>, into: Boolean): Job? {
         if (busy()) return null
@@ -383,7 +384,6 @@ object Vault {
         val list = if (into) refs.filter { canMoveIn(it) } else refs.filter { VideoFiles.isPrivateFile(app, it.uri) }
         val job = Job(into, list, list.sumOf { maxOf(0L, it.size) })
         current = job
-        if (into) Store.setPrivate(list, true)
         io.execute {
             if (into) tidy(app)
             var lastTold = 0L

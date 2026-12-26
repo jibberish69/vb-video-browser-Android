@@ -25,6 +25,7 @@ import app.videobrowser.player.util.Format
 import app.videobrowser.player.util.MATCH
 import app.videobrowser.player.util.WRAP
 import app.videobrowser.player.util.dp
+import app.videobrowser.player.util.iconButton
 import app.videobrowser.player.util.lp
 import app.videobrowser.player.util.named
 import app.videobrowser.player.util.text
@@ -33,11 +34,16 @@ import app.videobrowser.player.util.text
  * ▤ The clip wall's clips, to pick what one tile plays: each with its picture, a search over names
  * and #tags on top. [clips] is asked again whenever something changes, so what's hidden or deleted
  * meanwhile (from the library beside it, say) leaves the list at once. [playing]: on the wall now
- * (marked ▶).
+ * (marked ▶). ✕ on a clip takes it off the wall ([onTakeOff]), and the list stays open for more.
+ * [stays]: picking one doesn't close the list either.
  */
-class WallClipPicker(private val context: Context, private val clips: () -> List<ClipRef>, playing: List<ClipRef>, onPick: (ClipRef) -> Unit) {
+class WallClipPicker(
+    private val context: Context, private val clips: () -> List<ClipRef>, playing: List<ClipRef>,
+    private val title: String = "▤ Pick a clip for this tile", private val stays: Boolean = false,
+    onTakeOff: ((ClipRef) -> Unit)? = null, onPick: (ClipRef) -> Unit,
+) {
     private lateinit var dialog: AlertDialog
-    private val list = Clips(playing.map { keyOf(it) }.toSet()) { dialog.dismiss(); onPick(it) }
+    private val list = Clips(playing.map { keyOf(it) }.toSet(), onTakeOff) { if (!stays) dialog.dismiss(); onPick(it) }
     private var words = emptyList<String>()
     private val none = context.text("No clips with that", 14f, R.color.muted).apply {
         setPadding(context.dp(16), context.dp(16), context.dp(16), context.dp(16))
@@ -63,9 +69,9 @@ class WallClipPicker(private val context: Context, private val clips: () -> List
             }, lp(MATCH, WRAP))
         }
         dialog = AlertDialog.Builder(context)
-            .setTitle("▤ Pick a clip for this tile")
+            .setTitle(title)
             .setView(box)
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(if (stays) "Done" else "Cancel", null)
             .create()
         PrivacyDialogs.protect(dialog, context)
         list.submit(clips())
@@ -90,9 +96,9 @@ class WallClipPicker(private val context: Context, private val clips: () -> List
         none.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
     }
 
-    private class Row(val box: LinearLayout, val image: ImageView, val title: TextView, val info: TextView) : RecyclerView.ViewHolder(box)
+    private class Row(val box: LinearLayout, val image: ImageView, val title: TextView, val info: TextView, val off: ImageView) : RecyclerView.ViewHolder(box)
 
-    private class Clips(private val playing: Set<String>, private val onPick: (ClipRef) -> Unit) : RecyclerView.Adapter<Row>() {
+    private class Clips(private val playing: Set<String>, private val onTakeOff: ((ClipRef) -> Unit)?, private val onPick: (ClipRef) -> Unit) : RecyclerView.Adapter<Row>() {
         private var shown: List<ClipRef> = emptyList()
 
         @android.annotation.SuppressLint("NotifyDataSetChanged")
@@ -105,6 +111,8 @@ class WallClipPicker(private val context: Context, private val clips: () -> List
             val image = ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(android.graphics.Color.BLACK) }
             val title = c.text("", 15f, R.color.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
             val info = c.text("", 12f, R.color.muted).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+            val off = c.iconButton(R.drawable.ic_close, "Take this clip off the wall") {}
+            off.visibility = if (onTakeOff != null) View.VISIBLE else View.GONE
             val box = LinearLayout(c).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -118,9 +126,10 @@ class WallClipPicker(private val context: Context, private val clips: () -> List
                     addView(title, lp(MATCH, WRAP))
                     addView(info, lp(MATCH, WRAP))
                 }, lp(0, WRAP, 1f).apply { marginStart = c.dp(12) })
+                addView(off)
             }
             box.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
-            return Row(box, image, title, info)
+            return Row(box, image, title, info, off)
         }
 
         override fun onBindViewHolder(h: Row, position: Int) {
@@ -134,6 +143,8 @@ class WallClipPicker(private val context: Context, private val clips: () -> List
             ).filter { it.isNotEmpty() }.joinToString(" · ")
             ThumbLoader.load(h.image, c.video, c.clip.start)
             h.box.setOnClickListener { onPick(c) }
+            h.off.setOnClickListener { onTakeOff?.invoke(c) }
+            h.off.named("wallpick:off$position")
             h.box.named("wallpick:$position")
         }
     }
@@ -146,6 +157,16 @@ class WallClipPicker(private val context: Context, private val clips: () -> List
 
         /** What was typed, word by word. */
         fun wordsOf(typed: String): List<String> = typed.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    }
+}
+
+/** ↩ The clips taken off the wall, to put back: a tap on one brings it back, and the list goes on without it. */
+object WallOff {
+    fun clips(private: Boolean): List<ClipRef> = Store.allClips(private = private).filter { it.clip.offWall }
+
+    fun show(context: Context, private: Boolean, clips: () -> List<ClipRef> = { clips(private) }, putBack: (ClipRef) -> Unit): AlertDialog? {
+        if (clips().isEmpty()) return null
+        return WallClipPicker(context, clips, emptyList(), title = "↩ Tap a clip to put it back on the wall", stays = true, onPick = putBack).show()
     }
 }
 

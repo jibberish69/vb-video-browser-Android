@@ -1476,4 +1476,33 @@ class LogicTest {
         assertEquals("y".repeat(100) + ".mp4", ExportPlan.fileName("y".repeat(150)))
         assertEquals("half a character is left out", "ab.mp4", ExportPlan.fileName("a\uD83Cb"))
     }
+
+    @Test fun clipsTakenOffTheWallLeaveEveryRoundAndComeBackInThisOne() {
+        for (shuffle in listOf(false, true)) {
+            val q = WallQueue((1..6).toList(), { "$it" }, shuffle = shuffle, random = Random(3))
+            val first = List(3) { q.next(emptyList())!! }
+            q.dropWhere { it == first[1] || it == 6 }
+            val left = ((1..6) - setOf(first[1], 6))
+            val rest = List(left.count { it !in first }) { q.next(emptyList())!! }
+            assertEquals("this round goes on with those it hadn't shown", left.filter { it !in first }.sorted(), rest.sorted())
+            assertEquals("and the next has only those left", left.sorted(), List(left.size) { q.next(emptyList())!! }.sorted())
+            q.add(listOf(6, left[0]))
+            val back = List(left.size + 1) { q.next(emptyList())!! }
+            assertTrue("$back", 6 in back)
+            assertEquals("not twice", 1, List(left.size + 1) { q.next(emptyList())!! }.count { it == left[0] })
+        }
+        val one = WallQueue(listOf(1), { "$it" })
+        one.dropWhere { true }
+        assertNull(one.next(emptyList()))
+        one.add(listOf(2))
+        assertEquals(2, one.next(emptyList()))
+    }
+
+    @Test fun theVaultTakesAsManyAsThereIsRoomFor() {
+        val f = app.videobrowser.player.data.VaultBatch::fitting
+        assertEquals(listOf(0, 1, 2), f(listOf(5, 5, 5), 15))
+        assertEquals("a long one doesn't hold up the short ones after it", listOf(0, 2), f(listOf(5, 50, 5), 12))
+        assertEquals("one already copied needs none", listOf(1), f(listOf(5, 0), 0))
+        assertEquals(emptyList<Int>(), f(listOf(5), -1))
+    }
 }

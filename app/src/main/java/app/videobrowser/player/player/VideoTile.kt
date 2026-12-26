@@ -943,15 +943,19 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
      * moves on to its next clip. False if it has none to move on to (the deleted video's were the
      * only clips left for it): it must close rather than go on showing the deleted file.
      */
-    fun dropWallVideos(keys: Set<String>): Boolean {
+    fun dropWallVideos(keys: Set<String>): Boolean = dropWallClips { it.video.key in keys }
+
+    /** The same for the clips that are [gone] (deleted, or ✕ taken off the wall). */
+    fun dropWallClips(gone: (ClipRef) -> Boolean): Boolean {
         if (mode != Mode.WALL) return true
-        trail.drop { it.video.key in keys }
+        trail.drop(gone)
         for (i in player.mediaItemCount - 1 downTo 0) {
             if (i == player.currentMediaItemIndex) continue
             val id = player.getMediaItemAt(i).mediaId
-            if (wallItems[id]?.video?.key in keys) { player.removeMediaItem(i); wallItems.remove(id) }
+            if (wallItems[id]?.let(gone) == true) { player.removeMediaItem(i); wallItems.remove(id) }
         }
-        if (wallClip?.video?.key !in keys) return true
+        val now = wallClip
+        if (now != null && !gone(now)) return true
         // Gone: not a clip to come back to, and 🎞 its video has no clips to step through.
         sameVideo = false
         wallClip = null
@@ -2398,7 +2402,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             }
             val soundBelow = clips && tall && !roomy
             if (!soundBelow) spread(soundButton)
-            if (many) spread(c.iconButton(R.drawable.ic_close, "Close this video") { host.onClose(this@VideoTile) }.named("tile:close"))
+            if (many) spread(c.iconButton(R.drawable.ic_close, if (host.onClipWall()) "Close this tile" else "Close this video") { host.onClose(this@VideoTile) }.named("tile:close"))
             spread(more)
             (compactSlot.layoutParams as LinearLayout.LayoutParams).apply { width = 0; weight = 1f }
             compactSlot.requestLayout()
@@ -2884,6 +2888,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
             buffering.visibility = if (state == Player.STATE_BUFFERING) VISIBLE else GONE
             if (state == Player.STATE_READY) {
                 message.visibility = GONE
+                PlayOutcome.started()
                 // ⏱ The real length, now the player knows it: a gallery, vault or hidden-file length
                 // a little short of it is raised (never lowered), with the timelines' copies.
                 if (mode == Mode.NORMAL && !player.isCurrentMediaItemLive) ref?.let { r ->
@@ -2995,6 +3000,7 @@ class VideoTile(context: Context, private val host: Host) : FrameLayout(context)
     }
 
     private fun showError(error: PlaybackException) {
+        PlayOutcome.failed()
         buffering.visibility = GONE
         message.text = explain(error)
         message.visibility = VISIBLE

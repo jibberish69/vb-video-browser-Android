@@ -144,7 +144,7 @@ class BackupPlanTest {
         Store.newPlaylist("Open list", listOf(pub), private = false)
         val t = Store.privateBackupText()
         val o = JSONObject(t)
-        assertEquals(setOf("version", "videos", "private", "edits", "playlists", "days"), o.keys().asSequence().toSet())
+        assertEquals(setOf("version", "videos", "private", "edits", "playlists", "days", "vaultFolders"), o.keys().asSequence().toSet())
         assertEquals(listOf(a.key), o.getJSONObject("videos").keys().asSequence().toList())
         assertTrue(t.contains("Private cut") && t.contains("Hidden list") && t.contains("Trips"))
         assertFalse(t.contains("Public cut") || t.contains("Open list"))
