@@ -28,6 +28,7 @@ class MainActivity : VBActivity(), LibraryPanel.Listener {
     private lateinit var library: LibraryPanel
     private var askedOnce = false
     private val actions = VideoActions(this, onVaultChanged = { library.privacyChanged() }) { library.removeDeleted(it) }
+    internal fun actionsForTest() = actions
     /** 🔄 Saving a turned copy (asks for what Android needs first). */
     private val export = app.videobrowser.player.edits.ExportStarter(this)
     @Suppress("unused") private val autoReplace = app.videobrowser.player.edits.AutoReplace(this, actions)

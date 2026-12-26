@@ -192,7 +192,7 @@ object CopiesTask : NightTask {
     }
 
     /** [v] with its length and picture size, read from the file (once) when its record lacks them. */
-    private fun complete(c: Context, v: VideoRef): VideoRef? {
+    internal fun complete(c: Context, v: VideoRef): VideoRef? {
         if (v.durationMs > 0 && v.width > 0 && v.height > 0) return v
         val p = PrintFiles.load(c, v.key) ?: runCatching { facts(c, v) }.getOrNull()?.takeIf { it.durationMs > 0 && it.width > 0 && it.height > 0 }
             ?.let { f -> PrintFiles.Prints(f.durationMs, f.width, f.height, emptyList()).also { PrintFiles.save(c, v.key, it) } } ?: return null
@@ -252,6 +252,20 @@ object CopiesTask : NightTask {
         check(l.any { it != null }) { "not one picture could be read" }
         PrintFiles.save(c, v.key, PrintFiles.Prints(v.durationMs, v.width, v.height, l))
         return l
+    }
+
+    /**
+     * 🔍 Whether [a] and [b], as long as each other, show the same pictures at the same moments
+     * ([app.videobrowser.player.data.Exposed]). Key frames first, which most strangers fail. Null
+     * when stopped; throws when either can't be read.
+     */
+    internal fun looksLike(c: Context, a: VideoRef, b: VideoRef, halt: () -> Boolean): PHashMath.Verdict? {
+        val x = keyFrames(c, a, halt) ?: return null
+        val y = keyFrames(c, b, halt) ?: return null
+        if (PHashMath.ruledOut(x.zip(y) { p, q -> PHashMath.Two(p, q) }, PHashMath.QUICK_BITS_CLOSE)) return PHashMath.Verdict.DIFFERENT
+        return frames(c, a).use { f -> frames(c, b).use { g ->
+            PHashMath.judge(PHashMath.times(minOf(a.durationMs, b.durationMs)).map { t -> if (halt()) return null; PHashMath.Two(print(f, t, true), print(g, t, true)) })
+        } }
     }
 
     /** What exact frames say, and how much later the original shows them. Null when stopped. */

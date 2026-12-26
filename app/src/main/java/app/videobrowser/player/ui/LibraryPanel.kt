@@ -535,9 +535,13 @@ class LibraryPanel(
                 VideoFiles.privateVideos(app) { f -> Store.get(VideoRef.keyOf(f.name, f.length()))?.ref?.durationMs ?: 0 }
             }.getOrDefault(emptyList())
             // Gallery videos the vault already has copies of (by the gallery entry, never by name).
-            val copies = runCatching { Vault.entries(app).mapNotNull { e -> e.from?.let { it to e.ref.uri } } }.getOrDefault(emptyList())
+            val vault = runCatching { Vault.entries(app).filter { it.from != null } }.getOrDefault(emptyList())
+            val copies = vault.map { it.from!! to it.ref.uri }
             val copied = copies.mapTo(HashSet()) { it.first }
             val phone = runCatching { if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList() }.getOrDefault(emptyList())
+            // One whose copy in the vault was renamed since is known by its old name: hidden all the same.
+            val byFrom = vault.associateBy { it.from }
+            val renamed = phone.filter { Vault.madeFrom(byFrom[it.uri], it) && !Store.isPrivate(it.key) }
             main.post {
                 // The scan can finish after locking, switching PINs or requesting a newer list.
                 if (reload != privateReload || !Privacy.unlocked || Privacy.decoy) return@post
@@ -545,6 +549,7 @@ class LibraryPanel(
                 // Hidden files belong to the private area, so they never show up anywhere else.
                 Store.setPrivate(hidden.videos, true)
                 Store.setPrivate(made, true)
+                Store.setPrivate(renamed, true)
                 // 🔒 Hidden videos still in the gallery: other apps see them there. One already
                 // copied into the vault (Android wasn't allowed to remove the gallery's) shows once.
                 stillInGallery = phone.filter { Store.isPrivate(it.key) }
