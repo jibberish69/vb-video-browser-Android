@@ -63,6 +63,7 @@ import app.videobrowser.player.edits.FadeSound
 import app.videobrowser.player.edits.FadeMatrix
 import app.videobrowser.player.player.GifEncoder
 import app.videobrowser.player.player.ExportPlan
+import app.videobrowser.player.data.Exposed
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.ui.LibraryPanel
 import app.videobrowser.player.ui.PrivateActivity
@@ -101,6 +102,7 @@ import app.videobrowser.player.player.MainBatch
 import app.videobrowser.player.player.VideoTile
 import app.videobrowser.player.player.WallAdvance
 import app.videobrowser.player.player.TileGrid
+import app.videobrowser.player.ui.ExposedActivity
 import app.videobrowser.player.ui.MainActivity
 import app.videobrowser.player.pcvault.PcVaultSelection
 import app.videobrowser.player.pc.PcActivity
@@ -1302,6 +1304,84 @@ class ScreensTest {
         assertTrue("the notice goes", note.visibility != View.VISIBLE)
         val after = pickedMenu(panel, kept.ref)
         assertTrue("nothing left to take out", after.contains("🔓 Unhide") && !after.contains("🔒 Take out"))
+    }
+
+    /** The words of the box now open, or nothing. */
+    private fun boxNow() = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.let { dialogText(it) }.orEmpty()
+
+    @Test fun afterAMoveVBPlayerSaysWhenAnotherCopyIsStillInTheGallery() {
+        grant()
+        Privacy.setPin("2468")
+        FakeMedia.data = ByteArray(120_000) { 7 }
+        // The same file again, under another name, in Download.
+        val again = ref(0).copy(uri = "content://media/external/video/media/70", mediaId = 70, name = "VID-0001.mp4", folder = "Download")
+        FakeMedia.refs = FakeMedia.refs + again
+        val homeC = Robolectric.buildActivity(MainActivity::class.java)
+        val home = open(homeC)
+        idle(40)
+        home.actionsForTest().confirmHide(listOf(ref(0))) {}; idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        waitForVault(); Exposed.awaitForTest(); idle(5)
+        val said = boxNow()
+        assertTrue(said, said.contains("Another copy is still in the gallery") && said.contains("What can other apps see?"))
+        assertFalse("no names out here", said.contains("VID-0001") || said.contains(names[0]))
+        assertTrue("only the one hidden left", FakeMedia.refs.any { it.uri == again.uri })
+        shot(ShadowDialog.getLatestDialog().window!!.decorView, "vault-1-another-copy")
+        ShadowDialog.getLatestDialog().dismiss()
+        // From the private area: the check shows it, and takes it out.
+        homeC.pause()
+        Privacy.unlock()
+        val check = open(Robolectric.buildActivity(ExposedActivity::class.java))
+        fun looked() { for (i in 0 until 600) { idle(2); Exposed.awaitForTest(); if (!check.lookingForTest() && !Vault.busy()) break }; idle(5) }
+        looked()
+        val shown = treeText(check.window.decorView)
+        assertTrue(shown, shown.contains("1 copy other apps can see") && shown.contains("The same file again, in “Download”"))
+        shot(check, "vault-2-what-other-apps-see")
+        named(check, "exposed:out0")!!.performClick(); idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        waitForVault(); looked()
+        assertTrue("gone from the gallery", FakeMedia.refs.none { it.uri == again.uri })
+        assertEquals("the vault still has the one", 1, Vault.entries(app).size)
+        assertTrue(treeText(check.window.decorView).contains("✓ No copy found"))
+        shot(check, "vault-3-nothing-left")
+    }
+
+    @Test fun aMoveWithNoOtherCopySaysNothingMore() {
+        grant()
+        Privacy.setPin("2468")
+        FakeMedia.data = ByteArray(120_000) { 7 }
+        val home = open(Robolectric.buildActivity(MainActivity::class.java))
+        idle(40)
+        home.actionsForTest().confirmHide(listOf(ref(0))) {}; idle()
+        (ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        waitForVault(); Exposed.awaitForTest(); idle(5)
+        assertEquals("", boxNow())
+    }
+
+    @Test fun aVaultVideoRenamedWhileItsOriginalIsStillInTheGalleryKeepsTheNoticeAndStaysOutOfTheLibrary() {
+        grant()
+        Privacy.setPin("2468")
+        FakeMedia.data = ByteArray(120_000) { 7 }
+        val copy = copiedButStillInTheGallery(ref(0))
+        val homeC = Robolectric.buildActivity(MainActivity::class.java)
+        val home = open(homeC)
+        idle(20)
+        homeC.pause()
+        Privacy.unlock()
+        val priv = open(Robolectric.buildActivity(PrivateActivity::class.java))
+        idle(60)
+        home.actionsForTest().renameNow(copy, "Holiday.mp4", askAgain = false)
+        idle(60)
+        assertEquals("Holiday.mp4", Vault.entries(app).single().ref.name)
+        assertTrue("the gallery's, by its old name, is hidden still", Store.isPrivate(ref(0).key))
+        val panel = findView(priv.window.decorView, LibraryPanel::class.java)!!
+        // As left by VB Player before 4.26: the old name no longer hidden.
+        Store.setPrivate(listOf(ref(0)), false)
+        panel.reload(); idle(60)
+        val note = named(priv, "lib:ingallery")!!
+        assertEquals(View.VISIBLE, note.visibility)
+        assertTrue(treeText(note), treeText(note).contains("1 hidden video is still in the phone's gallery"))
+        assertTrue(Store.isPrivate(ref(0).key))
     }
 
     @Test fun whenTheOriginalStaysInTheGalleryVBPlayerSaysWhyAndHowToFinish() {

@@ -302,6 +302,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             // changes the decoy session's own state there, never the real one. A new entry is added
             // once, here, for both, with its decoy state in DecoyMemory.
             menu.add(0, 1, 1, "🔍 Find hidden videos on the phone")
+            menu.add(0, 19, 1, ExposedActivity.TITLE)
             menu.add(0, 2, 2, "📂 Add a folder…")
             if (addedFolders().isNotEmpty()) menu.add(0, 3, 3, "Forget the added folders")
             menu.add(0, 4, 4, "✂ Private clips")
@@ -323,6 +324,7 @@ class PrivateActivity : VBActivity(), LibraryPanel.Listener {
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> findHidden()
+                    19 -> startActivity(ExposedActivity.intent(this@PrivateActivity))
                     2 -> addFolder()
                     3 -> {
                         if (Privacy.decoy) DecoyMemory.set(DECOY_FOLDERS, emptySet()) else { Prefs.privateFolders = emptySet() }

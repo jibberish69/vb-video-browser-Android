@@ -54,6 +54,8 @@
         <package android:name="dji.go.v5" />
         <package android:name="dji.go.v4" />
         <package android:name="dji.pilot" />
+        <!-- ☁ To open it from the private area's check of what other apps can see. -->
+        <package android:name="com.google.android.apps.photos" />
     </queries>
 
     <application
@@ -130,6 +132,9 @@
             android:exported="false" />
         <activity
             android:name=".ui.CacheCopiesActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.ExposedActivity"
             android:exported="false" />
         <activity
             android:name=".ui.DroneSettingsActivity"
