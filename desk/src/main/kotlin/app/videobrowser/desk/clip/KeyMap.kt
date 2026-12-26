@@ -97,6 +97,10 @@ class KeyMap {
             "Delete" to "Delete the selected clip",
             "Esc" to "Clear A and B, and select no clip",
             "Ctrl+Z / Ctrl+Shift+Z" to "Undo / redo",
+            "Space" to "Play / pause",
+            "N / P" to "Next / previous video",
+            "F or F11, Esc" to "Fill the screen / leave it",
+            "U, + / −" to "Sound on or off, louder / quieter",
             "?" to "Show or hide this table",
         )
     }

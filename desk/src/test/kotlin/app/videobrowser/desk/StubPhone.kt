@@ -87,6 +87,8 @@ class StubPhone(val code: String = "7Q2K9M4XHT", val id: DesktopIdentity = Deskt
     @Volatile var untilShiftMs = 0L
     /** When set, every `/v1/thumb` waits for it before answering (pictures stuck on a quiet phone). */
     @Volatile var thumbHold: java.util.concurrent.CountDownLatch? = null
+    /** Makes a video's picture at a time (null: a JPEG with nothing in it). */
+    @Volatile var picture: ((mid: String, atMs: Long) -> ByteArray)? = null
     /** The `/lock` reasons, as sent. */
     val lockReasons = CopyOnWriteArrayList<String>()
     /** How many `/unlock` requests came. */
@@ -328,7 +330,8 @@ class StubPhone(val code: String = "7Q2K9M4XHT", val id: DesktopIdentity = Deskt
                 if (files[mid] == null && (privateFiles[mid] == null || scopeOf(clientHex) != Scope.REAL)) {
                     return json(out, 404, """{"error":{"code":"not_found","message":"Not found"}}""")
                 }
-                val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte())
+                val atMs = req.query.orEmpty().split('&').firstOrNull { it.startsWith("atMs=") }?.drop(5)?.toLongOrNull() ?: -1
+                val jpeg = picture?.invoke(mid, atMs) ?: byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte())
                 out.write(HttpCore.head(200, "OK", listOf("Content-Type" to "image/jpeg", "Content-Length" to "${jpeg.size}")))
                 out.write(jpeg)
             }

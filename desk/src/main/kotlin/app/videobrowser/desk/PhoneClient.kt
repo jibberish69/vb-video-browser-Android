@@ -452,10 +452,10 @@ class PhoneClient(
     class ScopeGone : IOException("Locked")
 
     /** A private video's picture (§8.10.2); null when it has none. [ScopeGone] on a 404. */
-    fun privateThumb(mid: String, w: Int = 320): ByteArray? {
+    fun privateThumb(mid: String, w: Int = 320, atMs: Long = -1): ByteArray? {
         require(DeskMath.validMid(mid))
         repeat(THUMB_TRIES) {
-            val r = send(get("/v1/thumb/$mid?atMs=-1&w=${w.coerceIn(64, 640)}"), HttpResponse.BodyHandlers.ofByteArray())
+            val r = send(get("/v1/thumb/$mid?atMs=$atMs&w=${w.coerceIn(64, 640)}"), HttpResponse.BodyHandlers.ofByteArray())
             when (r.statusCode()) {
                 200 -> return r.body()
                 404 -> throw ScopeGone()

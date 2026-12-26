@@ -24,6 +24,9 @@ class FindKeys(private val max: Int = MAX) {
     /** ⌫: the last character goes. */
     fun back() { if (text.isNotEmpty()) text = text.dropLast(1) }
 
+    /** Starts from [t] (a name to change), cut to what fits. */
+    fun set(t: String) { text = t.filter { !it.isISOControl() }.take(max) }
+
     /** Esc: everything goes. */
     fun clear() { text = "" }
 

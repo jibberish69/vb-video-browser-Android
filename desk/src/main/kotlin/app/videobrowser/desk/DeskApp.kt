@@ -52,7 +52,7 @@ class DeskApp(
     privateCapMs: Long = DeskMath.SCOPE_CAP_MS,
     private val clientFor: (DesktopIdentity, PairedPhone) -> PhoneClient = { id, p -> PhoneClient(id, p) },
 ) : Players {
-    enum class Tab { VIDEOS, WALL, PRIVATE, BACKUPS, JOBS, STORE }
+    enum class Tab { VIDEOS, CLIPS, WALL, PRIVATE, BACKUPS, JOBS, STORE }
 
     val scope = CoroutineScope(SupervisorJob() + main)
     private var sealer: Sealer = sealerFor()
@@ -68,6 +68,25 @@ class DeskApp(
     var loading by mutableStateOf(false); private set
     var tab by mutableStateOf(Tab.VIDEOS)
     var playing by mutableStateOf<DeskVideo?>(null)
+
+    /** ⚙ What the owner chose for the screens. */
+    val prefs = DeskPrefs(home)
+    /** 🎭 What is on besides the lists. */
+    val stage = Stage()
+    /** ✏ Favorites, tags, playlists and clips changed in the lists. */
+    val editor = LibraryEditor({ library }, { if (features.isNotEmpty() && "ops" !in features) null else ops })
+
+    /** 😴 When everything stops by itself (the clock's ms; 0: never). */
+    var sleepAt by mutableStateOf(0L)
+
+    /** 😴 The time is up: the players stop, and the private area locks. */
+    fun sleep() {
+        sleepAt = 0
+        playing = null
+        stage.side.clear()
+        if (tab == Tab.WALL) tab = Tab.VIDEOS
+        priv.lockByOwner()
+    }
 
     /** Read by the ops queue's own thread too. */
     @Volatile var client: PhoneClient? = null; private set
@@ -323,6 +342,7 @@ class DeskApp(
         manual?.cancel(); manual = null
         loading = false
         playing = null
+        stage.clear()
         for (t in tiles.toList()) t.close()
         tiles.clear()
         links?.close(); links = null

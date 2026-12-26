@@ -84,15 +84,19 @@ private fun OpenArea(app: DeskApp, p: PrivateArea, jobs: Jobs?) {
     val m = p.mirror ?: return
     val c = app.client ?: return
     val upstream = remember(c, m) { p.upstream(c, m) }
-    p.playing?.let { v ->
-        // Private media never goes through a link: callbacks only.
-        PlayerScreen(p, upstream, { null }, v, PRIVATE_MEDIA, jobs, { p.privateClient() }) { p.playing = null }
-        return
-    }
+    val editor = LibraryEditor.of(p) ?: return
+    // Private media never goes through a link: callbacks only.
+    val a = Area(
+        p, editor, p.stage, app.prefs, upstream, { null }, PRIVATE_MEDIA, loading = false, pictures = m, picture = { mid, at -> p.picture(mid, at) }, secret = true,
+        empty = "No private videos.", jobs = jobs, pc = { p.privateClient() }, open = { p.playing = it }, toWall = { p.stage.side.clear(); p.playing = null; p.tab = PrivateArea.Tab.WALL },
+    )
+    p.playing?.let { v -> Column { EditorWatch(a); PlayerScreen(a, v) }; return }
+    if (p.stage.side.isNotEmpty()) { SideScreen(a); return }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TabRow(selectedTabIndex = p.tab.ordinal, modifier = Modifier.width(390.dp)) {
+        if (!LocalFullScreen.current.value) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TabRow(selectedTabIndex = p.tab.ordinal, modifier = Modifier.width(520.dp)) {
                 Tab(p.tab == PrivateArea.Tab.VIDEOS, onClick = { p.tab = PrivateArea.Tab.VIDEOS }, text = { Text("🎞 Videos") })
+                Tab(p.tab == PrivateArea.Tab.CLIPS, onClick = { p.tab = PrivateArea.Tab.CLIPS }, text = { Text("✂ Clips") })
                 Tab(p.tab == PrivateArea.Tab.WALL, onClick = { p.tab = PrivateArea.Tab.WALL }, text = { Text("▦ Wall") })
                 Tab(p.tab == PrivateArea.Tab.JOBS, onClick = { p.tab = PrivateArea.Tab.JOBS }, text = { Text("🎬 Saves") })
             }
@@ -104,11 +108,13 @@ private fun OpenArea(app: DeskApp, p: PrivateArea, jobs: Jobs?) {
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(8.dp),
             color = MaterialTheme.colorScheme.onErrorContainer,
         )
+        EditorWatch(a)
         when (p.tab) {
-            // The find box reads keys itself, never through a text field (no IME, no clipboard).
-            PrivateArea.Tab.VIDEOS -> VideosGrid(m.library, false, m, { mid -> p.picture(mid) }, "No private videos.", secureFind = true) { p.playing = it }
-            PrivateArea.Tab.WALL -> WallScreen(p, m.library, upstream, { null }, PRIVATE_MEDIA)
-            PrivateArea.Tab.JOBS -> if (jobs != null) PrivateJobs(jobs, p, m.library, m.library.edits, c.phone.fp)
+            // The find box and the names typed read keys themselves, never through a text field (no IME, no clipboard).
+            PrivateArea.Tab.VIDEOS -> VideosScreen(a)
+            PrivateArea.Tab.CLIPS -> ClipsScreen(a)
+            PrivateArea.Tab.WALL -> WallScreen(a)
+            PrivateArea.Tab.JOBS -> if (jobs != null) PrivateJobs(jobs, p, m.library, m.library.edits, c.phone.fp, onPlay = { a.wall(WallPick(edit = it.id)) })
         }
     }
 }

@@ -73,7 +73,7 @@ class PrivateArea(
     private val tickMs: Long = TICK_MS,
 ) : Players {
     enum class Step { LOCKED, PAD, WAITING, OPEN }
-    enum class Tab { VIDEOS, WALL, JOBS }
+    enum class Tab { VIDEOS, CLIPS, WALL, JOBS }
 
     var step by mutableStateOf(Step.LOCKED); private set
     /** What to tell the user (on the locked screen or above the pad), null for nothing. */
@@ -85,6 +85,8 @@ class PrivateArea(
     /** The private library and pictures while open; null otherwise. */
     var mirror by mutableStateOf<PrivateMirror?>(null); private set
     var playing by mutableStateOf<DeskVideo?>(null)
+    /** 🎭 What is on here besides the lists; cleared on every lock. */
+    val stage = Stage()
     var tab by mutableStateOf(Tab.VIDEOS)
     /** Windows refused to keep these windows out of screen captures (the banner shows). */
     var captureNotBlocked by mutableStateOf(false); private set
@@ -312,16 +314,17 @@ class PrivateArea(
         }
     }
 
-    /** [mid]'s picture, from the mirror or the phone (2 at a time). A 404 means the scope ended. */
-    suspend fun picture(mid: String): ImageBitmap? {
+    /** [mid]'s picture (at [atMs]; -1: its own), from the mirror or the phone (2 at a time). A 404 means the scope ended. */
+    suspend fun picture(mid: String, atMs: Long = -1): ImageBitmap? {
         val m = mirror ?: return null
         val c = client() ?: return null
-        m.image(mid)?.let { return it }
+        val key = if (atMs < 0) mid else "$mid@$atMs"
+        m.image(key)?.let { return it }
         var gone = false
         val img = withContext(pictureIo) {
             if (!m.alive) return@withContext null
-            val b = try { c.privateThumb(mid) } catch (e: PhoneClient.ScopeGone) { gone = true; null } catch (e: Exception) { null }
-            b?.let { phoneUsedAt = mono(); m.put(mid, it) }
+            val b = try { c.privateThumb(mid, atMs = atMs) } catch (e: PhoneClient.ScopeGone) { gone = true; null } catch (e: Exception) { null }
+            b?.let { phoneUsedAt = mono(); m.put(key, it) }
         }
         if (gone && mirror === m) wipe()
         return if (mirror === m) img else null
@@ -495,6 +498,7 @@ class PrivateArea(
         closeLinks()
         // 2. The private views close.
         playing = null
+        stage.clear()
         step = Step.LOCKED
         message = null
         // 3. and 4. The pictures' bytes are zeroed, and the mirror is let go.

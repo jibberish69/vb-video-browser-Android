@@ -69,6 +69,8 @@ class ClipSession(
     var noticeNo by mutableStateOf(0); private set
     /** How fast it plays: 1, 2 or 4. */
     var speed by mutableStateOf(1); private set
+    /** The speed it plays at when L asks for nothing faster (the speed menu). */
+    var usual by mutableStateOf(1f); private set
     var helpShown by mutableStateOf(false)
     private var selectedKey by mutableStateOf<String?>(null)
     /** The selected clip as shown now, or null. */
@@ -154,8 +156,11 @@ class ClipSession(
 
     private fun go(ms: Long) = player.seek(ms.coerceAtLeast(0))
 
-    /** Back to 1× (K, a step, the ⏸ button). */
-    private fun calm() { if (speed != 1) { speed = 1; player.rate(1f) } }
+    /** Back to the usual speed (K, a step, the ⏸ button). */
+    private fun calm() { if (speed != 1) { speed = 1; player.rate(usual) } }
+
+    /** ⏩ Plays at [r] from now on (the speed menu). */
+    fun playAt(r: Float) { if (dead) return; speed = 1; usual = r; player.rate(r) }
 
     fun pause() { calm(); player.hold() }
 

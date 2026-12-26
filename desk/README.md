@@ -22,7 +22,7 @@ Wi-Fi with pinned mutual TLS (the protocol and threat model are in
 
 ### Without building it
 
-The `VB-Desk-1.3.0-windows.zip` build holds one jar with the Windows parts and
+The `VB-Desk-1.4.0-windows.zip` build holds one jar with the Windows parts and
 `Start VB Desk.bat` (from `desk/windows/`). Install VLC 3.x and Java 17 or newer (both 64-bit),
 unzip, and double-click `Start VB Desk.bat`. The jar is built on any machine with
 `./gradlew -p desk -Pvbdesk.windows packageUberJarForCurrentOS` (its file name says the build
@@ -34,6 +34,24 @@ On the phone: VB Player → Settings → 🖥 Desktop access → turn it on → 
 address, a code and its fingerprint. In VB Desk, type the address, check that the fingerprint
 VB Desk shows is the one on the phone, then type the code. VB Desk's own fingerprint is shown too,
 and the phone shows it once paired.
+
+## What you can do in it
+
+- **🎞 Videos**: search, filter (favorites, with clips, started, never played, length, tag), open a folder or a playlist, sort. Tick ☐ on several to play them
+  one after another or **side by side** (up to 12), make them favorites, tag them, or put them in a playlist.
+- **✂ Clips**: every clip of every video. Play one over and over in its video, name, tag, rate, turn off, save as a
+  video, or delete it, one or many at once.
+- **The player**: next and back through the list, speed, volume, full screen (F or F11), turn, mirror and shape for
+  the picture, 📷 save a picture (to Pictures\VB Desk; not in the private area), marking with the keyboard.
+- **▦ Wall**: clips on up to 12 tiles, each with back, pause, next, 📌 stay on this clip, sound, ▤ pick a clip,
+  ⤢ open it big and ✕ off the wall (for this wall only; the phone's own wall is not changed).
+- **🎬 Saves**: clips, edits and side-by-side videos saved as new files, here or on the phone, and ▶ Play for an edit.
+- **⋯**: ⚙ Settings, ❓ Help and keys, 😴 Stop everything in 15 to 90 minutes.
+
+Changes go to the phone, which keeps everything; while it's away they wait here. Not yet possible from the PC,
+because the phone doesn't take these from it: renaming or deleting a video, moving one into the vault, the
+vault's folders, where you stopped watching, keeping a turned or mirrored picture, the order of a playlist, and
+changing a timeline.
 
 ## 🔒 The private area
 
@@ -197,4 +215,4 @@ Videos kept only on the PC (📦 Only here):
 | The filmstrip fills while the video plays without making it stall | 2C |
 | Private marking: Ctrl+L sends what's queued; Windows lock, sleep and idle drop it with no message; unlocking again shows no old A/B or undo | 2C |
 | `pending-ops.json.dpapi` holds unsent public changes across a crash and is gone once sent | 1D, 2C |
-| The four tabs (Videos, Wall, Private, Backups) fit at the smallest window size and at 150 % scaling | Z2 |
+| The tabs (Videos, Clips, Wall, Private, Backups and the rest) fit at the smallest window size and at 150 % scaling | Z2 |

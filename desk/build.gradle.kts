@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "app.videobrowser.desk"
-version = "1.3.0"
+version = "1.4.0"
 
 /**
  * The phone's plain files the PC shares (no Android in them, apart from Parcelable and
@@ -79,12 +79,17 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.8.1")
 
     testImplementation("junit:junit:4.13.2")
+    // Presses the screens' own buttons, without a window.
+    @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+    testImplementation(compose.desktop.uiTestJUnit4)
 }
 
 tasks.test {
     useJUnit()
-    // Headless: the tests never open a window or load libVLC.
+    // Headless: the tests never open a window, or load libVLC unless asked to.
     systemProperty("java.awt.headless", "true")
+    // -Pvbdesk.realvlc: also plays a real file with the VLC installed here (RealVlcTest), off by default.
+    if (project.hasProperty("vbdesk.realvlc")) systemProperty("vbdesk.realvlc", "1")
     // A temp folder of the tests' own, so PrivateMirrorTest can list it (nothing private may
     // appear there) without other programs' files coming and going.
     val testTmp = layout.buildDirectory.dir("tmp/vbdesk-test-tmp").get().asFile
@@ -106,7 +111,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
             packageName = "VB Desk"
-            packageVersion = "1.3.0"
+            packageVersion = "1.4.0"
             description = "Watch your phone's VB Player library on your PC"
             vendor = "VB Player"
             // The modules the app needs from the JDK (HttpClient, EC keys, PKCS12).

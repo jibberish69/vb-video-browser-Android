@@ -17,12 +17,12 @@ class Thumbs(private val client: PhoneClient) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?) = size > MAX
     }
 
-    /** [mid]'s poster picture, or null when the phone has none. */
-    suspend fun get(mid: String, w: Int = 320): ImageBitmap? {
-        val key = "$mid@$w"
+    /** [mid]'s picture at [atMs] (-1: its poster), or null when the phone has none. */
+    suspend fun get(mid: String, w: Int = 320, atMs: Long = -1): ImageBitmap? {
+        val key = "$mid@$w@$atMs"
         synchronized(cache) { cache[key] }?.let { return it }
         val img = withContext(io) {
-            runCatching { client.thumb(mid, -1, w)?.let { org.jetbrains.skia.Image.makeFromEncoded(it).toComposeImageBitmap() } }.getOrNull()
+            runCatching { client.thumb(mid, atMs, w)?.let { org.jetbrains.skia.Image.makeFromEncoded(it).toComposeImageBitmap() } }.getOrNull()
         } ?: return null
         synchronized(cache) { cache[key] = img }
         return img

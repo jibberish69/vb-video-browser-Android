@@ -42,6 +42,10 @@ class DeskVideo(
 ) {
     /** The clip called [clipId], or null. */
     fun clip(clipId: String): Clip? = clips.firstOrNull { it.id == clipId }
+
+    /** The same video with some of what the owner can change here changed. */
+    fun with(fav: Boolean = this.fav, tags: List<String> = this.tags, clips: List<Clip> = this.clips) =
+        DeskVideo(mid, ref, fav, pos, views, last, tags, look, clips, marks, vaultFolder, removals, storeId)
 }
 
 /**
@@ -68,9 +72,9 @@ class DeskLibrary(
     val byMid: Map<String, DeskVideo> = videos.associateBy { it.mid }
     val playlistById: Map<String, DeskPlaylist> = playlists.associateBy { it.id }
 
-    /** Every clip that's on, newest first, as the phone's wall takes them (`Store.allClips`). */
+    /** Every clip that's on and not taken off the wall, newest first, as the phone's wall takes them (`Store.wallClips`). */
     fun clips(): List<ClipRef> =
-        videos.flatMap { v -> v.clips.filter { it.on }.map { ClipRef(v.ref, it) } }.sortedByDescending { it.clip.created }
+        videos.flatMap { v -> v.clips.filter { it.on && !it.offWall }.map { ClipRef(v.ref, it) } }.sortedByDescending { it.clip.created }
 
     /** The mid behind a [VideoRef] made here. */
     fun midOf(ref: VideoRef): String? = ref.uri.removePrefix(SCHEME).takeIf { ref.uri.startsWith(SCHEME) && DeskMath.validMid(it) }
@@ -127,6 +131,7 @@ class DeskLibrary(
             return Clip(
                 id = c.str("id"), start = start, end = end, repeat = c.int("repeat", 1), rating = c.int("rating"),
                 zoom = zoom, on = c.bool("on", true), created = c.long("created"), name = c.str("name"), tags = c.strings("tags"),
+                offWall = c.bool("offWall"),
             )
         }
     }

@@ -109,7 +109,7 @@ object JobsText {
 
 /** 🎬 The public Jobs screen: edits to save, saves on this PC, and saves on the phone. */
 @Composable
-fun JobsScreen(jobs: Jobs, library: DeskLibrary, edits: List<DeskEdit>) {
+fun JobsScreen(jobs: Jobs, library: DeskLibrary, edits: List<DeskEdit>, onPlay: (DeskEdit) -> Unit = {}) {
     val rows by jobs.renders.rows.collectAsState()
     val onPhone = phoneJobs(jobs.phone, null)
     var saving by remember { mutableStateOf<Save?>(null) }
@@ -130,7 +130,7 @@ fun JobsScreen(jobs: Jobs, library: DeskLibrary, edits: List<DeskEdit>) {
             phoneRows(onPhone) { id -> scope.launch(Dispatchers.IO) { runCatching { jobs.phone.cancel(id) } } }
             if (rows.isEmpty() && onPhone.isEmpty()) item { Text("Nothing is being saved.") }
             gridRow(library) { grid = true }
-            editRows(edits) { saving = Save.OfEdit(it) }
+            editRows(edits, onPlay) { saving = Save.OfEdit(it) }
         }
     }
     if (grid) GridPicker(library.videos, { grid = false }) { v, sound -> grid = false; saving = Save.OfGrid(v, sound) }
@@ -143,7 +143,7 @@ fun JobsScreen(jobs: Jobs, library: DeskLibrary, edits: List<DeskEdit>) {
  * Also offers to delete saved public videos of what has become private since (§0.5).
  */
 @Composable
-fun PrivateJobs(jobs: Jobs, area: PrivateArea, library: DeskLibrary, edits: List<DeskEdit>, phone: String) {
+fun PrivateJobs(jobs: Jobs, area: PrivateArea, library: DeskLibrary, edits: List<DeskEdit>, phone: String, onPlay: (DeskEdit) -> Unit = {}) {
     val pc = area.privateClient() ?: return
     val slot = jobs.renders.privateRenders() ?: return
     val rows by slot.rows.collectAsState()
@@ -179,7 +179,7 @@ fun PrivateJobs(jobs: Jobs, area: PrivateArea, library: DeskLibrary, edits: List
             }
             if (rows.isEmpty() && onPhone.isEmpty()) item { Text("Nothing is being saved.") }
             gridRow(library) { grid = true }
-            editRows(edits) { saving = Save.OfEdit(it) }
+            editRows(edits, onPlay) { saving = Save.OfEdit(it) }
         }
     }
     deleting?.let { k ->
@@ -247,11 +247,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.phoneRows(list: List<
         }
     }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.editRows(edits: List<DeskEdit>, save: (DeskEdit) -> Unit) {
+private fun androidx.compose.foundation.lazy.LazyListScope.editRows(edits: List<DeskEdit>, play: (DeskEdit) -> Unit, save: (DeskEdit) -> Unit) {
     if (edits.isEmpty()) return
     item { Text("Edits", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium) }
     items(edits, key = { "ed${it.id}" }) { e ->
-        Line(e.name.ifBlank { "Edit" }, "", null) { OutlinedButton(onClick = { save(e) }) { Text("Save as a video") } }
+        Line(e.name.ifBlank { "Edit" }, "", null) {
+            TextButton(onClick = { play(e) }) { Text("▶ Play") }
+            OutlinedButton(onClick = { save(e) }) { Text("Save as a video") }
+        }
     }
 }
 

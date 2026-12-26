@@ -100,10 +100,17 @@ object Vlc {
     /** How long a wall tile whose clip failed waits before the next one: longer after each failure in a row. */
     fun retryDelayMs(failuresInARow: Int): Long = (1_500L shl (failuresInARow - 1).coerceIn(0, 5)).coerceAtMost(30_000)
 
-    /** Options for one clip: from [startMs] to [endMs], played [plays] times, without sound. */
+    /** Options for one clip: from [startMs] to [endMs], played [plays] times. */
     fun clipOptions(startMs: Long, endMs: Long, plays: Int): Array<String> = arrayOf(
-        ":start-time=${secs(startMs)}", ":stop-time=${secs(endMs)}", ":input-repeat=${(plays - 1).coerceAtLeast(0)}", ":no-audio",
+        ":start-time=${secs(startMs)}", ":stop-time=${secs(endMs)}", ":input-repeat=${(plays - 1).coerceAtLeast(0)}",
     )
+
+    /**
+     * Opens the media with no sound track picked (there is no track 99). Its sound is then never
+     * decoded or opened, and [VlcTile.sound] can still pick one later. libVLC's own mute is one for
+     * the whole program on Windows, so it can't silence one player and leave another.
+     */
+    internal const val SILENT = ":audio-track=99"
 
     private const val START = ":start-time="
 
@@ -123,6 +130,17 @@ object Vlc {
         val w = minOf(srcW, maxW).coerceAtLeast(2)
         val h = (srcH.toLong() * w / srcW).toInt().coerceAtLeast(2)
         return (w and 1.inv()).coerceAtLeast(2) to (h and 1.inv()).coerceAtLeast(2)
+    }
+
+    /** Width over height of a [w]×[h] picture with [sar]:[base] pixels, filmed [turned] (0 when unknown). */
+    internal fun shape(w: Int, h: Int, sar: Int, base: Int, turned: uk.co.caprica.vlcj.media.VideoOrientation?): Float {
+        if (w <= 0 || h <= 0) return 0f
+        val r = w.toFloat() / h * (if (sar > 0 && base > 0) sar.toFloat() / base else 1f)
+        return when (turned) {
+            uk.co.caprica.vlcj.media.VideoOrientation.LEFT_TOP, uk.co.caprica.vlcj.media.VideoOrientation.LEFT_BOTTOM,
+            uk.co.caprica.vlcj.media.VideoOrientation.RIGHT_TOP, uk.co.caprica.vlcj.media.VideoOrientation.RIGHT_BOTTOM -> 1 / r
+            else -> r
+        }
     }
 
     /** Players are let go here, off the window's thread and libVLC's own (vlcj forbids both). */
@@ -165,6 +183,14 @@ class FrameSink(
     // The window's thread only: which kept frame is on screen, and whether the owner stepped back to it.
     private var shownSeq = 0L
     var steppedBack = false; private set
+    /**
+     * The picture's own shape, width over height (0: as [frame] is). libVLC gives the frame with the
+     * decoder's padding counted as picture (640×386 for 640×360) and wide pixels squeezed, so the
+     * frame's own size isn't it. It changes with the first frame shown after [shape] was read.
+     */
+    var aspect by mutableStateOf(0f); private set
+    /** [aspect] of the media playing now, from its video track. */
+    @Volatile internal var shape = 0f
     @Volatile private var info: ImageInfo? = null
     @Volatile var stopped = false
     private var bytes = ByteArray(0)
@@ -241,6 +267,7 @@ class FrameSink(
         shown = img
         frameBefore?.let(::erase)
         frameBefore = frame
+        aspect = shape
         frame = img.toComposeImageBitmap()
     }
 
@@ -372,7 +399,7 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int, keepFrames: Boolean = fals
                 failures = 0
                 // Asked to pause meanwhile: the frames still coming are the last ones.
                 if (!keepFrames || wanted) sink.playing(true)
-                if (keepFrames) mediaPlayer.submit { readFrameRate() }
+                mediaPlayer.submit { readTrack(); useSound() }
                 ui { isPlaying = true; failed = false }
             }
             override fun paused(mediaPlayer: MediaPlayer) { sink.playing(false); ui { isPlaying = false } }
@@ -400,11 +427,12 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int, keepFrames: Boolean = fals
         }
     }
 
-    /** One frame's length, from the video track (the player's thread, never libVLC's event thread). */
-    private fun readFrameRate() {
+    /** The picture's shape and one frame's length, from the video track (the player's thread, never libVLC's event thread). */
+    private fun readTrack() {
         if (closed) return
         runCatching {
             val v = player.media().info()?.videoTracks()?.firstOrNull() ?: return
+            sink.shape = Vlc.shape(v.width(), v.height(), v.sampleAspectRatio(), v.sampleAspectRatioBase(), v.orientation())
             if (v.frameRate() > 0 && v.frameRateBase() > 0) sink.frameMs = 1000.0 * v.frameRateBase() / v.frameRate()
         }
     }
@@ -440,7 +468,8 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int, keepFrames: Boolean = fals
             }
             val cut = old?.let { o -> Vlc.timer.schedule({ o.close() }, CUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }
             try {
-                if (m == null) player.media().play(proxy!!.url(mid), *options) else player.media().play(m, *options)
+                val o = if (loud) options else arrayOf(*options, Vlc.SILENT)
+                if (m == null) player.media().play(proxy!!.url(mid), *o) else player.media().play(m, *o)
             } finally {
                 cut?.cancel(false)
                 old?.close()
@@ -519,7 +548,43 @@ class VlcTile(factory: MediaPlayerFactory, maxW: Int, keepFrames: Boolean = fals
         player.submit { if (!closed) f(ms) }
     }
 
-    fun mute(on: Boolean) { if (!closed) player.audio().setMute(on) }
+    /* ---------- 🔊 sound, and the tracks ---------- */
+
+    /** Whether its sound plays, and how loud (100: as recorded, up to 200). */
+    @Volatile private var loud = false
+    @Volatile private var volume = 100
+
+    /** 🔊 Sound on or off, at [volume] percent; it stays so for whatever this player plays next. */
+    fun sound(on: Boolean, volume: Int = this.volume) {
+        loud = on
+        this.volume = volume.coerceIn(0, 200)
+        if (!closed) player.submit { useSound() }
+    }
+
+    /** Puts the sound as asked (the player's thread). Only one player at a time has sound, so the volume is that one's. */
+    private fun useSound() {
+        if (closed) return
+        val a = player.audio()
+        if (!loud) { if (a.track() != -1) a.setTrack(-1); return }
+        if (a.track() == -1) a.trackDescriptions().firstOrNull { it.id() != -1 }?.let { a.setTrack(it.id()) }
+        if (a.isMute) a.isMute = false
+        a.setVolume(volume)
+    }
+
+    /** A sound or subtitle track of the video ([id] -1: none). */
+    class Track(val id: Int, val name: String, val picked: Boolean)
+
+    /** The sound tracks, for a menu. */
+    fun soundTracks(): List<Track> = tracks({ player.audio().trackDescriptions() }, { player.audio().track() }).filter { it.id != -1 }
+
+    /** The subtitle tracks inside the file, for a menu (the first is "off"). */
+    fun subtitles(): List<Track> = tracks({ player.subpictures().trackDescriptions() }, { player.subpictures().track() })
+
+    private fun tracks(all: () -> List<uk.co.caprica.vlcj.player.base.TrackDescription>, now: () -> Int): List<Track> = if (closed) emptyList() else
+        runCatching { val at = now(); all().map { Track(it.id(), if (it.id() == -1) "Off" else it.description().orEmpty().ifBlank { "Track ${it.id()}" }, it.id() == at) } }.getOrDefault(emptyList())
+
+    fun pickSound(id: Int) { if (!closed) { loud = true; player.submit { if (!closed) player.audio().setTrack(id) } } }
+    fun pickSubtitles(id: Int) { if (!closed) player.submit { if (!closed) player.subpictures().setTrack(id) } }
 
     override fun close() {
         synchronized(this) {

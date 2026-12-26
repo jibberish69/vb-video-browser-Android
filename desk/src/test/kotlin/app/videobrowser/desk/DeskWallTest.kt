@@ -102,8 +102,49 @@ class DeskWallTest {
         val w = DeskWall(library(1, 3), shuffle = false)
         assertEquals(listOf(1, 2, 3), w.clips.map(DeskWall::plays))
         val o = Vlc.clipOptions(1500, 4250, 3)
-        assertEquals(listOf(":start-time=1.500", ":stop-time=4.250", ":input-repeat=2", ":no-audio"), o.toList())
+        assertEquals(listOf(":start-time=1.500", ":stop-time=4.250", ":input-repeat=2"), o.toList())
         assertEquals(640 to 360, Vlc.fit(1920, 1080, 640))
         assertEquals(320 to 570, Vlc.fit(321, 571, 640))
+    }
+
+    @Test fun `a slot goes back to what it showed, but not to a clip taken off the wall`() {
+        val wall = DeskWall(library(4, 2), shuffle = false)
+        val slots = WallSlots(wall, 2)
+        val first = slots[0]!!
+        assertTrue(!slots.canGoBack(0))
+        assertNull(slots.back(0))
+        val second = slots.next(0)!!
+        val third = slots.next(0)!!
+        assertEquals(second, slots.back(0))
+        assertEquals(first, slots.back(0))
+        assertNull(slots.back(0))
+        slots.put(0, third)
+        slots.put(0, second)
+        slots.forget { it == third || it == first }
+        assertTrue(!slots.canGoBack(0))
+        // A clip gone from the queue doesn't come round again.
+        wall.drop { it.video.key == second.video.key && it.clip.id == second.clip.id }
+        repeat(40) { assertNotEquals(second, slots.next(1)) }
+    }
+
+    @Test fun `a clip taken off the wall on the phone isn't on it here`() {
+        val l = DeskLibrary.parse("""{"area":"public","rev":"r","videos":[{"mid":"${mid(1)}","name":"a.mp4","size":1,"durationMs":60000,"clips":[
+            {"id":"on","start":0,"end":5000,"on":true},{"id":"away","start":6000,"end":9000,"on":true,"offWall":true}]}]}""")!!
+        assertEquals(listOf("on", "away"), l.videos.single().clips.map { it.id })
+        assertEquals(listOf("on"), l.clips().map { it.clip.id })
+    }
+
+    @Test fun `an edit's parts play in its own order, from its own videos`() {
+        val l = library(2, 1)
+        val e = DeskLibrary.parse("""{"area":"public","rev":"r","videos":[{"mid":"${mid(0)}","name":"a.mp4","size":1,"durationMs":60000},{"mid":"${mid(1)}","name":"b.mp4","size":1,"durationMs":60000}],
+            "edits":[{"id":"e1","name":"Best","parts":[{"mid":"${mid(1)}","start":5000,"end":7000},{"mid":"${mid(0)}","start":1000,"end":2000},{"mid":"${mid(1)}","start":0,"end":900}]}]}""")!!
+        val parts = LibraryView.wall(e, WallPick(edit = "e1"))
+        assertEquals(e.edits.single().edit.parts.map { it.start }, parts.map { it.clip.start })
+        assertTrue(LibraryView.wall(e, WallPick(edit = "gone")).isEmpty())
+        val slots = WallSlots(DeskWall(e, shuffle = false, asGiven = true, from = parts), 1)
+        val seen = List(parts.size) { i -> (if (i == 0) slots[0] else slots.next(0))!!.clip.start }
+        assertEquals(parts.map { it.clip.start }, seen)
+        assertEquals("round again", parts.first().clip.start, slots.next(0)!!.clip.start)
+        assertNotNull(l)
     }
 }

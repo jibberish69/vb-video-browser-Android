@@ -24,6 +24,11 @@ class StubOps {
                var tags: List<String> = emptyList(), var zoom: JsonElement = JsonNull, var on: Boolean = true, val created: Long = 0)
     class Video(val mid: String, val name: String, val durationMs: Long) {
         var fav = false
+        var size = 1000L
+        var folder = "Camera"
+        var modified = 0L
+        var pos = 0L
+        var views = 0
         var tags: List<String> = emptyList()
         val clips = ArrayList<Clip>()
         val marks = sortedSetOf<Long>()
@@ -207,7 +212,7 @@ class StubOps {
     fun json(a: Area): String = J.obj(
         "area" to a.name, "rev" to revOf(a), "generated" to 1,
         "videos" to JsonArray(a.videos.values.map { v ->
-            J.obj("mid" to v.mid, "name" to v.name, "durationMs" to v.durationMs, "size" to 1000, "fav" to v.fav, "tags" to v.tags,
+            J.obj("mid" to v.mid, "name" to v.name, "durationMs" to v.durationMs, "size" to v.size, "folder" to v.folder, "modified" to v.modified, "pos" to v.pos, "views" to v.views, "fav" to v.fav, "tags" to v.tags,
                 "marks" to v.marks.toList(), "removals" to JsonArray(v.removals.map { JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second))) }),
                 "clips" to JsonArray(v.clips.map { c ->
                     J.obj("id" to c.id, "start" to c.start, "end" to c.end, "repeat" to c.repeat, "rating" to c.rating, "on" to c.on,

@@ -71,6 +71,8 @@ import app.videobrowser.desk.background.NetworkId
 import app.videobrowser.desk.background.OwnRequests
 import app.videobrowser.desk.background.TrayRules
 import app.videobrowser.desk.screens.BackupScreen
+import app.videobrowser.desk.screens.HelpDialog
+import app.videobrowser.desk.screens.SettingsDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -81,6 +83,9 @@ import kotlinx.coroutines.withContext
  * name, and the same whether the private area is open or not.
  */
 const val WINDOW_TITLE = "VB Desk"
+
+/** This version (as in `build.gradle.kts`). */
+const val VERSION = "1.4.0"
 
 /** 🖥 VB Desk: the phone's videos, one player, and the clip wall, on a Windows PC. */
 fun main(args: Array<String>) {
@@ -221,6 +226,13 @@ private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp)
     val shown = chrome.shown
     val onClose = chrome.onClose
     val ws = rememberWindowState(width = 1280.dp, height = 820.dp)
+    val full = remember { mutableStateOf(false) }
+    // Back to the size it had (or maximized) when it leaves full screen.
+    var before by remember { mutableStateOf(androidx.compose.ui.window.WindowPlacement.Floating) }
+    LaunchedEffect(full.value) {
+        val filled = androidx.compose.ui.window.WindowPlacement.Fullscreen
+        if (full.value) { if (ws.placement != filled) before = ws.placement; ws.placement = filled } else if (ws.placement == filled) ws.placement = before
+    }
     Window(
         // Quitting: every player is stopped and released, and libVLC let go, before the JVM goes
         // (the private area is wiped and the phone told first). To the tray: only hidden.
@@ -232,7 +244,15 @@ private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp)
         // key counts as use for its idle timer (never read otherwise).
         onPreviewKeyEvent = { e ->
             if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.L && app.priv.lockKey()) true
-            else { app.priv.touch(); false }
+            else {
+                app.priv.touch()
+                when {
+                    e.type != KeyEventType.KeyDown -> false
+                    e.key == Key.F11 -> { full.value = !full.value; true }
+                    e.key == Key.Escape && full.value -> { full.value = false; true }
+                    else -> false
+                }
+            }
         },
     ) {
         // The window to keep out of screen captures while the private area shows.
@@ -251,15 +271,25 @@ private fun androidx.compose.ui.window.ApplicationScope.DeskWindow(app: DeskApp)
                 // In the tray nothing is composed: a hidden window keeps its content, so the wall's
                 // tiles would go on streaming the phone's clips. Leaving the composition releases
                 // every tile (each screen's DisposableEffect lets its players go).
-                if (shown) Shell(app, ui, chrome.backups, chrome.jobs, chrome.offload)
+                if (shown) CompositionLocalProvider(LocalFullScreen provides full) { Shell(app, ui, chrome.backups, chrome.jobs, chrome.offload) }
             }
         }
     }
 }
 
+/** Everything in the window. */
 @Composable
-private fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?, jobs: Jobs?, offload: OffloadWorker?) {
+internal fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?, jobs: Jobs?, offload: OffloadWorker?) {
     val id = app.identity
+    val full = LocalFullScreen.current.value
+    val thumbs = app.thumbs
+    val a = Area(
+        app, app.editor, app.stage, app.prefs, app.client, { app.links() }, emptyArray(), app.loading, thumbs, { mid, at -> thumbs?.get(mid, atMs = at) }, secret = false,
+        empty = if (app.loading) "Loading the phone's videos…" else "No videos from the phone yet.", jobs = jobs,
+        open = { app.playing = it }, toWall = { app.stage.side.clear(); app.playing = null; app.tab = DeskApp.Tab.WALL },
+    )
+    LaunchedEffect(app.sleepAt) { if (app.sleepAt > 0) { delay((app.sleepAt - System.currentTimeMillis()).coerceAtLeast(0)); app.sleep() } }
+    val there = app.tab != DeskApp.Tab.PRIVATE
     when {
         app.identityTrouble != null -> Message(app.identityTrouble!!) {
             if (app.storeBroken) Button(onClick = { app.start() }) { Text("⟳ Try again") }
@@ -267,16 +297,19 @@ private fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?, jobs: 
         }
         id == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
         app.phone == null -> PairScreen(id) { app.paired(it) }
-        app.tab != DeskApp.Tab.PRIVATE && app.playing != null -> PlayerScreen(app, app.playing!!, jobs) { app.playing = null }
-        app.tab == DeskApp.Tab.PRIVATE && app.priv.playing != null -> PrivateScreen(app, jobs)
+        there && app.playing != null -> Column { EditorWatch(a); PlayerScreen(a, app.playing!!) }
+        there && app.stage.side.isNotEmpty() -> SideScreen(a)
+        !there && (app.priv.playing != null || app.priv.stage.side.isNotEmpty()) -> PrivateScreen(app, jobs)
         else -> Column(Modifier.fillMaxSize()) {
-            TopBar(app, ui)
+            if (!full) TopBar(app, ui)
             app.trouble?.let { Trouble(app, it) }
+            if (there) EditorWatch(a)
             when (app.tab) {
-                DeskApp.Tab.VIDEOS -> VideosScreen(app)
-                DeskApp.Tab.WALL -> WallScreen(app)
+                DeskApp.Tab.VIDEOS -> VideosScreen(a)
+                DeskApp.Tab.CLIPS -> ClipsScreen(a)
+                DeskApp.Tab.WALL -> WallScreen(a)
                 DeskApp.Tab.PRIVATE -> PrivateScreen(app, jobs)
-                DeskApp.Tab.JOBS -> if (jobs != null) JobsScreen(jobs, app.library, app.library.edits) else Message("VB Desk can't use its folder on this PC.")
+                DeskApp.Tab.JOBS -> if (jobs != null) JobsScreen(jobs, app.library, app.library.edits, onPlay = { a.wall(WallPick(edit = it.id)) }) else Message("VB Desk can't use its folder on this PC.")
                 DeskApp.Tab.BACKUPS -> if (backups != null) BackupScreen(backups) else Message("VB Desk can't use its folder on this PC.")
                 DeskApp.Tab.STORE -> if (offload != null) StoreScreen(offload, remember(app.library) { app.library.videos.filter { it.storeId.isNotEmpty() }.associate { it.storeId to it.ref.name } })
                 else Message("VB Desk can't use its folder on this PC.")
@@ -288,9 +321,15 @@ private fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?, jobs: 
 @Composable
 private fun TopBar(app: DeskApp, ui: BackgroundUi) {
     var menu by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf("") }
+    when (page) {
+        "settings" -> SettingsDialog(app, ui) { page = "" }
+        "help" -> HelpDialog { page = "" }
+    }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(870.dp)) {
+        TabRow(selectedTabIndex = app.tab.ordinal, modifier = Modifier.width(900.dp)) {
             Tab(app.tab == DeskApp.Tab.VIDEOS, onClick = { app.tab = DeskApp.Tab.VIDEOS }, text = { Text("🎞 Videos") })
+            Tab(app.tab == DeskApp.Tab.CLIPS, onClick = { app.tab = DeskApp.Tab.CLIPS }, text = { Text("✂ Clips") })
             Tab(app.tab == DeskApp.Tab.WALL, onClick = { app.tab = DeskApp.Tab.WALL }, text = { Text("▦ Wall") })
             Tab(app.tab == DeskApp.Tab.PRIVATE, onClick = { app.tab = DeskApp.Tab.PRIVATE }, text = { Text("🔒 Private") })
             Tab(app.tab == DeskApp.Tab.BACKUPS, onClick = { app.tab = DeskApp.Tab.BACKUPS }, text = { Text("💾 Backups") })
@@ -302,17 +341,15 @@ private fun TopBar(app: DeskApp, ui: BackgroundUi) {
         if (app.loading) CircularProgressIndicator(Modifier.padding(end = 8.dp).width(20.dp))
         if (ui.status == Background.Status.AWAY) Text("🏠 Away from home  ", style = MaterialTheme.typography.bodyMedium)
         Text("📱 ${app.phone?.name.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
-        TextButton(onClick = { app.refreshNow() }) { Text("⟳ Refresh") }
+        if (app.sleepAt > 0) TextButton(onClick = { app.sleepAt = 0 }) { Text("😴 ${java.time.Instant.ofEpochMilli(app.sleepAt).atZone(java.time.ZoneId.systemDefault()).toLocalTime().toString().take(5)} ✕") }
+        TextButton(onClick = { app.refreshNow() }) { Text("⟳") }
         Box {
             TextButton(onClick = { menu = true }) { Text("⋯") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                if (ui.traySupported) DropdownMenuItem(
-                    text = { Text((if (ui.values.keepInTray) "☑" else "☐") + " Keep running in the tray") },
-                    onClick = { menu = false; ui.setKeepInTray(!ui.values.keepInTray) },
-                )
-                if (ui.autostartSupported) DropdownMenuItem(
-                    text = { Text((if (ui.values.startWithWindows) "☑" else "☐") + " Start with Windows") },
-                    onClick = { menu = false; ui.setStartWithWindows(!ui.values.startWithWindows) },
+                DropdownMenuItem(text = { Text("⚙ Settings") }, onClick = { menu = false; page = "settings" })
+                DropdownMenuItem(text = { Text("❓ Help and keys") }, onClick = { menu = false; page = "help" })
+                for (min in listOf(15, 30, 60, 90)) DropdownMenuItem(
+                    text = { Text("😴 Stop everything in $min min") }, onClick = { menu = false; app.sleepAt = System.currentTimeMillis() + min * 60_000L },
                 )
                 DropdownMenuItem(text = { Text("🗑 Forget this phone") }, onClick = { menu = false; app.forget() })
             }
