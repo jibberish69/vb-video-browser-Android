@@ -423,6 +423,7 @@ private class OpsPlan(val v: Store.Viewer) {
                 if (!v.private || op.videos.isEmpty()) invalid()
                 val refs = op.videos.map { video(it) }
                 val name = folderName(op.folder)
+                if (name.isNotEmpty() && folders.none { it.equals(name, ignoreCase = true) }) folders += name
                 changes += { Store.fileInFolder(refs, name); StoreOps.Result(op.id) }
             }
             is StoreOps.FolderRename -> {
@@ -430,19 +431,24 @@ private class OpsPlan(val v: Store.Viewer) {
                 val to = folderName(op.to)
                 if (to.isEmpty()) invalid()
                 val from = folder(op.from)
+                folders -= from
+                if (folders.none { it.equals(to, ignoreCase = true) }) folders += to
                 changes += { Store.renameFolder(from, to); StoreOps.Result(op.id) }
             }
             is StoreOps.FolderDelete -> {
                 if (!v.private) invalid()
                 val name = folder(op.folder)
+                folders -= name
                 changes += { Store.dropFolder(name); StoreOps.Result(op.id) }
             }
         }
     }
 
+    /** The area's folders as the batch leaves them so far (none in the decoy's). */
+    private val folders: MutableList<String> by lazy { if (v.private && !v.decoy) Store.vaultFolders(v).toMutableList() else ArrayList() }
+
     /** The area's folder [name], by its own capitals. */
-    private fun folder(name: String): String =
-        (if (v.private && !v.decoy) Store.vaultFolders(v).firstOrNull { it.equals(name.trim(), ignoreCase = true) } else null) ?: notFound()
+    private fun folder(name: String): String = folders.firstOrNull { it.equals(name.trim(), ignoreCase = true) } ?: notFound()
 
     private fun folderName(n: String): String = n.trim().also { if (it.length > Store.MAX_FOLDER) invalid() }
 
