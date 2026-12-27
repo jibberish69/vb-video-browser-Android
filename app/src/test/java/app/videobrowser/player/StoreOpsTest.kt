@@ -3,6 +3,7 @@ package app.videobrowser.player
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import app.videobrowser.player.data.Clip
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.Prefs
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
@@ -300,6 +301,90 @@ class StoreOpsTest {
         assertEquals(listOf(a.key), Store.playlist(p.id)!!.videos.map { it.key })
     }
 
+    @Test fun aPlaylistTakesTheOrderSent() {
+        val c = VideoRef("content://media/external/video/media/9", "c.mp4", 9000, 10_000)
+        val d = VideoRef("content://media/external/video/media/10", "d.mp4", 9500, 10_000)
+        Store.touch(c); Store.touch(d)
+        val p = Store.newPlaylist("Mix", listOf(a, b, c), private = false)
+        applied(Store.applyOps(pub, listOf(StoreOps.PlaylistSet(id(), p.id, p.updated, videos = listOf(c, a, b)))))
+        assertEquals(listOf(c.key, a.key, b.key), Store.playlist(p.id)!!.videos.map { it.key })
+        // The device can't see b: it keeps its place, last, and what's new goes after it.
+        applied(Store.applyOps(pub, listOf(StoreOps.PlaylistSet(id(), p.id, Store.playlist(p.id)!!.updated, videos = listOf(a, d, c), seen = setOf(a.key, c.key)))))
+        assertEquals(listOf(a.key, c.key, b.key, d.key), Store.playlist(p.id)!!.videos.map { it.key })
+        // The same again changes nothing, its stamp included.
+        val q = Store.playlist(p.id)!!
+        applied(Store.applyOps(pub, listOf(StoreOps.PlaylistSet(id(), p.id, q.updated, videos = q.videos))))
+        assertEquals(q.updated, Store.playlist(p.id)!!.updated)
+    }
+
+    @Test fun aVideosLookAndPlaceAreSet() {
+        applied(Store.applyOps(pub, listOf(StoreOps.VideoSet(id(), a, look = Look("16:9", 90, true), pos = 20_000))))
+        assertEquals(Look("16:9", 90, true), Store.look(a.key))
+        assertEquals(20_000L, Store.get(a.key)!!.pos)
+        // Back to plain, and from the start.
+        applied(Store.applyOps(pub, listOf(StoreOps.VideoSet(id(), a, look = Look(), pos = 0))))
+        assertEquals(Look(), Store.look(a.key))
+        assertEquals(0L, Store.get(a.key)!!.pos)
+        for (bad in listOf(Look("5:4"), Look(turn = 45), Look(turn = 360), Look(turn = -90)))
+            failed(Store.applyOps(pub, listOf(StoreOps.VideoSet(id(), a, look = bad))), 0, "invalid")
+        failed(Store.applyOps(pub, listOf(StoreOps.VideoSet(id(), a, pos = -1))), 0, "invalid")
+        // With watch history off nothing of where it stopped is kept.
+        Prefs.incognito = true
+        try {
+            applied(Store.applyOps(pub, listOf(StoreOps.VideoSet(id(), b, pos = 30_000))))
+            assertEquals(0L, Store.get(b.key)!!.pos)
+        } finally { Prefs.incognito = false }
+    }
+
+    @Test fun aClipGoesOffTheWallForGoodAndBack() {
+        val c = clip(a, 1000, 5000, "Goal")
+        applied(Store.applyOps(pub, listOf(StoreOps.ClipSet(id(), a, c.id, ClipFields(start = 1000, end = 5000, offWall = false), ClipFields(offWall = true)))))
+        assertTrue(Store.clips(a.key).single().offWall)
+        assertEquals("Goal", Store.clips(a.key).single().name)
+        val x = Store.applyOps(pub, listOf(StoreOps.ClipSet(id(), a, c.id, ClipFields(start = 1000, end = 5000, offWall = false), ClipFields(offWall = false))))
+        assertTrue("it was changed on the phone meanwhile", x is StoreOps.Outcome.Conflict)
+        applied(Store.applyOps(pub, listOf(StoreOps.ClipSet(id(), a, c.id, ClipFields(start = 1000, end = 5000, offWall = true), ClipFields(offWall = false)))))
+        assertFalse(Store.clips(a.key).single().offWall)
+    }
+
+    @Test fun thePrivateAreasFoldersAreMadeRenamedAndDeleted() {
+        val two = VideoRef("content://media/external/video/media/8", "two.mp4", 8000, 30_000)
+        Store.touch(two); Store.setPrivate(listOf(two), true)
+        fun folder(r: VideoRef) = Store.get(r.key)?.vaultFolder
+        applied(Store.applyOps(real, listOf(StoreOps.FolderPut(id(), listOf(hid, two), " Trips "))))
+        assertEquals(listOf("Trips", "Trips"), listOf(folder(hid), folder(two)))
+        // By its own capitals, however it's typed.
+        applied(Store.applyOps(real, listOf(StoreOps.FolderPut(id(), listOf(two), ""), StoreOps.FolderPut(id(), listOf(two), "trips"))))
+        assertEquals("Trips", folder(two))
+        applied(Store.applyOps(real, listOf(StoreOps.FolderRename(id(), "trips", "Summer"))))
+        assertEquals(listOf("Summer", "Summer"), listOf(folder(hid), folder(two)))
+        assertEquals(listOf("Summer"), Store.vaultFolders(real))
+        failed(Store.applyOps(real, listOf(StoreOps.FolderRename(id(), "Trips", "X"))), 0, "not_found")
+        // Several at once: each finds the folders as the ones before it leave them.
+        applied(Store.applyOps(real, listOf(
+            StoreOps.FolderPut(id(), listOf(two), "Art"), StoreOps.FolderRename(id(), "art", "Works"), StoreOps.FolderRename(id(), "Works", "summer"),
+        )))
+        assertEquals(listOf("Summer"), Store.vaultFolders(real))
+        assertEquals(listOf("Summer", "Summer"), listOf(folder(hid), folder(two)))
+        failed(Store.applyOps(real, listOf(StoreOps.FolderDelete(id(), "Summer"), StoreOps.FolderRename(id(), "Summer", "X"))), 1, "not_found")
+        assertEquals("nothing of a refused batch is made", listOf("Summer"), Store.vaultFolders(real))
+        failed(Store.applyOps(real, listOf(StoreOps.FolderRename(id(), "Summer", " "))), 0, "invalid")
+        failed(Store.applyOps(real, listOf(StoreOps.FolderPut(id(), listOf(hid), "x".repeat(81)))), 0, "invalid")
+        failed(Store.applyOps(real, listOf(StoreOps.FolderPut(id(), emptyList(), "New"))), 0, "invalid")
+        // Never from outside the area, and a public video never goes in.
+        failed(Store.applyOps(pub, listOf(StoreOps.FolderPut(id(), listOf(a), "Summer"))), 0, "invalid")
+        failed(Store.applyOps(pub, listOf(StoreOps.FolderDelete(id(), "Summer"))), 0, "invalid")
+        failed(Store.applyOps(real, listOf(StoreOps.FolderPut(id(), listOf(a), "Summer"))), 0, "not_found")
+        // The decoy's area has no folder of that name, and doesn't say there is one.
+        failed(Store.applyOps(decoy, listOf(StoreOps.FolderDelete(id(), "Summer"))), 0, "not_found")
+        failed(Store.applyOps(decoy, listOf(StoreOps.FolderRename(id(), "Summer", "X"))), 0, "not_found")
+        failed(Store.applyOps(decoy, listOf(StoreOps.FolderPut(id(), listOf(hid), "Summer"))), 0, "not_found")
+        applied(Store.applyOps(real, listOf(StoreOps.FolderDelete(id(), "Summer"))))
+        assertEquals(emptyList<String>(), Store.vaultFolders(real))
+        assertTrue("still private", Store.isPrivate(hid.key) && folder(hid).isNullOrEmpty())
+        assertFalse("the phone's own lock untouched", Privacy.unlocked || Privacy.decoy)
+    }
+
     @Test fun aPublicBatchNeverTouchesAPrivateVideoOrPlaylist() {
         val pp = Store.newPlaylist("Shut", listOf(a, hid), private = false)
         val ops = { listOf(StoreOps.MarkAdd(id(), hid, 1000)) }
@@ -331,12 +416,15 @@ class StoreOpsTest {
         repeat(30) {
             val ops = List(1 + rnd.nextInt(4)) { k ->
                 val target = if (rnd.nextBoolean()) hid else null
-                when (rnd.nextInt(6)) {
+                when (rnd.nextInt(9)) {
                     0 -> StoreOps.MarkAdd("d$it-$k", target, rnd.nextInt(40_000).toLong())
                     1 -> StoreOps.ClipAdd("d$it-$k", target, 0, 1 + rnd.nextInt(40_000).toLong())
                     2 -> StoreOps.PlaylistAdd("d$it-$k", "x", listOf(target))
                     3 -> StoreOps.PlaylistDelete("d$it-$k", pp.id, pp.updated)
                     4 -> StoreOps.VideoSet("d$it-$k", target, fav = true)
+                    5 -> StoreOps.VideoSet("d$it-$k", target, look = Look(turn = 90), pos = 1000)
+                    6 -> StoreOps.FolderPut("d$it-$k", listOf(target), "Trips")
+                    7 -> if (rnd.nextBoolean()) StoreOps.FolderDelete("d$it-$k", "Trips") else StoreOps.FolderRename("d$it-$k", "Trips", "X")
                     else -> StoreOps.RemovalAdd("d$it-$k", target, 0, rnd.nextInt(2).toLong() * 1000)
                 }
             }
@@ -360,7 +448,10 @@ class StoreOpsTest {
         is StoreOps.ClipAdd -> StoreOps.ClipAdd(op.id, null, op.start, op.end)
         is StoreOps.PlaylistAdd -> StoreOps.PlaylistAdd(op.id, op.name, op.videos.map { null })
         is StoreOps.PlaylistDelete -> StoreOps.PlaylistDelete(op.id, "gone0000", op.expectUpdated)
-        is StoreOps.VideoSet -> StoreOps.VideoSet(op.id, null, op.fav, op.tags)
+        is StoreOps.VideoSet -> StoreOps.VideoSet(op.id, null, op.fav, op.tags, op.look, op.pos)
+        is StoreOps.FolderPut -> StoreOps.FolderPut(op.id, op.videos.map { null }, op.folder)
+        is StoreOps.FolderRename -> StoreOps.FolderRename(op.id, "Gone", op.to)
+        is StoreOps.FolderDelete -> StoreOps.FolderDelete(op.id, "Gone")
         is StoreOps.RemovalAdd -> StoreOps.RemovalAdd(op.id, null, op.first, op.last)
         else -> op
     }

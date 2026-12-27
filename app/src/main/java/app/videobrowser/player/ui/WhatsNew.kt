@@ -21,6 +21,8 @@ object WhatsNew {
 
     /** What this version adds. */
     val lines = listOf(
+        Line("🖥", "Do more from your PC: with VB Desk 1.5.0, rename videos, delete them, move them into the vault or put them back in the gallery from the PC. Nothing is deleted or moved until you say yes on this phone: a notification asks, and shows which videos."),
+        Line("🔁", "Your PC and phone now share where you stopped watching, a turned or mirrored picture, the order of a playlist, folders in the private area, and clips taken off the wall."),
         Line("🔍", "What can other apps see? Private area → ⋮ → 🔍 looks through the phone's gallery for other copies of your private videos: the same file under another name or in another folder, and smaller versions that look the same. Take them out from there. VB Player also looks by itself after each move into the vault, and tells you if another copy is left."),
         Line("☑", "Pick as many videos as you like: hold one, tap more, or ☑ All. If moving to the vault or playing fails, what didn't work stays picked, and VB Player says why. More than 12 can play one after another."),
         Line("📂", "Folders in the private area: tap ＋ New folder at the top, then pick videos and tap 📂 Folder. Open a folder to play or shuffle it; its ⋯ renames or deletes it. The sort button can also show everything in sections by folder."),

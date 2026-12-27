@@ -9006,13 +9006,17 @@ class ScreensTest {
             /** On: Android's media index fails to answer (as it can while busy). */
             var failQueries = false
             var trashConfirmation: PendingIntent? = null
-            fun reset() { data = ByteArray(0); dataOf.clear(); rotations.clear(); deleteAllowed = true; deleted.clear(); inserted.clear(); failQueries = false; trashConfirmation = null }
+            /** The requests [trashConfirmation] answers. */
+            var confirms = setOf("create_delete_request")
+            /** Off: Android doesn't let VB Player rename videos other apps made, or put them in Recently deleted (it has to ask). */
+            var changeAllowed = true
+            fun reset() { data = ByteArray(0); dataOf.clear(); rotations.clear(); deleteAllowed = true; deleted.clear(); inserted.clear(); failQueries = false; trashConfirmation = null; confirms = setOf("create_delete_request"); changeAllowed = true }
         }
 
         override fun onCreate() = true
 
         override fun call(method: String, arg: String?, extras: Bundle?): Bundle? =
-            if (method == "create_delete_request") trashConfirmation?.let { Bundle().apply { putParcelable("result", it) } }
+            if (method in confirms) trashConfirmation?.let { Bundle().apply { putParcelable("result", it) } }
             else super.call(method, arg, extras)
 
         private fun idOf(uri: Uri) = uri.lastPathSegment?.toLongOrNull()
@@ -9096,6 +9100,7 @@ class ScreensTest {
         }
         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
             val id = idOf(uri) ?: return 0
+            if (!changeAllowed) throw SecurityException("VB Player doesn't own this video")
             val name = values?.getAsString("_display_name") ?: return 1
             if (refs.none { it.mediaId == id }) return 0
             refs = refs.map { if (it.mediaId == id) it.copy(name = name) else it }

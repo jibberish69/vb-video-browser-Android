@@ -508,8 +508,9 @@ PIN state.
 
 After M3, `features` is that list plus each registered route's feature (`DeskRoutes.all`), once
 each, in registry order, the same for every paired device whatever its PIN state, scope or role.
-With ROADMAP-5 waves 1 and 2 it is
-`["library","media","thumb","changes","private","ops","events","put","sealed","remote","backup"]`. A client MUST
+With ROADMAP-5 waves 1 to 3 and VB Player 4.27.0 it is
+`["library","media","thumb","changes","private","ops","events","put","sealed","remote","backup","jobs","filekey","ask","ops2"]`
+(`ops2` is not a route: §8.15 says what it adds to `ops`). A client MUST
 check for a feature before using its routes, and say "Update VB Player on your phone" when it is
 missing.
 
@@ -1461,6 +1462,19 @@ POST /v1/ops
   sets.
 - `playlist.set`'s `mids` is the full new list of the videos the device can see; videos it can't
   see (in a hidden folder, say) stay.
+- **Feature `ops2`** (VB Player 4.27.0) adds:
+  - `video.set` also takes `look` (`{"shape","turn","mirror"}`, whole; `shape` is one of the phone's
+    own, `turn` 0, 90, 180 or 270) and `pos` (ms where watching stopped; near the end it counts as
+    watched, and with watch history off nothing is kept).
+  - `clip.set` (and its `expect`) also takes `offWall`. The library says `offWall` only when true.
+  - `playlist.set` keeps the order of `mids`; a video the device can't see keeps its place in the list.
+  - Private area only: `folder.put` `{"mids","folder"}` files videos in a folder, made when there's
+    none by that name (`""`: out of any folder), `folder.rename` `{"folder","name"}` and
+    `folder.delete` `{"folder"}` (its videos stay private). A name is at most 80 characters and is
+    matched whatever its capitals. An empty folder can't be made from a PC: it would be the one op an
+    empty REAL area takes, and the decoy's would have to be remembered.
+  - An older phone takes the order as before (it keeps its own) and refuses the rest with `invalid`,
+    so a client checks for the feature first.
 
 **What the phone does**, in this order:
 
@@ -1860,6 +1874,42 @@ way (reaped after a week); `offload\<fileId>.damaged-<n>.*`, a bad copy kept bes
 to whoever finds the folder. `offload-<phone>.json` in VB Desk's own folder is the second copy of the records, with `deleted`, `forgotten` and the notes, and how it
 knows of videos whose drive is unplugged. When that file is there and can't be read, VB Desk never writes over it, takes nothing new and deletes nothing.
 Unknown files are left alone; a video with no record is taken in again.
+
+### 8.24 `/v1/ask` (feature `ask`)
+
+What a PC asks to have done to the video **files** (`desk/DeskAsks.kt`, `desk/DeskAskActivity.kt`; VB
+Player 4.27.0). **Deleting, moving into the vault and putting back in the gallery always wait for the
+owner's tap on the phone**, also where Android lets VB Player do it by itself. The work is then done by
+the phone's own code (`ui/VideoActions`), with Android's own questions. A rename can be undone, so it
+is made at once where Android allows it (vault files, VB Player's own videos, All files access), and
+waits for the tap where Android wants to ask.
+
+```
+POST /v1/ask
+{"v":1,"area":"public","id":"q3Jk0x8mW1u2Yt5bVv7cAa","kind":"rename","items":[{"mid":"…","name":"Goal"}]}
+200 {"id":"q3Jk…","kind":"rename","state":"waiting","total":1,"done":0,"failed":0,"canAsk":true}
+```
+
+- `kind`: `delete`, `hide` (into the vault), `unhide` (back in the gallery), `rename` (each item has its
+  new `name`; the file's own type is kept). 1 to 500 items, each video once. Body cap 256 KiB.
+- `state`: `waiting` (for the owner), `working`, `done` (`done` and `failed` say how many), `denied`,
+  `ended` (taken back, replaced, ran out after 10 minutes, or Desktop access went off). `canAsk` false:
+  notifications are off on the phone, so the owner sees nothing.
+- `GET /v1/ask/{id}`: how it stands; the PC asks every 1.5 s or so. `POST /v1/ask/{id}/cancel`: takes it
+  back while it waits. The same `id` sent again gives the same request.
+- A device has one request waiting: a new one takes its place. While one is being done: `503 busy`.
+- A mid not known in the area: `422 op_failed` with `failed` (its index) and `opCode` `not_found`; a video
+  kept only on the PC, or one that can't be moved or renamed: `invalid`. Nothing is asked then.
+- **Private** requests need a REAL or DECOY scope (else the unknown-route 404), live only in the epoch
+  they were made in, and end with it while they wait; one the owner has said yes to is finished. Under
+  DECOY no mid is known, so every answer is that of an empty REAL area. Asking for the state never counts
+  as use of the area.
+- **On the phone:** the notification says who asks and, for public videos, what for; never which videos,
+  nothing on the lock screen, and nothing at all about a private request in a decoy session. The screen
+  has the rules of `DeskConfirmActivity` (never over the lock screen, no screenshots, not in the recent
+  apps, no tap through another app's window). It names private videos only while the private area is open
+  on the phone.
+- In memory only, never logged. After a rename a video has another `mid` (§7): read the library again.
 
 ## 9. Routes kept for later milestones
 
