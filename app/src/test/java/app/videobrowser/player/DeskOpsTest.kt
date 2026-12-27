@@ -252,7 +252,7 @@ class DeskOpsTest {
     @Test fun helloSaysOpsAndTheRouteKeepsTheBodyRules() {
         val k = conn()
         val features = k.request("GET", "/v1/hello").json.getJSONArray("features")
-        assertEquals("ops", features.getString(features.length() - 1))
+        assertEquals(listOf("ops", "ops2"), List(2) { features.getString(features.length() - 2 + it) })
         val unknown = k.request("GET", "/v1/nothing")
         assertEquals("a GET is an unknown route", unknown.bytes, k.request("GET", "/v1/ops").bytes)
         assertEquals(411, k.request("POST", "/v1/ops", json).code)
@@ -283,6 +283,34 @@ class DeskOpsTest {
         // The rev is the one the library now has.
         val lib = k.request("GET", "/v1/library?area=public")
         assertEquals("\"${r.json.getString("rev")}\"", lib.headers["etag"])
+        k.close()
+    }
+
+    @Test fun looksPlacesTheWallAndFoldersAreMadeOverTheWire() {
+        val cl = Store.addClip(a, 1000, 5000, 1, 0, null)
+        val k = conn()
+        val look = JSONObject().put("shape", "16:9").put("turn", 90).put("mirror", true)
+        val r = post(k, batch("public",
+            op("video.set", "mid" to mid(a), "look" to look, "pos" to 20_000),
+            op("clip.set", "mid" to mid(a), "clipId" to cl.id, "expect" to JSONObject().put("start", 1000).put("end", 5000).put("offWall", false), "offWall" to true)))
+        assertEquals(String(r.body), 200, r.code)
+        val lib = k.request("GET", "/v1/library?area=public").json.getJSONArray("videos").let { v -> List(v.length()) { v.getJSONObject(it) } }.single { it.getString("name") == "a.mp4" }
+        assertEquals("""{"shape":"16:9","turn":90,"mirror":true}""", lib.getJSONObject("look").toString())
+        assertEquals(20_000L, lib.getLong("pos"))
+        assertTrue(lib.getJSONArray("clips").getJSONObject(0).getBoolean("offWall"))
+        for (bad in listOf(op("video.set", "mid" to mid(a), "look" to JSONObject().put("shape", "").put("turn", 90)), op("video.set", "mid" to mid(a), "pos" to "20"),
+            op("video.set", "mid" to mid(a), "look" to "wide"), op("folder.put", "mids" to JSONArray(listOf(mid(a))), "folder" to "Trips"), op("folder.add", "folder" to "Trips")))
+            assertEquals(bad.toString(), "invalid", post(k, batch("public", bad)).json.getString("opCode"))
+        open(PinKind.REAL)
+        val f = post(k, batch("private", op("folder.put", "mids" to JSONArray(listOf(mid(hid))), "folder" to "Trips")))
+        assertEquals(String(f.body), 200, f.code)
+        fun area() = k.request("GET", "/v1/library?area=private").json
+        assertEquals("Trips", area().getJSONArray("videos").getJSONObject(0).getString("vaultFolder"))
+        assertEquals("""["Trips"]""", area().getJSONArray("folders").toString())
+        assertEquals(200, post(k, batch("private", op("folder.rename", "folder" to "Trips", "name" to "Summer"))).code)
+        assertEquals("""["Summer"]""", area().getJSONArray("folders").toString())
+        assertEquals(200, post(k, batch("private", op("folder.delete", "folder" to "Summer"))).code)
+        assertEquals("[]", area().getJSONArray("folders").toString())
         k.close()
     }
 

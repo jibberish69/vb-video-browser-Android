@@ -34,8 +34,10 @@ object StoreOps {
         val hasZoom: Boolean = false,
         val zoom: Zoom? = null,
         val on: Boolean? = null,
+        /** ▦ Off the clip wall for good, or back on it. */
+        val offWall: Boolean? = null,
     ) {
-        val isEmpty: Boolean get() = start == null && end == null && repeat == null && rating == null && name == null && tags == null && !hasZoom && on == null
+        val isEmpty: Boolean get() = start == null && end == null && repeat == null && rating == null && name == null && tags == null && !hasZoom && on == null && offWall == null
     }
 
     /** One op of a batch. [id] is the device's op id. */
@@ -52,7 +54,19 @@ object StoreOps {
     class MarkDelete(override val id: String, val video: VideoRef?, val atMs: Long) : Op()
     class RemovalAdd(override val id: String, val video: VideoRef?, val first: Long, val last: Long) : Op()
     class RemovalDelete(override val id: String, val video: VideoRef?, val first: Long, val last: Long) : Op()
-    class VideoSet(override val id: String, val video: VideoRef?, val fav: Boolean? = null, val tags: List<String>? = null) : Op()
+    class VideoSet(
+        override val id: String, val video: VideoRef?, val fav: Boolean? = null, val tags: List<String>? = null,
+        /** 🖼 How its picture is shown (whole: shape, turn and mirror). */
+        val look: Look? = null,
+        /** ⏯ Where watching it stopped, in ms. */
+        val pos: Long? = null,
+    ) : Op()
+    /** 📁 Private videos into the area's folder [folder], made if there's none by that name ("" for no folder). */
+    class FolderPut(override val id: String, val videos: List<VideoRef?>, val folder: String) : Op()
+    /** 📁 The folder [from] is called [to]; one there is by that name already takes its videos. */
+    class FolderRename(override val id: String, val from: String, val to: String) : Op()
+    /** 📁 The folder goes; its videos stay in the private area. */
+    class FolderDelete(override val id: String, val folder: String) : Op()
     /** [videos]: null where the device's map has no such media id. */
     class PlaylistAdd(override val id: String, val name: String, val videos: List<VideoRef?>) : Op()
     /**
@@ -101,6 +115,8 @@ object StoreOps {
     const val MAX_RATING = 5
     /** The most a saved zoom enlarges. */
     const val MAX_ZOOM = 20f
+    /** The picture shapes a video can have (the phone's own menu, [Look.shape]). */
+    val SHAPES: Set<String> = app.videobrowser.player.player.LookMath.shapes.mapTo(HashSet()) { it.first }
 
     /** Tests only: told each change's index just before it is made (to make one throw, or take long). */
     @Volatile internal var beforeChange: ((Int) -> Unit)? = null
@@ -131,6 +147,9 @@ private fun inArea(v: Store.Viewer, ref: VideoRef, index: Store.PrivateIndex): B
  * the main thread, as the phone's listeners expect.
  */
 fun Store.applyOps(v: Store.Viewer, ops: List<StoreOps.Op>): StoreOps.Outcome = batch { OpsPlan(v).run(ops) }
+
+/** A picture is turned by quarter turns. */
+private val LOOK_TURNS = setOf(0, 90, 180, 270)
 
 /** One batch's checks against the Store as its earlier ops leave it, and then the changes. */
 private class OpsPlan(val v: Store.Viewer) {
@@ -224,13 +243,13 @@ private class OpsPlan(val v: Store.Viewer) {
         if (set != null) {
             if ((set.repeat != null && e.repeat == null) || (set.rating != null && e.rating == null) ||
                 (set.name != null && e.name == null) || (set.tags != null && e.tags == null) ||
-                (set.hasZoom && !e.hasZoom) || (set.on != null && e.on == null)
+                (set.hasZoom && !e.hasZoom) || (set.on != null && e.on == null) || (set.offWall != null && e.offWall == null)
             ) invalid()
         }
         return c.start == e.start && c.end == e.end &&
             (e.repeat == null || e.repeat == c.repeat) && (e.rating == null || e.rating == c.rating) &&
             (e.name == null || e.name == c.name) && (e.tags == null || sameTags(e.tags, c.tags)) &&
-            (!e.hasZoom || sameZoom(e.zoom, c.zoom)) && (e.on == null || e.on == c.on)
+            (!e.hasZoom || sameZoom(e.zoom, c.zoom)) && (e.on == null || e.on == c.on) && (e.offWall == null || e.offWall == c.offWall)
     }
 
     /**
@@ -285,6 +304,7 @@ private class OpsPlan(val v: Store.Viewer) {
                     rating = s.rating ?: cur.rating, name = s.name?.trim() ?: cur.name,
                     tags = s.tags?.let { StoreOps.clipTags(it) } ?: cur.tags,
                     zoom = if (s.hasZoom) s.zoom?.takeIf { it.isZoomed } else cur.zoom, on = s.on ?: cur.on,
+                    offWall = s.offWall ?: cur.offWall,
                 )
                 clipSet(s, next)
                 if (!ok) conflicts += op.id
@@ -340,12 +360,17 @@ private class OpsPlan(val v: Store.Viewer) {
             }
             is StoreOps.VideoSet -> {
                 val ref = video(op.video)
-                if (op.fav == null && op.tags == null) invalid()
+                if (op.fav == null && op.tags == null && op.look == null && op.pos == null) invalid()
+                op.look?.let { if (it.shape !in StoreOps.SHAPES || it.turn !in LOOK_TURNS) invalid() }
+                op.pos?.let { at(it) }
                 val tags = op.tags?.let { StoreOps.videoTags(it) }
                 tags?.let { tags(it) }
                 changes += {
                     if (op.fav != null && Store.isFavorite(ref.key) != op.fav) Store.setFavorite(ref, op.fav)
                     if (tags != null && Store.tags(ref.key) != tags) Store.setTags(ref, tags)
+                    if (op.look != null && Store.look(ref.key) != op.look) Store.setLook(ref, op.look)
+                    // (Near its end it counts as watched, as on the phone; nothing is kept with watch history off.)
+                    if (op.pos != null) Store.savePosition(ref, op.pos, Store.get(ref.key)?.ref?.durationMs ?: ref.durationMs)
                     StoreOps.Result(op.id)
                 }
             }
@@ -372,11 +397,15 @@ private class OpsPlan(val v: Store.Viewer) {
                 val gone = if (wantKeys == null) emptySet() else seen.filter { it.key !in wantKeys }.mapTo(HashSet()) { it.key }
                 val have = cur.videos.mapTo(HashSet()) { it.key }
                 val added = want?.filter { it.key !in have }.orEmpty()
-                lists[op.playlistId] = cur.copy(name = op.name?.trim() ?: cur.name, videos = cur.videos.filter { it.key !in gone } + added)
+                // In the order sent; one the device can't see keeps its place among them.
+                val kept = want?.filter { it.key in have }.orEmpty().iterator()
+                val seenKeys = seen.mapTo(HashSet()) { it.key }
+                val videos = if (want == null) cur.videos else
+                    cur.videos.filter { it.key !in gone }.map { if (it.key in seenKeys && kept.hasNext()) kept.next() else it } + added
+                val next = cur.copy(name = op.name?.trim() ?: cur.name, videos = videos)
+                lists[op.playlistId] = next
                 changes += {
-                    op.name?.let { Store.renamePlaylist(op.playlistId, it) }
-                    if (gone.isNotEmpty()) Store.removeFromPlaylist(op.playlistId, gone)
-                    if (added.isNotEmpty()) Store.addToPlaylist(op.playlistId, added)
+                    if (next.name != cur.name || next.videos.map { it.key } != cur.videos.map { it.key }) Store.savePlaylist(next)
                     StoreOps.Result(op.id)
                 }
             }
@@ -389,8 +418,33 @@ private class OpsPlan(val v: Store.Viewer) {
                 lists[op.playlistId] = null
                 changes += { Store.deletePlaylist(op.playlistId); StoreOps.Result(op.id) }
             }
+            // A new folder comes only with videos in it: one alone would tell an empty area from the decoy's.
+            is StoreOps.FolderPut -> {
+                if (!v.private || op.videos.isEmpty()) invalid()
+                val refs = op.videos.map { video(it) }
+                val name = folderName(op.folder)
+                changes += { Store.fileInFolder(refs, name); StoreOps.Result(op.id) }
+            }
+            is StoreOps.FolderRename -> {
+                if (!v.private) invalid()
+                val to = folderName(op.to)
+                if (to.isEmpty()) invalid()
+                val from = folder(op.from)
+                changes += { Store.renameFolder(from, to); StoreOps.Result(op.id) }
+            }
+            is StoreOps.FolderDelete -> {
+                if (!v.private) invalid()
+                val name = folder(op.folder)
+                changes += { Store.dropFolder(name); StoreOps.Result(op.id) }
+            }
         }
     }
+
+    /** The area's folder [name], by its own capitals. */
+    private fun folder(name: String): String =
+        (if (v.private && !v.decoy) Store.vaultFolders(v).firstOrNull { it.equals(name.trim(), ignoreCase = true) } else null) ?: notFound()
+
+    private fun folderName(n: String): String = n.trim().also { if (it.length > Store.MAX_FOLDER) invalid() }
 
     /** An `expect` must have a start and an end, and each field [set] changes, whether or not the target is there. */
     private fun matchesShape(e: StoreOps.ClipFields, set: StoreOps.ClipFields?) {

@@ -1302,10 +1302,15 @@ object Store {
         }
     }
 
+    /** The real private area, for a viewer already known to have it open. */
+    private val REAL_AREA = Viewer(private = true, decoy = false)
+    /** A folder's name is at most this long. */
+    const val MAX_FOLDER = 80
+
     private val DECOY_FOLDERS = DecoyMemory.Slot("vaultFolders", { emptyList<String>() })
 
     /** The folder there already is by this name, whatever its capitals. */
-    private fun folderLike(name: String): String? = vaultFolders().firstOrNull { it.equals(name, ignoreCase = true) }
+    private fun folderLike(name: String, among: List<String> = vaultFolders()): String? = among.firstOrNull { it.equals(name, ignoreCase = true) }
 
     /** 📂 A new folder in the private area, empty for now. Returns its name (the one there is, if there is one by that name). */
     fun addVaultFolder(name: String): String? {
@@ -1322,8 +1327,17 @@ object Store {
     fun renameVaultFolder(from: String, to: String): String? {
         val n = to.trim().take(80)
         if (n.isEmpty() || !Privacy.unlocked) return null
-        val name = folderLike(n)?.takeIf { it != from && !it.equals(from, ignoreCase = true) } ?: n
-        if (Privacy.decoy) { DecoyMemory.update(DECOY_FOLDERS) { l -> (l - from + name).distinct() }; return name }
+        if (Privacy.decoy) {
+            val name = folderLike(n)?.takeIf { it != from && !it.equals(from, ignoreCase = true) } ?: n
+            DecoyMemory.update(DECOY_FOLDERS) { l -> (l - from + name).distinct() }
+            return name
+        }
+        return renameFolder(from, n)
+    }
+
+    /** [renameVaultFolder] whatever the phone's own lock is (a PC with the private area open, [StoreOps]). */
+    internal fun renameFolder(from: String, to: String): String {
+        val name = folderLike(to, vaultFolders(REAL_AREA))?.takeIf { it != from && !it.equals(from, ignoreCase = true) } ?: to
         synchronized(this) {
             folderNames -= from
             folderNames += name
@@ -1337,6 +1351,10 @@ object Store {
     fun deleteVaultFolder(name: String) {
         if (!Privacy.unlocked) return
         if (Privacy.decoy) { DecoyMemory.update(DECOY_FOLDERS) { it - name }; return }
+        dropFolder(name)
+    }
+
+    internal fun dropFolder(name: String) {
         synchronized(this) {
             folderNames -= name
             records.values.forEach { if (it.vaultFolder == name) it.vaultFolder = "" }
@@ -1346,7 +1364,11 @@ object Store {
 
     fun fileInVaultFolder(refs: Collection<VideoRef>, folder: String) {
         if (!Privacy.unlocked || Privacy.decoy) return
-        val name = folder.trim().take(80).let { n -> folderLike(n) ?: n }
+        fileInFolder(refs, folder)
+    }
+
+    internal fun fileInFolder(refs: Collection<VideoRef>, folder: String) {
+        val name = folder.trim().take(MAX_FOLDER).let { n -> folderLike(n, vaultFolders(REAL_AREA)) ?: n }
         synchronized(this) {
             if (name.isNotEmpty()) folderNames += name
             refs.filter { it.key in privateKeys }.forEach { touch(it).vaultFolder = name }

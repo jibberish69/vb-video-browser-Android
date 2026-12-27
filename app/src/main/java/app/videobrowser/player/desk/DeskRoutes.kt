@@ -61,11 +61,19 @@ object DeskRoutes {
             DeskImport.shared,
             DeskFileKey.shared,
             RendersCheck.shared,
+            DeskAsks.shared,
         )
     }
 
     /** The features of `hello` for a paired device: the M3 list, then each route's own, once each, in registry order. */
-    fun features(routes: List<DeskRoute>): List<String> = (M3_FEATURES + routes.map { it.feature }).distinct()
+    fun features(routes: List<DeskRoute>): List<String> =
+        (M3_FEATURES + routes.map { it.feature } + if (routes.any { it is DeskOps }) listOf(OPS2) else emptyList()).distinct()
+
+    /**
+     * `/v1/ops` also takes a video's look and place, a clip off the wall, the private area's folders,
+     * and a playlist's order (4.27.0).
+     */
+    const val OPS2 = "ops2"
 
     /** What the M1 to M3 server has always said. */
     val M3_FEATURES = listOf("library", "media", "thumb", "changes", "private")

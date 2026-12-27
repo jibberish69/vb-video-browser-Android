@@ -20,7 +20,6 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import app.videobrowser.player.R
 import app.videobrowser.player.data.Exposed
-import app.videobrowser.player.data.MediaRepo
 import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.Trash
@@ -69,6 +68,18 @@ class VideoActions(
     private var removing: List<VideoRef> = emptyList()
     /** 🔒 Waiting for “All files access”, turned on in Android's settings: then their originals go. */
     private var afterAccess: List<VideoRef> = emptyList()
+    /** Work given to [io] that hasn't reported back yet. */
+    private var working = 0
+    /**
+     * Told each time there's nothing left under way or waiting for Android's answer (it may come more
+     * than once): a screen that waits for the end of it all ([app.videobrowser.player.desk.DeskAskActivity]).
+     */
+    var onSettled: (() -> Unit)? = null
+    private fun settle() {
+        if (working > 0 || waiting.isNotEmpty() || thenDelete.isNotEmpty() || removing.isNotEmpty() || afterAccess.isNotEmpty() ||
+            renameWaiting != null || renameAllWaiting != null || Vault.current != null || activity.isDestroyed) return
+        onSettled?.invoke()
+    }
     private var progress: AlertDialog? = null
     private val vaultListener = { showVault() }
 
@@ -124,6 +135,7 @@ class VideoActions(
             removeOriginals(refs, askAgain = Build.VERSION.SDK_INT < 30)
         } else {
             stillInGallery(refs, Still.NOT_ALLOWED)
+            settle()
         }
     }
 
@@ -146,6 +158,7 @@ class VideoActions(
         val next = thenDelete
         thenDelete = emptyList()
         if (next.isNotEmpty()) askToDelete(next, copiesOf)
+        settle()
     }
 
     /* ---------- delete ---------- */
@@ -189,6 +202,7 @@ class VideoActions(
         val toTrash = refs.filter { goesToTrash(it) }
         val media = refs.filter { it.uri.startsWith("content://media/") } - toTrash.toSet()
         val others = refs - media.toSet() - toTrash.toSet()
+        working++
         io.execute {
             val done = ArrayList<VideoRef>()
             val failed = ArrayList<VideoRef>()
@@ -201,6 +215,7 @@ class VideoActions(
             } finally {
                 // Whatever happened, report it, so deleted videos are always forgotten.
                 main.post {
+                    working--
                     // The screen was recreated (turned) while deleting: its launcher and views are gone.
                     // Keep the saved data tidy; the new screen reloads its list, and the rest can be deleted again.
                     if (activity.isDestroyed) {
@@ -214,6 +229,7 @@ class VideoActions(
                         needAsk.isNotEmpty() -> askToDelete(needAsk, copiesOf)
                     }
                     if (done.isNotEmpty() || failed.isNotEmpty() || trashed.isNotEmpty()) finished(done, failed, copiesOf, trashed)
+                    settle()
                 }
             }
         }
@@ -375,25 +391,19 @@ class VideoActions(
       Toast.makeText(activity, "✏ Renaming ${batch.size} videos: “${batch.first().second}” to “${batch.last().second}”", Toast.LENGTH_LONG).show()
       renamePending(batch)
     } else Toast.makeText(activity, "Not renamed: Android needs your OK to rename videos another app made", Toast.LENGTH_LONG).show()
+    settle()
     return@registerForActivityResult
   }
   val w = renameWaiting ?: return@registerForActivityResult
         renameWaiting = null
         if (result.resultCode == AppCompatActivity.RESULT_OK) renameNow(w.first, w.second, askAgain = false)
         else Toast.makeText(activity, "Not renamed: Android needs your OK to rename a video another app made", Toast.LENGTH_LONG).show()
+        settle()
     }
 
     /** ✏ Renames a video's file (keeping its type), with its clips, edits and history following it. */
     fun rename(ref: VideoRef) {
-        val u = Uri.parse(ref.uri)
-        val why = when {
-            ref.isStored -> "This video is only on your PC. Bring it back to the phone, then rename it."
-            ref.isRemote -> "Videos on the PC are renamed in Video Browser on the PC."
-            u.scheme == "file" && !app.videobrowser.player.edits.VideoFiles.isPrivateFile(activity, ref.uri) && Store.isPrivate(ref.key) ->
-                "Another app hid this one, so rename it in that app (VB Player would lose track of it for that app)."
-            u.scheme == "android.resource" -> "VB Player's own practice video can't be renamed."
-            else -> null
-        }
+        val why = RenameFile.why(activity, ref)
         if (why != null) { Toast.makeText(activity, why, Toast.LENGTH_LONG).show(); return }
         Rename.ask(activity, "✏ Rename the video", Rename.baseName(ref.name), "Name") { typed ->
             val name = Rename.fileName(typed, ref.name) ?: return@ask
@@ -412,17 +422,31 @@ class VideoActions(
       if (name != null && name != r.name) r to name else null
     }
     if (pending.isEmpty()) return@ask
-    // ✏ Rename all: one write request for the whole selection, so Android asks once instead of once per video another app made. Android 11+ only: below that a request cannot cover a list, so each video is renamed as before and the ones Android will not let be renamed are reported.
-    val sender = writeRequest(pending.map { Uri.parse(it.first.uri) })
-    if (sender != null) {
-      renameAllWaiting = pending
-      beforeSystemPrompt()
-      askWrite.launch(IntentSenderRequest.Builder(sender).build())
-      return@ask
-    }
+    if (askToRename(pending)) return@ask
             Toast.makeText(activity, "✏ Renaming ${local.size} videos: “${names.first()}” to “${names.last()}”", Toast.LENGTH_LONG).show()
     renamePending(pending)
         }
+    }
+
+    /**
+     * ✏ Rename all: one write request for the whole selection, so Android asks once instead of once per
+     * video another app made. Android 11+ only: below that a request cannot cover a list (false), so each
+     * video is renamed as before and the ones Android will not let be renamed are reported.
+     */
+    private fun askToRename(pending: List<Pair<VideoRef, String>>): Boolean {
+        val gallery = pending.filter { it.first.uri.startsWith("content://media/") }
+        val sender = (if (gallery.isEmpty()) null else writeRequest(gallery.map { Uri.parse(it.first.uri) })) ?: return false
+        renameAllWaiting = pending
+        beforeSystemPrompt()
+        askWrite.launch(IntentSenderRequest.Builder(sender).build())
+        return true
+    }
+
+    /** ✏ Renames each video to the name beside it (a paired PC asked, and the owner said yes here). */
+    fun renameEach(pending: List<Pair<VideoRef, String>>) {
+        if (pending.isEmpty()) return settle()
+        if (pending.size == 1) return renameNow(pending[0].first, pending[0].second, askAgain = true)
+        if (!askToRename(pending)) renamePending(pending)
     }
 
     /** ✏ Rename all: rename each video in the batch, reporting the ones Android will not let be renamed. */
@@ -432,17 +456,14 @@ private fun renamePending(pending: List<Pair<VideoRef, String>>) {
 
 internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Boolean = false, log: Boolean = false) {
         val app = activity.applicationContext
+        working++
         io.execute {
-            // 🔒 The gallery's original of a vault video, if Android left it there, is known by the old name: it stays hidden.
-            val original = Vault.entryAt(app, ref.uri)?.let { e -> MediaRepo.load(app).firstOrNull { Vault.madeFrom(e, it) } }
-            val result = runCatching { renameFile(app, ref, name) }
+            val original = RenameFile.original(app, ref)
+            val result = runCatching { RenameFile.file(app, ref, name) }
             main.post {
+                working--
                 // The file has its new name: its clips, edits and history follow it, whatever became of this screen.
-                result.onSuccess { to ->
-                    Store.relocate(ref, to, private = Store.isPrivate(ref.key))
-                    if (original != null) Store.setPrivate(listOf(original), true)
-                    if (!quiet || log) Store.addLog(to, "✏ Renamed from “${ref.name}”")
-                }
+                result.onSuccess { to -> RenameFile.followed(ref, to, original, log = !quiet || log) }
                 if (activity.isDestroyed) return@post
                 result.onSuccess { to ->
                     onRenamed?.invoke(ref, to)
@@ -461,6 +482,7 @@ internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Bo
                         Toast.makeText(activity, "Couldn't rename it${e.message?.let { ": $it" } ?: ""}", Toast.LENGTH_LONG).show()
                     }
                 }
+                settle()
             }
         }
     }
@@ -476,62 +498,6 @@ internal fun renameNow(ref: VideoRef, name: String, askAgain: Boolean, quiet: Bo
 private fun writeRequest(uris: List<Uri>): android.content.IntentSender? = runCatching {
   if (Build.VERSION.SDK_INT >= 30) MediaStore.createWriteRequest(activity.contentResolver, uris).intentSender else null
 }.getOrNull()
-
-/** Renames the file itself (call off the main thread); gives the video under its new name (and address, if that changed). */
-private fun renameFile(context: android.content.Context, ref: VideoRef, name: String): VideoRef {
-        val u = Uri.parse(ref.uri)
-        val cr = context.contentResolver
-        fun shownName(uri: Uri, col: String): String? = runCatching {
-            cr.query(uri, arrayOf(col), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        }.getOrNull()
-        return when {
-            // 🔒 VB Player's own private videos.
-            app.videobrowser.player.edits.VideoFiles.isPrivateFile(context, ref.uri) -> {
-                Vault.entryAt(context, ref.uri)?.let { return Vault.rename(context, it, name) }
-                synchronized(VideoFiles) {
-                    val f = File(u.path!!)
-                    val dir = f.parentFile ?: throw java.io.IOException("no folder")
-                    val target = File(dir, app.videobrowser.player.player.ExportPlan.unique(name) { File(dir, it).exists() })
-                    if (!f.renameTo(target)) throw java.io.IOException("the file couldn't be renamed")
-                    ref.copy(uri = Uri.fromFile(target).toString(), name = target.name)
-                }
-            }
-            // A video in the phone's gallery.
-            u.scheme == "content" && u.authority == MediaStore.AUTHORITY -> {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    val n = cr.update(u, android.content.ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
-                    if (n == 0) throw java.io.IOException("Android didn't rename it")
-                    ref.copy(name = shownName(u, MediaStore.MediaColumns.DISPLAY_NAME) ?: name)
-                } else {
-                    @Suppress("DEPRECATION")
-                    val path = shownName(u, MediaStore.MediaColumns.DATA) ?: throw java.io.IOException("Android didn't say where it is")
-                    val f = File(path)
-                    val target = File(f.parentFile, name)
-                    if (target.exists()) throw java.io.IOException("a video with that name is already in its folder")
-                    if (!f.renameTo(target)) throw java.io.IOException("the file couldn't be renamed")
-                    @Suppress("DEPRECATION")
-                    cr.update(u, android.content.ContentValues().apply { put(MediaStore.MediaColumns.DATA, target.path); put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
-                    android.media.MediaScannerConnection.scanFile(context, arrayOf(f.path, target.path), null, null)
-                    ref.copy(name = name)
-                }
-            }
-            // A file opened from a file manager, or in a folder picked for the private area.
-            u.scheme == "content" && DocumentsContract.isDocumentUri(context, u) -> {
-                val nu = DocumentsContract.renameDocument(cr, u, name) ?: u
-                ref.copy(uri = nu.toString(), name = shownName(nu, android.provider.OpenableColumns.DISPLAY_NAME) ?: name)
-            }
-            // A video saved on Android 8 or 9 (named by its path).
-            u.scheme == "file" -> {
-                val f = File(u.path!!)
-                val target = File(f.parentFile, name)
-                if (target.exists()) throw java.io.IOException("a video with that name is already in its folder")
-                if (!f.renameTo(target)) throw java.io.IOException("the file couldn't be renamed")
-                android.media.MediaScannerConnection.scanFile(context, arrayOf(f.path, target.path), null, null)
-                ref.copy(uri = Uri.fromFile(target).toString(), name = name)
-            }
-            else -> throw UnsupportedOperationException("VB Player can't rename this one")
-        }
-    }
 
     /* ---------- 🔒 the vault ---------- */
 
@@ -556,10 +522,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                     (if (refs.size > n) "\n\n${refs.size - n} of them ${if (refs.size - n == 1) "isn't" else "aren't"} in the gallery, so ${if (refs.size - n == 1) "it's" else "they're"} just hidden in VB Player." else ""),
             )
             .setPositiveButton("Move into the vault") { _, _ ->
-                // The rest (PC links, files hidden by other apps) have nothing to move.
-                val rest = refs.filterNot { Vault.canMoveIn(it) }
-                if (rest.isNotEmpty()) { Store.setPrivate(rest, true); after() }
-                moveIntoVault(gallery, ask = false)
+                hideNow(refs, after)
             }
             .setNeutralButton("Only hide in VB Player") { _, _ ->
                 Store.setPrivate(refs, true)
@@ -568,6 +531,15 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** 🔒 [confirmHide]'s Move into the vault, once the owner said yes. */
+    fun hideNow(refs: List<VideoRef>, after: () -> Unit = {}) {
+        // The rest (PC links, files hidden by other apps) have nothing to move.
+        val rest = refs.filterNot { Vault.canMoveIn(it) }
+        if (rest.isNotEmpty()) { Store.setPrivate(rest, true); after() }
+        val gallery = refs.filter { Vault.canMoveIn(it) }
+        if (gallery.isEmpty()) settle() else moveIntoVault(gallery, ask = false)
     }
 
     /**
@@ -644,17 +616,25 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                     "and WhatsApp, Photos and other apps can see ${if (n == 1) "it" else "them"} again. Clips and history stay with ${if (n == 1) "it" else "them"}.",
             )
             .setPositiveButton("Put back") { _, _ ->
-                if (Build.VERSION.SDK_INT <= 28 && androidx.core.content.ContextCompat.checkSelfPermission(activity, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-                ) {
-                    Toast.makeText(activity, "VB Player needs access to the phone's storage for this: allow it in Android's settings", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
-                }
-                Vault.start(activity, list, into = false)
-                showVault()
+                putBackNow(list)
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** 🔓 [confirmPutBack]'s Put back, once the owner said yes. */
+    fun putBackNow(refs: List<VideoRef>) {
+        val list = refs.filter { app.videobrowser.player.edits.VideoFiles.isPrivateFile(activity, it.uri) }
+        if (list.isEmpty()) return settle()
+        if (Vault.busy()) { stillMoving(); return }
+        if (Build.VERSION.SDK_INT <= 28 && androidx.core.content.ContextCompat.checkSelfPermission(activity, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(activity, "VB Player needs access to the phone's storage for this: allow it in Android's settings", Toast.LENGTH_LONG).show()
+            return settle()
+        }
+        Vault.start(activity, list, into = false)
+        showVault()
     }
 
     private fun stillMoving() = Toast.makeText(activity, "Still moving the last ones. These stay picked: try again when that's done.", Toast.LENGTH_LONG).show()
@@ -713,7 +693,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         // Done: the screen showing takes it (one that's paused would miss Android's question).
         if (!activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         val done = Vault.take() ?: return
-        vaultChanged()
+        vaultChanged(if (done.into) emptyList() else done.done.map { it.first })
         if (done.done.size < done.refs.size) couldntMove(done)
         if (done.into) {
             removeOriginals(done.done.map { it.first }, askAgain = true)
@@ -721,6 +701,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
             val n = done.done.size
             if (n > 0) Toast.makeText(activity, "🔓 ${if (n == 1) "1 video" else "$n videos"} back in the gallery", Toast.LENGTH_LONG).show()
         }
+        settle()
     }
 
     /**
@@ -731,6 +712,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
         val list = refs.filter { Vault.canMoveIn(it) }
         if (list.isEmpty()) { if (refs.isNotEmpty()) { vaultChanged(refs); moved(refs) }; return }
         val app = activity.applicationContext
+        working++
         io.execute {
             val gone = ArrayList<VideoRef>()
             val ask = ArrayList<VideoRef>()
@@ -745,6 +727,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                 }
             }
             main.post {
+                working--
                 if (activity.isDestroyed) return@post
                 if (gone.isNotEmpty()) { onDeleted(gone); told(gone); vaultChanged(gone) }
                 when {
@@ -752,6 +735,7 @@ private fun renameFile(context: android.content.Context, ref: VideoRef, name: St
                     askAgain -> askToRemove(ask)
                     else -> stillInGallery(ask, Still.STAYED)
                 }
+                settle()
             }
         }
     }

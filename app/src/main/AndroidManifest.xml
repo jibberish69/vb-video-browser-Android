@@ -258,6 +258,17 @@
         <receiver
             android:name=".desk.DeskDenyReceiver"
             android:exported="false" />
+        <!-- 🙋 A PC asks to delete, move or rename videos: yes or no. Turned, it stays as it is (work may be under way). -->
+        <activity
+            android:name=".desk.DeskAskActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale|locale|layoutDirection"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="" />
+        <receiver
+            android:name=".desk.DeskAskNoReceiver"
+            android:exported="false" />
 
         <!-- 🖥 Desktop access: on only while turned on in Settings, with a notification and Stop. -->
         <service
