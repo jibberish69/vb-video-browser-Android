@@ -115,6 +115,65 @@ class LibraryEditorTest {
         assertFalse(ed.favorite(listOf(a), true))
     }
 
+    @Test fun `a turned picture, a place and a playlist's order are kept on the phone`() {
+        phone.features = phone.features + "ops2"
+        val turned = app.videobrowser.player.data.Look("", 90, true)
+        assertTrue(ed.look(a, turned))
+        assertFalse("nothing changed", ed.look(a, turned))
+        assertTrue(ed.left(b, 30_000))
+        assertFalse("still there", ed.left(b, 31_000))
+        assertFalse(ed.left("gone", 9_000))
+        assertNull(ed.notice)
+        assertEquals(turned, ed.library.byMid[a]!!.look)
+        assertEquals(30_000L, ed.library.byMid[b]!!.pos)
+        ed.newPlaylist("Trip", listOf(a, b))
+        queue.pump(force = true)
+        lib = read(); ed.settle()
+        assertEquals("the phone has them too", turned to 30_000L, lib.byMid[a]!!.look to lib.byMid[b]!!.pos)
+        val p = ed.library.playlists.single()
+        assertFalse("never loses a video", ed.order(p, listOf(b)))
+        assertTrue(ed.order(p, listOf(b, a)))
+        assertEquals(listOf(b, a), ed.library.playlists.single().mids)
+        queue.pump(force = true)
+        assertEquals(listOf(b, a), model.pub.playlists.values.single().mids)
+    }
+
+    @Test fun `private videos go in folders, by the capitals a folder has`() {
+        phone.features = phone.features + "ops2"
+        phone.scopes[me.fingerprintHex] = StubPhone.Scope.REAL
+        val v = listOf("a.mp4", "b.mp4", "c.mp4").mapIndexed { i, n -> model.video(model.priv, "P$i".padEnd(22, 'x'), n) }
+        val (x, y, z) = v.map { it.mid }
+        model.publish(phone)
+        fun now() = (client.privateLibrary(null) as PhoneClient.PrivateAnswer.Changed).library
+        var private = now()
+        val q = OpsQueue.forPhone(client, DeskLibrary.PRIVATE)
+        val e = LibraryEditor({ private }, { q }, { clock })
+        fun sync() { q.sendAll(); private = now(); e.settle(); assertFalse(e.busy) }
+        fun where(l: DeskLibrary) = listOf(x, y, z).map { l.byMid[it]!!.vaultFolder }
+        assertEquals("Trips", e.putInFolder(listOf(x, y), " Trips "))
+        assertEquals(listOf("Trips"), e.library.folders)
+        assertEquals("Trips", e.putInFolder(listOf(z), "trips"))
+        assertNull("already there", e.putInFolder(listOf(z), "TRIPS"))
+        assertEquals("Art", e.putInFolder(listOf(z), "Art"))
+        assertEquals(listOf("Art", "Trips"), e.library.folders)
+        assertEquals(listOf("Trips", "Trips", "Art"), where(e.library))
+        sync()
+        assertEquals(listOf("Trips", "Trips", "Art"), where(private))
+        assertEquals(listOf("Art", "Trips"), private.folders)
+        assertEquals("Journeys", e.renameFolder("Trips", "Journeys"))
+        assertEquals(listOf("Journeys", "Journeys", "Art"), where(e.library))
+        assertEquals("the two become one", "Art", e.renameFolder("Journeys", "art"))
+        assertEquals(listOf("Art"), e.library.folders)
+        sync()
+        assertEquals(listOf("Art", "Art", "Art"), where(private))
+        assertEquals("", e.putInFolder(listOf(x), ""))
+        assertTrue(e.deleteFolder("Art"))
+        assertTrue(e.library.folders.isEmpty())
+        sync()
+        assertEquals(listOf("", "", ""), where(private))
+        assertTrue("the videos stay", private.folders.isEmpty() && private.videos.size == 3)
+    }
+
     @Test fun `without the phone, the owner is told and nothing changes`() {
         val alone = LibraryEditor({ lib }, { null })
         assertFalse(alone.favorite(listOf(a), true))

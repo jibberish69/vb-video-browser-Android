@@ -6,13 +6,14 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.videobrowser.player.data.Clip
+import app.videobrowser.player.data.Look
 import app.videobrowser.desk.J.str
 import app.videobrowser.player.player.TagMath
 import kotlinx.serialization.json.JsonObject
 
 /**
- * ✏ Changes made in the PC's lists: favorites, tags, playlists and clips, for one area (public, or
- * the open private one). Each goes to the phone as ops through the area's [queue], as marking clips
+ * ✏ Changes made in the PC's lists and players: favorites, tags, playlists, clips, how a picture is
+ * turned, where a video was left, and the private folders, for one area (public, or the open private one). Each goes to the phone as ops through the area's [queue], as marking clips
  * does, and shows here at once: [library] is what the phone last sent ([base]) with the changes
  * made since on top ([log]), until the phone's own library shows them ([settle]).
  *
@@ -25,12 +26,15 @@ class LibraryEditor(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : PrivateMirror.Wipeable {
     private sealed class Change {
-        class Video(val mid: String, val fav: Boolean?, val tags: List<String>?) : Change()
+        class Video(val mid: String, val fav: Boolean? = null, val tags: List<String>? = null, val look: Look? = null, val pos: Long? = null) : Change()
         class ClipSet(val mid: String, val id: String, val after: Clip) : Change()
         class ClipDrop(val mid: String, val id: String) : Change()
         class ListAdd(val list: DeskPlaylist) : Change()
         class ListSet(val id: String, val name: String?, val mids: List<String>?) : Change()
         class ListDrop(val id: String) : Change()
+        class InFolder(val mids: Set<String>, val folder: String) : Change()
+        class FolderName(val from: String, val to: String) : Change()
+        class FolderDrop(val folder: String) : Change()
     }
 
     private val log = mutableStateListOf<Change>()
@@ -49,16 +53,52 @@ class LibraryEditor(
     /* ---------- videos ---------- */
 
     fun favorite(mids: Collection<String>, on: Boolean) = send(
-        mids.mapNotNull { library.byMid[it] }.filter { it.fav != on }.map { Ops.videoSet(it.mid, fav = on) to Change.Video(it.mid, on, null) },
+        mids.mapNotNull { library.byMid[it] }.filter { it.fav != on }.map { Ops.videoSet(it.mid, fav = on) to Change.Video(it.mid, fav = on) },
     )
 
     /** Tags for several videos at once: [common] is what all of them had; what is no longer [chosen] goes, the rest stays. */
     fun tagVideos(mids: Collection<String>, common: Set<String>, chosen: Set<String>) = send(
         mids.mapNotNull { library.byMid[it] }.mapNotNull { v ->
             val t = TagMath.apply(v.tags, common, chosen).take(Ops.MAX_TAGS)
-            if (t == v.tags) null else Ops.videoSet(v.mid, tags = t) to Change.Video(v.mid, null, t)
+            if (t == v.tags) null else Ops.videoSet(v.mid, tags = t) to Change.Video(v.mid, tags = t)
         },
     )
+
+    /** 🖼 How [mid]'s picture is shown, kept on the phone (its [Ops.OPS2]). */
+    fun look(mid: String, look: Look): Boolean {
+        val v = library.byMid[mid] ?: return false
+        return v.look != look && send(listOf(Ops.videoSet(mid, look = look) to Change.Video(mid, look = look)))
+    }
+
+    /** ⏯ Where watching [mid] stopped, kept on the phone (its [Ops.OPS2]). Nothing is said when it can't be. */
+    fun left(mid: String, atMs: Long): Boolean {
+        val v = library.byMid[mid] ?: return false
+        if (atMs <= 0 || kotlin.math.abs(v.pos - atMs) < SAME_PLACE_MS || queue() == null) return false
+        return send(listOf(Ops.videoSet(mid, pos = atMs) to Change.Video(mid, pos = atMs)))
+    }
+
+    /* ---------- 📁 the private area's folders ---------- */
+
+    /** Files videos in the folder [name], a new one when there's none by that name ("": out of any folder). Gives its name. */
+    fun putInFolder(mids: Collection<String>, name: String): String? {
+        val to = folderName(name)
+        val list = mids.filter { m -> library.byMid[m]?.let { it.vaultFolder != to } == true }
+        if (list.isEmpty()) return null
+        return to.takeIf { send(listOf(Ops.folderPut(list, to) to Change.InFolder(list.toSet(), to))) }
+    }
+
+    /** Calls the folder [from] [name]; one there is by that name takes its videos. Gives the name it goes by now. */
+    fun renameFolder(from: String, name: String): String? {
+        val n = name.trim().take(Ops.MAX_FOLDER)
+        if (n.isEmpty() || n == from) return null
+        val to = if (n.equals(from, ignoreCase = true)) n else folderName(n)
+        return to.takeIf { send(listOf(Ops.folderRename(from, to) to Change.FolderName(from, to))) }
+    }
+
+    fun deleteFolder(folder: String): Boolean = send(listOf(Ops.folderDelete(folder) to Change.FolderDrop(folder)))
+
+    /** [name] by the capitals of the folder there already is. */
+    private fun folderName(name: String): String = name.trim().take(Ops.MAX_FOLDER).let { n -> library.folders.firstOrNull { it.equals(n, ignoreCase = true) } ?: n }
 
     /* ---------- playlists ---------- */
 
@@ -77,6 +117,9 @@ class LibraryEditor(
         if (left.isEmpty()) { notice = "A playlist needs at least one video. Delete the playlist instead."; return false }
         return change(p, null, left)
     }
+
+    /** ⇅ The playlist plays in the order of [mids] (the phone's [Ops.OPS2]; an older one keeps its own order). */
+    fun order(p: DeskPlaylist, mids: List<String>): Boolean = mids.toSet() == p.mids.toSet() && change(p, null, mids)
 
     fun rename(p: DeskPlaylist, name: String) = change(p, name.trim().take(Ops.MAX_NAME).ifEmpty { p.name }, null)
 
@@ -138,16 +181,21 @@ class LibraryEditor(
     private fun over(lib: DeskLibrary): DeskLibrary {
         val videos = LinkedHashMap<String, DeskVideo>().apply { for (v in lib.videos) put(v.mid, v) }
         val lists = LinkedHashMap<String, DeskPlaylist>().apply { for (p in lib.playlists) put(p.id, p) }
+        var folders = lib.folders
+        fun refile(to: String, which: (DeskVideo) -> Boolean) { for (e in videos) if (which(e.value)) e.setValue(e.value.with(vaultFolder = to)) }
         for (c in log) when (c) {
-            is Change.Video -> videos.computeIfPresent(c.mid) { _, v -> v.with(fav = c.fav ?: v.fav, tags = c.tags ?: v.tags) }
+            is Change.Video -> videos.computeIfPresent(c.mid) { _, v -> v.with(fav = c.fav ?: v.fav, tags = c.tags ?: v.tags, look = c.look ?: v.look, pos = c.pos ?: v.pos) }
             is Change.ClipSet -> videos.computeIfPresent(c.mid) { _, v -> v.with(clips = v.clips.map { if (it.id == c.id) c.after else it }) }
             is Change.ClipDrop -> videos.computeIfPresent(c.mid) { _, v -> v.with(clips = v.clips.filter { it.id != c.id }) }
             // Once the phone's library has it, under its own id, this one gives way.
             is Change.ListAdd -> if (lists.values.none { it.name == c.list.name && it.mids == c.list.mids }) lists[c.list.id] = c.list
             is Change.ListSet -> lists.computeIfPresent(c.id) { _, p -> p.copy(name = c.name ?: p.name, mids = c.mids ?: p.mids) }
             is Change.ListDrop -> lists.remove(c.id)
+            is Change.InFolder -> { refile(c.folder) { it.mid in c.mids }; if (c.folder.isNotEmpty()) folders = folders + c.folder }
+            is Change.FolderName -> if (c.from in folders) { refile(c.to) { it.vaultFolder == c.from }; folders = folders - c.from + c.to }
+            is Change.FolderDrop -> { refile("") { it.vaultFolder == c.folder }; folders = folders - c.folder }
         }
-        return DeskLibrary(lib.rev, lib.generated, videos.values.toList(), lists.values.toList(), lib.folders, lib.edits)
+        return DeskLibrary(lib.rev, lib.generated, videos.values.toList(), lists.values.toList(), folders.distinct().sortedBy { it.lowercase() }, lib.edits)
     }
 
     override fun wipe() {
@@ -160,6 +208,8 @@ class LibraryEditor(
         /** What a playlist's id starts with until the phone has given it one. */
         const val NEW = "new:"
         const val SETTLE_MS = 6_000L
+        /** A place this near the one the phone has isn't worth a change there. */
+        const val SAME_PLACE_MS = 2_000L
         private val KEY = PrivateMirror.Key<LibraryEditor>("lists")
 
         /** The open private area's; null once it has locked. */

@@ -88,7 +88,7 @@ private fun OpenArea(app: DeskApp, p: PrivateArea, jobs: Jobs?) {
     // Private media never goes through a link: callbacks only.
     val a = Area(
         p, editor, p.stage, app.prefs, upstream, { null }, PRIVATE_MEDIA, loading = false, pictures = m, picture = { mid, at -> p.picture(mid, at) }, secret = true,
-        empty = "No private videos.", jobs = jobs, pc = { p.privateClient() }, open = { p.playing = it }, toWall = { p.stage.side.clear(); p.playing = null; p.tab = PrivateArea.Tab.WALL },
+        empty = "No private videos.", jobs = jobs, pc = { p.privateClient() }, features = { app.features }, asks = p.asks(), open = { p.playing = it }, toWall = { p.stage.side.clear(); p.playing = null; p.tab = PrivateArea.Tab.WALL },
     )
     p.playing?.let { v -> Column { EditorWatch(a); PlayerScreen(a, v) }; return }
     if (p.stage.side.isNotEmpty()) { SideScreen(a); return }

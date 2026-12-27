@@ -106,25 +106,26 @@ internal fun findBox(secret: Boolean, place: ListPlace): String {
 
 /** ✎ Asks for a line of text ([secret]: key by key, never through a text field). */
 @Composable
-internal fun AskText(title: String, secret: Boolean, start: String = "", ok: String = "Save", blankToo: Boolean = false, close: () -> Unit, done: (String) -> Unit) {
+internal fun AskText(title: String, secret: Boolean, start: String = "", ok: String = "Save", blankToo: Boolean = false, max: Int = Ops.MAX_NAME, note: String = "", close: () -> Unit, done: (String) -> Unit) {
     var typed by remember { mutableStateOf(start) }
-    val keys = remember { FindKeys(Ops.MAX_NAME).apply { set(start) } }
+    val keys = remember { FindKeys(max).apply { set(start) } }
     val text = if (secret) keys.text else typed
     val focus = remember { FocusRequester() }
     fun save() { if (blankToo || text.isNotBlank()) { close(); done(text.trim()) } }
     AlertDialog(
         onDismissRequest = close, title = { Text(title) },
         text = {
-            if (secret) KeyField(keys, "✎", "Type here", Modifier.fillMaxWidth(), grab = true, onEnter = ::save)
-            else {
-                OutlinedTextField(
-                    typed, { typed = it.take(Ops.MAX_NAME) }, singleLine = true,
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (secret) KeyField(keys, "✎", "Type here", Modifier.fillMaxWidth(), grab = true, onEnter = ::save)
+                else OutlinedTextField(
+                    typed, { typed = it.take(max) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter)) { save(); true } else false
                     },
                 )
-                LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall)
             }
+            if (!secret) LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
         },
         confirmButton = { TextButton(onClick = ::save, enabled = blankToo || text.isNotBlank()) { Text(ok) } },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
@@ -205,6 +206,26 @@ internal fun Badge(text: String, modifier: Modifier = Modifier) = if (text.isBla
     text, modifier.background(Color(0xAA000000)).padding(4.dp, 1.dp), color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
 )
 
+/** 🙋 What the phone is asked to do to the files, and how that went. */
+@Composable
+private fun AskBar(asks: PhoneAsk) {
+    val now = asks.now
+    val said = asks.said
+    if (now != null) AskRow {
+        Text(now.text, Modifier.weight(1f), color = MaterialTheme.colorScheme.onPrimaryContainer)
+        if (now.waiting) TextButton(onClick = { asks.cancel() }) { Text("✕ Take it back") }
+    }
+    if (said != null) AskRow {
+        Text(said, Modifier.weight(1f), color = MaterialTheme.colorScheme.onPrimaryContainer)
+        TextButton(onClick = { asks.said = null }) { Text("OK") }
+    }
+}
+
+@Composable
+private fun AskRow(content: @Composable RowScope.() -> Unit) = Row(
+    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal = 12.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, content = content,
+)
+
 /**
  * Keeps [a]'s changes and the phone's library together while the window shows, and says what
  * couldn't be done, or how much still waits for the phone.
@@ -214,6 +235,7 @@ internal fun EditorWatch(a: Area) {
     val reading by rememberUpdatedState(a.loading)
     val busy = a.editor.busy
     LaunchedEffect(a.editor, busy) { while (a.editor.busy) { delay(500); a.editor.settle(reading) } }
+    a.asks?.let { AskBar(it) }
     val marking = Marking.of(a.players)
     val text = a.editor.notice ?: marking?.queueNotice
     if (text != null) Row(

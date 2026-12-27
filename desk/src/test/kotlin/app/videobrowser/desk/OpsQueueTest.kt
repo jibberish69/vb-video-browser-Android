@@ -242,16 +242,39 @@ class OpsQueueTest {
         assertEquals(setOf(1L, 2L), video.marks.toSet())
     }
 
-    @Test fun `a batch that can't be made is dropped and the library read again`() = client().use { c ->
+    @Test fun `a change that can't be made goes alone, and the library is read again`() = client().use { c ->
         val q = queue(c)
         var stale = 0
         q.onStale = { stale++ }
         q.addAll(listOf(Ops.markAdd(mid, 1000), Ops.clipAdd(mid, Clip("", 5000, 4000, created = 0)), Ops.markAdd(mid, 2000)))
         assertEquals(OpsQueue.Sent.DROPPED, q.pump(force = true))
         assertEquals(1, stale)
-        assertEquals(0, q.waiting)
-        // Nothing of it was applied: atomic on the phone.
+        // Nothing of it was applied: atomic on the phone. The other two go again.
         assertTrue(video.marks.isEmpty())
+        assertEquals(2, q.waiting)
+        assertEquals(OpsQueue.Sent.ACKED, q.pump(force = true))
+        assertEquals(setOf(1000L, 2000L), video.marks.toSet())
+        assertEquals(0, q.waiting)
+    }
+
+    @Test fun `changes to a video that's gone go together, silently when it's only its place`() = client().use { c ->
+        phone.features = phone.features + "ops2"
+        val q = queue(c)
+        val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+        q.onNotice = { said += it }
+        val gone = "G".padEnd(22, 'x')
+        q.addAll(listOf(Ops.videoSet(gone, pos = 5_000), Ops.markAdd(mid, 1000)))
+        assertEquals(OpsQueue.Sent.DROPPED, q.pump(force = true))
+        assertTrue("nobody asked for that: nothing is said", said.isEmpty())
+        assertEquals(OpsQueue.Sent.ACKED, q.pump(force = true))
+        q.addAll(listOf(Ops.videoSet(gone, fav = true), Ops.videoSet(mid, look = app.videobrowser.player.data.Look("4:3", 90, true), pos = 7_000), Ops.markAdd(gone, 5), Ops.videoSet(gone, pos = 1)))
+        assertEquals(OpsQueue.Sent.DROPPED, q.pump(force = true))
+        assertEquals(listOf("2 changes couldn't be made on the phone"), said)
+        assertEquals(1, q.waiting)
+        q.sendAll()
+        assertEquals(0, q.waiting)
+        assertEquals(7_000L, video.pos)
+        assertEquals("""{"shape":"4:3","turn":90,"mirror":true}""", video.look.toString())
     }
 
     @Test fun `ops after a dropped clip add are dropped with it`() = client().use { c ->

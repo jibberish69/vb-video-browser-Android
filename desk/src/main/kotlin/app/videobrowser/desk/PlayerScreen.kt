@@ -30,6 +30,7 @@ import app.videobrowser.desk.clip.clipKeys
 import app.videobrowser.desk.screens.Save
 import app.videobrowser.desk.screens.SaveVideoDialog
 import app.videobrowser.player.data.Look
+import app.videobrowser.player.player.LookMath
 import app.videobrowser.player.util.Format
 import kotlinx.coroutines.delay
 
@@ -109,7 +110,7 @@ internal fun PlayerScreen(a: Area, opened: DeskVideo) {
             // Opened from the ✂ Clips list: that clip, over and over.
             if (clip != null) { session.pick(clip); session.act(ClipAction.LOOP) }
         }
-        DisposableEffect(tile) { val note = a.stage.leaving(); onDispose { if (tile.shownMs > 0) note(v.mid, tile.shownMs) } }
+        KeepPlace(a, v.mid, tile)
         // The length the phone has; libVLC's own while it has none.
         val known = v.ref.durationMs.takeIf { it > 0 } ?: tile.lengthMs
         val strip = remember(tile, known) { if (marking != null && known > 0) Filmstrip(known, { at -> marking.thumb(v.mid, at) }) else null }
@@ -144,7 +145,10 @@ internal fun PlayerScreen(a: Area, opened: DeskVideo) {
             }
         }
         val focus = remember { FocusRequester() }
-        var look by remember(v.mid) { mutableStateOf(v.look) }
+        // Kept on the phone; one it can't keep lasts as long as this player.
+        var mine by remember(v.mid) { mutableStateOf<Look?>(null) }
+        val look = mine ?: v.look
+        val turnTo = { l: Look -> mine = if (a.has(Ops.OPS2) && a.editor.look(v.mid, l)) null else l }
         val louder = { d: Int -> a.prefs.update { it.copy(muted = false, volume = (it.volume + d).coerceIn(0, 200)) } }
         val keys = { e: KeyEvent ->
             if (e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) false
@@ -179,7 +183,7 @@ internal fun PlayerScreen(a: Area, opened: DeskVideo) {
         }
         val controls: @Composable () -> Unit = {
             SeekRow(tile, session, v.ref.durationMs)
-            Buttons(a, v, tile, session, look, { look = it }, step)
+            Buttons(a, v, tile, session, look, turnTo, step)
         }
         Column(Modifier.weight(1f).fillMaxWidth().onPreviewKeyEvent(keys).clipKeys(session, tile, focus)) {
             if (full.value) Box(Modifier.fillMaxSize()) {
@@ -279,7 +283,15 @@ private fun Buttons(a: Area, v: DeskVideo, tile: VlcTile, session: ClipSession, 
     }
 }
 
-/** ↻ Turning and mirroring (here only, for now), and the sound and subtitle tracks when there are several. */
+/** ⏯ Notes where [tile] is in the video [mid] when its screen closes, or just before the owner locks the area. */
+@Composable
+internal fun KeepPlace(a: Area, mid: String, tile: VlcTile) = DisposableEffect(tile) {
+    val note = a.leaving(mid) { tile.shownMs }
+    a.stage.leavers += note
+    onDispose { a.stage.leavers -= note; note() }
+}
+
+/** ↻ Turning, mirroring and the picture's shape (kept on the phone), and the sound and subtitle tracks when there are several. */
 @Composable
 private fun PictureMenu(tile: VlcTile, look: Look, onLook: (Look) -> Unit) {
     var open by remember { mutableStateOf(false) }
@@ -290,6 +302,8 @@ private fun PictureMenu(tile: VlcTile, look: Look, onLook: (Look) -> Unit) {
             Item("↻ Turn right", close) { onLook(look.copy(turn = (look.turn + 90) % 360)) }
             Item("↺ Turn left", close) { onLook(look.copy(turn = (look.turn + 270) % 360)) }
             Item((if (look.mirror) "☑" else "☐") + " Mirror", close) { onLook(look.copy(mirror = !look.mirror)) }
+            HorizontalDivider()
+            for ((shape, name) in LookMath.shapes) Item((if (shape == look.shape) "● " else "") + name, close) { onLook(look.copy(shape = shape)) }
             val sounds = tile.soundTracks()
             if (sounds.size > 1) { HorizontalDivider(); for (t in sounds) Item((if (t.picked) "● " else "") + "🔊 ${t.name}", close) { tile.pickSound(t.id) } }
             val subs = tile.subtitles()

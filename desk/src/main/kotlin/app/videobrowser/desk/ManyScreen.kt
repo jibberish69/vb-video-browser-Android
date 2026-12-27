@@ -99,10 +99,10 @@ private fun SideTile(a: Area, client: LoopbackProxy.Upstream, board: Board, v: D
         tile.onFinished = { javax.swing.SwingUtilities.invokeLater { if (tile.ended) tile.resume() } }
         val l = a.links()
         val at = a.stage.startOf(v)
-        val note = a.stage.leaving()
         tile.player.submit { if (!tile.closed) tile.play(client, l, v.mid, v.ref.size, ":start-time=${Vlc.secs(at)}", *a.options) }
-        onDispose { tile.onFinished = null; if (tile.shownMs > 0) note(v.mid, tile.shownMs) }
+        onDispose { tile.onFinished = null }
     }
+    KeepPlace(a, v.mid, tile)
     Box(modifier.hoverable(hover).clickable { tile.togglePause() }) {
         Picture(tile, v.look, Modifier.fillMaxSize())
         if (tile.failed) Badge("⚠ This video can't be played here.", Modifier.align(Alignment.Center))
@@ -120,7 +120,7 @@ private fun SideTile(a: Area, client: LoopbackProxy.Upstream, board: Board, v: D
                     Small(if (tile.going) "⏸" else "▶") { tile.togglePause() }
                     Small("+10") { tile.seek(tile.shownMs + 10_000) }
                     Small(if (board.loud == i) "🔊" else "🔇", on = board.loud == i) { board.loud = if (board.loud == i) null else i }
-                    Small("⤢ Big") { a.stage.leaving()(v.mid, tile.shownMs); a.play(v, a.stage.side.mapNotNull { a.library.byMid[it] }) }
+                    Small("⤢ Big") { a.leaving(v.mid) { tile.shownMs }(); a.play(v, a.stage.side.mapNotNull { a.library.byMid[it] }) }
                     Small("✕") { a.stage.side.remove(v.mid) }
                     Text(Format.dur(tile.shownMs) + " / " + Format.dur(length), color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
@@ -141,11 +141,13 @@ internal fun WallScreen(a: Area) {
     val pick = a.stage.wall
     var round by remember { mutableStateOf(0) }
     val board = remember { Board() }
-    // Built again only when the clips change (not for every rev: positions and views change it too).
-    val clips = remember(lib, pick) { LibraryView.wall(lib, pick) }
+    // Built again only when the clips change (not for every rev: positions and views change it too),
+    // and not when one is taken off it: the other tiles play on.
+    val gone = a.stage.offWall.keys.toSet()
+    val clips = remember(lib, pick, gone) { LibraryView.wall(lib, pick, gone) }
     // 🎬 An edit: its parts in order, on one tile.
     val edit = lib.edits.firstOrNull { it.id == pick.edit }
-    val wall = remember(clips, p.wallShuffle, round) { DeskWall(lib, p.wallShuffle && edit == null, asGiven = edit != null, from = clips.filter { a.stage.offWall[clipId(lib, it)] != true }) }
+    val wall = remember(clips, p.wallShuffle, round) { DeskWall(lib, p.wallShuffle && edit == null, asGiven = edit != null, from = clips.filter { clipId(lib, it) !in a.stage.offWall }) }
     val n = wall.tiles(if (edit != null) 1 else p.wallTiles)
     Column(Modifier.fillMaxSize()) {
         if (!full.value) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -172,7 +174,7 @@ internal fun WallScreen(a: Area) {
             ) { a.stage.wall = pick.copy(playlist = it, clips = emptySet()) }
             FilterChip(pick.fav, onClick = { a.stage.wall = pick.copy(fav = !pick.fav, clips = emptySet()) }, label = { Text("★ Favorites") })
             if (!pick.isAll) TextButton(onClick = { a.stage.wall = WallPick() }) { Text(if (pick.clips.isEmpty()) "✕ All clips" else "✕ Only the picked clips") }
-            if (a.stage.offWall.isNotEmpty()) TextButton(onClick = { a.stage.offWall.clear(); round++ }) { Text("↩ Bring back ${a.stage.offWall.size}") }
+            if (a.stage.offWall.isNotEmpty()) TextButton(onClick = { bringBack(a); round++ }) { Text("↩ Bring back ${a.stage.offWall.size}") }
             FullButton()
             Text("${wall.clips.size} clips", style = MaterialTheme.typography.bodySmall)
         }
@@ -197,6 +199,13 @@ internal fun WallScreen(a: Area) {
     }
 }
 
+/** ↩ Every clip taken off this wall is on it again, those taken off for good too. */
+private fun bringBack(a: Area) {
+    val good = a.stage.offWall.filterValues { it }.keys
+    if (good.isNotEmpty()) offWall(a, a.library.videos.flatMap { v -> v.clips.map { ClipRow(v, it) } }.filter { it.id in good && it.clip.offWall }, off = false)
+    a.stage.offWall.clear()
+}
+
 private fun clipId(lib: DeskLibrary, c: ClipRef) = ClipRow.id(lib.midOf(c.video).orEmpty(), c.clip.id)
 
 @Composable
@@ -207,6 +216,7 @@ private fun WallTile(a: Area, client: LoopbackProxy.Upstream, board: Board, wall
     var now by remember { mutableStateOf(first) }
     var held by remember { mutableStateOf(false) }
     var list by remember { mutableStateOf(false) }
+    var off by remember { mutableStateOf(false) }
     fun start(c: ClipRef) {
         now = c
         val mid = lib.midOf(c.video) ?: return
@@ -214,6 +224,21 @@ private fun WallTile(a: Area, client: LoopbackProxy.Upstream, board: Board, wall
         tile.player.submit { if (!tile.closed) tile.play(client, l, mid, c.video.size, *Vlc.clipOptions(c.clip.start, c.clip.end, DeskWall.plays(c)), *a.options) }
     }
     fun next() { slots.next(i)?.let(::start) }
+    fun takeOff(good: Boolean) {
+        val c = now
+        val id = clipId(lib, c)
+        // Left out here first: the wall then isn't built again when the phone's library says so too.
+        a.stage.offWall[id] = good
+        val gone = { x: ClipRef -> clipId(lib, x) == id }
+        if (good) {
+            val row = lib.midOf(c.video)?.let { lib.byMid[it] }?.let { v -> v.clip(c.clip.id)?.let { ClipRow(v, it) } }
+            if (row == null || !offWall(a, listOf(row), off = true)) a.stage.offWall[id] = false
+        }
+        wall.drop(gone)
+        slots.forget(gone)
+        held = false
+        next()
+    }
     DisposableEffect(tile) {
         board.tiles[i] = tile
         // On libVLC's thread: the queue is read on the window's thread, then the clip starts.
@@ -229,7 +254,7 @@ private fun WallTile(a: Area, client: LoopbackProxy.Upstream, board: Board, wall
         Picture(tile, v?.look ?: Look(), Modifier.fillMaxSize())
         if (tile.failed) Badge("⚠ Can't play this clip. Trying the next one…", Modifier.align(Alignment.Center))
         Badge((if (board.loud == i) "🔊 " else "") + (if (held) "📌 " else "") + (now.clip.name.ifBlank { now.video.name }), Modifier.align(Alignment.TopStart))
-        if (over || list) Bar {
+        if (over || list || off) Bar {
             Small("⏮", enabled = slots.canGoBack(i)) { slots.back(i)?.let(::start) }
             Small(if (tile.going) "⏸" else "▶") { tile.togglePause() }
             Small("⏭") { next() }
@@ -244,14 +269,12 @@ private fun WallTile(a: Area, client: LoopbackProxy.Upstream, board: Board, wall
                 }
             }
             if (v != null && a.stage.wall.edit.isEmpty()) Small("⤢ Big") { a.play(v, clip = now.clip.id) }
-            if (a.stage.wall.edit.isEmpty()) Small("✕ Off the wall") {
-                val id = clipId(lib, now)
-                a.stage.offWall[id] = true
-                val gone = { c: ClipRef -> clipId(lib, c) == id }
-                wall.drop(gone)
-                slots.forget(gone)
-                held = false
-                next()
+            if (a.stage.wall.edit.isEmpty()) Box {
+                Small("✕ Off the wall") { off = true }
+                DropdownMenu(off, onDismissRequest = { off = false }) {
+                    Item("✕ For now", { off = false }) { takeOff(false) }
+                    Item("✕ For good, on the phone too", { off = false }) { takeOff(true) }
+                }
             }
         }
     }

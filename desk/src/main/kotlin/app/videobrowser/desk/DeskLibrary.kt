@@ -44,8 +44,10 @@ class DeskVideo(
     fun clip(clipId: String): Clip? = clips.firstOrNull { it.id == clipId }
 
     /** The same video with some of what the owner can change here changed. */
-    fun with(fav: Boolean = this.fav, tags: List<String> = this.tags, clips: List<Clip> = this.clips) =
-        DeskVideo(mid, ref, fav, pos, views, last, tags, look, clips, marks, vaultFolder, removals, storeId)
+    fun with(
+        fav: Boolean = this.fav, tags: List<String> = this.tags, clips: List<Clip> = this.clips, look: Look = this.look, pos: Long = this.pos,
+        vaultFolder: String = this.vaultFolder,
+    ) = DeskVideo(mid, ref, fav, pos, views, last, tags, look, clips, marks, vaultFolder, removals, storeId)
 }
 
 /**

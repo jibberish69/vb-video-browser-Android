@@ -85,7 +85,7 @@ import kotlinx.coroutines.withContext
 const val WINDOW_TITLE = "VB Desk"
 
 /** This version (as in `build.gradle.kts`). */
-const val VERSION = "1.4.0"
+const val VERSION = "1.5.0"
 
 /** 🖥 VB Desk: the phone's videos, one player, and the clip wall, on a Windows PC. */
 fun main(args: Array<String>) {
@@ -286,6 +286,7 @@ internal fun Shell(app: DeskApp, ui: BackgroundUi, backups: BackupWorker?, jobs:
     val a = Area(
         app, app.editor, app.stage, app.prefs, app.client, { app.links() }, emptyArray(), app.loading, thumbs, { mid, at -> thumbs?.get(mid, atMs = at) }, secret = false,
         empty = if (app.loading) "Loading the phone's videos…" else "No videos from the phone yet.", jobs = jobs,
+        features = { app.features }, asks = app.asks,
         open = { app.playing = it }, toWall = { app.stage.side.clear(); app.playing = null; app.tab = DeskApp.Tab.WALL },
     )
     LaunchedEffect(app.sleepAt) { if (app.sleepAt > 0) { delay((app.sleepAt - System.currentTimeMillis()).coerceAtLeast(0)); app.sleep() } }

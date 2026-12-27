@@ -108,15 +108,41 @@ object LibraryView {
     fun videoTags(lib: DeskLibrary): List<String> = lib.videos.flatMap { it.tags }.distinct().sorted()
     fun clipTags(lib: DeskLibrary): List<String> = lib.videos.flatMap { v -> v.clips.flatMap { it.tags } }.distinct().sorted()
 
-    /** The clips a wall plays for [pick]. Clips picked by hand play even when they are off the wall. */
-    fun wall(lib: DeskLibrary, pick: WallPick): List<ClipRef> {
+    /** ⇅ Where a playlist's picked videos go. */
+    enum class Move(val label: String) { FIRST("⏮ To the start"), EARLIER("◀ Earlier"), LATER("▶ Later"), LAST("⏭ To the end") }
+
+    /**
+     * [all] with its [picked] ones moved [way], in the order they have. A step goes past the nearest
+     * one on screen ([shown]); what isn't on screen (narrowed away, or not on the phone now) keeps its place.
+     */
+    fun moved(all: List<String>, picked: Set<String>, way: Move, shown: Collection<String> = all): List<String> {
+        val seen = shown.toSet()
+        val l = all.filter { it in seen }.toMutableList()
+        when (way) {
+            Move.FIRST -> l.sortBy { it !in picked }
+            Move.LAST -> l.sortBy { it in picked }
+            Move.EARLIER -> for (i in 1 until l.size) if (l[i] in picked && l[i - 1] !in picked) l[i] = l.set(i - 1, l[i])
+            Move.LATER -> for (i in l.size - 2 downTo 0) if (l[i] in picked && l[i + 1] !in picked) l[i] = l.set(i + 1, l[i])
+        }
+        val next = l.iterator()
+        return all.map { if (it in seen) next.next() else it }
+    }
+
+    /**
+     * The clips a wall plays for [pick]. Clips picked by hand play even when they are off the wall.
+     * [gone]: taken off for good while this wall plays; they still count here, so it isn't built
+     * again under the other tiles (the wall leaves them out itself).
+     */
+    fun wall(lib: DeskLibrary, pick: WallPick, gone: Set<String> = emptySet()): List<ClipRef> {
         // An edit's parts, one after another as they are in it.
         if (pick.edit.isNotEmpty()) return lib.edits.firstOrNull { it.id == pick.edit }?.let { e ->
             e.edit.parts.mapIndexed { i, p -> ClipRef(p.video, Clip("part$i", p.start, p.end, created = 0)) }
         }.orEmpty()
-        if (pick.clips.isNotEmpty()) return lib.videos.flatMap { v -> v.clips.filter { ClipRow.id(v.mid, it.id) in pick.clips }.map { ClipRef(v.ref, it) } }
+        if (pick.clips.isNotEmpty()) return lib.videos.flatMap { v -> v.clips.filter { ClipRow.id(v.mid, it.id) in pick.clips }.map { ClipRef(v.ref, it.copy(offWall = false)) } }
         val mids = if (pick.playlist.isEmpty()) null else lib.playlistById[pick.playlist]?.mids.orEmpty().toSet()
-        return lib.clips().filter { c ->
+        val back = if (gone.isEmpty()) emptyList() else
+            lib.videos.flatMap { v -> v.clips.filter { it.on && it.offWall && ClipRow.id(v.mid, it.id) in gone }.map { ClipRef(v.ref, it.copy(offWall = false)) } }
+        return (lib.clips() + back).sortedByDescending { it.clip.created }.filter { c ->
             val v = lib.midOf(c.video)?.let { lib.byMid[it] } ?: return@filter false
             c.clip.rating >= pick.stars && (pick.tag.isEmpty() || pick.tag in c.clip.tags) && (!pick.fav || v.fav) && (mids == null || v.mid in mids)
         }

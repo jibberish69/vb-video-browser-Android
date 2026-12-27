@@ -143,6 +143,112 @@ class ShellTest {
         until("only favorites") { there("2 videos") }
     }
 
+    @Test fun `videos are renamed, moved into the vault and deleted once the phone's owner says yes`() = runDesktopComposeUiTest(1280, 820) {
+        phone.features = phone.features + "ops" + "ops2"
+        val asked = StubAsks(phone, model)
+        fill(model.pub, ByteArray(10), phone.files)
+        open()
+        until("the phone's features") { app.features.isNotEmpty() }
+        press("⋯", 1)
+        until("the menu") { there("Move into the vault") }
+        shot("video-menu")
+        press("✏ Rename…")
+        until("its name without its kind") { onAllNodes(hasSetTextAction() and hasText("Beach day")).fetchSemanticsNodes().isNotEmpty() }
+        onAllNodes(hasSetTextAction()).onLast().performTextReplacement("Sea")
+        shot("rename-video")
+        press("Rename")
+        until("renamed on the phone") { model.pub.videos.values.any { it.name == "Sea.mp4" } }
+        until("and here, by its new id") { there("Sea.mp4") && there("✏ 1 video renamed.") && !there("Beach day.mp4") }
+        press("OK")
+        press("☐", 1); press("☐", 1)
+        press("📱 On the phone ▾"); press("🔒 Move into the vault…")
+        until("what happens is said") { there("WhatsApp") }
+        shot("move-into-the-vault")
+        press("Ask my phone")
+        until("waiting for the phone") { there("Say yes on your phone to move 2 videos into the vault") }
+        shot("waiting-for-the-phone")
+        assertEquals("nothing is moved yet", 6, model.pub.videos.size)
+        asked.yes()
+        until("moved") { there("🔒 2 videos moved into the vault.") && there("4 videos") && !there("2 picked") }
+        assertEquals(2, model.priv.videos.size)
+        press("OK")
+        press("⋯", 1); press("🗑 Delete from the phone…"); press("Ask my phone")
+        until("waiting again") { there("Say yes on your phone to delete 1 video") }
+        press("✕ Take it back")
+        until("taken back") { there("Taken back. Nothing was deleted.") && asked.waiting == null }
+        assertEquals(4, model.pub.videos.size)
+    }
+
+    @Test fun `a playlist is put in another order, and an older phone says it needs its update`() = runDesktopComposeUiTest(1280, 820) {
+        phone.features = phone.features + "ops"
+        fill(model.pub, ByteArray(10), phone.files)
+        model.pub.playlists["p1"] = StubOps.Playlist("p1", "Trip", listOf(0, 1, 2, 3).map(::mid), 5)
+        model.publish(phone)
+        open()
+        until("the phone's features") { app.features.isNotEmpty() }
+        press("📃 Trip"); until("its videos") { there("4 videos") }
+        press("⋯", 1); press("🗑 Delete from the phone…")
+        until("told") { there("Update VB Player on your phone to delete 1 video from here") }
+        press("⋯", 1); press("▶ Later")
+        until("told again") { there("Update VB Player on your phone to put playlists in another order from here") }
+        press("OK")
+        phone.features = phone.features + "ops2"
+        press("⟳")
+        until("the phone was updated meanwhile") { "ops2" in app.features }
+        fun order() = model.pub.playlists.getValue("p1").mids.map { it.substring(3, 4) }.joinToString("")
+        press("⋯", 1); press("▶ Later")
+        until("one later") { order() == "1023" }
+        press("⋯", 4); press("⏮ To the start")
+        until("the last one first") { order() == "3102" }
+        press("☐", 1); press("☐", 1)
+        press("⇅ Move ▾"); press("⏭ To the end")
+        until("two together to the end") { order() == "3210" || order() == "3201" }
+        shot("playlist-order")
+    }
+
+    @Test fun `private videos go in folders and back to the gallery, with nothing typed into a text field`() = runDesktopComposeUiTest(1280, 820) {
+        phone.features = phone.features + "ops" + "ops2"
+        val asked = StubAsks(phone, model)
+        fill(model.priv, ByteArray(10), phone.privateFiles)
+        model.video(model.pub, "P".padEnd(22, 'x'), "Public.mp4"); model.publish(phone)
+        open()
+        until("the phone's features") { app.features.isNotEmpty() }
+        press("🔒 Private"); press("🔒 Unlock")
+        for (d in phone.realPin) press("$d")
+        press("OK")
+        until("open") { app.priv.isOpen && there("Beach day.mp4") }
+        fun noText() = assertEquals("no text fields", 0, onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
+        fun type(k: List<Key>) { onAllNodes(isRoot()).onLast().performKeyInput { for (x in k) pressKey(x) }; frames(12) }
+        press("☐", 0); press("☐", 0)
+        press("📁 Folder ▾"); press("＋ New folder…"); noText()
+        shot("new-private-folder")
+        type(listOf(Key.S, Key.E, Key.A))
+        press("Make it")
+        until("on the phone") { model.priv.folders.size == 1 && model.priv.videos.values.count { it.vaultFolder.isNotEmpty() } == 2 }
+        val sea = model.priv.folders.single()
+        press("📁 $sea"); until("only its videos") { there("2 videos") }
+        press("✏ Rename folder"); noText()
+        type(listOf(Key.Backspace, Key.Backspace, Key.Backspace, Key.S, Key.U, Key.N))
+        press("Save")
+        until("renamed, and still open") { model.priv.folders.singleOrNull()?.equals("sun", true) == true && there("2 videos") }
+        shot("private-folder")
+        press("⋯", 2); press("Out of its folder")
+        until("one left") { there("1 videos") && model.priv.videos.values.count { it.vaultFolder.isNotEmpty() } == 1 }
+        press("🗑 Delete folder"); press("Delete")
+        until("the folder is gone, the videos stay") { model.priv.folders.isEmpty() && there("6 videos") }
+        press("⋯", 2); press("🔓 Put back in the gallery…"); press("Ask my phone")
+        until("waiting") { there("Say yes on your phone to put 1 video back in the gallery") }
+        asked.yes()
+        until("back") { there("🔓 1 video back in the gallery.") && there("5 videos") }
+        until("in the public list too") { app.library.videos.size == 2 }
+        press("⋯", 2); press("✏ Rename…"); noText()
+        press("Cancel")
+        press("⋯", 2); press("🗑 Delete from the phone…"); press("Ask my phone")
+        until("waiting again") { asked.waiting != null && app.priv.asks()?.now?.waiting == true }
+        app.priv.lockByOwner()
+        until("locked: nothing is said of it any more") { !app.priv.isOpen && !there("Say yes on your phone") }
+    }
+
     @Test fun `clips are rated, named, turned off and deleted from their own tab`() = runDesktopComposeUiTest(1280, 820) {
         phone.features = phone.features + "ops"
         fill(model.pub, ByteArray(10), phone.files)
@@ -238,6 +344,7 @@ class ShellTest {
     }
 
     @Test fun `several side by side, and the wall with its own buttons`() = runDesktopComposeUiTest(1280, 820) {
+        phone.features = phone.features + "ops2"
         fill(model.pub, video(), phone.files)
         open(real = true)
         until("VLC") { Vlc.ready }
@@ -264,9 +371,38 @@ class ShellTest {
         shot("wall")
         press("★ Any stars ▾"); press("★★ and up"); until("fewer") { there("2 clips") }
         onAllNodesWithText("Clip of", substring = true)[0].performMouseInput { moveTo(center) }
-        press("✕ Off the wall"); until("one less") { there("↩ Bring back 1") }
+        press("✕ Off the wall")
+        press("✕ For now"); until("one less") { there("↩ Bring back 1") }
         press("↩ Bring back 1"); until("back") { app.stage.offWall.isEmpty() }
         press("✕ All clips"); until("all") { there("8 clips") }
+        // For good: gone from the phone's wall too, while the other tiles play on.
+        val players = app.stage
+        onAllNodesWithText("Clip of", substring = true)[0].performMouseInput { moveTo(center) }
+        press("✕ Off the wall"); shot("off-the-wall"); press("✕ For good", part = true)
+        fun off() = model.pub.videos.values.sumOf { v -> v.clips.count { it.offWall } }
+        until("on the phone") { off() == 1 && there("↩ Bring back 1") }
+        until("the library says so too") { app.library.videos.sumOf { v -> v.clips.count { it.offWall } } == 1 && !app.editor.busy }
+        assertTrue(players.offWall.size == 1)
+        press("↩ Bring back 1"); until("back on the phone's wall") { off() == 0 && there("8 clips") }
+    }
+
+    @Test fun `a turned picture and the place a video was left at are kept on the phone`() = runDesktopComposeUiTest(1280, 820) {
+        phone.features = phone.features + "ops2"
+        fill(model.pub, video(), phone.files)
+        open(real = true)
+        until("VLC") { Vlc.ready }
+        until("the phone's features") { app.features.isNotEmpty() }
+        press("Beach day.mp4")
+        until("it plays") { there("0:02.") }
+        press("🖼 Picture ▾"); shot("picture-menu"); press("↻ Turn right")
+        until("turned on the phone") { pub(0).look?.toString()?.contains("90") == true }
+        press("🖼 Picture ▾"); press("4:3")
+        until("its shape too") { pub(0).look.toString().contains("4:3") && pub(0).look.toString().contains("90") }
+        shot("player-turned")
+        press("← Back")
+        until("its place on the phone") { pub(0).pos > 1_500 }
+        val at = pub(0).pos
+        assertTrue("$at", at < 8_000)
     }
 
     @Test fun `the private area has the same screens, with nothing typed into a text field`() = runDesktopComposeUiTest(1280, 820) {

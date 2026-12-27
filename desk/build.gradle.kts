@@ -10,7 +10,7 @@ plugins {
 }
 
 group = "app.videobrowser.desk"
-version = "1.4.0"
+version = "1.5.0"
 
 /**
  * The phone's plain files the PC shares (no Android in them, apart from Parcelable and
@@ -111,7 +111,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
             packageName = "VB Desk"
-            packageVersion = "1.4.0"
+            packageVersion = "1.5.0"
             description = "Watch your phone's VB Player library on your PC"
             vendor = "VB Player"
             // The modules the app needs from the JDK (HttpClient, EC keys, PKCS12).

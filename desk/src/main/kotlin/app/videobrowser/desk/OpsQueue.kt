@@ -7,6 +7,7 @@ import app.videobrowser.desk.J.obj
 import app.videobrowser.desk.J.str
 import app.videobrowser.desk.J.strings
 import app.videobrowser.player.data.Clip
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.desk.DeskMath
 import kotlinx.coroutines.CoroutineDispatcher
@@ -42,6 +43,10 @@ import kotlin.concurrent.withLock
 object Ops {
     const val MAX_TAGS = 8
     const val MAX_NAME = 200
+    /** A private folder's name (the phone's `Store.MAX_FOLDER`). */
+    const val MAX_FOLDER = 80
+    /** The phone's feature (docs/DESK.md §8.15, VB Player 4.27.0): looks, places, the wall, folders and the order of playlists. */
+    const val OPS2 = "ops2"
     private val random = SecureRandom()
 
     fun newId(): String = ByteArray(16).also(random::nextBytes).let(DeskMath::b64u)
@@ -72,11 +77,25 @@ object Ops {
     fun removalAdd(mid: String, first: Long, last: Long): JsonObject = op("removal.add", "mid" to mid, "first" to first, "last" to last)
     fun removalDelete(mid: String, first: Long, last: Long): JsonObject = op("removal.delete", "mid" to mid, "first" to first, "last" to last)
 
-    fun videoSet(mid: String, fav: Boolean? = null, tags: List<String>? = null): JsonObject {
-        require(fav != null || tags != null)
-        val f = listOfNotNull(fav?.let { "fav" to it }, tags?.let { "tags" to it }).toTypedArray()
-        return op("video.set", "mid" to mid, *f)
+    /** [look] and [pos] (where watching stopped) need the phone's [OPS2]. */
+    fun videoSet(mid: String, fav: Boolean? = null, tags: List<String>? = null, look: Look? = null, pos: Long? = null): JsonObject {
+        val f = listOfNotNull(
+            fav?.let { "fav" to it }, tags?.let { "tags" to it },
+            look?.let { "look" to J.obj("shape" to it.shape, "turn" to it.turn, "mirror" to it.mirror) }, pos?.let { "pos" to it },
+        )
+        require(f.isNotEmpty())
+        return op("video.set", "mid" to mid, *f.toTypedArray())
     }
+
+    /** Only where a video was left: noted by itself, so nothing is said when it can't be. */
+    internal fun isPlace(o: JsonObject): Boolean = o.str("op") == "video.set" && "pos" in o && "fav" !in o && "tags" !in o && "look" !in o
+
+    /* ---------- 📁 the private area's folders (the phone's [OPS2]) ---------- */
+
+    /** Files private videos in [folder], made when there's none by that name ("": out of any folder). */
+    fun folderPut(mids: List<String>, folder: String): JsonObject = op("folder.put", "mids" to mids, "folder" to folder)
+    fun folderRename(folder: String, name: String): JsonObject = op("folder.rename", "folder" to folder, "name" to name)
+    fun folderDelete(folder: String): JsonObject = op("folder.delete", "folder" to folder)
 
     fun playlistAdd(name: String, mids: List<String>): JsonObject {
         require(mids.isNotEmpty()) { "A playlist starts with at least one video" }
@@ -92,7 +111,7 @@ object Ops {
     fun playlistDelete(p: DeskPlaylist): JsonObject = op("playlist.delete", "playlistId" to p.id, "expect" to J.obj("updated" to p.updated))
 
     /** The clip fields `clip.set` can change, in the order they go on the wire. */
-    val CLIP_FIELDS = listOf("start", "end", "repeat", "rating", "name", "tags", "zoom", "on")
+    val CLIP_FIELDS = listOf("start", "end", "repeat", "rating", "name", "tags", "zoom", "on", "offWall")
 
     fun changedFields(a: Clip, b: Clip): List<String> = CLIP_FIELDS.filter { clipField(a, it) != clipField(b, it) }
 
@@ -105,6 +124,7 @@ object Ops {
         "tags" -> JsonArray(c.tags.map(::JsonPrimitive))
         "zoom" -> zoom(c.zoom)
         "on" -> JsonPrimitive(c.on)
+        "offWall" -> JsonPrimitive(c.offWall)
         else -> error("Not a clip field")
     }
 
@@ -133,7 +153,9 @@ object Ops {
  *   batch is made again in order, each op against what the ones before it did. An op made again
  *   [MAX_REBASES] times is dropped ("it kept changing on the phone"), and a 409 after a 409 waits
  *   as a failure does, so a phone that keeps refusing is never asked in a tight loop.
- * - **`422` or `400`:** the batch is dropped, and [onStale] asks for the library again.
+ * - **`422`:** the change the phone names is dropped (with the batch's others to that video, when
+ *   the video is gone), [onStale] asks for the library again, and the rest go again.
+ * - **`400`** (or a `422` that names none): the whole batch is dropped, and the library read again.
  * - **`404` on the private area:** the scope has ended: everything is [wipe]d, silently.
  *
  * The public queue is kept on disk in [disk] (sealed, deleted when empty), so a crash loses
@@ -231,6 +253,11 @@ class OpsQueue(
     /** Sends a batch when one is [due] (or at once with [force]); blocks for the answer. */
     fun pump(force: Boolean = false, timeoutMs: Long = 15_000): Sent = sending.withLock { pumpHeld(force, timeoutMs) }
 
+    /** Sends what waits now, in as many batches as it takes, unless the phone can't take it; blocks. */
+    fun sendAll(timeoutMs: Long = 10_000) {
+        repeat(MAX_ROUNDS) { if (waiting == 0 || pump(force = true, timeoutMs) in setOf(Sent.NOTHING, Sent.RETRY_LATER, Sent.WIPED)) return }
+    }
+
     /** [pump]'s work, with [sending] held. */
     private fun pumpHeld(force: Boolean, timeoutMs: Long): Sent {
         if (!force && !due()) return Sent.NOTHING
@@ -303,22 +330,34 @@ class OpsQueue(
             }
             else -> {
                 // 400, 413, 422: this batch can never be made as it is.
-                val n: Int
+                val bad = refused(batch, a)
                 synchronized(lock) {
                     if (gen != generation) return Sent.WIPED
-                    n = inflight
-                    repeat(inflight) { rebased.remove(ops.removeAt(0).str("id")) }
+                    val head = List(inflight) { ops.removeAt(0) }
+                    ops.addAll(0, head.filter { it.str("id") !in bad })
+                    for (id in bad) rebased.remove(id)
                     inflight = 0
                     conflictsInRow = 0
                     ok()
                     save()
                 }
-                onNotice(if (n == 1) "1 change couldn't be made on the phone" else "$n changes couldn't be made on the phone")
+                val n = batch.count { it.str("id") in bad && !Ops.isPlace(it) }
+                if (n > 0) onNotice(if (n == 1) "1 change couldn't be made on the phone" else "$n changes couldn't be made on the phone")
                 onStale()
                 onChange()
                 return Sent.DROPPED
             }
         }
+    }
+
+    /** The ids of [batch]'s ops that can't be made, by the phone's answer [a]: the one it names, or all of them. */
+    private fun refused(batch: List<JsonObject>, a: PhoneClient.Answer): Set<String> {
+        val o = if (a.status == 422) J.parse(a.text) else null
+        val bad = o?.let { batch.getOrNull(it.int("failed", -1)) } ?: return batch.mapTo(HashSet()) { it.str("id") }
+        val mid = bad.str("mid")
+        // The video is gone: every change to it goes, at once.
+        return if (mid.isNotEmpty() && o.str("opCode") == "not_found") batch.filter { it.str("mid") == mid }.mapTo(HashSet()) { it.str("id") }
+        else setOf(bad.str("id"))
     }
 
     private fun later(gen: Int): Sent = synchronized(lock) {
@@ -389,6 +428,7 @@ class OpsQueue(
                 ?: return null to (if (kind == "playlist.delete") null else "the playlist was deleted on the phone")
             return again(o, J.obj("updated" to p.updated)) to null
         }
+        if (kind.startsWith("folder.")) return again(o, null) to null
         lib.byMid[o.str("mid")] ?: return null to "the video is no longer on the phone"
         if (kind != "clip.set" && kind != "clip.delete") return again(o, null) to null
         val c = clip ?: return null to (if (kind == "clip.delete") null else "the clip was deleted on the phone")
@@ -503,6 +543,8 @@ class OpsQueue(
         const val RETRY_MS = 1_000L
         const val MAX_RETRY_MS = 30_000L
         const val MAX_RESOLVED = 2_000
+        /** The most batches [sendAll] sends. */
+        private const val MAX_ROUNDS = 5
         /** How many times one change is made again after a 409 before it is dropped. */
         const val MAX_REBASES = 3
 

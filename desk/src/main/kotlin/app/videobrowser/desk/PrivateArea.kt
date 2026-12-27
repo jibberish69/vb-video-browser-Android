@@ -372,6 +372,22 @@ class PrivateArea(
         }
     }
 
+    /** 🙋 What this open area asks of the phone about its files; null once it has locked. */
+    fun asks(): PhoneAsk? {
+        val m = mirror ?: return null
+        m.peek(ASKS)?.let { return it }
+        val pc = privateClient()?.takeIf { it.mirror === m } ?: return null
+        return m.slot(ASKS) {
+            PhoneAsk(
+                scope, io, DeskLibrary.PRIVATE,
+                // Asking counts as use, looking how it stands doesn't. A request the phone has forgotten isn't a lock.
+                call = { method, path, body -> pc.call(method, path, body, background = method == "GET", timeoutMs = 10_000, goneOn404 = path == PhoneAsk.PATH) },
+                first = { app.videobrowser.desk.clip.PrivateMarks.of(this)?.queue?.sendAll() },
+                changed = { scope.launch { client()?.let { c -> if (mirror === m) fetch(c, m) }; publicChanged() } },
+            )
+        }
+    }
+
     private fun closeLinks() {
         val l = synchronized(linksLock) { scopeLinks.also { scopeLinks = null } }
         l?.close()
@@ -403,6 +419,8 @@ class PrivateArea(
      * dropped ([PrivateClient] refuses every answer once the mirror is dead).
      */
     fun lockByOwner() {
+        // Where the open videos are goes with the changes still owed.
+        if (step == Step.OPEN) stage.leaveNow()
         val m = mirror
         val owed = m?.flushables().orEmpty()
         if (m == null || owed.isEmpty() || step != Step.OPEN) return lock("user")
@@ -518,6 +536,7 @@ class PrivateArea(
 
     companion object {
         val NEEDED = listOf("private", "changes")
+        private val ASKS = PrivateMirror.Key<PhoneAsk>("asks")
         const val UPDATE = "Update VB Player on your phone"
         const val TICK_MS = 1_000L
         const val MIN_POLL_MS = 1_000L

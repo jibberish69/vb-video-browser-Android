@@ -21,7 +21,7 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 class StubOps {
     class Clip(var id: String, var start: Long, var end: Long, var repeat: Int = 1, var rating: Int = 0, var name: String = "",
-               var tags: List<String> = emptyList(), var zoom: JsonElement = JsonNull, var on: Boolean = true, val created: Long = 0)
+               var tags: List<String> = emptyList(), var zoom: JsonElement = JsonNull, var on: Boolean = true, val created: Long = 0, var offWall: Boolean = false)
     class Video(val mid: String, val name: String, val durationMs: Long) {
         var fav = false
         var size = 1000L
@@ -29,6 +29,8 @@ class StubOps {
         var modified = 0L
         var pos = 0L
         var views = 0
+        var look: JsonObject? = null
+        var vaultFolder = ""
         var tags: List<String> = emptyList()
         val clips = ArrayList<Clip>()
         val marks = sortedSetOf<Long>()
@@ -38,6 +40,7 @@ class StubOps {
     class Area(val name: String) {
         val videos = LinkedHashMap<String, Video>()
         val playlists = LinkedHashMap<String, Playlist>()
+        val folders = sortedSetOf<String>(String.CASE_INSENSITIVE_ORDER)
         var rev = 0
         fun copy(): Area = Area(name)
     }
@@ -86,9 +89,10 @@ class StubOps {
         val known = ops.count { it.str("id") in seen }
         if (known == ops.size) return StubPhone.Reply.json(200, replayAnswers.getValue(key + "|" + ops.joinToString(",") { it.str("id") }))
         if (known > 0) return StubPhone.Reply.error(400, "bad_request")
-        // Check every op.
+        // Check every op, each against the folders as the ones before it leave them.
+        val folders = java.util.TreeSet(area.folders)
         ops.forEachIndexed { i, op ->
-            val why = check(area, op)
+            val why = if (!ops2(phone) && usesOps2(op)) "invalid" else check(area, op, folders)
             if (why != null) return StubPhone.Reply.json(422, """{"error":{"code":"op_failed","message":"Not applied"},"failed":$i,"opCode":"$why"}""")
         }
         val conflicts = conflicts(area, ops)
@@ -105,9 +109,19 @@ class StubOps {
         return StubPhone.Reply.json(200, answer)
     }
 
-    private fun check(a: Area, op: JsonObject): String? {
+    /** The phone's feature `ops2` (docs/DESK.md §8.15). */
+    private fun ops2(phone: StubPhone) = "ops2" in phone.features
+    private fun usesOps2(op: JsonObject) = op.str("op").startsWith("folder.") || (op.str("op") == "video.set" && ("look" in op || "pos" in op)) || (op.str("op") == "clip.set" && "offWall" in op)
+
+    private fun check(a: Area, op: JsonObject, folders: MutableSet<String>): String? {
         val kind = op.str("op")
         if (op.str("id").length != 22) return "invalid"
+        if (kind.startsWith("folder.")) return when {
+            a.name != DeskLibrary.PRIVATE || (op["folder"] as? JsonPrimitive)?.isString != true || op.str("folder").length > 80 || op.str("name").length > 80 -> "invalid"
+            kind == "folder.put" -> op.strings("mids").let { m -> if (m.isEmpty()) "invalid" else if (m.any { it !in a.videos }) "not_found" else null.also { folders += op.str("folder") } }
+            kind == "folder.rename" && op.str("name").isBlank() -> "invalid"
+            else -> if (folders.remove(op.str("folder"))) null.also { if (kind == "folder.rename") folders += op.str("name") } else "not_found"
+        }
         if (kind.startsWith("playlist.")) {
             val mids = op.strings("mids")
             if ((kind == "playlist.add" || "mids" in op) && (mids.isEmpty() || mids.any { it !in a.videos })) return if (mids.isEmpty()) "invalid" else "not_found"
@@ -159,19 +173,20 @@ class StubOps {
         return out
     }
 
-    private fun copy(c: Clip) = Clip(c.id, c.start, c.end, c.repeat, c.rating, c.name, c.tags, c.zoom, c.on, c.created)
+    private fun copy(c: Clip) = Clip(c.id, c.start, c.end, c.repeat, c.rating, c.name, c.tags, c.zoom, c.on, c.created, c.offWall)
 
     private fun set(c: Clip, op: JsonObject) {
         if ("start" in op) c.start = op.long("start"); if ("end" in op) c.end = op.long("end")
         if ("repeat" in op) c.repeat = op.int("repeat"); if ("rating" in op) c.rating = op.int("rating")
         if ("name" in op) c.name = op.str("name").trim(); if ("tags" in op) c.tags = op.strings("tags")
         if ("zoom" in op) c.zoom = op["zoom"]!!; if ("on" in op) c.on = op.bool("on", true)
+        if ("offWall" in op) c.offWall = op.bool("offWall")
     }
 
     private fun field(c: Clip, k: String): JsonElement = when (k) {
         "start" -> JsonPrimitive(c.start); "end" -> JsonPrimitive(c.end); "repeat" -> JsonPrimitive(c.repeat)
         "rating" -> JsonPrimitive(c.rating); "name" -> JsonPrimitive(c.name); "tags" -> JsonArray(c.tags.map(::JsonPrimitive))
-        "zoom" -> c.zoom; "on" -> JsonPrimitive(c.on); else -> JsonNull
+        "zoom" -> c.zoom; "on" -> JsonPrimitive(c.on); "offWall" -> JsonPrimitive(c.offWall); else -> JsonNull
     }
 
     private fun apply(a: Area, op: JsonObject): JsonObject {
@@ -193,7 +208,14 @@ class StubOps {
             "mark.delete" -> v!!.marks -= op.long("atMs")
             "removal.add" -> (op.long("first") to op.long("last")).let { if (it !in v!!.removals) v.removals += it }
             "removal.delete" -> v!!.removals -= (op.long("first") to op.long("last"))
-            "video.set" -> { if ("fav" in op) v!!.fav = op.bool("fav"); if ("tags" in op) v!!.tags = op.strings("tags") }
+            "video.set" -> { if ("fav" in op) v!!.fav = op.bool("fav"); if ("tags" in op) v!!.tags = op.strings("tags"); op.obj("look")?.let { v!!.look = it }; if ("pos" in op) v!!.pos = op.long("pos") }
+            "folder.put" -> {
+                val to = op.str("folder").let { n -> a.folders.firstOrNull { it.equals(n, true) } ?: n }
+                if (to.isNotEmpty()) a.folders += to
+                for (m in op.strings("mids")) a.videos.getValue(m).vaultFolder = to
+            }
+            "folder.rename" -> { val (from, to) = op.str("folder") to op.str("name"); a.folders -= from; a.folders += to; for (x in a.videos.values) if (x.vaultFolder == from) x.vaultFolder = to }
+            "folder.delete" -> { a.folders -= op.str("folder"); for (x in a.videos.values) if (x.vaultFolder == op.str("folder")) x.vaultFolder = "" }
             "playlist.add" -> {
                 val p = Playlist("p%07d".format(nextClip++), op.str("name"), op.strings("mids"), clock++)
                 a.playlists[p.id] = p
@@ -212,15 +234,15 @@ class StubOps {
     fun json(a: Area): String = J.obj(
         "area" to a.name, "rev" to revOf(a), "generated" to 1,
         "videos" to JsonArray(a.videos.values.map { v ->
-            J.obj("mid" to v.mid, "name" to v.name, "durationMs" to v.durationMs, "size" to v.size, "folder" to v.folder, "modified" to v.modified, "pos" to v.pos, "views" to v.views, "fav" to v.fav, "tags" to v.tags,
+            J.obj("mid" to v.mid, "name" to v.name, "durationMs" to v.durationMs, "size" to v.size, "folder" to v.folder, "modified" to v.modified, "pos" to v.pos, "views" to v.views, "fav" to v.fav, "tags" to v.tags, "look" to v.look, "vaultFolder" to v.vaultFolder,
                 "marks" to v.marks.toList(), "removals" to JsonArray(v.removals.map { JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second))) }),
                 "clips" to JsonArray(v.clips.map { c ->
                     J.obj("id" to c.id, "start" to c.start, "end" to c.end, "repeat" to c.repeat, "rating" to c.rating, "on" to c.on,
-                        "created" to c.created, "name" to c.name, "tags" to c.tags, "zoom" to c.zoom)
+                        "created" to c.created, "name" to c.name, "tags" to c.tags, "zoom" to c.zoom, "offWall" to c.offWall)
                 }))
         }),
         "playlists" to JsonArray(a.playlists.values.map { p -> J.obj("id" to p.id, "name" to p.name, "created" to 1, "updated" to p.updated, "videos" to p.mids) }),
-        "edits" to JsonArray(emptyList()), "folders" to JsonArray(emptyList()),
+        "edits" to JsonArray(emptyList()), "folders" to a.folders.toList(),
     ).toString()
 
     /** Puts the libraries built from this store into [phone]. */

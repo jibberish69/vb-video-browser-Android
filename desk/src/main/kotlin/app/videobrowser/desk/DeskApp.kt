@@ -76,6 +76,15 @@ class DeskApp(
     /** ✏ Favorites, tags, playlists and clips changed in the lists. */
     val editor = LibraryEditor({ library }, { if (features.isNotEmpty() && "ops" !in features) null else ops })
 
+    /** 🙋 What is asked of the phone about its public files. */
+    val asks = PhoneAsk(
+        scope, io, DeskLibrary.PUBLIC,
+        call = { method, path, body -> (client ?: throw IOException("Not connected")).call(method, path, body, timeoutMs = 10_000) },
+        first = { ops?.sendAll() },
+        // The phone's gallery may take a moment to settle: read now, and once more a little later.
+        changed = { refreshNow(); scope.launch { delay(AGAIN_MS); if (!loading) refreshNow() } },
+    )
+
     /** 😴 When everything stops by itself (the clock's ms; 0: never). */
     var sleepAt by mutableStateOf(0L)
 
@@ -292,7 +301,8 @@ class DeskApp(
         val c = client ?: return
         loading = true
         try {
-            val check = !helloChecked
+            // Asked again while the phone lacks something VB Desk knows: it may have been updated meanwhile.
+            val check = !helloChecked || !features.containsAll(NEWEST)
             val r = withContext(io) {
                 runCatching {
                     val h = if (check) c.checkHello() else null
@@ -334,6 +344,8 @@ class DeskApp(
      * player stops, every link and stream is cut.
      */
     fun close(reason: String = "quit") {
+        stage.leaveNow()
+        asks.stop()
         client?.let { priv.dropClient(it, reason) }
         poll?.cancel(); poll = null
         // The queue stops sending; what it holds stays (in memory and on disk) for the next open.
@@ -354,6 +366,10 @@ class DeskApp(
 
     companion object {
         const val POLL_MS = 30_000L
+        /** What the newest VB Player serves that an older one doesn't. */
+        private val NEWEST = listOf(PhoneAsk.FEATURE, Ops.OPS2)
+        /** After files changed on the phone, its library is read again this much later. */
+        const val AGAIN_MS = 4_000L
 
         fun identityMessage(e: Throwable): String = when (e) {
             is Sealer.Broken -> "Windows couldn't unlock VB Desk's protected key store on this PC (DPAPI). " +

@@ -63,6 +63,8 @@ internal fun ClipsScreen(a: Area) {
                 TextButton(onClick = { ask = AskClip.Tags(rows) }) { Text("🏷 Tags") }
                 val off = rows.none { it.clip.on }
                 TextButton(onClick = { a.editor.changeClips(rows) { it.copy(on = off) } }) { Text(if (off) "Turn on" else "Turn off") }
+                val away = rows.isNotEmpty() && rows.all { it.clip.offWall }
+                TextButton(onClick = { offWall(a, rows, !away) }) { Text(if (away) "▦ Back on the wall" else "✕ Off the wall") }
                 TextButton(onClick = { ask = AskClip.Delete(rows) }) { Text("🗑 Delete") }
                 TextButton(onClick = { picks.clear() }) { Text("✕ Done") }
             }
@@ -88,6 +90,10 @@ internal fun ClipsScreen(a: Area) {
         is AskClip.SaveIt -> a.jobs?.let { SaveVideoDialog(it, Save.OfClip(q.row.video, q.row.clip), a.pc()) { ask = null } }
     }
 }
+
+/** ✕ Takes clips off the wall for good, on the phone too ([off]), or puts them back. They stay in their videos. */
+internal fun offWall(a: Area, rows: List<ClipRow>, off: Boolean): Boolean =
+    a.can(Ops.OPS2, "take clips off the wall for good") && a.editor.changeClips(rows) { it.copy(offWall = off) }
 
 internal fun starsText(n: Int) = if (n == 0) "No stars" else "★".repeat(n)
 
@@ -123,6 +129,7 @@ private fun ClipCard(a: Area, r: ClipRow, picks: Picks, ask: (AskClip) -> Unit) 
                         for (n in 0..5) Text(if (n == 0) "☆" else "$n★", Modifier.clickable { menu = false; a.editor.changeClips(listOf(r)) { it.copy(rating = n) } }.padding(5.dp))
                     }
                     Item(if (c.on) "Turn off (it isn't played)" else "Turn on", close) { a.editor.changeClips(listOf(r)) { it.copy(on = !it.on) } }
+                    Item(if (c.offWall) "▦ Back on the wall" else "✕ Off the wall for good", close) { offWall(a, listOf(r), !c.offWall) }
                     if (a.jobs != null) Item("🎬 Save as a video…", close) { ask(AskClip.SaveIt(r)) }
                     Item("🗑 Delete…", close) { ask(AskClip.Delete(listOf(r))) }
                 }

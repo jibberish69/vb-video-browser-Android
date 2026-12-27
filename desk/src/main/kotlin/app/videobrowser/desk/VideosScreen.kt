@@ -25,11 +25,20 @@ private sealed class Ask {
     class Rename(val list: DeskPlaylist) : Ask()
     class Delete(val list: DeskPlaylist) : Ask()
     class Info(val video: DeskVideo) : Ask()
+    /** 🙋 Something the phone asks its owner about. */
+    class Files(val kind: PhoneAsk.Kind, val videos: List<DeskVideo>) : Ask()
+    /** 📁 A name for a new folder with these videos in it. */
+    class NewFolder(val mids: List<String>) : Ask()
+    class FolderName(val folder: String) : Ask()
+    class FolderDrop(val folder: String) : Ask()
 }
+
+private const val FOLDERS = "sort the vault into folders from here"
 
 /**
  * 🎞 An area's videos: find, sort, narrow, playlists (and the private area's folders), and picking
- * several to play one after another or side by side, tag, or put in a playlist.
+ * several to play one after another or side by side, tag, put in a playlist or a folder, or have
+ * the phone delete them or move them in or out of its vault (it asks its owner first, [PhoneAsk]).
  */
 @Composable
 internal fun VideosScreen(a: Area) {
@@ -74,12 +83,17 @@ internal fun VideosScreen(a: Area) {
             for (f in lib.folders) FilterChip(list == "f$f", onClick = { at.list = "f$f" }, label = { Text("📁 $f", maxLines = 1) })
             for (pl in lib.playlists) FilterChip(list == "p${pl.id}", onClick = { at.list = "p${pl.id}" }, label = { Text("📃 ${pl.name}", maxLines = 1) })
         }
-        if (picks.any) PickBar(a, picks, open, { ask = it })
+        if (picks.any) PickBar(a, picks, open, shown, { ask = it })
         else if (open != null) Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { shown.firstOrNull()?.let { a.play(it, shown, inTurn = true) } }, enabled = shown.isNotEmpty()) { Text("▶ Play all, one after another") }
             TextButton(onClick = { a.wall(WallPick(playlist = open.id)) }) { Text("▦ Its clips on the wall") }
             TextButton(onClick = { ask = Ask.Rename(open) }) { Text("✏ Rename") }
             TextButton(onClick = { ask = Ask.Delete(open) }) { Text("🗑 Delete playlist") }
+        } else if (a.secret && list != null) Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            val folder = list.drop(1)
+            TextButton(onClick = { shown.firstOrNull()?.let { a.play(it, shown, inTurn = true) } }, enabled = shown.isNotEmpty()) { Text("▶ Play all, one after another") }
+            TextButton(onClick = { if (a.can(Ops.OPS2, FOLDERS)) ask = Ask.FolderName(folder) }) { Text("✏ Rename folder") }
+            TextButton(onClick = { if (a.can(Ops.OPS2, FOLDERS)) ask = Ask.FolderDrop(folder) }) { Text("🗑 Delete folder") }
         }
         when {
             lib.videos.isEmpty() -> Message(a.empty)
@@ -91,7 +105,7 @@ internal fun VideosScreen(a: Area) {
                         if (head.isNotEmpty()) item(key = "h:$head", span = { GridItemSpan(maxLineSpan) }) {
                             Text("$head  ·  ${videos.size}", Modifier.padding(6.dp, 12.dp, 6.dp, 2.dp), fontWeight = FontWeight.Bold)
                         }
-                        items(videos, key = { it.mid }) { v -> VideoCard(a, v, picks, { a.play(v, shown) }, { ask = it }) }
+                        items(videos, key = { it.mid }) { v -> VideoCard(a, v, picks, open, shown, { a.play(v, shown) }, { ask = it }) }
                     }
                 }
             }
@@ -110,7 +124,7 @@ internal fun CardSize(prefs: DeskPrefs) {
 
 /** What to do with the picked videos. */
 @Composable
-private fun PickBar(a: Area, picks: Picks, open: DeskPlaylist?, ask: (Ask) -> Unit) {
+private fun PickBar(a: Area, picks: Picks, open: DeskPlaylist?, shown: List<DeskVideo>, ask: (Ask) -> Unit) {
     val lib = a.library
     val videos = picks.ids.mapNotNull { lib.byMid[it] }
     Row(
@@ -126,18 +140,51 @@ private fun PickBar(a: Area, picks: Picks, open: DeskPlaylist?, ask: (Ask) -> Un
         TextButton(onClick = { a.editor.favorite(picks.ids.toList(), !allFav) }) { Text(if (allFav) "☆ Not a favorite" else "★ Favorite") }
         TextButton(onClick = { ask(Ask.Tags(picks.ids.toList())) }) { Text("🏷 Tags") }
         AddToList(a, picks.ids.toList(), ask)
-        if (open != null) TextButton(onClick = { if (a.editor.takeOut(open, picks.ids.toList())) picks.clear() }) { Text("Take out of ${open.name}") }
+        if (open != null) {
+            TextButton(onClick = { if (a.editor.takeOut(open, picks.ids.toList())) picks.clear() }) { Text("Take out of ${open.name}") }
+            PickMenu("⇅ Move", LibraryView.Move.entries, null, { it.label }) { move(a, open, picks.ids.toSet(), it, shown) }
+        }
+        if (a.secret) Menu("📁 Folder ▾") { close -> FolderItems(a, videos, close, ask) }
+        Menu("📱 On the phone ▾") { close -> FileItems(a, videos, close, ask) }
         TextButton(onClick = { picks.clear() }) { Text("✕ Done") }
     }
 }
 
 @Composable
-private fun AddToList(a: Area, mids: List<String>, ask: (Ask) -> Unit) {
+private fun AddToList(a: Area, mids: List<String>, ask: (Ask) -> Unit) = Menu("📃 Add to playlist ▾") { close -> ListItems(a, mids, close, ask) }
+
+/** ▾ A button that opens a menu of [items]; each closes it. */
+@Composable
+private fun Menu(label: String, items: @Composable (close: () -> Unit) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { menu = true }) { Text("📃 Add to playlist ▾") }
-        DropdownMenu(menu, onDismissRequest = { menu = false }) { ListItems(a, mids, { menu = false }, ask) }
+        TextButton(onClick = { menu = true }) { Text(label) }
+        DropdownMenu(menu, onDismissRequest = { menu = false }) { items { menu = false } }
     }
+}
+
+/** ⇅ The playlist's [picked] videos move [way], past what's on screen. */
+private fun move(a: Area, list: DeskPlaylist, picked: Set<String>, way: LibraryView.Move, shown: List<DeskVideo>) {
+    if (a.can(Ops.OPS2, "put playlists in another order from here")) a.editor.order(list, LibraryView.moved(list.mids, picked, way, shown.map { it.mid }))
+}
+
+/** 📁 The private area's folders, for [videos]. */
+@Composable
+private fun FolderItems(a: Area, videos: List<DeskVideo>, close: () -> Unit, ask: (Ask) -> Unit) {
+    val mids = videos.map { it.mid }
+    Item("＋ New folder…", close) { if (a.can(Ops.OPS2, FOLDERS)) ask(Ask.NewFolder(mids)) }
+    for (f in a.library.folders) if (videos.any { it.vaultFolder != f }) Item("📁 $f", close) { if (a.can(Ops.OPS2, FOLDERS)) a.editor.putInFolder(mids, f) }
+    if (videos.any { it.vaultFolder.isNotEmpty() }) Item("Out of its folder", close) { if (a.can(Ops.OPS2, FOLDERS)) a.editor.putInFolder(mids, "") }
+}
+
+/** 🙋 What the phone can do to the files of [videos]; it asks its owner first. */
+@Composable
+private fun FileItems(a: Area, videos: List<DeskVideo>, close: () -> Unit, ask: (Ask) -> Unit) {
+    fun files(kind: PhoneAsk.Kind) { if (a.can(PhoneAsk.FEATURE, kind.of(videos.size) + " from here")) ask(Ask.Files(kind, videos)) }
+    if (videos.size == 1) Item("✏ Rename…", close) { files(PhoneAsk.Kind.RENAME) }
+    if (a.secret) Item("🔓 Put back in the gallery…", close) { files(PhoneAsk.Kind.UNHIDE) }
+    else Item("🔒 Move into the vault…", close) { files(PhoneAsk.Kind.HIDE) }
+    Item("🗑 Delete from the phone…", close) { files(PhoneAsk.Kind.DELETE) }
 }
 
 @Composable
@@ -148,7 +195,7 @@ private fun ListItems(a: Area, mids: List<String>, close: () -> Unit, ask: (Ask)
 
 /** One video: a click plays it (or picks it, once something is picked). */
 @Composable
-private fun VideoCard(a: Area, v: DeskVideo, picks: Picks, onPlay: () -> Unit, ask: (Ask) -> Unit) {
+private fun VideoCard(a: Area, v: DeskVideo, picks: Picks, open: DeskPlaylist?, shown: List<DeskVideo>, onPlay: () -> Unit, ask: (Ask) -> Unit) {
     val picked = v.mid in picks
     Column(
         Modifier.padding(6.dp).then(if (picked) Modifier.border(3.dp, MaterialTheme.colorScheme.primary) else Modifier)
@@ -173,6 +220,13 @@ private fun VideoCard(a: Area, v: DeskVideo, picks: Picks, onPlay: () -> Unit, a
                     Item("☑ Pick", close) { picks.flip(v.mid) }
                     if (v.clips.any { it.on }) Item("▦ Its clips on the wall", close) { a.wall(WallPick(clips = v.clips.filter { it.on }.map { ClipRow.id(v.mid, it.id) }.toSet())) }
                     Item("ℹ About this video", close) { ask(Ask.Info(v)) }
+                    HorizontalDivider()
+                    FileItems(a, listOf(v), close, ask)
+                    if (open != null) {
+                        HorizontalDivider()
+                        for (way in LibraryView.Move.entries) Item(way.label, close) { move(a, open, setOf(v.mid), way, shown) }
+                    }
+                    if (a.secret) { HorizontalDivider(); FolderItems(a, listOf(v), close, ask) }
                     HorizontalDivider()
                     ListItems(a, listOf(v.mid), close, ask)
                 }
@@ -202,6 +256,33 @@ private fun Asked(a: Area, ask: Ask?, picks: Picks, close: () -> Unit) {
         is Ask.Rename -> AskText("✏ Rename the playlist", a.secret, ask.list.name, close = close) { a.editor.rename(ask.list, it) }
         is Ask.Delete -> Sure("🗑 Delete ${ask.list.name}?", "Only the playlist goes. Its videos stay on your phone.", "Delete", close) { a.editor.delete(ask.list) }
         is Ask.Info -> InfoDialog(ask.video, close)
+        is Ask.Files -> AskFiles(a, ask.kind, ask.videos, close)
+        is Ask.NewFolder -> AskText("📁 New folder", a.secret, ok = "Make it", max = Ops.MAX_FOLDER, close = close) { if (a.editor.putInFolder(ask.mids, it) != null) picks.clear() }
+        is Ask.FolderName -> AskText("✏ Rename the folder", a.secret, ask.folder, max = Ops.MAX_FOLDER, close = close) { n -> a.editor.renameFolder(ask.folder, n)?.let { a.stage.videos.list = "f$it" } }
+        is Ask.FolderDrop -> Sure("🗑 Delete the folder ${ask.folder}?", "Only the folder goes. Its videos stay in the private area.", "Delete", close) { a.editor.deleteFolder(ask.folder) }
+    }
+}
+
+/** 🙋 Says what the phone will ask about, and asks it. */
+@Composable
+private fun AskFiles(a: Area, kind: PhoneAsk.Kind, videos: List<DeskVideo>, close: () -> Unit) {
+    val asks = a.asks ?: return
+    val what = videos.singleOrNull()?.let { "“${it.ref.name}”" } ?: PhoneAsk.videos(videos.size)
+    val one = videos.size == 1
+    when (kind) {
+        PhoneAsk.Kind.RENAME -> {
+            val v = videos.first()
+            AskText(
+                "✏ Rename the video", a.secret, v.ref.name.substringBeforeLast('.'), ok = "Rename", close = close,
+                note = "The file on your phone gets this name. If another app made the video, the phone asks you first.",
+            ) { n -> if (n != v.ref.name.substringBeforeLast('.')) asks.ask(kind, videos, n) }
+        }
+        PhoneAsk.Kind.DELETE -> Sure("🗑 Delete $what from your phone?", "Your phone asks you first. Nothing is deleted until you say yes there.", "Ask my phone", close) { asks.ask(kind, videos) }
+        PhoneAsk.Kind.HIDE -> Sure(
+            "🔒 Move $what into the vault?",
+            "${if (one) "It leaves" else "They leave"} the phone's gallery, so WhatsApp, Photos and other apps can't see ${if (one) "it" else "them"}. Your phone asks you first.", "Ask my phone", close,
+        ) { asks.ask(kind, videos) }
+        PhoneAsk.Kind.UNHIDE -> Sure("🔓 Put $what back in the gallery?", "Other apps on the phone can see ${if (one) "it" else "them"} again then. Your phone asks you first.", "Ask my phone", close) { asks.ask(kind, videos) }
     }
 }
 

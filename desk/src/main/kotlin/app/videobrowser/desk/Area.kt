@@ -77,16 +77,22 @@ class Stage {
     /** The videos playing side by side (none: that screen is closed). */
     var side = mutableStateListOf<String>()
     var wall by mutableStateOf(WallPick())
-    /** Clips taken off the wall here, until VB Desk closes (or the area locks). */
+    /** Clips taken off this wall: for good (true, on the phone too), or until VB Desk closes (or the area locks). */
     val offWall = mutableStateMapOf<String, Boolean>()
-    private var left = HashMap<String, Long>()
+    /** Where a video was left here, and the place the phone had for it then. */
+    private class Left(val at: Long, val had: Long)
+    private var left = HashMap<String, Left>()
+    /** What the open players note when they close; asked for early by a lock the owner starts ([leaveNow]). */
+    internal val leavers = LinkedHashSet<() -> Unit>()
+    /** Notes where the open players are, while the phone can still be told. */
+    fun leaveNow() { for (f in leavers.toList()) f() }
     /** Where the owner is in each list: still so when they come back from a video. */
     internal var videos by mutableStateOf(ListPlace())
     internal var clips by mutableStateOf(ListPlace())
 
-    /** Where to carry on in [v]: where it was left here, or on the phone; from the start when that was at the end. */
+    /** Where to carry on in [v]: where it was left here, or on the phone if that was later; from the start when that was at the end. */
     fun startOf(v: DeskVideo): Long {
-        val at = left[v.mid] ?: v.pos
+        val at = left[v.mid]?.takeIf { v.pos == it.had || kotlin.math.abs(v.pos - it.at) < LibraryEditor.SAME_PLACE_MS }?.at ?: v.pos
         return if (v.ref.durationMs > 0 && at >= v.ref.durationMs * 95 / 100) 0 else at
     }
 
@@ -94,7 +100,7 @@ class Stage {
      * Notes where a player opened now leaves a video. A lock closes the private players after
      * [clear]: what they note then goes with the old list, never into the new one.
      */
-    fun leaving(): (mid: String, atMs: Long) -> Unit { val l = left; return { mid, at -> l[mid] = at } }
+    fun leaving(): (mid: String, atMs: Long, had: Long) -> Unit { val l = left; return { mid, at, had -> l[mid] = Left(at, had) } }
 
     /** The video [way] places on from [mid] in [queue] that [lib] still has; null when there is none. */
     fun beside(lib: DeskLibrary, mid: String, way: Int): DeskVideo? {
@@ -113,6 +119,7 @@ class Stage {
         offWall.clear()
         left.clear()
         left = HashMap()
+        leavers.clear()
         videos.keys.clear()
         clips.keys.clear()
         videos = ListPlace()
@@ -140,12 +147,37 @@ internal class Area(
     val empty: String,
     val jobs: Jobs? = null,
     val pc: () -> PrivateClient? = { null },
+    /** What the phone's hello says it serves (empty until it has answered). */
+    val features: () -> List<String> = { emptyList() },
+    /** 🙋 What is asked of the phone about the files. */
+    val asks: PhoneAsk? = null,
     /** Opens (or with null closes) the big player. */
     val open: (DeskVideo?) -> Unit,
     /** Shows the wall. */
     val toWall: () -> Unit,
 ) {
     val library: DeskLibrary get() = editor.library
+
+    fun has(feature: String): Boolean = feature in features()
+
+    /** True when the phone serves [feature]; else the owner is told what its update is for ("rename videos from here"). */
+    fun can(feature: String, what: String): Boolean {
+        if (has(feature)) return true
+        editor.notice = if (features().isEmpty()) "Your phone isn't answering. Try again when it's connected." else "Update VB Player on your phone to $what"
+        return false
+    }
+
+    /** What to do when a player leaves the video [mid]: its place is kept here and, where the phone takes it, there too. */
+    fun leaving(mid: String, at: () -> Long): () -> Unit {
+        val note = stage.leaving()
+        return {
+            val ms = at()
+            if (ms > 0) {
+                note(mid, ms, library.byMid[mid]?.pos ?: 0)
+                if (has(Ops.OPS2)) editor.left(mid, ms)
+            }
+        }
+    }
 
     /** ▶ Opens [v]; ⏮ ⏭ go through [list]. */
     fun play(v: DeskVideo, list: List<DeskVideo> = emptyList(), clip: String = "", inTurn: Boolean = false) {

@@ -85,8 +85,10 @@ class LibraryViewTest {
         assertEquals(60_000L, s.startOf(beach))
         assertEquals("nearly at the end: from the start", 0L, s.startOf(zoo))
         val note = s.leaving()
-        note(alps.mid, 7_000)
+        note(alps.mid, 7_000, alps.pos)
         assertEquals(7_000L, s.startOf(alps))
+        assertEquals("the phone has that place now", 7_000L, s.startOf(alps.with(pos = 7_000)))
+        assertEquals("watched on, on the phone", 90_000L, s.startOf(alps.with(pos = 90_000)))
         s.queue = listOf(beach.mid, "gone", zoo.mid)
         assertEquals("zoo.mp4", s.beside(lib, beach.mid, 1)?.ref?.name)
         assertEquals("beach.mp4", s.beside(lib, zoo.mid, 1)?.ref?.name)
@@ -96,10 +98,37 @@ class LibraryViewTest {
         s.clips.keys.set("ski")
         s.clear()
         // A player the lock closes notes its place after everything is gone: nothing is kept.
-        note(alps.mid, 9_000)
+        note(alps.mid, 9_000, 0)
         assertEquals(0L, s.startOf(alps))
         assertTrue(!s.videos.picks.any && s.videos.typed.isEmpty() && s.clips.keys.text.isEmpty())
         assertNull(s.beside(lib, beach.mid, 1))
+    }
+
+    @Test fun `a playlist's videos move by steps and to the ends, past what isn't on screen`() {
+        val l = listOf("a", "b", "c", "d", "e")
+        fun go(way: LibraryView.Move, vararg on: String, shown: List<String> = l) = LibraryView.moved(l, on.toSet(), way, shown).joinToString("")
+        assertEquals("acbde", go(LibraryView.Move.EARLIER, "c"))
+        assertEquals("abdce", go(LibraryView.Move.LATER, "c"))
+        assertEquals("bcade", go(LibraryView.Move.EARLIER, "b", "c"))
+        assertEquals("adbce", go(LibraryView.Move.LATER, "b", "c"))
+        assertEquals("abcde", go(LibraryView.Move.EARLIER, "a", "b"))
+        assertEquals("abcde", go(LibraryView.Move.LATER, "e"))
+        assertEquals("bdace", go(LibraryView.Move.FIRST, "d", "b"))
+        assertEquals("acebd", go(LibraryView.Move.LAST, "d", "b"))
+        // b and d are hidden by the filter: they stay where they are, and c goes past a.
+        assertEquals("cbade", go(LibraryView.Move.EARLIER, "c", shown = listOf("a", "c", "e")))
+    }
+
+    @Test fun `a clip taken off the wall for good leaves the wall that plays as it is`() {
+        val before = LibraryView.wall(lib, WallPick())
+        val beach = lib.videos.first { v -> v.clips.any { it.on && !it.offWall } }
+        val clip = beach.clips.first { it.on && !it.offWall }
+        val id = ClipRow.id(beach.mid, clip.id)
+        val after = DeskLibrary("r2", 0, lib.videos.map { v -> if (v.mid == beach.mid) v.with(clips = v.clips.map { if (it.id == clip.id) it.copy(offWall = true) else it }) else v }, lib.playlists)
+        assertEquals("the next wall is without it", before.size - 1, LibraryView.wall(after, WallPick()).size)
+        assertEquals("this one isn't built again", before, LibraryView.wall(after, WallPick(), setOf(id)))
+        val picked = WallPick(clips = setOf(id))
+        assertEquals(LibraryView.wall(lib, picked), LibraryView.wall(after, picked, setOf(id)))
     }
 
     @Test fun `the settings are kept, and a broken file is the usual settings`() {
