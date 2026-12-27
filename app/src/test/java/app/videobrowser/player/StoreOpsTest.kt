@@ -360,6 +360,14 @@ class StoreOpsTest {
         assertEquals(listOf("Summer", "Summer"), listOf(folder(hid), folder(two)))
         assertEquals(listOf("Summer"), Store.vaultFolders(real))
         failed(Store.applyOps(real, listOf(StoreOps.FolderRename(id(), "Trips", "X"))), 0, "not_found")
+        // Several at once: each finds the folders as the ones before it leave them.
+        applied(Store.applyOps(real, listOf(
+            StoreOps.FolderPut(id(), listOf(two), "Art"), StoreOps.FolderRename(id(), "art", "Works"), StoreOps.FolderRename(id(), "Works", "summer"),
+        )))
+        assertEquals(listOf("Summer"), Store.vaultFolders(real))
+        assertEquals(listOf("Summer", "Summer"), listOf(folder(hid), folder(two)))
+        failed(Store.applyOps(real, listOf(StoreOps.FolderDelete(id(), "Summer"), StoreOps.FolderRename(id(), "Summer", "X"))), 1, "not_found")
+        assertEquals("nothing of a refused batch is made", listOf("Summer"), Store.vaultFolders(real))
         failed(Store.applyOps(real, listOf(StoreOps.FolderRename(id(), "Summer", " "))), 0, "invalid")
         failed(Store.applyOps(real, listOf(StoreOps.FolderPut(id(), listOf(hid), "x".repeat(81)))), 0, "invalid")
         failed(Store.applyOps(real, listOf(StoreOps.FolderPut(id(), emptyList(), "New"))), 0, "invalid")
