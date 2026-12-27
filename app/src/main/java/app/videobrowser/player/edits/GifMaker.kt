@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -135,12 +134,7 @@ class GifMaker(private val context: Context) : Maker {
 
     private fun open(uri: String): MediaMetadataRetriever {
         val r = MediaMetadataRetriever()
-        val u = Uri.parse(uri)
-        when (u.scheme) {
-            "file" -> r.setDataSource(u.path)
-            "http", "https" -> r.setDataSource(uri, HashMap())
-            else -> r.setDataSource(context, u)
-        }
+        app.videobrowser.player.data.MediaOpener.setSource(r, context, uri)
         return r
     }
 

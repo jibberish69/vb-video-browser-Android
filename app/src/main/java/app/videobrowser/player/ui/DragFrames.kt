@@ -3,7 +3,6 @@ package app.videobrowser.player.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -38,6 +37,8 @@ object DragFrames {
 
     /** The picture at [ms] of [uri], [w]×[h] at most, given to [onFrame] on the main thread (unless the drag ended). */
     fun ask(context: Context, uri: String, ms: Long, w: Int, h: Int, onFrame: (Bitmap) -> Unit) {
+        // 🖥 Only on the PC: no picture for every step of a finger.
+        if (uri.startsWith(app.videobrowser.player.data.VideoRef.STORED_SCHEME)) return
         kept.get("$uri|$ms")?.let { onFrame(it); return }
         wanted.set(Ask(context.applicationContext, uri, ms, w, h, generation, onFrame))
         if (!scheduled.getAndSet(true)) worker.execute(loop)
@@ -69,8 +70,7 @@ object DragFrames {
         if (a.uri != readerUri) {
             release()
             val r = MediaMetadataRetriever()
-            val p = Uri.parse(a.uri)
-            if (p.scheme == "file") r.setDataSource(p.path) else r.setDataSource(a.context, p)
+            app.videobrowser.player.data.MediaOpener.setSource(r, a.context, a.uri)
             reader = r
             readerUri = a.uri
         }

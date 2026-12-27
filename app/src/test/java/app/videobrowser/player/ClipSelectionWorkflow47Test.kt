@@ -56,7 +56,6 @@ class ClipSelectionWorkflow47Test {
         app.getSharedPreferences("prefs", 0).edit().clear()
             .putBoolean("helpSeen", true).putBoolean("tips", false)
             .putLong("seenVersion", Long.MAX_VALUE).commit()
-        Prefs.askMainPart = false
         Prefs.compactClips = false
         Store.init(app)
         Walkthroughs.stop()

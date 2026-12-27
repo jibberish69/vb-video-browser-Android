@@ -61,7 +61,12 @@ class BatchThreeTest {
         Privacy.unlock()
         assertEquals(listOf("Final cuts"), Store.vaultFolders())
         Store.setPrivate(listOf(moved), false)
-        assertTrue(Store.vaultFolders().isEmpty())
+        // The folder stays, with nothing in it, until it's deleted; only a backup of the private area names it.
+        assertEquals(listOf("Final cuts"), Store.vaultFolders())
+        assertEquals("", Store.get(moved.key)?.vaultFolder)
         assertFalse(Store.backupText(false).contains("Final cuts"))
+        assertTrue(Store.backupText(true).contains("Final cuts"))
+        Store.deleteVaultFolder("Final cuts")
+        assertTrue(Store.vaultFolders().isEmpty())
     }
 }

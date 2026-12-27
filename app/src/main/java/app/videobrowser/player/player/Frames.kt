@@ -25,8 +25,7 @@ object Frames {
     fun exact(context: Context, uri: String, timeMs: Long): Bitmap? {
         val r = MediaMetadataRetriever()
         return try {
-            val u = Uri.parse(uri)
-            if (u.scheme == "http" || u.scheme == "https") r.setDataSource(uri, HashMap()) else r.setDataSource(context, u)
+            app.videobrowser.player.data.MediaOpener.setSource(r, context, uri)
             r.getFrameAtTime(timeMs.coerceAtLeast(0) * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
         } catch (_: Exception) {
             null

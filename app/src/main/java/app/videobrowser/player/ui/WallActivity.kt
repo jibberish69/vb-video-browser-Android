@@ -17,6 +17,7 @@ import app.videobrowser.player.data.Privacy
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.player.PlayerActivity
 import app.videobrowser.player.player.TileMath
+import app.videobrowser.player.player.WallOff
 import app.videobrowser.player.util.*
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
@@ -87,7 +88,7 @@ class WallActivity : VBActivity() {
 
     private fun paint() {
         body.removeAllViews()
-        val clips = Store.allClips(private = isPrivate)
+        val (clips, off) = Store.allClips(private = isPrivate).partition { !it.clip.offWall }
         // ✂ The clip wall: every clip, or one category's.
         heading("✂ Clip wall · ${if (clips.size == 1) "1 clip" else "${clips.size} clips"}")
         row(
@@ -115,6 +116,10 @@ class WallActivity : VBActivity() {
         } else if (clips.isEmpty()) {
             body.addView(text("No clips yet. In the player, tap ✂, set A and B, then save a clip.", 13f, R.color.muted), lp(MATCH, WRAP).apply { topMargin = dp(6) })
         }
+        // ✕ Taken off with ⋯ or ▤ while the wall played.
+        if (off.isNotEmpty()) row(pill("↩ Taken off the wall (${off.size}): put back…") {
+            WallOff.show(this, isPrivate) { Store.setOffWall(listOf(it), false) }
+        }.named("wall:takenoff"))
         // 📃 Playlists: each as a wall of its clips, a grid of its videos, or one after another.
         val lists = Store.playlists(private = isPrivate)
         heading("📃 Playlists")
@@ -126,7 +131,7 @@ class WallActivity : VBActivity() {
 
     private fun playlistCard(i: Int, p: Playlist) {
         val videos = p.videos
-        val clipCount = videos.sumOf { Store.loopableClips(it.key).size }
+        val clipCount = videos.sumOf { Store.wallClips(it.key).size }
         body.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(color(R.color.surface))
@@ -155,7 +160,7 @@ class WallActivity : VBActivity() {
 
     /** ▦ The playlist's clips, on as many tiles as set, from its videos only. */
     private fun playlistWall(p: Playlist) {
-        if (p.videos.none { Store.loopableClips(it.key).isNotEmpty() }) {
+        if (p.videos.none { Store.wallClips(it.key).isNotEmpty() }) {
             Toast.makeText(this, "No clips in “${p.name}” yet: ⊞ Grid plays its videos side by side instead", Toast.LENGTH_LONG).show()
             return
         }

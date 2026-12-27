@@ -35,12 +35,15 @@ import app.videobrowser.player.util.text
  * area's own.
  */
 @SuppressLint("ViewConstructor")
-class Shelves(context: Context, private val private: Boolean, private val onPlay: (List<VideoRef>) -> Unit) : LinearLayout(context) {
+class Shelves(context: Context, private val private: Boolean, private val onFolder: (String) -> Unit = {}, private val onPlay: (List<VideoRef>) -> Unit) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         setPadding(0, dp(4), 0, dp(6))
         named("lib:shelves")
     }
+
+    /** 📂 One of the private area's own folders: its name, how many videos, and one to show. */
+    data class Folder(val name: String, val count: Int, val picture: VideoRef?)
 
     /** How many rows show now. */
     var rows = 0
@@ -50,18 +53,22 @@ class Shelves(context: Context, private val private: Boolean, private val onPlay
      * Fills the rows. [available]: how to find a saved video that can still be played (in the
      * library, a PC link, or a file VB Player may read), null if it can't.
      */
-    fun refresh(available: (VideoRecord) -> VideoRef?, library: Collection<VideoRef> = emptyList()) {
+    fun refresh(available: (VideoRecord) -> VideoRef?, library: Collection<VideoRef> = emptyList(), folders: List<Folder> = emptyList()) {
         val records = Store.all(private = private)
         // 🆕 Added this week and not opened yet, the newest first (with the NEW badge's setting).
         val now = System.currentTimeMillis()
         val fresh = if (!app.videobrowser.player.data.Prefs.newBadge) emptyList()
             else library.filter { LibraryMath.isNew(it, Store.get(it.key), now) }.sortedByDescending { it.modified }.take(MAX)
         // Only rebuilt when what they show changes (saved data changes every few seconds while a video plays).
-        val sig = signature(records) + fresh.joinToString(",", prefix = "🆕") { it.key }
+        val sig = signature(records) + fresh.joinToString(",", prefix = "🆕") { it.key } + folders.joinToString(",", prefix = "📂") { "${it.name}:${it.count}:${it.picture?.key}" }
         if (sig == lastSignature) return
         lastSignature = sig
         removeAllViews()
         rows = 0
+        // 📂 The private area's folders, to open one.
+        if (folders.isNotEmpty()) row("📂 Folders", "shelf:folders", folders.map { f ->
+            card(f.picture, -1, title = "📂 ${f.name}", info = if (f.count == 1) "1 video" else "${f.count} videos") { onFolder(f.name) }
+        })
         // ▶ Started and not finished: the most recently watched first.
         val going = records.filter { r ->
             val d = maxOf(r.ref.durationMs, 0)
@@ -136,7 +143,7 @@ class Shelves(context: Context, private val private: Boolean, private val onPlay
         }, lp(MATCH, WRAP))
     }
 
-    private fun card(v: VideoRef, atMs: Long, title: String, info: String, progress: Int = -1, onLong: (() -> Unit)? = null, onTap: () -> Unit): View {
+    private fun card(v: VideoRef?, atMs: Long, title: String, info: String, progress: Int = -1, onLong: (() -> Unit)? = null, onTap: () -> Unit): View {
         val c = context
         val image = ImageView(c).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -149,7 +156,7 @@ class Shelves(context: Context, private val private: Boolean, private val onPlay
                 this.progress = progress
             }, flp(MATCH, dp(4), Gravity.BOTTOM))
         }
-        ThumbLoader.load(image, v, atMs)
+        if (v != null) ThumbLoader.load(image, v, atMs)
         return LinearLayout(c).apply {
             orientation = VERTICAL
             val tv = android.util.TypedValue()
