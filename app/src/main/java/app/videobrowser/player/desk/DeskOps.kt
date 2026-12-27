@@ -2,8 +2,7 @@ package app.videobrowser.player.desk
 
 import android.os.Handler
 import android.os.Looper
-import android.util.JsonReader
-import android.util.JsonToken
+import app.videobrowser.player.data.Look
 import app.videobrowser.player.data.Playlist
 import app.videobrowser.player.data.Store
 import app.videobrowser.player.data.StoreOps
@@ -13,8 +12,6 @@ import app.videobrowser.player.data.applyOps
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
-import java.io.InputStreamReader
-import java.nio.charset.CodingErrorAction
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -24,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 🧺 `POST /v1/ops` (M4, docs/ROADMAP-5.md §1.2): a paired PC or TV changes clips, marks, parts
- * to remove, a video's ♥ and tags, and playlists, in batches of up to [MAX_OPS] ops, made whole or
+ * to remove, a video's ♥, tags, look and place, playlists and the private area's folders, in batches of up to [MAX_OPS] ops, made whole or
  * not at all.
  *
  * In this order:
@@ -258,12 +255,8 @@ class DeskOps(
      * Null (or a throw) otherwise.
      */
     private fun read(body: InputStream): Batch? {
-        val dec = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-        val r = JsonReader(InputStreamReader(body, dec))
-        r.isLenient = false
-        val top = value(r, 0) as? Map<*, *> ?: return null
-        if (r.peek() != JsonToken.END_DOCUMENT) return null
-        if ((top["v"] as? Num)?.long() != 1L) return null
+        val top = DeskBody.read(body) ?: return null
+        if ((top["v"] as? DeskBody.Num)?.long() != 1L) return null
         val private = when (top["area"]) { "public" -> false; "private" -> true; else -> return null }
         val list = top["ops"] as? List<*> ?: return null
         if (list.isEmpty() || list.size > MAX_OPS) return null
@@ -280,49 +273,13 @@ class DeskOps(
         return Batch(private, ops, opIds)
     }
 
-    /** A JSON number as sent (its text). */
-    private class Num(val text: String) {
-        fun long(): Long? = if (INT.matches(text)) text.toLongOrNull() else null
-        fun float(): Float? = text.toDoubleOrNull()?.takeIf { it.isFinite() }?.toFloat()
-    }
-
-    /** One JSON value: a map (keys once each), a list, a string, a [Num], a Boolean or null. */
-    private fun value(r: JsonReader, depth: Int): Any? {
-        if (depth > MAX_DEPTH) throw IllegalArgumentException("too deep")
-        return when (r.peek()) {
-            JsonToken.BEGIN_OBJECT -> {
-                val m = LinkedHashMap<String, Any?>()
-                r.beginObject()
-                while (r.hasNext()) {
-                    val k = r.nextName()
-                    if (m.containsKey(k)) throw IllegalArgumentException("a name twice")
-                    m[k] = value(r, depth + 1)
-                }
-                r.endObject()
-                m
-            }
-            JsonToken.BEGIN_ARRAY -> {
-                val l = ArrayList<Any?>()
-                r.beginArray()
-                while (r.hasNext()) l += value(r, depth + 1)
-                r.endArray()
-                l
-            }
-            JsonToken.STRING -> r.nextString()
-            JsonToken.NUMBER -> Num(r.nextString())
-            JsonToken.BOOLEAN -> r.nextBoolean()
-            JsonToken.NULL -> { r.nextNull(); null }
-            else -> throw IllegalArgumentException("not a value")
-        }
-    }
-
     /** Thrown while an op is read: it's [StoreOps.Unreadable]. */
     private class Bad : Exception(null, null, false, false)
 
     /** The fields of one op as sent. Null values count as not given. */
     private class Fields(val m: Map<String, Any?>) {
         fun has(k: String) = m[k] != null
-        fun long(k: String): Long = (m[k] as? Num)?.long() ?: throw Bad()
+        fun long(k: String): Long = (m[k] as? DeskBody.Num)?.long() ?: throw Bad()
         fun longOr(k: String): Long? = if (has(k)) long(k) else null
         fun int(k: String): Int = long(k).let { if (it in Int.MIN_VALUE..Int.MAX_VALUE) it.toInt() else throw Bad() }
         fun intOr(k: String): Int? = if (has(k)) int(k) else null
@@ -338,14 +295,14 @@ class DeskOps(
             if (!m.containsKey("zoom")) return false to null
             val z = m["zoom"] ?: return true to null
             val o = Fields((z as? Map<*, *> ?: throw Bad()).entries.associate { (a, b) -> (a as String) to b })
-            fun f(k: String) = (o.m[k] as? Num)?.float() ?: throw Bad()
+            fun f(k: String) = (o.m[k] as? DeskBody.Num)?.float() ?: throw Bad()
             return true to Zoom(f("s"), f("x"), f("y"))
         }
         fun clipFields(): StoreOps.ClipFields {
             val (hasZoom, zoom) = zoom()
             return StoreOps.ClipFields(
                 start = longOr("start"), end = longOr("end"), repeat = intOr("repeat"), rating = intOr("rating"),
-                name = stringOr("name"), tags = stringsOr("tags"), hasZoom = hasZoom, zoom = zoom, on = boolOr("on"),
+                name = stringOr("name"), tags = stringsOr("tags"), hasZoom = hasZoom, zoom = zoom, on = boolOr("on"), offWall = boolOr("offWall"),
             )
         }
     }
@@ -367,7 +324,14 @@ class DeskOps(
                 "mark.delete" -> StoreOps.MarkDelete(id, video(), f.long("atMs"))
                 "removal.add" -> StoreOps.RemovalAdd(id, video(), f.long("first"), f.long("last"))
                 "removal.delete" -> StoreOps.RemovalDelete(id, video(), f.long("first"), f.long("last"))
-                "video.set" -> StoreOps.VideoSet(id, video(), f.boolOr("fav"), f.stringsOr("tags"))
+                "video.set" -> StoreOps.VideoSet(
+                    id, video(), f.boolOr("fav"), f.stringsOr("tags"),
+                    look = if (f.has("look")) f.obj("look").let { Look(it.string("shape"), it.int("turn"), it.bool("mirror")) } else null,
+                    pos = f.longOr("pos"),
+                )
+                "folder.put" -> StoreOps.FolderPut(id, f.strings("mids").map(resolve), f.string("folder"))
+                "folder.rename" -> StoreOps.FolderRename(id, f.string("folder"), f.string("name"))
+                "folder.delete" -> StoreOps.FolderDelete(id, f.string("folder"))
                 "playlist.add" -> StoreOps.PlaylistAdd(id, f.stringOr("name") ?: "", f.strings("mids").map(resolve))
                 "playlist.set" -> {
                     val pid = f.string("playlistId")
@@ -398,14 +362,11 @@ class DeskOps(
         const val RUNNING_WAIT_MS = 30_000L
         /** A batch some of whose ops were made before a setter failed (500). */
         private const val INTERNAL = "Not all made"
-        /** How deep a batch's JSON may nest (an op's `expect.zoom` is the deepest: 5). */
-        private const val MAX_DEPTH = 8
         private const val BG_HEADER = "X-VB-Bg"
         private const val JSON = "application/json; charset=utf-8"
         private const val WAITING = 0
         private const val RUNNING = 1
         private const val CANCELLED = 2
-        private val INT = Regex("-?(0|[1-9][0-9]*)")
 
         /** An op id: 16 random bytes, b64u without padding, 22 characters. */
         fun validOpId(s: String): Boolean =

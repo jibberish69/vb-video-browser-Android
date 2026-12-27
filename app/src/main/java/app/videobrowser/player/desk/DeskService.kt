@@ -353,6 +353,7 @@ class DeskService : Service() {
         scopes.changeListeners -= scopesChanged
         scopes.endAll(EndReason.STOPPED)
         if (DeskConfirm.current === confirm) DeskConfirm.current = null
+        DeskAsks.shared.stopped()
         unwatch()
         // After any move still under way on the worker, so no server of this service's is left listening.
         worker.execute { releaseServer() }

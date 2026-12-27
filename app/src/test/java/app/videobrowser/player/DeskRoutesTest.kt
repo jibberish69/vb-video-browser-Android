@@ -78,13 +78,14 @@ class DeskRoutesTest {
         // Wave 2 (§14.5): 2E's remote state and 2A's four backup routes.
         assertEquals(listOf("remote", "backup", "backup", "backup", "backup"), DeskRoutes.all.drop(6).take(5).map { it.feature })
         // Wave 3 (§14.6): 3G's jobs, imports, file keys and the renders check.
-        assertEquals(listOf("jobs", "filekey"), DeskRoutes.all.drop(11).map { it.feature }.distinct())
-        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup", "jobs", "filekey"),
+        // And 4.27.0's questions to the owner.
+        assertEquals(listOf("jobs", "filekey", "ask"), DeskRoutes.all.drop(11).map { it.feature }.distinct())
+        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup", "jobs", "filekey", "ask", "ops2"),
             DeskRoutes.features(DeskRoutes.all))
         val r = rig(null)
         val c = r.conn()
         val hello = c.request("GET", "/v1/hello").json
-        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup", "jobs", "filekey"),
+        assertEquals(listOf("library", "media", "thumb", "changes", "private", "ops", "events", "put", "sealed", "remote", "backup", "jobs", "filekey", "ask", "ops2"),
             hello.getJSONArray("features").let { a -> List(a.length()) { a.getString(it) } })
         c.close()
         // A server with no routes still says what M3 always said.

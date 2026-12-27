@@ -29,14 +29,14 @@ import javax.net.ssl.X509ExtendedTrustManager
  * 🖥 A desk server on this computer over real TLS with the routes a test gives it, an empty
  * library, and PCs that pair with it: what `DeskRoutesTest` and `DeskCallTest` run against.
  */
-class DeskRig(dir: File, routes: List<DeskRoute>?) {
+class DeskRig(dir: File, routes: List<DeskRoute>?, library: DeskServer.Library = NoLibrary) {
     private val plain = object : VaultKey.Wrap {
         override fun wrap(plain: ByteArray) = plain.reversedArray()
         override fun unwrap(wrapped: ByteArray) = wrapped.reversedArray()
     }
 
     /** Nothing in it: the routes under test bring their own data. */
-    private object Empty : DeskServer.Library {
+    private object NoLibrary : DeskServer.Library {
         override fun snapshot() = DeskSnapshot.Public(emptyList(), emptyList(), emptyList())
         override fun isPublic(ref: VideoRef) = false
         override fun privateSnapshot(viewer: Store.Viewer) = DeskSnapshot.Private(emptyList(), emptyList(), emptyList(), emptyList())
@@ -54,8 +54,8 @@ class DeskRig(dir: File, routes: List<DeskRoute>?) {
     val pairing = DeskPairing(File(dir, "devices.bin").also { it.delete() }, plain)
     private val mono = { System.nanoTime() / 1_000_000 }
     val scopes = DeskScopes(mono)
-    val server = if (routes == null) DeskServer(phone, pairing, Empty, mono = mono, scopes = scopes)
-        else DeskServer(phone, pairing, Empty, mono = mono, scopes = scopes, routes = routes)
+    val server = if (routes == null) DeskServer(phone, pairing, library, mono = mono, scopes = scopes)
+        else DeskServer(phone, pairing, library, mono = mono, scopes = scopes, routes = routes)
 
     init {
         server.peerCheck = { _, _ -> true }
