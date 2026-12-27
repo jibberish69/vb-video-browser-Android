@@ -417,14 +417,14 @@ class VideoActions(
         if (local.isEmpty()) return
         Rename.ask(activity, "✏ Rename ${local.size} videos", "", "Name (each gets a number after it)") { typed ->
             val names = app.videobrowser.player.player.RenameMath.numbered(typed, local.size)
-                val pending = local.mapIndexedNotNull { i, r ->
-      val name = Rename.fileName(names[i], r.name)
-      if (name != null && name != r.name) r to name else null
-    }
-    if (pending.isEmpty()) return@ask
-    if (askToRename(pending)) return@ask
+            val pending = local.mapIndexedNotNull { i, r ->
+                val name = Rename.fileName(names[i], r.name)
+                if (name != null && name != r.name) r to name else null
+            }
+            if (pending.isEmpty()) return@ask
+            if (askToRename(pending)) return@ask
             Toast.makeText(activity, "✏ Renaming ${local.size} videos: “${names.first()}” to “${names.last()}”", Toast.LENGTH_LONG).show()
-    renamePending(pending)
+            renamePending(pending)
         }
     }
 

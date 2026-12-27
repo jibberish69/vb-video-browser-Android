@@ -284,6 +284,8 @@ class DeskAsks(private val env: Env) : DeskRoute, DeskPerDevice {
         override fun show(ask: Ask) {
             // 🎭 The phone is open with the decoy PIN: a private request says nothing at all.
             if (!canAsk() || (ask.private && Privacy.decoy)) return
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                app.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
             DeskConfirm.channel(app)
             runCatching { NotificationManagerCompat.from(app).notify(noteId(ask), note(app, ask)) }
         }
