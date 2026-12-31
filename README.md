@@ -1,5 +1,13 @@
 # VB Player
 
+## Use your own AI app
+
+**Optional desktop preview** · Use your own scene notes to draft caption labels or check which captions should follow a clip.
+
+Choose the notes to share, check the preview and review the returned draft. Sign in through a compatible desktop AI app. This companion runs on a computer, separately from the Android app. Provider limits, charges and data policies apply.
+
+[Set up Personal AI with MCP](personal-ai/README.md) · [Try a sample](personal-ai/README.md#try-the-first-task)
+
 ## 4.12 Caption Preview
 
 This continuation adds source-anchored **Follow clip** captions alongside the existing

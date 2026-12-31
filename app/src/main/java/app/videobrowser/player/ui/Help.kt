@@ -222,6 +222,12 @@ object Help {
 • Clips, marks and the clip wall work as for the phone's videos. The phone has to be on the same Wi-Fi to play them.<br>
 • 🎯 Auto-frame and scene finding look at videos on the phone only; a network video just fills the tile.
 """),
+        Topic("personal-ai", "📝", "Use your own AI app", """
+• For caption labels or placement suggestions, install the optional <b>Personal AI</b> companion on your computer.<br>
+• Sign in to a desktop AI app that supports local MCP tools. Ask it to call <b>vb_player_open_review</b> and show the link.<br>
+• Open the link on that computer. Describe a scene without private details, check the preview and approve only what you want to share. The AI provider’s terms apply.<br>
+• Check the draft against your video. This feature sends nothing from your phone and cannot change captions or open the private area.
+"""),
         Topic("settings", "⚙", "Settings and tips", """
 • ⚙ Settings (⋮ in the library) has every option. The names along the top jump to a group, and the search box finds a setting by its words.<br>
 • <b>Reset settings to defaults</b> (at the bottom) puts the gestures, playback, subtitle, screen and clip settings back. Your videos, clips, edits and the private area stay as they are.<br>

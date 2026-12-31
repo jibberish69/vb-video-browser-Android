@@ -1,0 +1,26 @@
+{
+  "id": "vb_player",
+  "name": "VB Player",
+  "area": "Caption planning",
+  "accent": "marine",
+  "privacy": "Use fictional or non-sensitive scene notes. Leave out private footage, filenames, people’s names and client details.",
+  "review": "Preview every proposed label and time in VB Player before adding it. Nothing has been exported to your video.",
+  "tasks": [
+    {
+      "id": "captions",
+      "title": "Draft caption labels",
+      "description": "Suggest concise labels at the times you supplied.",
+      "label": "Original scene notes",
+      "example": "00:05 assembling the frame. 00:19 fitting the wheels. [PRIVATE]Working caption[/PRIVATE]",
+      "instruction": "Suggest one short, original descriptive caption label per supplied scene and preserve the times. Flag missing end times and readability questions. Do not invent speech, lyrics, audio or video content."
+    },
+    {
+      "id": "anchors",
+      "title": "Check caption placement",
+      "description": "Identify labels tied to a clip or a timeline.",
+      "label": "Caption placement notes",
+      "example": "The title should stay at timeline start. The wheel label should move with the assembly clip.",
+      "instruction": "Suggest Follow clip or Fixed on timeline for each stated intent, with a reason and a preview check. Flag ambiguity and missing time boundaries. Do not claim a caption was moved or stored."
+    }
+  ]
+}
