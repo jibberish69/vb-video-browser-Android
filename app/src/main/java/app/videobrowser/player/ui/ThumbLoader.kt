@@ -32,9 +32,10 @@ object ThumbLoader {
         if (ref.isRemote || key in failed) return
         val ctx = view.context.applicationContext
         pool.execute {
-            val bmp = runCatching { if (atMs >= 0) frame(ctx, ref, atMs) else thumb(ctx, ref) }.getOrNull()
+            val bmp = runCatching { if (atMs >= 0 && !ref.isStored) frame(ctx, ref, atMs) else thumb(ctx, ref) }.getOrNull()
             main.post {
-                if (bmp == null) failed += key else cache.put(key, bmp)
+                // 🖥 A stored video's picture may be kept later: asked for again next time.
+                if (bmp == null) { if (!ref.isStored) failed += key } else cache.put(key, bmp)
                 if (view.tag == key && bmp != null) {
                     view.setImageBitmap(bmp)
                     // ✨ Loaded just now: it fades in rather than popping up.
@@ -52,7 +53,12 @@ object ThumbLoader {
         if (b.width <= 192) b else Bitmap.createScaledBitmap(b, 192, maxOf(1, b.height * 192 / b.width), true)
     }
 
+    /** 🖥 The picture to keep of a public video before its file here goes ([app.videobrowser.player.data.StoredRepo.keepPoster]). */
+    fun poster(ctx: Context, ref: VideoRef): Bitmap? = thumb(ctx, ref)
+
     private fun thumb(ctx: Context, ref: VideoRef): Bitmap? {
+        // 🖥 Only on the PC: the picture kept of it, never its file (a wall of tiles would read them all).
+        if (ref.isStored) return app.videobrowser.player.data.StoredRepo.poster(ctx, ref)
         val uri = Uri.parse(ref.uri)
         if (Build.VERSION.SDK_INT >= 29) {
             return runCatching { ctx.contentResolver.loadThumbnail(uri, Size(384, 216), null) }.getOrNull()
@@ -69,7 +75,7 @@ object ThumbLoader {
     private fun frame(ctx: Context, ref: VideoRef, atMs: Long): Bitmap? {
         val r = MediaMetadataRetriever()
         try {
-            r.setDataSource(ctx, Uri.parse(ref.uri))
+            app.videobrowser.player.data.MediaOpener.setSource(r, ctx, ref.uri)
             val us = atMs * 1000
             return if (Build.VERSION.SDK_INT >= 27) {
                 r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 384, 216)

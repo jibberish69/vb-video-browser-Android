@@ -8,12 +8,12 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import app.videobrowser.player.data.MediaOpener
 import app.videobrowser.player.R
 import app.videobrowser.player.player.TrimMath
 import app.videobrowser.player.util.buzz
@@ -183,6 +183,11 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
 
     private fun reload() {
         val u = uri ?: return
+        // 🖥 Only on the PC: a plain strip (its pictures would each be read over the network).
+        if (u.startsWith(app.videobrowser.player.data.VideoRef.STORED_SCHEME)) {
+            generation++; frames = emptyArray(); framesFor = u; framesUri = u; invalidate()
+            return
+        }
         val n = slots()
         if (n == 0 || windowEnd <= windowStart) return
         val key = "$u|$windowStart|$windowEnd|$n"
@@ -217,12 +222,7 @@ class TrimBar(context: Context, private val listener: Listener, stripDp: Int = 5
             if (gen != generation) return@execute
             val r = MediaMetadataRetriever()
             try {
-                val p = Uri.parse(u)
-                when (p.scheme) {
-                    "file" -> r.setDataSource(p.path)
-                    "http", "https" -> r.setDataSource(u, HashMap())
-                    else -> r.setDataSource(app, p)
-                }
+                MediaOpener.setSource(r, app, u)
                 val option = if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
                 for (i in missing) {
                     if (gen != generation) return@execute

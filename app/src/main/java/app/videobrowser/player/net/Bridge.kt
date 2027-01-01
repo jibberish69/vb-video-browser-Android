@@ -15,12 +15,8 @@ import java.util.concurrent.Executors
  * take web links already, so a shared folder's videos play, clip and save like the PC's.
  */
 class Bridge(private val token: String, private val open: (source: String, path: String) -> Source?) {
-    /** One file to read: its size, and bytes from any point. */
-    interface Source : AutoCloseable {
-        val size: Long
-        /** Reads up to [len] bytes at [pos] into [buf] (fewer at the end; -1 past it). */
-        fun read(pos: Long, buf: ByteArray, len: Int): Int
-    }
+    /** One file to read: its size, and bytes from any point (the request and range rules are [HttpCore]'s). */
+    interface Source : HttpCore.Source
 
     private var server: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "vb-bridge").apply { isDaemon = true } }
@@ -54,65 +50,24 @@ class Bridge(private val token: String, private val open: (source: String, path:
     private fun serve(c: Socket) {
         c.soTimeout = 30_000
         val input = BufferedInputStream(c.getInputStream())
-        val lines = ArrayList<String>()
-        while (true) {
-            val l = readLine(input) ?: return
-            if (l.isEmpty()) break
-            lines += l
-            if (lines.size > 100) return
-        }
-        val request = lines.firstOrNull() ?: return
-        val (method, target) = request.split(' ').let { if (it.size < 2) return else it[0] to it[1] }
+        val request = HttpCore.readRequest(input) ?: return
+        val method = request.method
         val out = c.getOutputStream()
         val head = method.equals("HEAD", true)
         if (!head && !method.equals("GET", true)) return answer(out, 405, "Method Not Allowed")
-        val parts = target.substringBefore('?').trimStart('/').split('/')
+        val parts = request.path.trimStart('/').split('/')
         if (parts.size < 4 || parts[0] != "net" || parts[1] != token) return answer(out, 404, "Not Found")
         val source = URLDecoder.decode(parts[2], "UTF-8")
         val path = parts.drop(3).joinToString("/") { URLDecoder.decode(it, "UTF-8") }
         val file = runCatching { open(source, path) }.getOrNull() ?: return answer(out, 404, "Not Found")
         file.use { f ->
-            val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter(':')?.trim()
-            val span = BridgeMath.range(range, f.size)
-            if (span == null) {
-                out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */${f.size}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
-                return
-            }
-            val (from, to) = span
-            val partial = range != null
-            val sb = StringBuilder()
-            sb.append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
-            sb.append("Content-Type: ${BridgeMath.type(path)}\r\nAccept-Ranges: bytes\r\nContent-Length: ${to - from + 1}\r\nConnection: close\r\n")
-            if (partial) sb.append("Content-Range: bytes $from-$to/${f.size}\r\n")
-            sb.append("\r\n")
-            out.write(sb.toString().toByteArray())
-            if (head) return
-            val buf = ByteArray(256 * 1024)
-            var pos = from
-            while (pos <= to) {
-                val n = f.read(pos, buf, minOf(buf.size.toLong(), to - pos + 1).toInt())
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                pos += n
-            }
-            out.flush()
+            HttpCore.serveRange(out, f, request.header("Range"), BridgeMath.type(path), head, listOf("Connection" to "close"))
         }
     }
 
     private fun answer(out: OutputStream, code: Int, text: String) {
-        out.write("HTTP/1.1 $code $text\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+        out.write(HttpCore.head(code, text, listOf("Content-Length" to "0", "Connection" to "close")))
         out.flush()
-    }
-
-    private fun readLine(i: BufferedInputStream): String? {
-        val sb = StringBuilder()
-        while (true) {
-            val b = i.read()
-            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
-            if (b == '\n'.code) return sb.toString().trimEnd('\r')
-            sb.append(b.toChar())
-            if (sb.length > 8192) return null
-        }
     }
 }
 

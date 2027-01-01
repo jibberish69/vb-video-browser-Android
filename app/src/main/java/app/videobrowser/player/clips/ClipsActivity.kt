@@ -62,6 +62,7 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
     private val guard = Privacy.Guard(this)
     /** ⬇ Saving the clips shown as one video (a permission prompt in between doesn't lock the private clips away). */
     private val export = app.videobrowser.player.edits.ExportStarter(this) { if (isPrivate || withPrivate) guard.expectReturn() }
+    private val beatReel = app.videobrowser.player.ui.ReelDialog(this) { if (isPrivate || withPrivate) guard.expectReturn() }
 
     private fun Intent.keepPrivate(): Intent = if (isPrivate) putExtra(PlayerActivity.EXTRA_PRIVATE, true) else this
 
@@ -196,6 +197,10 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             addView(pill("🔎 Found") {
                 startActivity(app.videobrowser.player.catalog.FoundActivity.intent(this@ClipsActivity, private = isPrivate))
             }.named("clips:found"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            // ✨ What was suggested overnight from new videos (🔒 here: from private ones, if turned on there).
+            addView(pill("✨ Suggested") {
+                startActivity(app.videobrowser.player.ui.SuggestedActivity.intent(this@ClipsActivity, isPrivate))
+            }.named("clips:suggested"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // ⬇ The clips shown, in the order ▶ plays them, as one new video file.
             addView(pill("⬇ Save as one video") { saveShownAsVideo() }.named("clips:save"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             // 🗂 The clips of a category (a tag), from every video, as one timeline; or one for each category.
@@ -225,6 +230,10 @@ class ClipsActivity : app.videobrowser.player.ui.VBActivity() {
             if (Prefs.clipStars) addView(barButton("★", "Stars for the picked clips") { starsForPicked() }.apply { setTextColor(color(R.color.gold)) }.named("clips:pickstars"))
             addView(barButton("🏷", "Tags for the picked clips") { tagsForPicked() }.named("clips:picktags"))
             addView(barButton("🧩", "Add the picked clips to a timeline") { timelineForPicked() }.named("clips:picktimeline"))
+            addView(barButton("🎵", "Beat reel from these") { beatReel.start(pickedClips(), private = isPrivate || withPrivate) }.named("clips:pickreel"))
+            addView(barButton("📺", "Play the picked clips on a TV") {
+                app.videobrowser.player.ui.TvRemoteActivity.playOnTv(this@ClipsActivity, pickedClips().map { app.videobrowser.player.remote.RemoteItem.of(it) }, private = isPrivate || withPrivate)
+            }.named("clips:picktv"))
             addView(barButton("🗑", "Delete the picked clips") { deletePicked() }.named("clips:pickdelete"))
             addView(iconButton(R.drawable.ic_close, "Clear the selection") { picked.clear(); paintPicked() })
             visibility = View.GONE

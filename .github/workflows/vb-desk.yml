@@ -1,0 +1,73 @@
+name: VB Desk tests
+
+# 🖥 VB Desk (the Windows app in desk/, its own Gradle build) is tested on Linux and on Windows
+# whenever it, or one of the phone's files it compiles, changes. The tests are plain JVM tests
+# (headless): no window opens and libVLC isn't needed. The MSI isn't built here.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desk/**'
+      - 'app/src/main/java/app/videobrowser/player/desk/core/**'
+      - 'app/src/main/java/app/videobrowser/player/data/Models.kt'
+      - 'app/src/main/java/app/videobrowser/player/player/Logic.kt'
+      - 'app/src/main/java/app/videobrowser/player/util/Format.kt'
+      - 'app/src/main/java/app/videobrowser/player/net/HttpCore.kt'
+      - 'app/src/main/java/app/videobrowser/player/net/Bridge.kt'
+      - 'ci/maven-mirror.gradle'
+      - 'gradle/wrapper/**'
+      - '.github/workflows/vb-desk.yml'
+  # Draft pull requests skip the checks; they run once a PR is marked ready (or by hand).
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'desk/**'
+      - 'app/src/main/java/app/videobrowser/player/desk/core/**'
+      - 'app/src/main/java/app/videobrowser/player/data/Models.kt'
+      - 'app/src/main/java/app/videobrowser/player/player/Logic.kt'
+      - 'app/src/main/java/app/videobrowser/player/util/Format.kt'
+      - 'app/src/main/java/app/videobrowser/player/net/HttpCore.kt'
+      - 'app/src/main/java/app/videobrowser/player/net/Bridge.kt'
+      - 'ci/maven-mirror.gradle'
+      - 'gradle/wrapper/**'
+      - '.github/workflows/vb-desk.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: vb-desk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vb-desk:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+          cache-dependency-path: |
+            desk/*.gradle*
+            gradle/wrapper/gradle-wrapper.properties
+
+      - name: Desk tests and compile
+        shell: bash
+        timeout-minutes: 20
+        # Google's mirror of Maven Central first: see ci/maven-mirror.gradle.
+        run: ./gradlew -p desk -I "$GITHUB_WORKSPACE/ci/maven-mirror.gradle" test compileKotlin --no-daemon --stacktrace
+
+      - name: Test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vb-desk-tests-${{ matrix.os }}
+          path: desk/build/reports/tests/
+          if-no-files-found: ignore

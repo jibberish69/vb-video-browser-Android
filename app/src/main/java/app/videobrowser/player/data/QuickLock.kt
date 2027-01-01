@@ -100,7 +100,7 @@ object QuickLock {
         if (activity !in screens) return false
         val ctx = activity.applicationContext
         val open = screens.toList()
-        Privacy.lock()
+        Privacy.lock(LockCause.MANUAL)
         manager?.unregisterListener(listener)
         manager = null
         detector = null

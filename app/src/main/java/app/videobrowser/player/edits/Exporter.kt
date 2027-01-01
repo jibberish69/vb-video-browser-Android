@@ -8,6 +8,7 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.C
+import androidx.media3.common.Metadata
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
@@ -18,10 +19,16 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Crop
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbMatrix
+import androidx.media3.container.MdtaMetadataEntry
+import androidx.media3.container.Mp4LocationData
+import androidx.media3.container.XmpData
+import androidx.media3.muxer.Muxer
 import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.DefaultMuxer
 import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.exoplayer.MetadataRetriever
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -38,7 +45,36 @@ import app.videobrowser.player.data.Zoom
 import app.videobrowser.player.player.EditPlan
 import app.videobrowser.player.player.ExportPlan
 import app.videobrowser.player.player.LookMath
+import com.google.common.collect.ImmutableList
 import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * 🗺 How every video VB Player makes here is written: as Media3 writes it, but without where it was filmed
+ * (docs/ROADMAP-5.md §6.7). Media3 takes the place from the first video it's made from into the new file,
+ * also when the picture is made anew. Android blanks it in what it hands an app that isn't let read
+ * places, but not on Android 8 and 9, nor in a video from the PC or one VB Player keeps itself.
+ */
+@OptIn(UnstableApi::class)
+internal fun mp4Transformer(context: Context): Transformer.Builder = Transformer.Builder(context).setMuxerFactory(NoPlaceMuxer.Factory())
+
+/** Media3's own file writer, told nothing of the place: not the MP4's own box for it, nor a tag for one, nor an XMP packet (which can hold one). */
+@OptIn(UnstableApi::class)
+internal class NoPlaceMuxer(private val to: Muxer) : Muxer by to {
+    class Factory(private val made: Muxer.Factory = DefaultMuxer.Factory()) : Muxer.Factory {
+        override fun create(path: String): Muxer = NoPlaceMuxer(made.create(path))
+        override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> = made.getSupportedSampleMimeTypes(trackType)
+        override fun supportsWritingNegativeTimestampsInEditList() = made.supportsWritingNegativeTimestampsInEditList()
+    }
+
+    override fun addMetadataEntry(metadataEntry: Metadata.Entry) { if (!tellsPlace(metadataEntry)) to.addMetadataEntry(metadataEntry) }
+
+    private fun tellsPlace(e: Metadata.Entry) = when (e) {
+        is Mp4LocationData, is XmpData -> true
+        is MdtaMetadataEntry -> listOf("location", "gps", "latitude", "longitude").any { e.key.contains(it, ignoreCase = true) }
+        else -> false
+    }
+}
 
 /**
  * ⬇ Makes a video file from an edit with Media3's Transformer: each part clipped from its video,
@@ -66,6 +102,14 @@ class Exporter(private val context: Context) : Maker {
     private val holder = ProgressHolder()
 
     /**
+     * ⏱ The timeline as this file was made from it (set once its sources are read): a part that
+     * ran past its file's real end ends there ([fitToFiles]). What the new file's clips, marks and
+     * log go by ([ExportService]), as the file holds nothing past that end.
+     */
+    @Volatile internal var made: AcceptedRender? = null
+        private set
+
+    /**
      * Starts making [out] from [e], at [size] (from [ExportPlan.outputSize]); [bitrate]: bits a
      * second of picture asked of the encoder ([ExportPlan.videoBitrate]), 0 for its own choice.
      */
@@ -77,14 +121,17 @@ class Exporter(private val context: Context) : Maker {
         out.parentFile?.mkdirs()
         out.delete()
         val attempt = ++generation
+        made = null
         // Resolve every source off the UI thread. Newly known bounds must reject an impossible
         // saved cut/caption, and finite music must stop at the accepted composition's endpoint.
         preparing = Thread {
-            val result = runCatching { prepareSources(accepted).mapValues { it.value.durationMs } }
+            val result = runCatching { prepareSources(accepted) }
             main.post {
                 if (attempt != generation) return@post
                 preparing = null
-                result.onSuccess { durations ->
+                result.onSuccess { prepared ->
+                    made = prepared.accepted
+                    val durations = prepared.sources.mapValues { it.value.durationMs }
                     var reported = false
                     val once = object : Listener {
                         override fun onDone(result: ExportResult) {
@@ -100,7 +147,7 @@ class Exporter(private val context: Context) : Maker {
                         }
                     }
                     try {
-                        startPrepared(accepted, size, out, once, bitrate, durations)
+                        startPrepared(prepared.accepted, size, out, once, bitrate, durations)
                     } catch (_: Exception) {
                         // start() already returned before this callback. Invalid composition or
                         // encoder setup must finish the job, rather than escape the main looper.
@@ -113,13 +160,15 @@ class Exporter(private val context: Context) : Maker {
                             listener.onError("the video couldn't be prepared for export")
                         }
                     }
-                }.onFailure { listener.onError("a source file could not be read, or its saved cut/caption times exceed its duration") }
+                }.onFailure {
+                    listener.onError(if (it is PastEnd) it.message.orEmpty() else "a source file could not be read, or its saved cut/caption times exceed its duration")
+                }
             }
         }.apply { name = "export-source-metadata"; start() }
     }
 
     private fun startPrepared(accepted: AcceptedRender, size: Pair<Int, Int>, out: File, listener: Listener, bitrate: Int, sourceDurationsMs: Map<String, Long>) {
-        val t = Transformer.Builder(context)
+        val t = mp4Transformer(context)
             .apply {
                 if (bitrate > 0) setEncoderFactory(
                     DefaultEncoderFactory.Builder(context)
@@ -191,9 +240,11 @@ class Exporter(private val context: Context) : Maker {
         return preparePreview(AcceptedRender.capture(e))
     }
 
-    internal fun preparePreview(accepted: AcceptedRender): () -> Composition {
+    internal fun preparePreview(given: AcceptedRender): () -> Composition {
+        val prepared = prepareSources(given)
+        val accepted = prepared.accepted
         val e = accepted.edit
-        val sources = prepareSources(accepted)
+        val sources = prepared.sources
         val first = e.parts.first().video
         val source = sources.getValue(first.uri)
         val shown = LookMath.shownSize(source.width, source.height, accepted.looks[first.key] ?: Look())
@@ -204,18 +255,49 @@ class Exporter(private val context: Context) : Maker {
         return { composition(accepted, size, durations, preview = true) }
     }
 
-    private fun prepareSources(accepted: AcceptedRender): Map<String, SourceInfo> {
+    /** What a video is made of once its files are read: the timeline as the files allow it, and each file's length and size. */
+    private class Prepared(val accepted: AcceptedRender, val sources: Map<String, SourceInfo>)
+
+    private fun prepareSources(accepted: AcceptedRender): Prepared {
         val e = accepted.edit
         val uris = e.parts.map { it.video.uri } + listOfNotNull(e.layers.music.takeIf { it.isNotBlank() })
-        val sources = uris.distinct().associateWith { uri ->
+        val read = uris.distinct().associateWith { uri ->
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             readSource(context, uri).also { require(it.durationMs > 0) { "The source has no readable duration" } }
         }
-        accepted.validateSourceDurations(sources.mapValues { it.value.durationMs })
-        return sources
+        // ⏱ The file's header length can be a little short of what the player plays (1:37.000 read,
+        // 1:37.290 played): a part ending in that last stretch, or within what the player measured,
+        // plays to its end. One reaching further than that ends at the file's end (fitToFiles): a
+        // length VB Player had short let it be saved, and here is where the file's real end is known.
+        // A part reaching further than both is no proof the file is short: the header can be off by
+        // more (VB Player measures only what plays in the player, and keeps it for this run when the
+        // video has no record), so the file is read as Media3 plays it, the length Transformer makes.
+        val byUri = e.parts.groupBy { it.video.uri }
+        val sources = read.mapValues { (uri, info) ->
+            val parts = byUri[uri] ?: return@mapValues info
+            val reach = parts.maxOf { it.end }
+            if (reach <= info.durationMs) return@mapValues info
+            val measured = parts.maxOf { Store.knownLength(it.video) }
+            if (reach - info.durationMs <= Store.LENGTH_SLACK_MS || reach <= measured) return@mapValues info.copy(durationMs = reach)
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val played = runCatching { playedLengthMs(context, uri) }.getOrElse { if (it is InterruptedException) throw it else 0L }
+            if (played <= info.durationMs) return@mapValues info
+            // Known from here on, as if the player had measured it (its record and timelines' copies too).
+            val ref = parts.first().video
+            main.post { Store.learnLength(ref, played) }
+            info.copy(durationMs = played)
+        }
+        val lengths = sources.mapValues { it.value.durationMs }
+        val fitted = fitToFiles(e, lengths)
+        val made = if (fitted === e) accepted else AcceptedRender.capture(fitted, accepted.looks)
+        made.validateSourceDurations(lengths)
+        return Prepared(made, sources)
     }
 
     internal fun previewComposition(e: Edit): Composition = preparePreview(e).invoke()
+
+    /** The timeline as a file would be made from it here ([made]), its sources read as [start] reads them. Off the main thread. */
+    internal fun madeFrom(accepted: AcceptedRender): AcceptedRender = prepareSources(accepted).accepted
 
     /**
      * 🔀 Parts blended one into the next: they overlap by the edit's fade time. The even parts go in
@@ -335,14 +417,66 @@ class Exporter(private val context: Context) : Maker {
         else -> "${e.errorCodeName} (${e.message ?: "no details"})"
     }
 
+    /** A part that starts at or after the end of its file: nothing of it is there to make. Its message says which. */
+    internal class PastEnd(message: String) : IllegalArgumentException(message)
+
     companion object {
         private data class SourceInfo(val durationMs: Long, val width: Int, val height: Int)
+
+        /**
+         * ⏱ How long Media3 plays the file at an address (its own reading of it, which the player
+         * shows and Transformer makes), or 0 when it can't tell. Asked only for a part that reaches
+         * further past the file's header length than [Store.LENGTH_SLACK_MS] and every length the
+         * player measured. Tests replace it.
+         */
+        @Volatile internal var playedLengthMs: (Context, String) -> Long = ::readPlayedLength
+
+        private fun readPlayedLength(context: Context, uri: String): Long = try {
+            MetadataRetriever.Builder(context, MediaItem.fromUri(uri)).apply {
+                if (uri.startsWith(app.videobrowser.player.data.VideoRef.STORED_SCHEME)) setMediaSourceFactory(app.videobrowser.player.data.MediaOpener.mediaSourceFactory(context))
+            }.build().use { r ->
+                val us = r.retrieveDurationUs().get(PLAYED_LENGTH_WAIT_S, TimeUnit.SECONDS)
+                if (us == C.TIME_UNSET || us <= 0) 0L else us / 1000
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (_: Exception) {
+            0L
+        }
+
+        private const val PLAYED_LENGTH_WAIT_S = 15L
+
+        /**
+         * ⏱ [e] with each part that runs past its file's end ([lengthsMs], by address) ending there,
+         * and its captions with it (one starting after it goes), or [e] itself when every part fits.
+         * Only the times past the file's end change. A part starting at or after it (less than
+         * [EditPlan.MIN_PART_MS] of it left) has nothing to make: [PastEnd], naming it.
+         */
+        internal fun fitToFiles(e: Edit, lengthsMs: Map<String, Long>): Edit {
+            var changed = false
+            val parts = e.parts.mapIndexed { i, p ->
+                val length = lengthsMs[p.video.uri]?.takeIf { it > 0 } ?: return@mapIndexed p
+                val reach = maxOf(p.end, p.clipCaptions.maxOfOrNull { it.sourceEndMs } ?: 0L)
+                if (reach <= length) return@mapIndexed p
+                if (length - p.start < EditPlan.MIN_PART_MS) throw PastEnd(
+                    "part ${i + 1} starts at ${app.videobrowser.player.util.Format.exact(p.start)}, but its video ends at " +
+                        "${app.videobrowser.player.util.Format.exact(length)}, so nothing of it can be made. Set that part earlier, then try again",
+                )
+                changed = true
+                p.copy(
+                    end = minOf(p.end, length),
+                    clipCaptions = p.clipCaptions.filter { it.sourceStartMs < length }
+                        .map { if (it.sourceEndMs > length) it.copy(sourceEndMs = length) else it },
+                )
+            }
+            return if (changed) e.copy(parts = parts) else e
+        }
 
         private fun readSource(context: Context, uri: String): SourceInfo {
             val r = MediaMetadataRetriever()
             return try {
-                val u = Uri.parse(uri)
-                if (u.scheme == "http" || u.scheme == "https") r.setDataSource(uri, HashMap()) else r.setDataSource(context, u)
+                app.videobrowser.player.data.MediaOpener.setSource(r, context, uri)
                 val duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
                 val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                 val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0

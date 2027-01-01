@@ -1,6 +1,8 @@
 name: PC vault tests
 on:
+  # Draft pull requests skip the checks; they run once a PR is marked ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'desktop/**'
       - '.github/workflows/pc-vault.yml'
@@ -8,6 +10,7 @@ permissions:
   contents: read
 jobs:
   desktop:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

@@ -383,12 +383,19 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
             history.clear(); blocks = emptyList(); paint(); return false
         }
         if (Store.writeBlocked) {
-            history.current?.let(::show)
+            rollback()
             Toast.makeText(this, Store.lastError?.message ?: "Saved edits could not be read safely. Changes are blocked until the data is recovered.", Toast.LENGTH_LONG).show()
             return false
         }
-        val current = history.current ?: return false
         val saved = Store.edit(editId)
+        // No history (a new timeline never saved, or one whose history was let go): the last accepted
+        // state is what is saved, or an empty timeline. Never nothing, so a refused change can't stay.
+        val current = history.current ?: run {
+            val base = saved?.takeIf(::mayEdit) ?: if (saved == null) Edit(editId, name, emptyList()) else null
+            if (base == null) { rollback(); return false }
+            history.open(base)
+            base
+        }
         if (!mayRestore(current) || (current.parts.isNotEmpty() && !TimelineHistory.sameContent(current, saved)) ||
             (current.parts.isEmpty() && saved != null && !TimelineHistory.sameContent(current, saved))) {
             history.clear()
@@ -399,25 +406,34 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         return true
     }
 
-    /** Saved at once, with one history entry for the whole operation. */
-    private fun changed(action: String = "Edit timeline") {
+    /** Saved at once, with one history entry for the whole operation. Null, or why it was refused (and undone). */
+    private fun changed(action: String = "Edit timeline"): String? {
         blocks = TimelineMath.tidy(blocks)
-        commit(snapshot(), action)
+        return commit(snapshot(), action)
     }
 
-    private fun commit(e: Edit, action: String): String? {
-        if (!canChange() || e.id != editId) return "The timeline changed or is not available for editing."
-        if (!mayRestore(e)) { history.current?.let(::show); return "A source is no longer available in this area." }
+    /**
+     * ↩ A change refused: the timeline goes back to its last accepted state (as saved), or to empty
+     * for a new one never saved, so nothing refused stays behind in it (to fail every later change).
+     */
+    private fun rollback() {
+        val accepted = history.current?.takeIf { it.id == editId } ?: Store.edit(editId)?.takeIf(::mayEdit)
+        if (accepted != null) show(accepted) else { blocks = emptyList(); paint() }
+    }
+
+    private fun commit(proposed: Edit, action: String): String? {
+        if (!canChange()) { rollback(); return "The timeline changed or is not available for editing." }
+        if (proposed.id != editId) { rollback(); return "The timeline changed or is not available for editing." }
+        if (!mayRestore(proposed)) { rollback(); return "A source is no longer available in this area." }
+        // ⏱ Each part's copy of its video's length as Store knows it now (the player's measure, a
+        // gallery length a fraction short), before the check: as Store itself saves it.
+        val e = Store.mendLengths(proposed)
         if (TimelineHistory.sameContent(e, history.current)) { history.current?.let(::show); return null }
-        CaptionEditorActions.problem(e)?.let { problem ->
-            history.current?.let(::show)
-            Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
-            return problem
-        }
+        // Store runs the whole-edit check itself; its refusal names the part in plain words.
         return when (val result = Store.trySaveEdit(e)) {
             is Store.SaveEditResult.Saved -> { history.record(result.edit, action); show(result.edit); null }
             is Store.SaveEditResult.Rejected -> {
-                history.current?.let(::show)
+                rollback()
                 Toast.makeText(this, result.problem.message, Toast.LENGTH_LONG).show()
                 result.problem.message
             }
@@ -530,7 +546,8 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val b = blocks.getOrNull(i) ?: return
         val p = b.part
         val clip = Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end }
-        val whole = maxOf(p.video.durationMs, p.end)
+        // ⏱ As long as the player measured it, if longer than this copy says (raised at the next save).
+        val whole = maxOf(p.video.durationMs, p.end, Store.knownLength(p.video))
         closePreview()
         val label = text("", 14f, R.color.text, bold = true).apply { named("trim:times") }
         fun paintLabel(a: Long, z: Long) {
@@ -614,8 +631,9 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
         val p = blocks.getOrNull(i)?.part ?: return
         val clip = if (clipToo) Store.clips(p.video.key).firstOrNull { it.start == p.start && it.end == p.end } else null
         // The clip as trimmed, before it may join the block next to it (which moves the blocks after it up).
-        val now = TimelineMath.trimmed(p, a, z, p.video.durationMs)
-        blocks = TimelineMath.trim(blocks, i, a, z, p.video.durationMs)
+        val length = maxOf(p.video.durationMs, Store.knownLength(p.video))
+        val now = TimelineMath.trimmed(p, a, z, length)
+        blocks = TimelineMath.trim(blocks, i, a, z, length)
         if (clip != null) Store.updateClip(p.video.key, clip.copy(start = now.start, end = now.end))
         changed("Trim clip")
         paintShelf()
@@ -772,7 +790,8 @@ class TimelineActivity : app.videobrowser.player.ui.VBActivity() {
     internal fun add(c: ClipRef, times: Int = 1) {
         if (!canChange() || Store.isPrivateNow(c.video) != isPrivate || Store.inBin(c.video.key)) return
         blocks = TimelineMath.add(blocks, partOf(c), times)
-        changed("Add clip")
+        // Refused (and undone): its reason is on screen, not "Added".
+        if (changed("Add clip") != null) return
         list.scrollToPosition(maxOf(0, blocks.size - 1))
         Toast.makeText(this, "Added “${Format.clipTitle(c.clip).let { if (c.clip.name.isBlank()) c.video.name.substringBeforeLast('.') + " " + it else it }}”" +
             if (times > 1) " ×$times" else "", Toast.LENGTH_SHORT).show()

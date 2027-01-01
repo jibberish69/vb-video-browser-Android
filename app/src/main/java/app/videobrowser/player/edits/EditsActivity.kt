@@ -414,6 +414,7 @@ class EditsActivity : app.videobrowser.player.ui.VBActivity() {
             append(CaptionOverview.summary(now)); append('\n')
             append("Music ${if (now.layers.music.isBlank()) "off" else "on"}\n")
             if (now.parts.any { it.video.isRemote }) append("Contains network video; its server must be available.\n")
+            if (now.parts.any { it.video.isStored }) append("Contains a video that is only on your PC. It plays while VB Desk is open there; bring it back to the phone to save the edit.\n")
             append("\nParts in playback order\n")
             now.parts.take(100).forEachIndexed { i, part ->
                 append("${i + 1}. ${part.video.name}\n   ${Format.hundredths(part.start)} to ${Format.hundredths(part.end)} · ${Format.speed(part.speed)}\n")
