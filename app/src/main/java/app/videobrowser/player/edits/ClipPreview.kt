@@ -105,7 +105,7 @@ class ClipPreview(context: Context) : FrameLayout(context) {
             // Media3 needs the effects pipeline before prepare, even if the first part is plain.
             release()
         }
-        val p = ExoPlayer.Builder(context).build()
+        val p = ExoPlayer.Builder(context).setMediaSourceFactory(app.videobrowser.player.data.MediaOpener.mediaSourceFactory(context)).build()
         effectsEnabled = withEffects
         if (withEffects) p.setVideoEffects(emptyList())
         player = p

@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Build
 import android.view.Gravity
 import android.widget.ImageView
@@ -65,7 +64,7 @@ class ScrubPreview(context: Context) : LinearLayout(context) {
     /** At [ms] in the file [uri] (null: no picture, a link to the PC say), showing [time]. */
     fun at(uri: String?, ms: Long, time: String) {
         label.text = time
-        if (uri == null || uri.startsWith("http")) return
+        if (uri == null || uri.startsWith("http") || uri.startsWith(app.videobrowser.player.data.VideoRef.STORED_SCHEME)) return
         wanted.set(uri to ms)
         if (!scheduled.getAndSet(true)) worker.execute(loop)
     }
@@ -102,8 +101,7 @@ class ScrubPreview(context: Context) : LinearLayout(context) {
         if (uri != readerUri) {
             release()
             val r = MediaMetadataRetriever()
-            val p = Uri.parse(uri)
-            if (p.scheme == "file") r.setDataSource(p.path) else r.setDataSource(context.applicationContext, p)
+            app.videobrowser.player.data.MediaOpener.setSource(r, context.applicationContext, uri)
             reader = r
             readerUri = uri
         }

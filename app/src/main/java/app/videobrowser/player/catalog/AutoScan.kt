@@ -36,7 +36,7 @@ object AutoScan {
     /** The videos to look through next: the phone's own (not the PC's or the private area's), not looked through yet, newest first. */
     fun pick(videos: List<VideoRef>, scanned: (String) -> Boolean, private: (String) -> Boolean, max: Int = PER_RUN): List<VideoRef> =
         videos.asSequence()
-            .filter { it.durationMs > 0 && !it.isRemote && !private(it.key) && !scanned(it.key) }
+            .filter { it.durationMs > 0 && it.onPhone && !private(it.key) && !scanned(it.key) }
             .distinctBy { it.key }
             .sortedByDescending { it.modified }
             .take(max).toList()

@@ -29,6 +29,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 
 /** ⚙ Settings for this phone. */
 class SettingsActivity : VBActivity() {
+    private val weeklyReel = WeeklyReelSettings(this) { build() }
     private lateinit var body: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var jumps: LinearLayout
@@ -49,18 +50,135 @@ class SettingsActivity : VBActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("backupInterval", backupInterval)
+        outState.putBoolean("backupPrivate", backupPrivate)
+        // Recreated with the picker open (turned sideways): it still knows the unlock is its own to close.
+        outState.putBoolean("unlockedForBackup", unlockedForBackup)
+        outState.putBoolean("inPicker", inPicker)
+        outState.putLong("pickerSince", pickerSince)
     }
 
-    /** 💾 Writes the backup to the file picked (the private area's too only while it's unlocked). */
+    /** 💾 Whether the backup being saved takes in the private area (decided when 💾 was tapped, after unlocking). */
+    private var backupPrivate = false
+
+    /**
+     * 💾 Writes the backup to the file picked, then reads it back and says what it holds. The
+     * private area's records go in when it was unlocked for this (asked before the file is picked).
+     */
+    /** 🔒 Asked when Desktop access goes on: without notifications no PC's or TV's request can be answered. */
+    private val askDeskNotes = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { build() }
+    /** The same, from the hint's button: still refused, Android's own notification settings open. */
+    private val fixDeskNotes = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok || !app.videobrowser.player.desk.DeskConfirm.canAsk(this)) openDeskNoteSettings()
+        build()
+    }
+
+    private fun needsNotePermission() = android.os.Build.VERSION.SDK_INT >= 33 &&
+        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Android's settings for VB Player's notifications, or for just its requests' channel when the rest are on. */
+    private fun openDeskNoteSettings() {
+        val appOn = androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()
+        app.videobrowser.player.desk.DeskConfirm.channel(this)
+        val i = if (appOn) android.content.Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, app.videobrowser.player.desk.DeskConfirm.CHANNEL)
+        else android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        runCatching { startActivity(i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) }
+    }
+
     private val saveBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri == null) return@registerForActivityResult
-        val result = runCatching {
-            // Validate the complete document before opening/truncating the selected backup file.
-            val text = Store.backupText(Privacy.unlocked && !Privacy.decoy)
-            contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray()) }
+        inPicker = false
+        pickerTookTooLong()
+        if (uri == null) { endBackupUnlock(); return@registerForActivityResult }
+        // Asked for the private area, but it locked meanwhile (the screen went off): unlocked again first, or left out.
+        if (backupPrivate && (!Privacy.unlocked || Privacy.decoy)) {
+            val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("🔒 The private area locked")
+                .setMessage("Unlock it again to include its records, or save the backup without them.")
+                .setPositiveButton("🔒 Unlock") { _, _ -> Unlock.open(this) { unlockedForBackup = true; writeBackup(uri, true) } }
+                .setNegativeButton("Without it") { _, _ -> writeBackup(uri, false) }
+                .setCancelable(false).create()
+            PrivacyDialogs.protect(d, this); d.show()
+            return@registerForActivityResult
         }
-        val error = (result.exceptionOrNull() as? Store.PersistenceException)?.problem?.message
-        android.widget.Toast.makeText(this, if (result.isSuccess) "💾 Backup saved" else error ?: "The backup couldn't be saved there", android.widget.Toast.LENGTH_LONG).show()
+        writeBackup(uri, backupPrivate)
+    }
+
+    /** Opened for this backup only: closed again once it's done (Settings isn't a private screen that would lock it). */
+    private var unlockedForBackup = false
+    private var inPicker = false
+
+    private fun endBackupUnlock() {
+        if (unlockedForBackup) { unlockedForBackup = false; Privacy.lock() }
+    }
+
+    /** When the file picker was opened with the area unlocked for the backup (0: not now). */
+    private var pickerSince = 0L
+
+    override fun onStop() {
+        super.onStop()
+        app.videobrowser.player.desk.DeskService.listeners -= deskChanged
+        // Left while it was open for a backup (not for the file picker): locked, as leaving a private screen would.
+        if (!inPicker && !isChangingConfigurations) endBackupUnlock()
+        else if (inPicker && unlockedForBackup && pickerSince == 0L) pickerSince = android.os.SystemClock.elapsedRealtime()
+    }
+
+    /** Away in the picker longer than a system screen is allowed (as Privacy.Guard allows): locked, asked again. */
+    private fun pickerTookTooLong(): Boolean {
+        val since = pickerSince
+        pickerSince = 0L
+        if (!unlockedForBackup || since == 0L) return false
+        if (android.os.SystemClock.elapsedRealtime() - since < maxOf(Prefs.lockAfterMs, Privacy.SYSTEM_SCREEN_MS)) return false
+        endBackupUnlock()
+        return true
+    }
+
+    private fun writeBackup(uri: android.net.Uri, wantPrivate: Boolean) {
+        val withPrivate = wantPrivate && Privacy.unlocked && !Privacy.decoy
+        val result = runCatching {
+            val b = Store.backup(withPrivate)
+            val bytes = b.text.toByteArray()
+            contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes); it.flush() }
+            // Read back what was written: the same bytes, and a backup a restore can read.
+            val back = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            check(back.contentEquals(bytes)) { "The file read back isn't what was written (${back.size} of ${bytes.size} bytes)" }
+            val got = Store.inspect(String(back, Charsets.UTF_8)) ?: error("The file written can't be read back as a backup")
+            b to got
+        }
+        endBackupUnlock()
+        result.onSuccess { (b, got) -> backupSaved(b, got, withPrivate) }.onFailure { e ->
+            // Nothing usable there: the empty file Android made is taken away again where it allows.
+            runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) }
+            val why = (e as? Store.PersistenceException)?.problem?.message ?: e.message ?: "unknown"
+            app.videobrowser.player.util.CrashLog.note("backup failed: $why")
+            val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("💾 The backup wasn't saved")
+                .setMessage("$why\n\nNothing on the phone was changed.").setPositiveButton("OK", null).create()
+            PrivacyDialogs.protect(d, this); d.show()
+        }
+    }
+
+    private fun backupSaved(b: Store.Backup, got: Store.BackupContents, withPrivate: Boolean) {
+        val msg = buildString {
+            append("Checked: the file reads back whole.\n\n")
+            append("${got.videos} videos (${got.privateVideos} private), ${got.clips} clips, ${got.marks} marks, ${got.edits} edits and timelines, ${got.playlists} playlists.")
+            if (!withPrivate && Privacy.hasPin()) append("\n\n🔒 The private area's records are NOT in it (it was locked).")
+            if (b.mended > 0) append("\n\n🛠 ${b.mended} timeline${if (b.mended == 1) "" else "s"} had a video recorded as shorter than its parts; the recorded length was corrected, the parts are unchanged.")
+            if (b.leftOut.isNotEmpty()) append("\n\n⚠ Left out (couldn't be written): " + b.leftOut.joinToString(", "))
+            append("\n\nNot in any backup: the video files themselves, the vault's encrypted copies, saved pictures, waiting or finished save jobs and the files they made, scene-finder results and 👍/👎, settings, the PIN and the PC vault key.")
+        }
+        val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("💾 Backup saved").setMessage(msg).setPositiveButton("OK", null).create()
+        PrivacyDialogs.protect(d, this); d.show()
+    }
+
+    /** 💾 Saves a backup: the private area is unlocked first if there is one, so its records go in too. */
+    private fun startBackup() {
+        val name = "VB Player backup ${java.time.LocalDate.now()}.json"
+        fun pick() { inPicker = true; saveBackup.launch(name) }
+        if (!Privacy.hasPin() || (Privacy.unlocked && !Privacy.decoy)) { backupPrivate = Privacy.unlocked && !Privacy.decoy; pick(); return }
+        val d = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("💾 Include the private area?")
+            .setMessage("Its clips, marks, playlists and timelines go in only after unlocking it.")
+            .setPositiveButton("🔒 Unlock and include it") { _, _ -> Unlock.open(this) { unlockedForBackup = true; backupPrivate = !Privacy.decoy; pick() } }
+            .setNegativeButton("Without it") { _, _ -> backupPrivate = false; pick() }
+            .create()
+        PrivacyDialogs.protect(d, this); d.show()
     }
 
     private val openBackup = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
@@ -104,6 +222,10 @@ class SettingsActivity : VBActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         backupInterval = savedInstanceState?.getInt("backupInterval", 1) ?: 1
+        backupPrivate = savedInstanceState?.getBoolean("backupPrivate") ?: false
+        unlockedForBackup = savedInstanceState?.getBoolean("unlockedForBackup") ?: false
+        inPicker = savedInstanceState?.getBoolean("inPicker") ?: false
+        pickerSince = savedInstanceState?.getLong("pickerSince") ?: 0L
         Prefs.init(this)
         Store.init(this)
         Secure.apply(this)
@@ -301,7 +423,7 @@ class SettingsActivity : VBActivity() {
         toggle("Videos grow when the controls drop away", "Fills the tiles, cropping a little off the edges; they shrink back when you touch", Prefs.enlargeIdle) { Prefs.enlargeIdle = it }
         toggle("Fill the tiles", "Crops the edges so there are no black bars", Prefs.fill) { Prefs.fill = it }
         toggle("📱📱 Two upright videos share a place", "Upright (phone) videos pair up side by side in one place of the grid instead of each sitting in a wide box with black sides. A new upright one moves next to one that's on its own.", Prefs.pairUpright) { Prefs.pairUpright = it }
-        toggle("👉 Swipe a wall tile to skip its clip", "On the clip wall, a sideways swipe on a tile plays its next clip. Off: a sideways swipe moves within the clip, as on any video.", Prefs.wallSwipeSkip) { Prefs.wallSwipeSkip = it }
+        toggle("👉 Swipe a wall tile to change its clip", "On the clip wall, swipe a tile left for its next clip, right for the one before. Off: a sideways swipe moves within the clip, as on any video.", Prefs.wallSwipeSkip) { Prefs.wallSwipeSkip = it }
         toggle("Four videos on an upright screen: 2×2 grid", "Off: four rows, each the full width (also in the player's ⋯ menu). Five or more always make a grid.", Prefs.gridUpright) { Prefs.gridUpright = it }
 
         section("✂ Clips")
@@ -312,14 +434,20 @@ class SettingsActivity : VBActivity() {
             if (it && !app.videobrowser.player.catalog.CatalogModel.ready(this))
                 android.widget.Toast.makeText(this, "It starts once the detector is fetched: in the player, ⋯ → 🔎 Find the action and close-ups", android.widget.Toast.LENGTH_LONG).show()
         }
+        val gate = app.videobrowser.player.suggest.SuggestGate
+        val suggest = toggle("✨ Suggest clips from new videos", gate.hint(), gate.on(this)) { gate.set(this, it) }
+        // Nothing to turn on before a few clips are rated.
+        if (!gate.open()) { suggest.isEnabled = false; (suggest.parent as android.view.View).setOnClickListener(null) }
+        add(pill("🎵 Weekly reel") { weeklyReel.show() }, "weekly reel music song beat best clips", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(text(app.videobrowser.player.reel.ReelSettings.hint(this), 13f, R.color.muted), "weekly reel music song beat best clips")
         toggle("🧠 Skip what you usually skip", "Learned from what you jump over and how you rate clips, in videos looked through with 🔎: scenes you usually skip are jumped over as they play. A scene you seek into plays.", Prefs.skipLearned) { Prefs.skipLearned = it }
         add(pill("🧠 What you usually skip") { app.videobrowser.player.catalog.CatalogUi.showTaste(this) }, "learned skip dislike taste scenes ratings", lp(WRAP, WRAP).apply { topMargin = dp(8) })
-        toggle("✂ Ask where a video really starts and ends", "The first time a video (a minute or longer) opens on its own: drag past the intro and the credits, kept as its “Main part” clip", Prefs.askMainPart) { Prefs.askMainPart = it }
         toggle("★ Star ratings for clips", "Off: each clip shows ⬇ Save as a video and 🎬 edit buttons instead of stars", Prefs.clipStars) { Prefs.clipStars = it; Shortcuts.update(this) }
         choice("⚡ Quick clip length", Prefs.quickChoices.map(::secs), Prefs.quickChoices.indexOf(Prefs.quickClipSecs).coerceAtLeast(1)) {
             Prefs.quickClipSecs = Prefs.quickChoices[it]
         }
-        toggle("Clip wall: repeat each clip until ⏭", "Off: each tile moves on by itself when its clip ends", Prefs.wallRepeat) { Prefs.wallRepeat = it }
+        val advance = app.videobrowser.player.player.WallAdvance.choices
+        choice("⏱ Clip wall: a tile moves on to another clip", advance.map { it.label() }, advance.indexOf(Prefs.wallAdvance).coerceAtLeast(0)) { Prefs.wallAdvance = advance[it] }
         val wallSizes = listOf(1, 2, 4, 6, 9, 12)
         choice("▦ Clip wall: videos at once", wallSizes.map { "$it" }, wallSizes.indexOf(Prefs.wallTiles).coerceAtLeast(2)) { Prefs.wallTiles = wallSizes[it] }
         add(text("How many really play together depends on the phone's video decoders: a tile that can't start says so. ＋ on the wall adds more, up to ${app.videobrowser.player.player.TileMath.MAX_TILES}.", 13f, R.color.muted), "clip wall videos at once tiles decoders")
@@ -379,6 +507,52 @@ class SettingsActivity : VBActivity() {
             add(pill("Set a PIN") { PinDialogs.setPin(this) { build() } }, "set a pin private area", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         }
 
+        section("🖥 Desktop access")
+        deskSwitch = toggle("🖥 Desktop access", "VB TV on a Fire TV or Android TV, or VB Desk on a Windows PC, on the same Wi-Fi sees this phone's public videos, clips, edits and playlists, as the library shows them. The private area opens on it only with your PIN typed there and a tap on Allow on this phone. Nothing is deleted or moved from a PC until you say yes here. It works on any Wi-Fi this phone and the device share, so turn it off on Wi-Fi that isn't your own. Shows a notification with Stop while on.", app.videobrowser.player.desk.DeskService.running) { on ->
+            if (deskSyncing) return@toggle
+            if (on && !DeskDialogs.phoneUnlocked(this)) {
+                android.widget.Toast.makeText(this, "Unlock the phone first", android.widget.Toast.LENGTH_SHORT).show()
+                build(); return@toggle
+            }
+            if (on) app.videobrowser.player.desk.DeskService.start(this) else app.videobrowser.player.desk.DeskService.stop(this)
+            if (on && needsNotePermission()) askDeskNotes.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        deskStatus = text("", 12f, R.color.muted).apply { setPadding(0, dp(4), 0, 0) }
+        add(deskStatus!!, "desktop access pc windows vb desk address")
+        showDeskStatus()
+        add(pill("🤝 Pair a PC") {
+            if (!app.videobrowser.player.desk.DeskService.running) android.widget.Toast.makeText(this, "Turn on Desktop access first", android.widget.Toast.LENGTH_SHORT).show()
+            else DeskDialogs.pair(this)
+        }.named("settings:deskPair"), "pair a pc desktop vb desk code", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        val pcs = runCatching { app.videobrowser.player.desk.DeskPairing.get(this).devices() }.getOrDefault(emptyList())
+        for (d in pcs) {
+            add(pill("🖥 ${d.name} · Forget") { DeskDialogs.forget(this, d) { build() } }, "paired pc forget desktop " + d.name, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        }
+        if (pcs.isNotEmpty()) add(pill("Forget all PCs and make a new key") { DeskDialogs.forgetAll(this) { build() } },
+            "forget all pcs new key desktop", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        toggle("🔒 Lock PCs and TVs when the phone's screen turns off", "A PC or TV opens the private area with your PIN and a tap on Allow here. It closes again after a while unused, when you lock the private area on the phone, and (with this on) when the phone's screen turns off.", Prefs.deskLockOnScreenOff) {
+            Prefs.deskLockOnScreenOff = it
+        }
+        if (app.videobrowser.player.desk.DeskService.running) add(pill("🔒 Lock PCs and TVs now") {
+            runCatching { startService(android.content.Intent(this, app.videobrowser.player.desk.DeskService::class.java).setAction(app.videobrowser.player.desk.DeskService.ACTION_LOCK)) }
+            android.widget.Toast.makeText(this, "Every PC and TV is locked", android.widget.Toast.LENGTH_SHORT).show()
+        }.named("settings:deskLockNow"), "lock pcs tvs now private area close", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        if (!app.videobrowser.player.desk.DeskConfirm.canAsk(this))
+            add(pill("🔔 Allow notifications to answer your PCs and TVs") {
+                if (needsNotePermission()) fixDeskNotes.launch(android.Manifest.permission.POST_NOTIFICATIONS) else openDeskNoteSettings()
+            }.named("settings:deskNotes"), "notifications pc tv private allow", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
+        section("💾 Backups to your PC")
+        add(text(app.videobrowser.player.backup.BackupStatus.line(this), 13f, R.color.muted), "backup pc status last")
+        add(pill("💾 Backups to your PC") { startActivity(BackupActivity.intent(this)) }.named("settings:pcBackups"),
+            "backups to your pc vb desk restore keep nightly", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
+        section("🛩 Drone videos")
+        add(pill("🛩 Drone videos") { startActivity(DroneSettingsActivity.intent(this)) }.named("settings:drone"),
+            "drone videos dji flight srt takeoff landing gps folder", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("🗺 Map background") { startActivity(FlightMapActivity.backgroundIntent(this)) }.named("settings:mapBackground"),
+            "map background mbtiles offline flights openstreetmap", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
         section("💡 Help and tips")
         add(text("Any time: tap ? on a screen to see what its buttons do. In the player it's next to ♡ on the first video, and in ⋯ → 💡 What the buttons do.", 13f, R.color.muted), "help tips question mark buttons")
         toggle("🎓 Tutorial mode", "A 🎓 button on the library opens How do I…?: step-by-step guides that ring each button to tap and move on as you do it. (Also in the player's ⋯ → Help.)", Prefs.tutorialMode) {
@@ -393,6 +567,8 @@ class SettingsActivity : VBActivity() {
             build()
         }, "show the tips again", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("✨ What's new") { WhatsNew.show(this) {} }, "whats new update version", lp(WRAP, WRAP).apply { topMargin = dp(8) })
+        add(pill("⬆ Update from an APK file") { startActivity(UpdateActivity.intent(this)) }.named("settings:update"),
+            "update from an apk file install new version auto blocker samsung", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("❓ Help and tutorials") { Help.show(this) }, "help how to tutorials practice welcome", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         section("💾 Backup")
@@ -412,7 +588,7 @@ class SettingsActivity : VBActivity() {
             (if (withPrivate) "The private area is unlocked, so its clips and names are included: keep the file somewhere safe."
             else "The private area's aren't included unless it's unlocked first."), 13f, R.color.muted), "backup restore save file", lp(MATCH, WRAP))
         add(pill("💾 Save a backup (${n.videos} videos, ${n.edits} edits)") {
-            saveBackup.launch("VB Player backup ${java.time.LocalDate.now()}.json")
+            startBackup()
         }.named("settings:backup"), "backup save file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
         add(pill("📂 Restore a backup…") { openBackup.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }.named("settings:restore"),
             "backup restore file", lp(WRAP, WRAP).apply { topMargin = dp(8) })
@@ -431,6 +607,7 @@ class SettingsActivity : VBActivity() {
                 .setMessage("Gestures, playback, subtitles, screen and clip settings go back to how VB Player came. Your videos, clips, edits, favorites and history stay, and so do the private area, its PIN and the privacy settings.")
                 .setPositiveButton("Reset") { _, _ ->
                     Prefs.resetSettings()
+                    app.videobrowser.player.backup.BackupStatus.resetToDefaults(this)
                     app.videobrowser.player.catalog.AutoScan.apply(this)
                     // What those settings switch on outside this screen follows at once.
                     SideBySide.apply(this)
@@ -442,7 +619,7 @@ class SettingsActivity : VBActivity() {
         }, "reset settings to defaults", lp(WRAP, WRAP).apply { topMargin = dp(8) })
 
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
-        body.addView(text("VB Player $version", 12f, R.color.muted).apply { setPadding(0, dp(28), 0, 0) })
+        body.addView(text("VB Player $version", 20f, R.color.text, bold = true).apply { setPadding(0, dp(28), 0, 0) })
         filter()
     }
 
@@ -457,6 +634,30 @@ class SettingsActivity : VBActivity() {
         ) {
             Unlock.fingerprint(this, "Turn on face or fingerprint unlock", onOk = { Prefs.fingerprint = true; build() }, onPin = { build() })
         }
+    }
+
+    /** 🖥 Where desktop access listens, kept current while Settings is open. */
+    private var deskStatus: android.widget.TextView? = null
+    private val deskChanged: () -> Unit = { runOnUiThread { showDeskStatus() } }
+
+    /** 🖥 The switch, kept to the service's own state (it can stop itself: port taken, ⏹ Stop in the notification). */
+    private var deskSwitch: MaterialSwitch? = null
+    private var deskSyncing = false
+
+    private fun showDeskStatus() {
+        val s = app.videobrowser.player.desk.DeskService
+        deskSwitch?.let { sw -> if (sw.isChecked != s.running) { deskSyncing = true; sw.isChecked = s.running; deskSyncing = false } }
+        deskStatus?.text = when {
+            !s.running -> s.status.ifEmpty { "Off" }
+            s.address != null -> "On at ${s.address}"
+            else -> s.status
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.videobrowser.player.desk.DeskService.listeners += deskChanged
+        showDeskStatus()
     }
 
     private fun section(title: String) {
@@ -488,7 +689,7 @@ class SettingsActivity : VBActivity() {
         }, label + " " + options.joinToString(" "))
     }
 
-    private fun toggle(label: String, hint: String?, value: Boolean, onChange: (Boolean) -> Unit) {
+    private fun toggle(label: String, hint: String?, value: Boolean, onChange: (Boolean) -> Unit): MaterialSwitch {
         val sw = MaterialSwitch(this).apply {
             isChecked = value
             setOnCheckedChangeListener { _, v -> onChange(v) }
@@ -507,6 +708,7 @@ class SettingsActivity : VBActivity() {
             setOnClickListener { sw.toggle() }
         }
         add(row, label + " " + (hint ?: ""))
+        return sw
     }
 
     internal companion object {

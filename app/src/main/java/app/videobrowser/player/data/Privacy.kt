@@ -8,6 +8,15 @@ import java.security.MessageDigest
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
+/** Which PIN was typed: the real one, the 🎭 decoy one, or neither. */
+enum class PinKind { REAL, DECOY, WRONG }
+
+/**
+ * Why the private area locks. Only the phone's own lock button, its quick lock, a PIN change and
+ * (when set) the screen turning off end what PCs and TVs have open (docs/DESK.md §8.12.3).
+ */
+enum class LockCause { AUTO, SCREEN_OFF, MANUAL, PIN_CHANGED }
+
 /**
  * The private area's lock: a PIN (kept only as a salted hash) and an "unlocked" session that
  * ends as soon as no private screen is showing (leaving the app, or the screen turning off), or,
@@ -26,6 +35,7 @@ object Privacy {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         Prefs.pinSalt = Base64.encodeToString(salt, Base64.NO_WRAP)
         Prefs.pinHash = Base64.encodeToString(hash(pin, salt), Base64.NO_WRAP)
+        hooks(LockCause.PIN_CHANGED)
     }
 
     fun check(pin: String): Boolean {
@@ -45,9 +55,10 @@ object Privacy {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         Prefs.decoySalt = Base64.encodeToString(salt, Base64.NO_WRAP)
         Prefs.decoyHash = Base64.encodeToString(hash(pin, salt), Base64.NO_WRAP)
+        hooks(LockCause.PIN_CHANGED)
     }
 
-    fun clearDecoy() { Prefs.decoySalt = ""; Prefs.decoyHash = "" }
+    fun clearDecoy() { Prefs.decoySalt = ""; Prefs.decoyHash = ""; hooks(LockCause.PIN_CHANGED) }
 
     fun checkDecoy(pin: String): Boolean {
         if (!hasDecoy() || !isValidPin(pin)) return false
@@ -60,15 +71,47 @@ object Privacy {
      * Opens with [pin]: the real PIN opens the private area; the decoy PIN opens it looking empty
      * ([decoy]). False for any other.
      */
-    fun open(pin: String): Boolean = when {
-        check(pin) -> { unlock(); true }
-        checkDecoy(pin) -> { unlock(decoy = true); true }
-        else -> false
+    fun open(pin: String): Boolean = when (classify(pin)) {
+        PinKind.REAL -> { unlock(); true }
+        PinKind.DECOY -> { unlock(decoy = true); true }
+        PinKind.WRONG -> false
     }
 
-    private fun hash(pin: String, salt: ByteArray): ByteArray =
-        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+    /** Stands in for a PIN or a decoy PIN that isn't set, so the time taken never shows which exist. */
+    private val DUMMY_SALT = ByteArray(16) { (0x5A xor (it * 37)).toByte() }
+    private val DUMMY_HASH = ByteArray(32) { (0xA5 xor (it * 11)).toByte() }
+
+    private fun decode(s: String): ByteArray? = if (s.isEmpty()) null else runCatching { Base64.decode(s, Base64.NO_WRAP) }.getOrNull()
+
+    /**
+     * Which PIN [pin] is, with no side effects: nothing opens, nothing is counted or noted, and
+     * the [unlocked] getter (which may lock) isn't read. Both hashes are always worked out (against
+     * a fixed stand-in when no PIN or no decoy is set), so the time is the same whichever matched.
+     */
+    fun classify(pin: String): PinKind {
+        val valid = isValidPin(pin)
+        val typed = if (valid) pin else "00000000"
+        val realSalt = decode(Prefs.pinSalt); val realWant = decode(Prefs.pinHash)
+        val decoySalt = decode(Prefs.decoySalt); val decoyWant = decode(Prefs.decoyHash)
+        val real = MessageDigest.isEqual(hash(typed, realSalt ?: DUMMY_SALT), realWant ?: DUMMY_HASH)
+        val dec = MessageDigest.isEqual(hash(typed, decoySalt ?: DUMMY_SALT), decoyWant ?: DUMMY_HASH)
+        return when {
+            !valid || realSalt == null || realWant == null -> PinKind.WRONG
+            real -> PinKind.REAL
+            dec && decoySalt != null && decoyWant != null -> PinKind.DECOY
+            else -> PinKind.WRONG
+        }
+    }
+
+    /** How many PIN hashes were worked out (for tests: [classify] always does two). */
+    @Volatile internal var hashCount = 0L
+        private set
+
+    private fun hash(pin: String, salt: ByteArray): ByteArray {
+        hashCount++
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
             .generateSecret(PBEKeySpec(pin.toCharArray(), salt, ITERATIONS, 256)).encoded
+    }
 
     /* ---------- the unlocked session ---------- */
 
@@ -101,8 +144,14 @@ object Privacy {
     /** Run when the private area locks (what the screens keep ready of it is dropped). */
     @Volatile var lockHook: (() -> Unit)? = null
 
-    fun lock() {
+    /** Told after [lockHook], on every lock (and on PIN changes, without locking), with why. */
+    val lockHooks = java.util.concurrent.CopyOnWriteArrayList<(LockCause) -> Unit>()
+
+    private fun hooks(cause: LockCause) = lockHooks.forEach { h -> runCatching { h(cause) } }
+
+    fun lock(cause: LockCause = LockCause.AUTO) {
         lockHook?.let { runCatching { it() } }
+        hooks(cause)
         unlocked = false
         leftAt = 0L
         decoy = false

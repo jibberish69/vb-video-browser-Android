@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.FaceDetector
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -99,7 +98,7 @@ class AutoFramer(private val context: Context, private val onSpot: (FocusMath.Sp
     private fun find(uri: String, timeMs: Long): FocusMath.Spot? {
         if (uri != source) {
             retriever?.release()
-            retriever = MediaMetadataRetriever().apply { setDataSource(context, Uri.parse(uri)) }
+            retriever = MediaMetadataRetriever().apply { app.videobrowser.player.data.MediaOpener.setSource(this, context, uri) }
             source = uri
             before = null
         }

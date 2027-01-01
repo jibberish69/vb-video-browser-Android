@@ -29,4 +29,20 @@ class FolderSortTest {
         assertEquals("largest", FolderSort.get(t, b))
         assertNull(FolderSort.get("garbage;=;x=", a))
     }
+
+    @Test fun aPrivateFoldersOrderFollowsItsNameAndGoesWithIt() {
+        fun k(n: String, decoy: Boolean = false) = FolderSort.key("vaultfolder:$n", true, decoy)!!
+        val t = FolderSort.set(FolderSort.set("", k("Beach"), "name"), k("Beach", decoy = true), "oldest")
+        assertNotEquals("the decoy's apart", k("Beach"), k("Beach", decoy = true))
+        val renamed = FolderSort.vaultFolderMoved(t, "Beach", "Sea")
+        assertNull(FolderSort.get(renamed, k("Beach")))
+        assertEquals("name", FolderSort.get(renamed, k("Sea")))
+        assertEquals("the decoy's left alone", "oldest", FolderSort.get(renamed, k("Beach", decoy = true)))
+        // Joined to one that has an order: that one's stays.
+        val joined = FolderSort.vaultFolderMoved(FolderSort.set(t, k("Trips"), "largest"), "Beach", "Trips")
+        assertEquals("largest", FolderSort.get(joined, k("Trips")))
+        assertNull(FolderSort.get(joined, k("Beach")))
+        assertNull(FolderSort.get(FolderSort.vaultFolderMoved(t, "Beach", null), k("Beach")))
+        assertEquals(t, FolderSort.vaultFolderMoved(t, "Beach", "Beach"))
+    }
 }

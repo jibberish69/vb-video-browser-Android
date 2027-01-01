@@ -117,6 +117,7 @@ class CleanupActivity : VBActivity() {
             orientation = LinearLayout.HORIZONTAL
             addView(pill("👯 Kept twice") { startActivity(DuplicatesActivity.intent(this@CleanupActivity)) }.named("cleanup:twice"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             addView(pill("🗜 Shrink") { startActivity(ShrinkActivity.intent(this@CleanupActivity)) }.named("cleanup:shrink"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
+            addView(pill("🛩 Smaller copies") { startActivity(CacheCopiesActivity.intent(this@CleanupActivity)) }.named("cleanup:copies"), lp(WRAP, WRAP).apply { marginEnd = dp(8) })
             if (Trash.supported()) addView(pill("🗑 Deleted") { startActivity(TrashActivity.intent(this@CleanupActivity)) }.named("cleanup:trash"))
         }, lp(MATCH, WRAP).apply { bottomMargin = dp(10) })
         // Hidden since the list was made: never shown here (checked each time it's drawn).

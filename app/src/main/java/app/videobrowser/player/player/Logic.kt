@@ -331,6 +331,8 @@ class ZoomState {
 object WallMath {
     /** A sideways swipe on a wall tile moves it on once it's gone a quarter of the tile's width. */
     fun skips(dx: Float, width: Int): Boolean = width > 0 && kotlin.math.abs(dx) >= width * 0.25f
+    /** 👉 What a sideways swipe does: 1 to the next clip (to the left), -1 to the one before (to the right), 0 too short. */
+    fun step(dx: Float, width: Int): Int = if (!skips(dx, width)) 0 else if (dx < 0) 1 else -1
 
     /** How many tiles a wall starts with: what this playlist had last ([remembered], 0 if none), else [usual]; never more than the clips. */
     fun startTiles(remembered: Int, usual: Int, clips: Int, max: Int): Int =
@@ -367,12 +369,28 @@ class WallQueue<T>(items: List<T>, private val videoOf: (T) -> String, private v
         return list[i++]
     }
 
+    /** ▤ One was picked by hand: this round goes on after it. */
+    fun goOnAfter(picked: (T) -> Boolean) {
+        val at = list.indexOfFirst(picked)
+        if (at >= 0) i = at + 1
+    }
+
     /** 🗑 Videos deleted while the wall plays: their clips go from this round and every one after. */
-    fun drop(videos: Set<String>) {
-        all = all.filter { videoOf(it) !in videos }
-        i -= list.take(i).count { videoOf(it) in videos }
-        list.removeAll { videoOf(it) in videos }
+    fun drop(videos: Set<String>) = dropWhere { videoOf(it) in videos }
+
+    /** ✕ Clips taken off the wall while it plays: gone from this round and every one after. */
+    fun dropWhere(gone: (T) -> Boolean) {
+        all = all.filterNot(gone)
+        i -= list.take(i).count(gone)
+        list.removeAll { gone(it) }
         i = i.coerceIn(0, list.size)
+    }
+
+    /** ↩ Clips put back on the wall: they come in this round still. */
+    fun add(items: List<T>) {
+        val new = items.filter { it !in all }
+        all = all + new
+        for (item in new) list.add(if (shuffle) i + random.nextInt(list.size - i + 1) else list.size, item)
     }
 
     /** ✏ A video renamed while the wall plays: its clips, in this round and every later one, as [change] makes them. */
@@ -715,8 +733,33 @@ object ExportPlan {
     /** A file name from the edit's name: without characters file systems reject, ending in .mp4. */
     fun fileName(name: String): String {
         val clean = name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), " ").replace(Regex("\\s+"), " ").trim().trimStart('.')
-        val base = clean.take(100).ifBlank { "Edit" }
+        val base = fit(clean, 100, 220).ifBlank { "Edit" }
         return "$base.mp4"
+    }
+
+    /**
+     * [name] cut to at most [chars] characters and [bytes] bytes, as disks count a file name (at most
+     * 255 bytes, three or four for one character of Chinese, Japanese or emoji): between characters,
+     * never inside one. Leave room for the extension, " (2)" and the like, and Android's own mark on a
+     * file being written.
+     */
+    fun fit(name: String, chars: Int, bytes: Int): String {
+        var i = 0
+        var used = 0
+        val out = StringBuilder()
+        while (i < name.length) {
+            val c = name.codePointAt(i)
+            val n = Character.charCount(c)
+            i += n
+            // Half of a character stands for nothing, and no disk takes it.
+            if (c in 0xD800..0xDFFF) continue
+            used += if (c < 0x80) 1 else if (c < 0x800) 2 else if (c < 0x10000) 3 else 4
+            if (out.length + n > chars || used > bytes) break
+            out.appendCodePoint(c)
+        }
+        // Left over from an emoji made of several: a joiner with nothing after it.
+        while (out.endsWith("\u200d")) out.setLength(out.length - 1)
+        return out.toString()
     }
 
     /**
@@ -811,7 +854,9 @@ object ExportPlan {
 
     /** The box the picture is fitted in (the longer side, the shorter side) for [size]. */
     fun limits(size: Int): Pair<Int, Int> = when (size) {
-        0 -> 3840 to 2160
+        0, 2160 -> 3840 to 2160
+        // 🖥 Asked for from VB Desk only (JobOptions): the phone's own screen offers [sizes].
+        1440 -> 2560 to 1440
         720 -> 1280 to 720
         480 -> 854 to 480
         else -> 1920 to 1080

@@ -223,7 +223,7 @@ class FoundActivity : VBActivity() {
             val phone = runCatching { if (MediaRepo.access(app) != MediaRepo.Access.NONE) MediaRepo.load(app) else emptyList() }.getOrDefault(emptyList())
             val phoneUris = phone.mapTo(HashSet()) { it.uri }
             fun stillThere(r: VideoRef): Boolean = when {
-                r.isRemote || r.uri in phoneUris -> true
+                !r.onPhone || r.uri in phoneUris -> true
                 r.uri.startsWith("file:") -> runCatching { File(Uri.parse(r.uri).path ?: "").isFile }.getOrDefault(false)
                 // A document (a folder added to the private area, a file opened from another app): still there if it can be read.
                 r.uri.startsWith("content:") -> runCatching {

@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="48dp"
+        android:paddingTop="27dp"
+        android:paddingEnd="48dp"
+        android:paddingBottom="27dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/pair_title"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/pair_steps"
+            android:textColor="@color/dim"
+            android:textSize="16sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/host"
+                android:layout_width="360dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="12dp"
+                android:autofillHints=""
+                android:digits="0123456789.:"
+                android:hint="@string/pair_host_hint"
+                android:imeOptions="actionDone"
+                android:inputType="phone"
+                android:nextFocusRight="@+id/look"
+                android:singleLine="true" />
+
+            <Button
+                android:id="@+id/look"
+                style="@style/TvButton"
+                android:text="@string/pair_look" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/prints"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="monospace"
+            android:textSize="16sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/code"
+                android:layout_width="360dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="12dp"
+                android:autofillHints=""
+                android:enabled="false"
+                android:hint="@string/pair_code_hint"
+                android:imeOptions="actionDone"
+                android:inputType="textCapCharacters|textNoSuggestions|textVisiblePassword"
+                android:maxLength="16"
+                android:nextFocusRight="@+id/pair"
+                android:singleLine="true" />
+
+            <Button
+                android:id="@+id/pair"
+                style="@style/TvButton"
+                android:enabled="false"
+                android:text="@string/pair_go" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:textColor="@color/accent"
+            android:textSize="18sp" />
+    </LinearLayout>
+</ScrollView>

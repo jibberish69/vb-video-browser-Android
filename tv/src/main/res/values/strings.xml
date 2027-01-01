@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VB TV</string>
+    <string name="pair_title">Pair with VB Player on your phone</string>
+    <string name="pair_steps">On the phone: Settings → Use on a PC → turn it on → Pair a PC. Type the address it shows, then the code.</string>
+    <string name="pair_host_hint">Phone address, like 192.168.1.20</string>
+    <string name="pair_look">Connect</string>
+    <string name="pair_code_hint">Pairing code, like 7Q2K9-M4XHT</string>
+    <string name="pair_go">Pair</string>
+    <string name="tab_wall">Wall</string>
+    <string name="tab_private">🔒 Private</string>
+    <string name="tab_private_update">🔒 Private (update VB Player)</string>
+    <string name="tab_lock">🔒 Lock</string>
+    <string name="title_private">VB TV · 🔒 Private</string>
+    <string name="pin_title">🔒 Private area</string>
+    <string name="pin_steps">Type the PIN of the private area with the remote, then OK. Your phone then asks you to allow it.</string>
+    <string name="pin_short">The PIN is 4 to 8 digits.</string>
+    <string name="pin_wait">Tap Allow on your phone · %1$d s
+Back cancels.</string>
+    <string name="pin_cancelled">Cancelled.</string>
+    <string name="pin_wrong">Wrong PIN.</string>
+    <string name="pin_wrong_wait">Wrong PIN. Try again in %1$d s.</string>
+    <string name="pin_not_allowed">Not allowed on the phone.</string>
+    <string name="pin_pending">Answer the request on your phone first.</string>
+    <string name="pin_limited">Too many tries. Try again in %1$d s.</string>
+    <string name="pin_update">Update VB Player on your phone.</string>
+    <string name="pin_try_again">Try again.</string>
+    <string name="pin_no_answer">No answer from the phone.</string>
+    <string name="empty_private">No private videos yet.</string>
+    <string name="empty_private_clips">No private clips yet.</string>
+    <string name="tab_forget">Forget phone</string>
+    <string name="tab_forget_confirm">Press OK again to forget</string>
+    <string name="row_clips">Clips</string>
+    <string name="row_videos">Videos</string>
+</resources>
